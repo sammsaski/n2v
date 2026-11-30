@@ -34,8 +34,7 @@ smallest (box corners; for a Star the vertex of its predicate polytope, found
 by an LP on the Star's own rows and checked exactly), where a wrong divisor or
 a lost entry shows.
 
-Defects of today's library marked here (registry ids of
-``.claude/research/34-API-Redesign/test-audit/DEFECTS.md``):
+Defects of today's library marked here:
 
 - SHAPE-1: a model input with no batch axis (declared (2, 3), (3, 3), (4, 4)
   or (6,)) keeps the placeholder (1, *input_shape), so a non-negative axis

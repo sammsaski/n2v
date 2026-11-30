@@ -54,8 +54,7 @@ checks Slice and Split under ``method='exact'`` in both directions against
 the exact image in rationals (``tests/_oracles/rational``), on a (2, 3, 2)
 image small enough for vertex enumeration.
 
-The defects (registry ``.claude/research/34-API-Redesign/test-audit/DEFECTS.md``
-and ``sweep/verify/negative-axis.md``): GRAPH-1 (Slice, negative axis, also
+The defects marked here: GRAPH-1 (Slice, negative axis, also
 over several axes), GRAPH-2 (Concat, negative axis; on axis -1 a crash where
 an answer is due), GRAPH-3 (Concat on the batch axis),
 GRAPH-4 (Split, negative axis), GRAPH-5 (a chunk with zero entries), GRAPH-6

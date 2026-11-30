@@ -9,7 +9,7 @@ These tests check that n2v's answers are right, not that its code runs: every re
 - **An independent oracle.** onnxruntime on the ONNX graph, torch in float64, or exact arithmetic. Never the code's own helpers, never two n2v paths compared with each other except as an extra.
 - **Inputs that can trigger the bug.** Asymmetric image shapes such as `(2, 3, 5)` with more than one channel, non-uniform bounds, asymmetric kernels, strides and pads, a star with a binding non-box row, inputs on both sides of every kink, degenerate boxes, the attribute values the VNN-COMP corpus uses.
 - **Deterministic faults.** A guard for a solver or rounding failure injects the failure (a stubbed LP, a patched bound, the `inexact_scs` fixture in `conftest.py`) instead of searching for a host where it happens; it never skips because the host is well behaved.
-- **Proven to bite.** Before a soundness test is accepted, the kernel is broken once (a dropped row, a flipped sign, a reversed split) and the test is watched failing. `.claude/research/34-API-Redesign/test-audit/MUTATIONS.md` records which existing tests passed that check and which did not.
+- **Proven to bite.** Before a soundness test is accepted, the kernel is broken once (a dropped row, a flipped sign, a reversed split) and the test is watched failing.
 
 ## Files
 

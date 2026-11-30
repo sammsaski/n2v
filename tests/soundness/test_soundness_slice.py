@@ -37,8 +37,7 @@ selected entry has zero width; a Star or ImageStar cut by a row that couples
 a selected entry with one the slice removes; several sets at once after an
 exact ReLU.
 
-Defects marked here (registry ``.claude/research/34-API-Redesign/
-test-audit/DEFECTS.md``): GRAPH-20, a negative-step Slice starting before
+Defects marked here: GRAPH-20, a negative-step Slice starting before
 the first entry; GRAPH-21, a Slice whose ``axes`` input is omitted by an empty
 name while ``steps`` is given. Negative axes on image sets (GRAPH-1), the
 opset-9 Slice with a negative axis (GRAPH-7) and the batch axis -4 belong to
