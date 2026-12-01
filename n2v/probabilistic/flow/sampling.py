@@ -2,8 +2,8 @@
 
 Currently hosts the L_inf-ball uniform sampler that every benchmark
 in this project uses as its input distribution ``P_X``. Previously
-lived inside an experiment script under
-``examples/FlowConformal/experiments/hashemi_comparison/v2_adaptive_reg/``;
+lived inside an experiment script of the flow-matching study
+(the experiments behind the method, kept outside the library);
 promoted to library code because every probabilistic-reach harness
 depends on it.
 """

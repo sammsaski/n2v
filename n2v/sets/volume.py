@@ -625,9 +625,9 @@ def star_union_bbox(stars: List[Star]) -> Tuple[np.ndarray, np.ndarray]:
 
 
 # -----------------------------------------------------------------------------
-# Utilities promoted from experiments/hashemi_comparison/v2_adaptive_reg/
-# (previously `v2.compute_mc_bbox`, `v2.exact_volume_2d`). Used throughout
-# examples/FlowConformal/ for bounding-box construction on forward samples and
+# Utilities promoted from the experiments of the flow-matching study
+# (previously `v2.compute_mc_bbox`, `v2.exact_volume_2d`). Used there
+# for bounding-box construction on forward samples and
 # 2D Star-union rasterization.
 # -----------------------------------------------------------------------------
 

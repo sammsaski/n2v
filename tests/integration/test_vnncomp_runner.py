@@ -16,11 +16,11 @@ or restructured (e.g. the runner is split into a subpackage), every
 test in this file will fail at import time with ``ModuleNotFoundError:
 No module named 'run_instance'``.
 
-Unlike ``tests/unit/experiments/test_metaroom_batched_wrapper.py``,
-this test does NOT depend on the external VNN-COMP benchmark repo:
-every ONNX model and VNNLIB spec is synthesized into ``tmp_path``
-during the test. So as long as the cross-tree import resolves, these
-tests run anywhere with no external data.
+These tests do NOT depend on the external VNN-COMP benchmark
+repo: every ONNX model and VNNLIB spec is synthesized into
+``tmp_path`` during the test. So as long as the cross-tree
+import resolves, these tests run anywhere with no external
+data.
 """
 
 import sys
