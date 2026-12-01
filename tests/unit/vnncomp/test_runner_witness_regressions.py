@@ -43,8 +43,7 @@ import onnxruntime  # noqa: F401 - a hard dependency; a broken install must fail
 pytest.importorskip("onnx2torch")
 from onnx import TensorProto, helper, numpy_helper  # noqa: E402
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..',
-                                'examples', 'Submission', 'VNN_COMP2026'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
 from n2v.sets.halfspace import HalfSpace  # noqa: E402
 from tests.cell_support import replay_onnx  # noqa: E402

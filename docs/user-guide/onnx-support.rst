@@ -62,5 +62,5 @@ VNN-COMP
 --------
 
 n2v includes infrastructure for running `VNN-COMP <https://sites.google.com/view/vnn2025>`_
-benchmarks. See the ``examples/VNN-COMP/`` directory for the complete
-competition setup.
+benchmarks. See the ``vnncomp/`` directory at the root of the repository
+for the complete competition setup.

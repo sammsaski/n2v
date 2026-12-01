@@ -22,10 +22,8 @@ import pytest
 import torch
 from onnx import TensorProto, helper, numpy_helper
 
-# The production runner lives under examples/Submission and inserts its own
-# sys.path for benchmark_configs at import time.
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..',
-                                'examples', 'Submission', 'VNN_COMP2026'))
+# The production runner lives in vnncomp/, beside benchmark_configs.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
 from tests.cell_support import replay_onnx  # noqa: E402
 

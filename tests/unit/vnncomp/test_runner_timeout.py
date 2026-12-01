@@ -27,8 +27,7 @@ import onnx
 import pytest
 from onnx import TensorProto, helper, numpy_helper
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..',
-                                'examples', 'Submission', 'VNN_COMP2026'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
 from tests.known_bugs import known_bug  # noqa: E402
 

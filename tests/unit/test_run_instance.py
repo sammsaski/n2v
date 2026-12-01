@@ -1,4 +1,4 @@
-"""Tests for examples/VNN-COMP/run_instance.py"""
+"""Tests for vnncomp/run_instance.py"""
 
 import sys
 import os
@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'examples', 'VNN-COMP'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'vnncomp'))
 
 
 class TestFormatCounterexample:

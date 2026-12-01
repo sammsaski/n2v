@@ -12,11 +12,9 @@ import sys
 import os
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'examples', 'VNN-COMP'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 from benchmark_configs import get_config, BENCHMARK_CONFIGS, DEFAULT_CONFIG
 from n2v.utils.falsify import METHODS as VALID_FALSIFY_METHODS  # canonical falsifier list
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..',
-                                'examples', 'Submission', 'VNN_COMP2026'))
 import vnncomp_runner as R  # noqa: E402
 
 

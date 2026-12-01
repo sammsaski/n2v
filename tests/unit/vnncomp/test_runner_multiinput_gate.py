@@ -16,8 +16,7 @@ import pytest
 import torch
 from onnx import TensorProto, helper, numpy_helper
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..',
-                                'examples', 'Submission', 'VNN_COMP2026'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
 from n2v.config import config as n2v_config  # noqa: E402
 from tests._oracles.membership import LP_TOL, hwc, uncovered  # noqa: E402

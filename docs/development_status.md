@@ -160,7 +160,7 @@ Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv
 | `docs/probabilistic_verification.md` | Conformal inference theory and API guide |
 | `docs/lp_solvers.md` | LP solver selection and benchmarking guide |
 | `examples/ACASXu/README.md` | ACAS Xu benchmark guide |
-| `examples/VNN-COMP/README.md` | VNN-COMP benchmark guide |
+| `vnncomp/README.md` | VNN-COMP benchmark guide |
 
 ---
 

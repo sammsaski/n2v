@@ -23,7 +23,6 @@ python verify_fc.py
 | [simple_verification.py](simple_verification.py) | Basic feedforward verification with Star sets |
 | [Tutorial/](Tutorial/) | Train and verify MNIST classifiers (FC and CNN) |
 | [ACASXu/](ACASXu/) | ACAS Xu benchmark (186 instances, VNN-COMP format) |
-| [VNN-COMP/](VNN-COMP/) | VNN-COMP 2025 infrastructure (28 benchmarks) |
 | [ProbVer/](ProbVer/) | Probabilistic verification via conformal inference |
 | [Octatope/](Octatope/) | Hexatope/Octatope set comparisons |
 | [CompareNNV/](CompareNNV/) | Comparison with MATLAB NNV |

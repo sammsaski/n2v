@@ -88,7 +88,7 @@ MOVES = {
 
 # Outside the package, only the private-name rule applies. ``examples/Research``
 # is gitignored and stays out (DESIGN section 20 leaves it to the owner).
-CONSUMER_DIRS = ["benchmarks", "examples/Submission/VNN_COMP2026"]
+CONSUMER_DIRS = ["benchmarks", "vnncomp"]
 
 # Third-party modules that ``import n2v`` must not pull in eagerly (report only
 # until PLAN step 24, DESIGN section 3 rule 7).
@@ -136,7 +136,7 @@ ALLOWLIST = [
      "_COMPARE, the 2.0 parser's relational-operator table, shared with the nonlinear verifier; becomes part of specs/_expressions.py", "step 10"),
     ("private", "benchmarks/vit_vnncomp2023/reach.py", "n2v.nn.reach", "eager",
      "_add_sets used by the ViT benchmark script; replaced by the public set arithmetic of DESIGN section 8", "step 16"),
-    ("private", "examples/Submission/VNN_COMP2026/vnncomp_runner.py", "n2v.utils.falsify", "eager",
+    ("private", "vnncomp/vnncomp_runner.py", "n2v.utils.falsify", "eager",
      "_extract_halfspace_groups used by the runner; replaced by Spec.to_polytope()", "step 20"),
 ]
 

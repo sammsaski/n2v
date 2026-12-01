@@ -819,8 +819,7 @@ def runner(monkeypatch):
     test. The runner's own ``set_parallel``/``set_lp_solver`` calls run for
     real (one worker); it restores the configuration on exit."""
     monkeypatch.syspath_prepend(os.path.join(
-        os.path.dirname(__file__), "..", "..", "examples", "Submission",
-        "VNN_COMP2026"))
+        os.path.dirname(__file__), "..", "..", "vnncomp"))
     import vnncomp_runner as R
     monkeypatch.setattr(R, "get_config", lambda *a, **k: {
         "reach_methods": [("approx", {}), ("exact", {})], "n_rand": 64})

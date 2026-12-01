@@ -59,7 +59,7 @@ Until this suite is built, use:
 - `pytest tests/unit/` -- Unit tests (~1060 tests)
 - `examples/ACASXu/run_benchmark.sh` -- Real-world ACAS Xu verification
   with actual SAT/UNSAT outcomes
-- `examples/VNN-COMP/` -- VNN-COMP benchmark infrastructure
+- `vnncomp/` -- VNN-COMP benchmark infrastructure
 
 ## Network Architectures (for future use)
 
