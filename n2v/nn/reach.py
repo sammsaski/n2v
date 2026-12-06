@@ -9,7 +9,6 @@ and ONNX GraphModules.
 import itertools
 import logging
 import operator
-import time
 import warnings
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
@@ -223,6 +222,10 @@ FUNCTION_TO_MODULE_CLS: dict[type, type[nn.Module]] = {
 }
 
 
+# Every method name that reach accepts.
+_REACH_METHODS = ('exact', 'approx', 'conformal', 'flow_matching')
+
+
 def reach_pytorch_model(
     model: nn.Module,
     input_set: Union['Star', 'Zono', 'Box', 'Hexatope', 'Octatope'],
@@ -241,8 +244,10 @@ def reach_pytorch_model(
         method: Reachability method:
             - 'exact': Exact reachability (Star only)
             - 'approx': Over-approximate reachability (all set types)
-            - 'probabilistic': Model-agnostic probabilistic verification (any input set -> ProbabilisticBox)
-            - 'hybrid': Deterministic until threshold, then probabilistic
+            - 'conformal': Probabilistic reachability by a surrogate and conformal
+              calibration (Box only -> one ProbabilisticBox)
+            - 'flow_matching': Probabilistic reachability by flow matching and conformal
+              calibration (Box only -> one ProbabilisticSet)
         **kwargs: Method-specific arguments:
             - lp_solver: LP solver to use
             - verbose: 'display' to show progress
@@ -251,32 +256,25 @@ def reach_pytorch_model(
             - relax_factor: Relaxation factor for approx methods
             - relax_method: Relaxation strategy
 
-            For 'probabilistic' and 'hybrid' methods:
-            - m: int - Calibration set size (default: 8000)
-            - ell: int - Rank parameter (default: m-1)
-            - epsilon: float - Miscoverage level (default: 0.001)
-            - surrogate: str - 'naive' or 'clipping_block' (default: 'clipping_block')
-            - training_samples: int - For clipping_block surrogate (default: m//2)
-            - pca_components: int - Dimensionality reduction (default: None)
-
-            For 'hybrid' method additionally:
-            - max_stars: int - Switch to probabilistic if exceeded (default: 1000)
-            - timeout_per_layer: float - Seconds before switching (default: 30.0)
+            For 'conformal' and 'flow_matching': the fields of
+            ConformalReachConfig or FlowReachConfig, as keywords or as one
+            ``config=`` object.
 
     Returns:
-        List of output sets (same type as input for deterministic methods,
-        ProbabilisticBox for probabilistic method)
+        List of output sets of the input's type for 'exact' and 'approx';
+        one ProbabilisticBox for 'conformal'; one ProbabilisticSet for
+        'flow_matching'.
 
     Raises:
         TypeError: If input_set type is not supported
-        ValueError: If method is not valid for the given set type
+        ValueError: If method is not one of the names above, or is not valid
+            for the given set type
     """
-    # Handle probabilistic and hybrid methods
-    if method == 'probabilistic':
-        return _reach_probabilistic(model, input_set, **kwargs)
-
-    if method == 'hybrid':
-        return _reach_hybrid(model, input_set, **kwargs)
+    if method not in _REACH_METHODS:
+        raise ValueError(
+            f"Unknown reach method {method!r}. Valid methods: "
+            f"{', '.join(repr(name) for name in _REACH_METHODS)}."
+        )
 
     if method == 'flow_matching':
         # Flow-matching probabilistic reach: trains a flow on outputs
@@ -4122,170 +4120,3 @@ def _handle_onnx_split(
 
     return result
 
-
-def _reach_probabilistic(model: nn.Module, input_set: Any, **kwargs: Any) -> List:
-    """
-    Probabilistic reachability using conformal inference.
-
-    This is a model-agnostic approach that works with any PyTorch model.
-    """
-    # Convert input_set to Box if needed
-    if isinstance(input_set, Box):
-        box = input_set
-    elif hasattr(input_set, 'estimate_ranges'):
-        lb, ub = input_set.estimate_ranges()
-        box = Box(lb, ub)
-    elif hasattr(input_set, 'get_ranges'):
-        lb, ub = input_set.get_ranges()
-        box = Box(lb, ub)
-    else:
-        raise TypeError(f"Cannot convert {type(input_set)} to Box for probabilistic verification")
-
-    # Determine input shape for reshaping flat samples
-    # (needed for models that expect spatial input, e.g. NHWC or NCHW)
-    input_shape = kwargs.get('input_shape', None)
-    if input_shape is None:
-        if isinstance(input_set, ImageStar):
-            input_shape = (input_set.num_channels, input_set.height, input_set.width)
-        elif isinstance(input_set, ImageZono):
-            input_shape = (input_set.num_channels, input_set.height, input_set.width)
-
-    # Create model wrapper for numpy interface
-    def model_fn(x):
-        """Wrap PyTorch model as numpy-in/numpy-out callable."""
-        with torch.no_grad():
-            x_tensor = torch.tensor(x, dtype=torch.float32)
-            if input_shape is not None and len(input_shape) > 1:
-                batch = x_tensor.shape[0]
-                x_tensor = x_tensor.reshape(batch, *input_shape)
-            output = model(x_tensor)
-            return output.numpy()
-
-    # Run probabilistic verification. ``method='probabilistic'`` is the
-    # legacy alias; ``conformal_reach`` is the renamed primary entry. The
-    # set-to-Box conversion above (and image-shape handling) are
-    # specific to this dispatch path so we keep it as a thin wrapper.
-    result = conformal_reach(
-        model_fn,
-        box,
-        m=kwargs.get('m', 8000),
-        ell=kwargs.get('ell', None),
-        epsilon=kwargs.get('epsilon', 0.001),
-        surrogate=kwargs.get('surrogate', 'clipping_block'),
-        training_samples=kwargs.get('training_samples', None),
-        pca_components=kwargs.get('pca_components', None),
-        batch_size=kwargs.get('batch_size', 100),
-        seed=kwargs.get('seed', None),
-        verbose=kwargs.get('verbose', False),
-    )
-
-    return [result]
-
-
-def _reach_hybrid(model: nn.Module, input_set: Any, **kwargs: Any) -> List:
-    """
-    Hybrid reachability: deterministic until threshold, then probabilistic.
-
-    Attempts exact reachability layer by layer. If the number of stars exceeds
-    max_stars or time exceeds timeout_per_layer, switches to probabilistic
-    verification for the remaining layers.
-    """
-    max_stars = kwargs.get('max_stars', 1000)
-    timeout_per_layer = kwargs.get('timeout_per_layer', 30.0)
-    verbose = kwargs.get('verbose', False)
-
-    # Trace the model if needed
-    if not isinstance(model, fx.GraphModule):
-        try:
-            model = torch.fx.symbolic_trace(model)
-        except Exception as e:
-            raise TypeError(
-                f"n2v requires models to be traceable by torch.fx. "
-                f"Models with data-dependent control flow (e.g., "
-                f"'if x.sum() > 0') or inline module instantiation "
-                f"(e.g., 'nn.ReLU()(x)') are not supported. "
-                f"For inline activations, use functional equivalents "
-                f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
-                f"Tracing failed with: {e}"
-            ) from e
-
-    # Extract ordered list of modules from fx graph
-    named_modules = dict(model.named_modules())
-    layer_entries = []
-    for node in model.graph.nodes:
-        if node.op == 'call_module':
-            module = named_modules.get(node.target)
-            if module is not None:
-                layer_entries.append(module)
-        elif node.op == 'call_function' and node.target is not operator.getitem:
-            equiv = _function_node_to_module(node)
-            if equiv is not None:
-                layer_entries.append(equiv)
-        elif node.op == 'call_method':
-            if node.target == 'flatten':
-                start_dim = node.args[1] if len(node.args) > 1 else 1
-                layer_entries.append(nn.Flatten(start_dim=start_dim))
-
-    if not layer_entries:
-        layer_entries = [model]
-
-    current_sets = [input_set]
-
-    for i, layer in enumerate(layer_entries):
-        if verbose:
-            logger.info(f"Layer {i+1}/{len(layer_entries)}: {type(layer).__name__}")
-
-        start_time = time.time()
-
-        try:
-            # Try deterministic reachability
-            next_sets = reach_layer(layer, current_sets, 'exact', **kwargs)
-            elapsed = time.time() - start_time
-
-            # Check thresholds
-            if len(next_sets) > max_stars:
-                if verbose:
-                    logger.info(f"  Exceeded {max_stars} stars, switching to probabilistic")
-                raise _SwitchToProbabilistic()
-
-            if elapsed > timeout_per_layer:
-                if verbose:
-                    logger.info(f"  Exceeded {timeout_per_layer}s timeout, switching to probabilistic")
-                raise _SwitchToProbabilistic()
-
-            current_sets = next_sets
-
-        except (_SwitchToProbabilistic, MemoryError):
-            # Switch to probabilistic for remaining layers
-            remaining_model = nn.Sequential(*layer_entries[i:])
-
-            # Get bounds from current sets
-            all_lb = []
-            all_ub = []
-            for s in current_sets:
-                if hasattr(s, 'estimate_ranges'):
-                    lb, ub = s.estimate_ranges()
-                elif hasattr(s, 'get_ranges'):
-                    lb, ub = s.get_ranges()
-                else:
-                    lb, ub = s.lb, s.ub
-                all_lb.append(lb.flatten())
-                all_ub.append(ub.flatten())
-
-            combined_lb = np.min(np.stack(all_lb), axis=0)
-            combined_ub = np.max(np.stack(all_ub), axis=0)
-
-            # Run probabilistic on remaining network
-            return _reach_probabilistic(
-                remaining_model,
-                Box(combined_lb, combined_ub),
-                **kwargs
-            )
-
-    return current_sets
-
-
-class _SwitchToProbabilistic(Exception):
-    """Signal to switch from deterministic to probabilistic."""
-    # TODO:
-    pass

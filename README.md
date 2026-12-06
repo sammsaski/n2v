@@ -80,8 +80,8 @@ for star in output_stars:
 |----------|-------------|
 | [docs/theory/theoretical-foundations.md](docs/theory/theoretical-foundations.md) | Mathematical details for all set types, layers, and relaxations |
 | [docs/development_status.md](docs/development_status.md) | Feature inventory, layer support tables, and roadmap |
-| [docs/probabilistic_verification.md](docs/probabilistic_verification.md) | Conformal inference theory and API |
-| [docs/lp_solvers.md](docs/lp_solvers.md) | LP solver selection and comparison |
+| [docs/theory/probabilistic-verification.md](docs/theory/probabilistic-verification.md) | Conformal inference theory and API |
+| [docs/user-guide/lp-solvers.md](docs/user-guide/lp-solvers.md) | LP solver selection and comparison |
 | [examples/](examples/) | Examples guide with tutorials and benchmarks |
 
 ---

@@ -41,8 +41,6 @@ exclude_patterns = [
     ".DS_Store",
     # Exclude original markdown files that have been copied into subdirectories
     "development_status.md",
-    "lp_solvers.md",
-    "probabilistic_verification.md",
 ]
 
 # -- Autodoc configuration --------------------------------------------------

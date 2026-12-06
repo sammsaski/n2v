@@ -46,6 +46,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from n2v.errors import SpecError
 from n2v.sets.halfspace import HalfSpace
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ _COMPARE = {"<=", "<", ">=", ">", "==", "!="}
 _ARITH = {"+", "-", "*", "/"}
 
 
-class VNNLibParseError(ValueError):
+class VNNLibParseError(SpecError):
     """Raised when a VNNLIB 2.0 spec falls outside the supported fragment."""
 
 

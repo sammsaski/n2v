@@ -14,7 +14,7 @@ only run exact-star despite seemingly intending approx->exact).
 
 Each config has:
     reach_methods: Ordered list of (method, kwargs) tuples.
-        method is one of: 'exact', 'approx', 'probabilistic'
+        method is one of: 'exact', 'approx'
         kwargs are passed to net.reach() — e.g. relax_factor, relax_method
     n_rand: Number of random falsification samples.
     falsify_method: Falsification method ('random', 'pgd', 'random+pgd').

@@ -843,24 +843,18 @@ class TestRelationalRefusals:
                 solve_relational(f, g, spec, method="exact", n_rand=4)
 
     @pytest.mark.parametrize("method, expected, options", [
-        pytest.param("probabilistic", NotImplementedError,
-                     {"m": 100, "training_samples": 50}, marks=known_bug(
-            23, "relational_reach hands method='probabilistic' to the model "
-                "reach, which returns a ProbabilisticBox, and the join then "
-                "fails with AttributeError ('nVar') instead of refusing",
-            raises=AttributeError), id="probabilistic"),
+        pytest.param("conformal", (NotImplementedError, TypeError), {},
+                     id="conformal"),
         pytest.param("flow_matching", (NotImplementedError, TypeError), {},
                      id="flow_matching"),
         pytest.param("no-such-method", ValueError, {}, id="unknown-name")])
     def test_reach_methods_without_a_star_are_refused(self, method, expected,
                                                       options):
         """The join needs one Star per network: a probabilistic method is
-        not supported (NotImplementedError; for the Box-only flow_matching
-        the model reach's deliberate TypeError "requires Box input" is
-        accepted too) and an unknown method name cannot be read
-        (ValueError). Catches a method silently read as approx. The
-        conformal options only keep the probabilistic reach small (0.4 s
-        instead of 130 s)."""
+        not supported (NotImplementedError; for the Box-only conformal and
+        flow_matching the model reach's deliberate TypeError "requires Box
+        input" is accepted too) and an unknown method name cannot be read
+        (ValueError). Catches a method silently read as approx."""
         ident = _affine(*_ID)
         spec = _spec((1, 1, 1, 1), [0, -INF], [1, INF],
                      _equal_rows(1, [(0, 0)]), [([[1, 0]], [-5])])

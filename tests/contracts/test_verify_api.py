@@ -625,38 +625,23 @@ def test_bab_on_a_real_reach_result_is_not_verified():
 
 
 # --------------------------------------------------------------------------- #
-# Removed reach methods                                                         #
+# Unknown reach methods                                                         #
 # --------------------------------------------------------------------------- #
-class _Residual(nn.Module):
-    """y = relu(x) + x."""
-
-    def __init__(self):
-        super().__init__()
-        self.act = nn.ReLU()
-
-    def forward(self, x):
-        return self.act(x) + x
-
-
-@known_bug(4, "method='hybrid' still runs, and reads only the module calls of "
-              "the graph: a skip connection is dropped", raises=DID_NOT_RAISE)
-def test_hybrid_reach_method_is_removed():
-    """Replaces the two ``TestHybridMethod`` tests of
-    ``tests/unit/probabilistic/test_integration.py``, which asserted only that
-    something came back. On this model the true outputs are [0, 2] and the
-    hybrid result is [0, 1]: it computes relu(x) and forgets the ``+ x``."""
-    net = NeuralNetwork(_Residual())
-    with pytest.raises(ValueError, match="conformal"):
-        net.reach(_unit_star(), method="hybrid")
-
-
-@known_bug(4, "the method name 'probabilistic' is still accepted as an alias "
-              "of 'conformal'", raises=DID_NOT_RAISE)
-def test_probabilistic_reach_alias_is_removed():
+@pytest.mark.parametrize("input_set", [
+    pytest.param(lambda: _unit_star(2), id="Star"),
+    pytest.param(lambda: Box(np.zeros(2), np.ones(2)), id="Box"),
+])
+def test_an_unknown_reach_method_is_refused_with_the_valid_names(input_set):
+    """A method name that reach does not know raises ValueError, and the
+    message lists every method that reach does know, whatever the type of
+    the input set. Catches a method check that lets an unknown name through,
+    and a message that lists only some of the methods (a Box takes 'approx',
+    'conformal' and 'flow_matching', not 'approx' alone)."""
     net = NeuralNetwork(nn.Sequential(_affine([[1.0, 0.5]], dtype=torch.float32)))
-    with pytest.raises(ValueError, match="conformal"):
-        net.reach(Box(np.zeros(2), np.ones(2)), method="probabilistic",
-                  m=50, epsilon=0.1, seed=0)
+    with pytest.raises(ValueError) as refusal:
+        net.reach(input_set(), method="no_such_method")
+    for name in ("exact", "approx", "conformal", "flow_matching"):
+        assert repr(name) in str(refusal.value)
 
 
 # --------------------------------------------------------------------------- #

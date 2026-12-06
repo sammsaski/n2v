@@ -56,6 +56,7 @@ PRIVATE_OK_TARGETS = {"_numerics", "_profiling", "_budget"}
 MOVES = {
     "n2v": "top",
     "n2v.config": "config",
+    "n2v.errors": "errors",
     "n2v.profiling": "_profiling",
     "n2v.utils": "top",                       # the legacy facade; lazy forwards after step 24
     "n2v.utils.lp_solver_enum": "config",
@@ -72,7 +73,6 @@ MOVES = {
     "n2v.utils.onnx_validate": "verification",
     "n2v.utils.verify_nonlinear": "verification",
     "n2v.utils.verify_specification": "verification",
-    "n2v.utils.vnncomp": "_api",              # deleted in PLAN step 1
     "n2v.sets": "sets",
     "n2v.sets.halfspace": "specs",
     "n2v.sets.probabilistic_box": "probabilistic",

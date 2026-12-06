@@ -10,9 +10,7 @@ import torch.nn as nn
 from n2v import ProbabilisticBox, probabilistic, Box, Star
 from n2v.nn import NeuralNetwork
 from n2v.probabilistic import ConformalReachConfig
-from n2v.sets.image_star import ImageStar
 from n2v.sets.probabilistic_box import ProbabilisticBox as ProbabilisticBoxDirect
-from tests.known_bugs import known_bug
 
 
 class TestImports:
@@ -43,7 +41,7 @@ class TestNeuralNetworkReach:
     """Tests for NeuralNetwork.reach() with probabilistic methods."""
 
     def test_reach_probabilistic_method(self):
-        """Test NeuralNetwork.reach() with method='probabilistic'."""
+        """Test NeuralNetwork.reach() with method='conformal'."""
         # Create simple model
         model = nn.Sequential(
             nn.Linear(3, 5),
@@ -62,20 +60,20 @@ class TestNeuralNetworkReach:
         # Run probabilistic verification
         result = net.reach(
             input_box,
-            method='probabilistic',
+            method='conformal',
             m=50,
             epsilon=0.1,
             seed=42
         )
 
-        # Should return list with ProbabilisticBox
-        assert len(result) == 1
-        assert isinstance(result[0], ProbabilisticBox)
-        assert result[0].dim == 2  # Output dimension
-        assert result[0].epsilon == 0.1
+        # Should return one ProbabilisticBox
+        assert isinstance(result, ProbabilisticBox)
+        assert result.dim == 2  # Output dimension
+        assert result.epsilon == 0.1
 
     def test_reach_probabilistic_with_star_input(self):
-        """Test that probabilistic method accepts Star input."""
+        """A Star input is refused: method='conformal' draws its samples from
+        a Box."""
         model = nn.Sequential(nn.Linear(2, 2))
 
         net = NeuralNetwork(model)
@@ -85,17 +83,14 @@ class TestNeuralNetworkReach:
         ub = np.array([1.0, 1.0])
         input_star = Box(lb, ub).to_star()
 
-        # Should convert Star to Box internally and work
-        result = net.reach(
-            input_star,
-            method='probabilistic',
-            m=30,
-            epsilon=0.1,
-            seed=42
-        )
-
-        assert len(result) == 1
-        assert isinstance(result[0], ProbabilisticBox)
+        with pytest.raises(TypeError, match="requires Box input"):
+            net.reach(
+                input_star,
+                method='conformal',
+                m=30,
+                epsilon=0.1,
+                seed=42
+            )
 
     def test_reach_probabilistic_preserves_params(self):
         """Test that m, ell, epsilon are correctly passed through."""
@@ -103,35 +98,18 @@ class TestNeuralNetworkReach:
         net = NeuralNetwork(model)
         input_box = Box(np.zeros(2), np.ones(2))
 
-        result = net.reach(
+        pbox = net.reach(
             input_box,
-            method='probabilistic',
+            method='conformal',
             m=100,
             ell=95,
             epsilon=0.05,
             seed=42
         )
 
-        pbox = result[0]
         assert pbox.m == 100
         assert pbox.ell == 95
         assert pbox.epsilon == 0.05
-
-
-# method='hybrid' was covered here by two tests that asserted only
-# ``len(result) >= 1``. The method drops skip connections and is to be removed;
-# the contract is tests/contracts/test_verify_api.py
-# (``test_hybrid_reach_method_is_removed``).
-
-
-# verify_specification on a ProbabilisticBox was covered here by a test that
-# put the whole box inside the unsafe region, silenced every warning and
-# accepted any of the three verdicts, and ``isinstance(pbox, Box)`` was
-# asserted by a second one. A probabilistic box is not a sound reach set; the
-# contract is tests/contracts/test_probabilistic_contract.py
-# (``test_probabilistic_box_that_meets_the_unsafe_region_is_not_unsat``,
-# ``test_unsat_from_a_probabilistic_box_says_it_is_probabilistic`` and
-# ``test_probabilistic_box_is_not_a_box``).
 
 
 class TestProbabilisticBoxOperations:
@@ -173,9 +151,9 @@ class TestEndToEndWorkflow:
         input_box = Box(center - epsilon, center + epsilon)
 
         # Run probabilistic verification
-        result = net.reach(
+        pbox = net.reach(
             input_box,
-            method='probabilistic',
+            method='conformal',
             m=100,
             epsilon=0.05,
             surrogate='naive',
@@ -183,7 +161,6 @@ class TestEndToEndWorkflow:
         )
 
         # Verify result
-        pbox = result[0]
         assert isinstance(pbox, ProbabilisticBox)
         assert pbox.dim == 3
         assert pbox.coverage == 0.95  # 1 - epsilon
@@ -208,7 +185,7 @@ class TestEndToEndWorkflow:
         # Probabilistic
         prob_result = net.reach(
             input_box,
-            method='probabilistic',
+            method='conformal',
             m=500,
             epsilon=0.001,
             seed=42
@@ -218,7 +195,7 @@ class TestEndToEndWorkflow:
         det_result = net.reach(input_box.to_star(), method='approx')
 
         # Both should give valid results
-        assert len(prob_result) >= 1
+        assert isinstance(prob_result, ProbabilisticBox)
         assert len(det_result) >= 1
 
         # Note: We can't directly compare bounds since deterministic
@@ -297,73 +274,3 @@ class TestConformalMethod:
         net = NeuralNetwork(_BudgetModule(0))
         with pytest.raises(TypeError, match="requires Box input"):
             net.reach(_BOX3.to_star(), method="conformal", m=30)
-
-
-class _RecordingFlatten(nn.Module):
-    """Flatten that keeps every input tensor it is evaluated on."""
-
-    def __init__(self):
-        super().__init__()
-        self.inputs = []
-
-    def forward(self, x):
-        self.inputs.append(x.detach().clone())
-        return x.flatten(1)
-
-
-class TestProbabilisticAliasOnImageSets:
-    """The legacy alias method='probabilistic' on an image input set."""
-
-    @pytest.mark.parametrize("chw", [
-        pytest.param((2, 3, 5), id="2x3x5", marks=known_bug(
-            4, "reach(method='probabilistic') of an ImageStar samples the box "
-               "of estimate_ranges, which is in the stored (H, W, C) order, and "
-               "reshapes the samples to (C, H, W), so the model is evaluated on "
-               "permuted pixels and the stated box misses the true outputs "
-               "(registry row PROB-15; REACH-2 says the alias must refuse)")),
-        pytest.param((1, 3, 5), id="1x3x5-one-channel"),
-    ])
-    def test_alias_evaluates_the_model_on_the_image_region(self, chw):
-        """The promise of the alias for an ImageStar: either it refuses (REACH-2
-        says the alias must raise ValueError naming method='conformal'), or the
-        model is evaluated only on members of the input region, as (C, H, W)
-        tensors, and the stated box meets the true interval of every output.
-        Model: Flatten, so output k is entry k of the (C, H, W) tensor and its
-        true interval is the input interval of that entry, written down here.
-        Every pixel has its own interval, of width 0.125 on a grid of step
-        0.25 from -3.75 to 3.5 (both signs, beyond plus and minus 1), so a
-        pixel read from the stored (H, W, C) order lies outside its own
-        interval. Deterministic: inputs drawn from the region always lie in it,
-        and a box that holds at least one calibration output meets every true
-        interval. Catches samples drawn in the stored order and fed in the
-        tensor order (pixels permuted between channels). The one-channel case
-        is the passing neighbour: there the two orders coincide."""
-        C, H, W = chw
-        lo = (np.arange(C * H * W) * 0.25 - 3.75).reshape(C, H, W)
-        hi = lo + 0.125
-        image = ImageStar.from_bounds(lo.transpose(1, 2, 0), hi.transpose(1, 2, 0),
-                                      H, W, C)
-        module = _RecordingFlatten()
-        try:
-            result = NeuralNetwork(module).reach(
-                image, method="probabilistic", m=30, ell=29, epsilon=0.25,
-                surrogate="naive", training_samples=10, seed=0)
-        except NotImplementedError:
-            return  # a refusal keeps the promise
-        except ValueError as refusal:
-            if "conformal" not in str(refusal):
-                raise
-            return  # the refusal that REACH-2 asks for keeps the promise
-        if len(module.inputs) == 0 or not len(result) == 1:
-            pytest.fail("the alias answered without evaluating the model once, "
-                        "or with more than one set")
-        x = torch.cat(module.inputs).numpy().astype(np.float64)
-        assert x.shape == (40, C, H, W), f"model inputs of shape {x.shape}"
-        outside = int(np.sum(np.any((x < lo) | (x > hi), axis=(1, 2, 3))))
-        assert outside == 0, (
-            f"{outside} of {len(x)} model inputs lie outside the input region")
-        lb, ub = result[0].lb.ravel(), result[0].ub.ravel()
-        disjoint = int(np.sum((ub < lo.ravel()) | (lb > hi.ravel())))
-        assert disjoint == 0, (
-            f"{disjoint} of {lb.size} outputs have a true interval disjoint from "
-            f"the stated box")

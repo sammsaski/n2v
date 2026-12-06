@@ -1,84 +1,77 @@
-# n2v Benchmarks
+# n2v benchmarks
 
-**Status: Future Work**
-
-This directory is a placeholder for a standardized benchmark suite that
-measures both performance and correctness of n2v verification methods.
-
-## Why This Doesn't Exist Yet
-
-A previous benchmark runner measured only runtime. This was removed because
-speed-only benchmarks are misleading for verification tools: a method that
-returns trivially loose bounds will always be "faster" than one that computes
-tight, sound bounds. Without correctness and tightness metrics, regressions
-in verification quality go undetected.
-
-## What a Good Benchmark Suite Needs
-
-A useful regression suite for n2v should capture the **speed-tightness
-trade-off** across methods. Each benchmark run should record:
-
-1. **Correctness** -- Are the output bounds sound? Do they contain the true
-   reachable set? Compare against ground truth from exact Star analysis.
-2. **Tightness** -- How close are approximate bounds to exact bounds?
-   Measure as a ratio or absolute gap per output dimension.
-3. **Runtime** -- Wall-clock time for the `reach()` call only (not model
-   loading or result extraction).
-4. **Set count** -- Number of output sets produced (relevant for exact
-   methods that split).
-
-### Proposed Metrics Per Benchmark
+A suite for comparing one state of n2v with another on VNN-COMP instances: before and after a change, or one commit against a stored baseline. It is a development tool. It is not the competition entry, which lives in `vnncomp/`; the suite runs that entry's runner on each instance.
 
 ```
-benchmark_name:
-  method: exact | approx | relax-area-0.5 | ...
-  set_type: star | imagestar | zono | box | hexatope | octatope
-  runtime_s: 1.234
-  num_output_sets: 42
-  bounds_sound: true | false
-  tightness_ratio: 0.95      # 1.0 = exact, lower = looser
-  lb_max_gap: 0.003           # worst-case gap vs exact lower bound
-  ub_max_gap: 0.005           # worst-case gap vs exact upper bound
+benchmarks/
+├── run.py        run a list of instances, one process each, and record the results
+├── compare.py    compare a run with a stored baseline, instance by instance
+├── witness.py    independent check of a SAT witness (onnxruntime replay, then the spec text)
+├── manifest.py   instance lists: seeded selection, read, write
+├── manifests/    smoke.csv (27 fixed instances) and standard.csv (3 per benchmark, seed 0)
+├── baselines/    stored runs to compare with
+└── vit_vnncomp2023/   a separate ViT study with its own README
 ```
 
-### Proposed Workflow
+## What you need
 
-1. **Establish ground truth**: Run exact Star analysis on each benchmark
-   network + input and store the output bounds as reference.
-2. **Before changes**: Run the suite, record all metrics.
-3. **After changes**: Run the suite again, compare.
-4. **Regression criteria**: Flag if any benchmark becomes unsound, loses
-   more than 5% tightness, or slows down more than 20% without a
-   corresponding tightness improvement.
+A checkout of the VNN-COMP benchmark repository (the folder that holds `benchmarks/<name>/<version>/instances.csv`). Name it with `--bench-root DIR` or the environment variable `N2V_BENCH_ROOT`. The instances are not part of this repository.
 
-## Existing Validation
+## Running
 
-Until this suite is built, use:
+```bash
+# the smoke list: 27 instances chosen to cover distinct paths
+python benchmarks/run.py --bench-root DIR --manifest benchmarks/manifests/smoke.csv \
+    --timeout-cap 120 --out benchmarks/runs/smoke
 
-- `pytest tests/soundness/` -- Mathematical soundness tests (~190 tests)
-- `pytest tests/unit/` -- Unit tests (~1060 tests)
-- `examples/ACASXu/run_benchmark.sh` -- Real-world ACAS Xu verification
-  with actual SAT/UNSAT outcomes
-- `vnncomp/` -- VNN-COMP benchmark infrastructure
+# the standard list: 3 instances of each of the 34 benchmarks of 2026
+python benchmarks/run.py --bench-root DIR --manifest benchmarks/manifests/standard.csv \
+    --timeout-cap 120 --out benchmarks/runs/standard
 
-## Network Architectures (for future use)
+# a selection of your own: 5 random instances of two benchmarks, drawn with seed 1
+python benchmarks/run.py --bench-root DIR --benchmarks acasxu_2023 cersyve --per-benchmark 5 --seed 1
+```
 
-### Fully-Connected Networks
+`--concurrency` instances run at once (default 8), each with `--workers` worker processes (default 14). Choose them so that their product is about the number of cores. With the defaults on a 112-core machine and a 120 s cap, the smoke list takes about 2 minutes and the standard list about 12. Each instance gets its official timeout times `--timeout-scale`, at most `--timeout-cap`. An interrupted run continues with `--resume`. Runs are written under `benchmarks/runs/` by default, which git ignores.
 
-| Model | Architecture | Input | Output | Parameters |
-|-------|--------------|-------|--------|------------|
-| fc_mnist | 784->50->20->10 | 784 | 10 | 40,480 |
-| fc_mnist_small | 784->32->16->10 | 784 | 10 | 25,818 |
-| toy_fc_4_3_2 | 4->3->2 | 4 | 2 | 23 |
-| toy_fc_8_4_2 | 8->4->2 | 8 | 2 | 46 |
+A selection depends only on the seed and each benchmark's name, so adding a benchmark never changes the instances drawn from another. The list that ran is written to `<out>/manifest.csv`; pass it back with `--manifest` to run the same instances again. Compare two runs only on the same manifest: a fresh draw of a few instances per benchmark differs more than most changes do.
 
-### Convolutional Networks
+## What a run records
 
-| Model | Architecture | Input | Output | Parameters |
-|-------|--------------|-------|--------|------------|
-| cnn_conv_relu | Conv(1->4,k5,s2)->ReLU->576->32->10 | 1x28x28 | 10 | 18,898 |
-| cnn_avgpool | Conv(1->4,k3)->ReLU->AvgPool(k4)->196->32->10 | 1x28x28 | 10 | 6,674 |
-| cnn_maxpool | Conv(1->4,k3)->ReLU->MaxPool(k4)->196->32->10 | 1x28x28 | 10 | 6,674 |
+- `results.csv`: one row per instance.
 
-Models and samples are in `examples/CompareNNV/models/` and
-`examples/CompareNNV/samples/`.
+  | Column | Meaning |
+  |---|---|
+  | `benchmark`, `onnx`, `vnnlib` | the instance, as its manifest row names it |
+  | `timeout` | the time limit of this run, in seconds |
+  | `result` | `sat`, `unsat`, `unknown`, `timeout` or `error` |
+  | `seconds` | wall time of the instance's process, start-up included |
+  | `decided_by`, `reason` | reserved for the method that decided; empty for now |
+  | `witness_ok`, `witness_note` | the check of a `sat` witness, see below |
+  | `config` | hash of the benchmark's entry in `vnncomp/benchmark_configs.py`; `run.json` holds the entry |
+  | `n2v_commit`, `dirty` | the commit of the n2v tree and whether it had uncommitted changes |
+
+- `run.json`: the commit and a hash of the working tree, the library versions, the machine, and the settings of every session of the run.
+- `counterexamples/`: the witness of every `sat`. `logs/`: the runner's output for an instance that gave no result.
+
+## The witness check
+
+Every `sat` is checked without n2v. The inputs of the witness are cast to the model's input type and replayed through the ONNX file on onnxruntime; the outputs the verifier wrote are ignored. The assertions of the VNN-LIB file are then evaluated on the replay with no tolerance.
+
+`witness_ok` is `yes` when the point satisfies the assertions and `no` when it does not or the witness is malformed. It is empty when the check claims nothing, for example for an instance with two networks.
+
+A `yes` can carry a note. The check evaluates the assertions under two rules: on the file's numbers as written, in real arithmetic, and at the model's number type, as the VNN-COMP 2026 grader compares. The two can disagree at the end of an interval, because a float32 model cannot receive most decimal numbers exactly. A witness on the end of an input interval reaches the model as a float32 number that can lie just outside the interval as the file writes it; the grader rounds the file's bound to float32 before it compares and accepts the point. The check answers `yes` when at least one rule accepts the point, and the note names the rule that rejects it.
+
+## Comparing
+
+```bash
+python benchmarks/compare.py benchmarks/runs/smoke --baseline benchmarks/baselines/pre-redesign/smoke
+```
+
+The report lists flips between `sat` and `unsat`, rejected witnesses, instances lost and newly solved, instances undecided in both runs under different words, and the time ratio on the instances decided the same way in both. The exit code is 1 when there is a flip or a rejected witness.
+
+Read the times with care. They include the start of a Python process, about 4 seconds, and they move by several percent from run to run on a busy machine. An instance that sits close to its time limit can change between `unknown` and `timeout` with no change in the code.
+
+## Baselines
+
+`baselines/pre-redesign/` holds the smoke and the standard run of the library before the API redesign, at a 120 s cap. Its `run.json` files name the commit and the machine.

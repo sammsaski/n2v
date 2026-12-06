@@ -181,7 +181,7 @@ class TestGetConfig:
             # whose only sound reach option was dropped). The runner's Stage-2
             # loop simply skips an empty list -> unknown.
             for method, kwargs in cfg['reach_methods']:
-                assert method in ('exact', 'approx', 'probabilistic'), \
+                assert method in ('exact', 'approx'), \
                     f"{category} has invalid method: {method}"
                 assert isinstance(kwargs, dict)
 

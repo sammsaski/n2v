@@ -21,7 +21,6 @@ import vnncomp_runner as R  # noqa: E402
 from n2v.config import config as n2v_config  # noqa: E402
 from tests._oracles.membership import LP_TOL, hwc, uncovered  # noqa: E402
 from tests.cell_support import assert_covered, replay_onnx  # noqa: E402
-from tests.known_bugs import known_bug  # noqa: E402
 
 CAT = "smart_turn_multimodal_2026"
 
@@ -689,25 +688,24 @@ def test_a_reach_sat_is_written_only_with_a_replayed_witness(
 
 @pytest.mark.parametrize("method", [
     pytest.param(("approx", {}), id="approx"),
+    pytest.param(("conformal", {"m": 200, "surrogate": "naive",
+                                "seed": 0}), id="conformal"),
     pytest.param(("probabilistic", {"m": 200, "surrogate": "naive",
-                                    "seed": 0}), id="probabilistic",
-                 marks=known_bug(
-                     20, "verify_instance writes 'unsat' when a configured "
-                         "'probabilistic' reach method answers UNSAT: a "
-                         "coverage statement is written as a proof (reach "
-                         "still accepts the alias, REACH-2, and "
-                         "verify_specification answers it with a plain "
-                         "UNSAT, PROB-5; no shipped configuration names the "
-                         "method today)")),
+                                    "seed": 0}), id="probabilistic"),
 ])
 def test_an_instance_with_a_counterexample_at_a_corner_is_never_proved(
         tmp_path, monkeypatch, no_counterexample_found, method):
     """y = x0 + x1 on ``[0, 1]^2``, unsafe ``Y_0 >= 1.99``: the corner
     (1, 1) is a counterexample (y = 2, replayed here), which a sampled
     coverage set misses. With approx reach (the passing neighbour) or a
-    'probabilistic' reach method configured the answer must not be
-    ``unsat``. The probabilistic case is latent: no shipped configuration
-    selects the method (``test_no_probabilistic_anywhere``)."""
+    probabilistic reach method configured the answer must not be ``unsat``:
+    a coverage statement is not a proof. Today neither probabilistic name
+    yields a set here: 'conformal' refuses the Star the runner builds, and
+    the alias 'probabilistic' is removed from reach. While the alias was
+    accepted, the runner wrote ``unsat`` in this case (registry RUNNER-3;
+    ``verify_specification`` still answers a ProbabilisticBox with a plain
+    UNSAT, registry PROB-5). No shipped configuration selects a probabilistic
+    method (``test_no_probabilistic_anywhere``)."""
     onnx_p = _band_instance(tmp_path)
     if _replay(onnx_p, [1.0, 1.0], (1, 2))[0] < 1.99:
         pytest.fail("the corner is not a counterexample")

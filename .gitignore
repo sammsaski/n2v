@@ -73,3 +73,5 @@ examples/Research
 # Compiled VNN-LIB caches produced by external verifiers (αβ-CROWN /
 # NeuralSAT). Regenerated on demand from the .vnnlib specs; not tracked.
 *.vnnlib.compiled
+# Benchmark runs written by benchmarks/run.py (the stored baselines are in benchmarks/baselines/)
+benchmarks/runs/
