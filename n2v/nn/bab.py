@@ -283,7 +283,7 @@ def verify_bab_relu(
     falsify_method: Optional[str] = "random+pgd",
     falsify_kwargs: Optional[dict] = None,
     relax_factor: float = 0.5,
-    lp_solver: str = "default",
+    lp_solver: Optional[str] = None,
     max_nodes: int = 1000,
     timeout_s: Optional[float] = None,
     verbose: bool = False,

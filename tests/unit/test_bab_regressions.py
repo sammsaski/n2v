@@ -55,7 +55,7 @@ def test_forced_neurons_are_pinned_exactly(decisions, lo, hi):
     # 1e-7 LP padding.
     m = _two_neuron_net([[1.0], [-1.0]], [[1.0, -1.0]])
     s = Star.from_bounds(np.array([-1.0]), np.array([1.0]))
-    out, unstable, empty = _seq_reach_relu(list(m), s, {0: decisions}, 0.5, "default")
+    out, unstable, empty = _seq_reach_relu(list(m), s, {0: decisions}, 0.5, None)
     assert not empty
     assert unstable == []
     assert out.nVar == s.nVar
@@ -83,7 +83,7 @@ def test_unstable_list_matches_relaxed_neurons():
     # offered for branching, and nothing else (dead neurons stay [0, 0]).
     m = _dead_neuron_net()
     s = Star.from_bounds(-np.ones(2), np.ones(2))
-    out, unstable, empty = _seq_reach_relu(list(m), s, {}, 0.5, "default")
+    out, unstable, empty = _seq_reach_relu(list(m), s, {}, 0.5, None)
     assert not empty
     assert all(n < 4 for _, n, _, _ in unstable), unstable
     assert out.nVar - s.nVar == len(unstable)

@@ -16,8 +16,7 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 
-# LP solver enum + resolver (coerce kwargs once at the dispatcher boundary)
-from n2v.utils.lp_solver_enum import LPSolver, resolve as _resolve_lp
+from n2v.config import resolve_lp_solver
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, count, LAYER, is_enabled
@@ -219,7 +218,7 @@ def _reach_layer_star(layer: nn.Module, input_sets: List, method: str, **kwargs)
         return linear_reach.linear_star(layer, input_sets)
 
     elif isinstance(layer, nn.ReLU):
-        lp_solver = _resolve_lp(kwargs.get('lp_solver', LPSolver.DEFAULT))
+        lp_solver = resolve_lp_solver(kwargs.get('lp_solver'))
         verbose = kwargs.get('verbose', False)
         parallel = kwargs.get('parallel', None)
         n_workers = kwargs.get('n_workers', None)
@@ -241,7 +240,7 @@ def _reach_layer_star(layer: nn.Module, input_sets: List, method: str, **kwargs)
 
     elif isinstance(layer, nn.LeakyReLU):
         gamma = layer.negative_slope
-        lp_solver = _resolve_lp(kwargs.get('lp_solver', LPSolver.DEFAULT))
+        lp_solver = resolve_lp_solver(kwargs.get('lp_solver'))
         verbose = kwargs.get('verbose', False)
         precomputed_bounds = kwargs.get('precomputed_bounds', None)
         if method == 'exact':
@@ -256,23 +255,23 @@ def _reach_layer_star(layer: nn.Module, input_sets: List, method: str, **kwargs)
             )
 
     elif _is_sigmoid_layer(layer):
-        lp_solver = _resolve_lp(kwargs.get('lp_solver', LPSolver.DEFAULT))
+        lp_solver = resolve_lp_solver(kwargs.get('lp_solver'))
         if method == 'exact':
             warnings.warn("Sigmoid does not support exact method; using approx.")
         return sigmoid_reach.sigmoid_star_approx(input_sets, lp_solver=lp_solver)
 
     elif _is_tanh_layer(layer):
-        lp_solver = _resolve_lp(kwargs.get('lp_solver', LPSolver.DEFAULT))
+        lp_solver = resolve_lp_solver(kwargs.get('lp_solver'))
         if method == 'exact':
             warnings.warn("Tanh does not support exact method; using approx.")
         return tanh_reach.tanh_star_approx(input_sets, lp_solver=lp_solver)
 
     elif _trig_kind(layer) is not None:
-        lp_solver = kwargs.get('lp_solver', 'default')
+        lp_solver = kwargs.get('lp_solver')
         return trig_reach.trig_star(input_sets, _trig_kind(layer), lp_solver=lp_solver)
 
     elif isinstance(layer, nn.Softmax):
-        lp_solver = kwargs.get('lp_solver', 'default')
+        lp_solver = kwargs.get('lp_solver')
         if method == 'exact':
             warnings.warn("Softmax does not support exact method; using approx.")
         return softmax_reach.softmax_star(layer, input_sets, lp_solver=lp_solver)
@@ -290,7 +289,7 @@ def _reach_layer_star(layer: nn.Module, input_sets: List, method: str, **kwargs)
     elif isinstance(layer, nn.MaxPool2d):
         # popped, not read: they are passed by name below, and passing them
         # through **kwargs as well would be a TypeError
-        lp_solver = _resolve_lp(kwargs.pop('lp_solver', LPSolver.DEFAULT))
+        lp_solver = resolve_lp_solver(kwargs.pop('lp_solver', None))
         verbose = kwargs.pop('verbose', False)
         return maxpool2d_reach.maxpool2d_star(
             layer, input_sets, method=method, lp_solver=lp_solver,
@@ -324,7 +323,7 @@ def _reach_layer_star(layer: nn.Module, input_sets: List, method: str, **kwargs)
     elif isinstance(layer, _ONNX_ROUND_TYPES):
         return round_reach.round_star(
             layer, input_sets,
-            lp_solver=kwargs.get('lp_solver', 'default'))
+            lp_solver=kwargs.get('lp_solver'))
 
     elif isinstance(layer, _ONNX_CAST_TYPES):
         return input_sets

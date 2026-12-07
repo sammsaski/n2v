@@ -12,7 +12,7 @@ import itertools
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Optional, Tuple, Union, TYPE_CHECKING
+from typing import List, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
 
@@ -29,11 +29,10 @@ if TYPE_CHECKING:
 # Import utility modules
 from n2v.utils.lpsolver import (solve_lp, check_feasibility, solve_lp_batch,
                                  _bound_lp_solver, _outward_lp_ranges)
-from n2v.utils.lp_solver_enum import LPSolver, resolve as _resolve_lp
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
 from n2v.utils.ns_certificate import _add_dir
 
-from n2v.config import config as global_config
+from n2v.config import config as global_config, resolve_lp_solver
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, count, is_enabled, OPERATION
@@ -490,22 +489,23 @@ class Star:
 
     # ======================== Bounds Computation ========================
 
-    def get_box(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> 'Box':
+    def get_box(self, lp_solver: Optional[str] = None) -> 'Box':
         """
         Compute exact bounding box using LP.
 
         Args:
-            lp_solver: LP solver to use ('default', 'ECOS', 'SCS', etc.)
+            lp_solver: LP solver to use ('highs', 'SCS', etc.), or None
+                for the solver that is set
 
         Returns:
             Box object
         """
         from .box import Box
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         lb, ub = self.get_ranges(lp_solver=solver)
         return Box(lb, ub)
 
-    def get_range(self, index: int, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> Tuple[float, float]:
+    def get_range(self, index: int, lp_solver: Optional[str] = None) -> Tuple[float, float]:
         """
         Compute exact range at specific dimension using LP.
 
@@ -522,7 +522,7 @@ class Star:
         if self.nVar == 0:
             return self.V[index, 0], self.V[index, 0]
 
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         f = self.V[index, 1:].flatten()
         results = self._solve_lp_batch(
             [f, f], [True, False], solver,
@@ -534,7 +534,7 @@ class Star:
 
         return xmin_val + self.V[index, 0], xmax_val + self.V[index, 0]
 
-    def get_min(self, index: int, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> Optional[float]:
+    def get_min(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
         Compute exact minimum at specific dimension using LP.
 
@@ -551,7 +551,7 @@ class Star:
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
 
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         # Define LP: min f^T * alpha subject to C * alpha <= d
         f = self.V[index, 1:].reshape(-1, 1)
 
@@ -563,7 +563,7 @@ class Star:
         # Add constant term
         return xmin + self.V[index, 0]
 
-    def get_max(self, index: int, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> Optional[float]:
+    def get_max(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
         Compute exact maximum at specific dimension using LP.
 
@@ -580,7 +580,7 @@ class Star:
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
 
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         # Define LP: max f^T * alpha subject to C * alpha <= d
         f = self.V[index, 1:].reshape(-1, 1)
 
@@ -592,7 +592,7 @@ class Star:
         # Add constant term
         return xmax + self.V[index, 0]
 
-    def get_ranges(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT, parallel: bool = None,
+    def get_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
                    n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute exact ranges for all dimensions.
@@ -619,7 +619,7 @@ class Star:
             >>> # Force sequential
             >>> lb, ub = star.get_ranges(parallel=False)
         """
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         # Determine if we should use parallel
         if parallel is None:
             use_parallel = global_config.should_use_parallel(self.dim)
@@ -636,7 +636,7 @@ class Star:
         # Batch path: single solve_lp_batch call for all dimensions
         return self._get_ranges_batch(solver)
 
-    def _get_ranges_parallel(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+    def _get_ranges_parallel(self, lp_solver: Optional[str] = None,
                             n_workers: int = 4) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute ranges for all dimensions in parallel using ThreadPoolExecutor.
@@ -682,7 +682,7 @@ class Star:
         return lb, ub
 
     def _get_ranges_batch(
-        self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        self, lp_solver: Optional[str] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute ranges for all dimensions using a single batched LP call.
@@ -835,7 +835,7 @@ class Star:
         exact = ~np.any(self.V[rows, 1:] != 0, axis=1)
         lo = np.full(rows.size, -np.inf)
         hi = np.full(rows.size, np.inf)
-        solver = _bound_lp_solver(LPSolver.DEFAULT)
+        solver = _bound_lp_solver(None)
         try:
             star, empty = ensure_finite_predicate_box(self, lp_solver=solver)
         except (ValueError, LPFailure) as exc:
@@ -866,7 +866,7 @@ class Star:
         self,
         objectives: List[np.ndarray],
         minimize_flags: List[bool],
-        lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        lp_solver: Optional[str] = None,
     ) -> List[Optional[float]]:
         """
         Batch solve LPs sharing this star's constraints.
@@ -896,7 +896,7 @@ class Star:
 
     def _solve_lp(
         self, f: np.ndarray, minimize: bool = True,
-        lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        lp_solver: Optional[str] = None,
     ) -> Optional[float]:
         """
         Solve LP: min/max f^T * alpha subject to C * alpha <= d and bounds.
@@ -935,14 +935,14 @@ class Star:
         else:
             return None
 
-    def is_empty_set(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> bool:
+    def is_empty_set(self, lp_solver: Optional[str] = None) -> bool:
         """
         Check if Star is empty (constraints are infeasible).
 
         Returns:
             True if empty, False otherwise
         """
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
 
         # Point Star (no predicate variables): the set is the single point
         # V[:, 0]. Any constraints have an empty coefficient matrix, so each
@@ -968,7 +968,7 @@ class Star:
         self,
         X: np.ndarray,
         method: str = 'lp',
-        lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        lp_solver: Optional[str] = None,
         _eps: float = 1e-9,
     ):
         """
@@ -991,7 +991,7 @@ class Star:
             ValueError: On wrong-shape input, or when method='algebraic' is
                 requested but V[:, 1:] does not have full column rank.
         """
-        lp_solver = _resolve_lp(lp_solver)
+        lp_solver = resolve_lp_solver(lp_solver)
         X = np.asarray(X, dtype=np.float64)
 
         # Dispatch on shape: (dim,) or (dim, 1) -> single; (N, dim) -> batch.
@@ -1036,7 +1036,7 @@ class Star:
         return result
 
     def _contains_lp(
-        self, X_batch: np.ndarray, lp_solver: str = 'default'
+        self, X_batch: np.ndarray, lp_solver: Optional[str] = None
     ) -> np.ndarray:
         """
         LP-based containment check for a batch of points.

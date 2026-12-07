@@ -10,7 +10,6 @@ from n2v.utils.lpsolver import (
     solve_lp,
     solve_lp_batch,
 )
-from tests.known_bugs import known_bug
 
 
 class TestSolveLpBatch:
@@ -69,7 +68,7 @@ class TestSolveLpBatch:
         objectives = [np.array([1.0])]
 
         result = solve_lp_batch(
-            objectives, lb=lb, ub=ub, minimize_flags=[True], lp_solver='linprog'
+            objectives, lb=lb, ub=ub, minimize_flags=[True], lp_solver='highs'
         )
         assert len(result) == 1
         assert result[0] == pytest.approx(0.0, abs=1e-6)
@@ -257,13 +256,13 @@ class TestSolveLpHighspy:
         assert status == 'infeasible'
 
     def test_routing_uses_highspy(self):
-        """solve_lp routes to highspy when available and solver is 'linprog'."""
+        """solve_lp routes to highspy when available and solver is 'highs'."""
         lb = np.array([0.0])
         ub = np.array([1.0])
         f = np.array([1.0])
 
         _, fval, status, info = solve_lp(
-            f, lb=lb, ub=ub, lp_solver='linprog', minimize=True,
+            f, lb=lb, ub=ub, lp_solver='highs', minimize=True,
         )
 
         assert status == 'optimal'
@@ -319,7 +318,7 @@ class TestHighspyUndecidedRetry:
     def test_batch_resolves_undecided_objectives(self, monkeypatch):
         _report_undecided(monkeypatch)
         lo, hi = solve_lp_batch([_F, _F], _A, _B, _LB, _UB, [True, False],
-                                lp_solver='linprog')
+                                lp_solver='highs')
         assert lo is not None and hi is not None
         assert lo <= -1.25 and lo == pytest.approx(-1.25, abs=1e-9)
         assert hi >= 3.0 and hi == pytest.approx(3.0, abs=1e-9)
@@ -327,7 +326,7 @@ class TestHighspyUndecidedRetry:
     def test_single_resolves_undecided_lp(self, monkeypatch):
         _report_undecided(monkeypatch)
         _, fval, status, info = solve_lp(_F, _A, _B, lb=_LB, ub=_UB,
-                                         lp_solver='linprog', minimize=True)
+                                         lp_solver='highs', minimize=True)
         assert status == 'optimal'
         assert info['solver'] == 'highspy-nopresolve'
         assert fval <= -1.25 and fval == pytest.approx(-1.25, abs=1e-9)
@@ -342,14 +341,14 @@ class TestHighspyUndecidedRetry:
         V = np.array([[0.0, 1.0, 0.0], [0.5, 0.0, 1.0]])
         S = Star(V, _A, _B.reshape(-1, 1), _LB.reshape(-1, 1),
                  _UB.reshape(-1, 1))
-        lo, hi = S.get_range(0, 'linprog')
+        lo, hi = S.get_range(0, 'highs')
         assert lo == pytest.approx(0.5, abs=1e-9) and lo <= 0.5
         assert hi == pytest.approx(3.0, abs=1e-9) and hi >= 3.0
 
         T = Star(V[::-1].copy(), _A, _B.reshape(-1, 1), _LB.reshape(-1, 1),
                  _UB.reshape(-1, 1))
-        Z = _mul_stars_mccormick(S, T, 'linprog')
-        zlo, zhi = Z.get_ranges('linprog')
+        Z = _mul_stars_mccormick(S, T, 'highs')
+        zlo, zhi = Z.get_ranges('highs')
         # sampled products x0 * (y + 0.5) and (y + 0.5) * x0 lie in the range
         rng = np.random.default_rng(0)
         pts = rng.uniform(_LB, _UB, size=(2000, 2))
@@ -360,9 +359,9 @@ class TestHighspyUndecidedRetry:
     def test_failed_retry_stays_a_failure(self, monkeypatch):
         _report_undecided(monkeypatch, presolve_off_too=True)
         assert solve_lp_batch([_F], _A, _B, _LB, _UB, [True],
-                              lp_solver='linprog') == [None]
+                              lp_solver='highs') == [None]
         x, fval, status, _ = solve_lp(_F, _A, _B, lb=_LB, ub=_UB,
-                                      lp_solver='linprog', minimize=True)
+                                      lp_solver='highs', minimize=True)
         assert x is None and fval is None
         assert status.startswith('failed')
 
@@ -397,8 +396,8 @@ def _exact_optimum(f, A, b, lb, ub, minimize):
 
 
 @pytest.mark.parametrize("route", [
-    "default", "linprog", "highs", "highs-ds", "highs-ipm", "CLARABEL",
-    "solve_lp_no_presolve", "_solve_lp_careful"])
+    None, "highs", "highs-ds", "highs-ipm", "CLARABEL",
+    "_solve_lp_no_presolve", "_solve_lp_careful"])
 def test_the_returned_point_attains_the_optimum(route):
     """``x`` of ``solve_lp`` (each HiGHS name and a CVXPY solver), of the
     careful re-solve and of its wrapper: a point of the polytope (every row
@@ -408,12 +407,12 @@ def test_the_returned_point_attains_the_optimum(route):
     engine takes as a counterexample candidate (``refine/witness.py``).
     Catches the row activities ``A x`` returned in place of ``x``, a point
     of the other sense, and a point read from another model."""
-    from n2v.utils.lpsolver import _solve_lp_careful, solve_lp_no_presolve
+    from n2v.utils.lpsolver import _solve_lp_careful, _solve_lp_no_presolve
     tol = 1e-6 if route == "CLARABEL" else 1e-9
     f = np.array([1.0, -1.0])
     for minimize in (True, False):
-        if route == "solve_lp_no_presolve":
-            x, fval, status, _ = solve_lp_no_presolve(f, _PA, _PB, _LB, _UB,
+        if route == "_solve_lp_no_presolve":
+            x, fval, status, _ = _solve_lp_no_presolve(f, _PA, _PB, _LB, _UB,
                                                       minimize=minimize)
         elif route == "_solve_lp_careful":
             x, fval, status, _ = _solve_lp_careful(f, _PA, _PB, _LB, _UB,
@@ -440,7 +439,7 @@ def test_without_highspy_every_entry_answers_on_scipy(monkeypatch):
     loop give the exact optimum of min and max x - y over the three rows with
     and without the box [0, 3]^2 (outward, within the pad of 1e-7 relative),
     ``_solve_lp_careful`` does the same on scipy with presolve off, and
-    ``solve_lp_no_presolve`` reports a failure rather than a value. Catches
+    ``_solve_lp_no_presolve`` reports a failure rather than a value. Catches
     the fallback routes reading the sense, the rows or the bounds wrongly,
     and a careful re-solve that answers without a solver."""
     import n2v.utils.lpsolver as lpsolver
@@ -472,7 +471,7 @@ def test_without_highspy_every_entry_answers_on_scipy(monkeypatch):
                                                             minimize=minimize)
             assert status == 'optimal', status
             check(fval, minimize, "_solve_lp_careful")
-            x, fval, status, _ = lpsolver.solve_lp_no_presolve(
+            x, fval, status, _ = lpsolver._solve_lp_no_presolve(
                 f, A, b, lb, ub, minimize=minimize)
             assert x is None and fval is None and status.startswith('failed')
         lo, hi = lpsolver.solve_lp_batch([f, f], A, b, lb, ub, [True, False])
@@ -540,13 +539,7 @@ def _limit_lp():
 
 
 @pytest.mark.parametrize("solver, keywords", [
-    pytest.param("default", {"options": {"maxiter": 1}}, marks=known_bug(
-        17, "solve_lp drops its solver keywords on the direct highspy route "
-            "('default', 'linprog' and 'highs' without equality rows): "
-            "options={'maxiter': 1}, which the same call honours on "
-            "'highs-ds' and 'highs-ipm', is ignored and the LP is solved to "
-            "optimality, as is any time limit given the same way"),
-        id="default"),
+    pytest.param(None, {"options": {"maxiter": 1}}, id="None"),
     pytest.param("highs-ds", {"options": {"maxiter": 1}}, id="highs-ds"),
     pytest.param("highs-ipm", {"options": {"maxiter": 1}}, id="highs-ipm"),
     pytest.param("CLARABEL", {"max_iter": 1}, id="CLARABEL"),
@@ -592,23 +585,8 @@ _MALFORMED = {
 }
 
 
-def _malformed_marker(kind, what):
-    return known_bug(
-        17, f"solve_lp and solve_lp_batch answer an LP whose {what} instead "
-            f"of refusing it with ValueError: the highspy route answers "
-            f"another LP (rows naming a missing column are dropped, a short "
-            f"bound array is read past its end), and the scipy and CVXPY "
-            f"routes answer where they can broadcast or ignore an argument")
-
-
-@pytest.mark.parametrize("kind", [
-    pytest.param("columns", marks=_malformed_marker(
-        "columns", "rows have another number of columns than the objective")),
-    pytest.param("bounds", marks=_malformed_marker(
-        "bounds", "bounds have another size than the objective")),
-    pytest.param("rhs-missing", marks=_malformed_marker(
-        "rhs-missing", "rows come without their right-hand side")),
-    "rhs-length"])
+@pytest.mark.parametrize("kind", ["columns", "bounds", "rhs-missing",
+                                  "rhs-length"])
 def test_a_malformed_lp_is_refused(kind):
     """An LP whose arrays do not fit together cannot be read: ``solve_lp``
     on each route (highspy, scipy, CVXPY) and ``solve_lp_batch`` must raise
@@ -619,7 +597,7 @@ def test_a_malformed_lp_is_refused(kind):
     is missing on a route."""
     f = np.array([1.0, -1.0])
     for args in _MALFORMED[kind]:
-        for solver in ("default", "highs-ds", "CLARABEL"):
+        for solver in (None, "highs-ds", "CLARABEL"):
             try:
                 with warnings.catch_warnings():
                     warnings.filterwarnings("ignore", message="LP solve failed",
@@ -641,23 +619,68 @@ def test_a_malformed_lp_is_refused(kind):
 def test_an_unknown_solver_name_is_refused():
     """``solve_lp`` and ``solve_lp_batch`` with a solver name that is not one
     (``'simplex'``) raise ``ValueError``, and with a name of another type
-    (``3``) ``TypeError``, before any solve; the names are matched without
-    regard to case, so ``'HIGHS-DS'`` and ``'clarabel'`` answer with the
-    exact minimum -5/4. Catches an unknown name passed on to a backend that
-    picks some solver of its own (CVXPY's default) or answers nothing."""
+    (``3``) ``TypeError``, before any solve; a name is spelled as the list
+    has it, so ``'HIGHS-DS'`` and ``'clarabel'`` are refused as well, and
+    ``'highs-ds'`` and ``'CLARABEL'`` answer with the exact minimum -5/4.
+    Catches an unknown name passed on to a backend that picks some solver of
+    its own (CVXPY's default) or answers nothing."""
     f = np.array([1.0, -1.0])
     for call in (lambda s: solve_lp(f, _PA, _PB, lb=_LB, ub=_UB, lp_solver=s),
                  lambda s: solve_lp_batch([f], _PA, _PB, _LB, _UB,
                                           lp_solver=s)):
-        with pytest.raises(ValueError, match="Unknown LP solver"):
-            call('simplex')
+        for name in ('simplex', 'HIGHS-DS', 'clarabel'):
+            with pytest.raises(ValueError, match="Unknown LP solver"):
+                call(name)
         with pytest.raises(TypeError):
             call(3)
-    for name, tol in (('HIGHS-DS', 1e-9), ('clarabel', 1e-6)):
+    for name, tol in (('highs-ds', 1e-9), ('CLARABEL', 1e-6)):
         _, fval, status, _ = solve_lp(f, _PA, _PB, lb=_LB, ub=_UB,
                                       lp_solver=name)
         assert status == 'optimal', (name, status)
         assert fval == pytest.approx(-1.25, abs=tol), (name, fval)
+
+
+@pytest.mark.parametrize("method", ["highs-ds", "highs-ipm"])
+def test_a_named_highs_method_reaches_scipy(method, monkeypatch):
+    """solve_lp, solve_lp_batch and lp_bounds with 'highs-ds' or 'highs-ipm'
+    hand that method to scipy's linprog for every LP they solve. Catches a
+    route that runs scipy's default method whatever the caller named."""
+    import n2v.utils.lpsolver as lpsolver
+    seen = []
+    real = lpsolver.scipy_linprog
+
+    def recording(*args, **kwargs):
+        seen.append(kwargs.get("method"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(lpsolver, "scipy_linprog", recording)
+    f = np.array([1.0, -1.0])
+    solve_lp(f, _PA, _PB, lb=_LB, ub=_UB, lp_solver=method)
+    solve_lp_batch([f, -f], _PA, _PB, _LB, _UB, lp_solver=method)
+    lpsolver.lp_bounds([f, -f], _PA, _PB, _LB, _UB, lp_solver=method)
+    assert len(seen) >= 5 and set(seen) == {method}, seen
+
+
+@pytest.mark.parametrize("name", ["CLARABEL", "SCS", "OSQP"])
+def test_a_named_cvxpy_solver_reaches_cvxpy(name, monkeypatch):
+    """solve_lp and solve_lp_batch with a CVXPY solver hand its name to
+    CVXPY's solve for every LP. Catches a route that lets CVXPY choose a
+    solver of its own."""
+    import cvxpy as cp
+    if name not in cp.installed_solvers():
+        pytest.skip(f"cvxpy has no {name}")
+    seen = []
+    real = cp.Problem.solve
+
+    def recording(self, *args, **kwargs):
+        seen.append(kwargs.get("solver"))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(cp.Problem, "solve", recording)
+    f = np.array([1.0, -1.0])
+    solve_lp(f, _PA, _PB, lb=_LB, ub=_UB, lp_solver=name)
+    solve_lp_batch([f, -f], _PA, _PB, _LB, _UB, lp_solver=name)
+    assert seen == [name] * 3, seen
 
 
 @pytest.mark.skipif(not _HAS_HIGHSPY, reason="highspy not installed")

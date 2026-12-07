@@ -22,6 +22,12 @@ of the floats as given.
 - An interval enclosure holds the exact range over the box; a slack or a
   pulled-back right-hand side makes the caller's round-to-nearest value a
   rigorous one.
+- The error model (``rounded_sum_error``, ``stored_row_slack``,
+  ``outward_ends``) holds the exact error of a sum computed in any order
+  and of a stored row over a box, and ``require_gradual_underflow`` refuses
+  a process that flushes tiny numbers to zero.
+- The data are read as given or refused (``exact_float64``): a number that
+  float64 would round never reaches a proof.
 
 Each helper is also reached through a public entry: ``Box`` arithmetic and
 ``to_zono``, a model reach of constant Mul, Div, ReduceSum, Sigmoid, Tanh
@@ -31,23 +37,30 @@ engine's ``neuron_bounds``, ``contract_input_boxes`` and
 ``certified_prune_wave`` on CPU torch.
 """
 
+import json
 import math
+import subprocess
 import sys
+import warnings
 from fractions import Fraction as F
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.optimize import linprog
 
 from n2v.utils.ns_certificate import (
-    _add_dir, _div_dir, _mul_dir, _widen_relative, _widen_sum, ns_bound,
-    ns_bounds_population, outward_center_radius, outward_interval_bounds,
-    outward_interval_slack, outward_spec_rows)
+    _add_dir, _div_dir, _mul_dir, _widen_relative, _widen_sum, exact_float64,
+    ns_bound,
+    ns_bounds_population, outward_center_radius, outward_ends,
+    outward_interval_bounds, outward_interval_slack, outward_spec_rows,
+    require_gradual_underflow, rounded_sum_error, stored_row_slack)
 from tests._oracles.rational import vertices
-from tests.known_bugs import known_bug
 
 MAX = sys.float_info.max
 ETA = 5e-324
+_REPO = Path(__file__).resolve().parents[2]
 
 
 # --------------------------------------------------------------------------- #
@@ -312,19 +325,10 @@ def test_certificates_do_not_use_a_negative_or_non_finite_multiplier(y):
         assert holds(r[0, j], exact, lower=minimize), ("population", minimize, r[0, j])
 
 
-# The certificate is evaluated in round-to-nearest float64 and its rounding
-# allowance is relative to the magnitudes of the terms. A product that
+# The certificate is evaluated in round-to-nearest float64. A product that
 # underflows carries an absolute error (up to half the smallest subnormal)
-# that no relative term bounds, and a product that overflows or meets an
-# infinite right-hand side with multiplier 0 makes the value NaN.
-_NAN_DEFECT = ("the certificate returns NaN when a product inside it is not "
-               "finite (multipliers whose products overflow, or a right-hand "
-               "side of +inf with multiplier 0); NaN holds no optimum and a "
-               "NaN neuron bound reads as stably active")
-_UNDERFLOW_DEFECT = ("the certificate's rounding allowance is relative only: a "
-                     "product that underflows to a subnormal or to zero carries an "
-                     "absolute error it does not cover, so the bound lies inside "
-                     "the exact optimum by a subnormal amount")
+# that no relative allowance bounds, and a product that overflows, or an
+# infinite right-hand side with multiplier 0, must not make the value NaN.
 
 # (c, y, A, b, lb, ub): an LP whose certificate meets a non-finite product
 _NAN_CASES = {
@@ -355,8 +359,8 @@ def _exact_opt_finite_rows(c, A, b, lb, ub, minimize):
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param("rhs-inf-multiplier-zero", marks=known_bug(17, _NAN_DEFECT)),
-    pytest.param("multiplier-products-overflow", marks=known_bug(17, _NAN_DEFECT)),
+    "rhs-inf-multiplier-zero",
+    "multiplier-products-overflow",
     "multiplier-huge-but-finite",
     "multiplier-infinite",
 ])
@@ -375,6 +379,8 @@ def test_ns_bound_is_a_bound_when_a_product_is_not_finite(case):
 
 _TWO = F(2)
 # (c, A, b, lb, ub, exact max, exact min)
+_ETA_F = 5e-324    # the smallest subnormal float64, 2^-1074
+
 _UNDERFLOW_CASES = {
     # max 2^-600 x over [0, 2^-600] is 2^-1200: the box term underflows to 0
     "box-term": (np.array([2.0 ** -600]), None, None, np.array([0.0]),
@@ -384,17 +390,53 @@ _UNDERFLOW_CASES = {
     "row-term": (np.array([0.0]), np.array([[2.0 ** -600]]),
                  np.array([-(2.0 ** -561)]), np.array([-(2.0 ** 40)]),
                  np.array([2.0 ** 40])),
+    # max 2 eta x over [0, 2^1000] (eta = 2^-1074, the smallest subnormal),
+    # three rows a x <= a 2^1000 with a = 0.6 * 2^-537 and multipliers
+    # 2^-537: each product a y = 0.6 eta rounds up to eta, so the computed
+    # reduced cost is 2 eta - 3 eta = -eta and points to the end 0, while
+    # the exact one, 2 eta - 1.8 eta = +0.2 eta, points to the end 2^1000.
+    # The products b y are in the normal range and exact.
+    "row-term-wrong-sign": (
+        np.array([2 * _ETA_F]), np.full((3, 1), 0.6 * 2.0 ** -537),
+        np.full(3, 0.6 * 2.0 ** -537 * 2.0 ** 1000), np.array([0.0]),
+        np.array([2.0 ** 1000])),
+    # 100 rows 2^-520 x <= 2^-540 over [0, 2^-20] with multipliers
+    # 0.4 * 2^-534: every product b y = 0.4 eta rounds to 0, so the computed
+    # b'y is 0 for the exact 40 eta, and c is the computed A'y (each product
+    # 419430.4 eta rounds down), which leaves the exact optimum just under
+    # 40 eta
+    "rhs-term": (
+        np.array([41943000 * _ETA_F]), np.full((100, 1), 2.0 ** -520),
+        np.full(100, 2.0 ** -540), np.array([0.0]), np.array([2.0 ** -20])),
     # neighbour: the box-term case scaled into the normal range
     "box-term-normal-range": (np.array([2.0 ** -300]), None, None,
                               np.array([0.0]), np.array([2.0 ** -300])),
 }
 _UNDERFLOW_Y = {"box-term": np.zeros(0), "row-term": np.array([2.0 ** -476]),
+                "row-term-wrong-sign": np.full(3, 2.0 ** -537),
+                "rhs-term": np.full(100, 0.4 * 2.0 ** -534),
                 "box-term-normal-range": np.zeros(0)}
 
 
+@pytest.mark.parametrize("multiplier", [0.0, 2.5, np.inf])
+def test_a_row_that_holds_every_point_does_not_loosen_the_bound(multiplier):
+    """A row with right-hand side +inf states nothing, so the certificate
+    with it is the certificate without it, whatever multiplier the row
+    carries: finite, and the same value up to the allowance for one more
+    term. (A bound of +inf would be valid and would prove nothing.)"""
+    c, y, A, b, lb, ub = _NAN_CASES["rhs-inf-multiplier-zero"]
+    y = np.array([y[0], multiplier])
+    without = ns_bound(c, y[:1], A=A[:1], b=b[:1], lb=lb, ub=ub)
+    with_row = ns_bound(c, y, A=A, b=b, lb=lb, ub=ub)
+    assert np.isfinite(without) and np.isfinite(with_row)
+    assert abs(with_row - without) <= 1e-12 * max(1.0, abs(without))
+
+
 @pytest.mark.parametrize("case", [
-    pytest.param("box-term", marks=known_bug(17, _UNDERFLOW_DEFECT)),
-    pytest.param("row-term", marks=known_bug(17, _UNDERFLOW_DEFECT)),
+    "box-term",
+    "row-term",
+    "row-term-wrong-sign",
+    "rhs-term",
     "box-term-normal-range",
 ])
 def test_ns_bound_covers_products_that_underflow(case):
@@ -485,7 +527,7 @@ def test_ns_bounds_population_without_rows_is_the_exact_box_bound():
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param("multiplier-products-overflow", marks=known_bug(17, _NAN_DEFECT)),
+    "multiplier-products-overflow",
     "multiplier-huge-but-finite",
 ])
 def test_ns_bounds_population_is_a_bound_when_a_product_is_not_finite(case):
@@ -504,7 +546,7 @@ def test_ns_bounds_population_is_a_bound_when_a_product_is_not_finite(case):
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param("row-term", marks=known_bug(17, _UNDERFLOW_DEFECT)),
+    "row-term",
     "box-term-normal-range",
 ])
 def test_ns_bounds_population_covers_products_that_underflow(case):
@@ -522,6 +564,229 @@ def test_ns_bounds_population_covers_products_that_underflow(case):
     for j in range(2):
         exact = exact_opt(C[0, :, j], A, b, lb, ub, flags[j])
         assert holds(r[0, j], exact, lower=flags[j]), (j, r[0, j], float(exact))
+
+
+# --------------------------------------------------------------------------- #
+# The certificate: infinite box ends, float types, warnings, equality rows      #
+# --------------------------------------------------------------------------- #
+def _one(c, y, A, b, lb, ub, minimize=False):
+    """``ns_bounds_population`` on one LP with one objective."""
+    c, y = np.asarray(c), np.asarray(y)
+    r = ns_bounds_population(c[None, :, None], y[None, :, None],
+                             np.asarray(A)[None], np.asarray(b)[None],
+                             np.asarray(lb)[None], np.asarray(ub)[None],
+                             [minimize])
+    return r[0, 0]
+
+
+def test_an_underflowed_reduced_cost_on_an_infinite_end_claims_nothing():
+    """max x1 s.t. 2^100 x1 + 2^-1000 x2 <= 0 with x1 in [0, 1] and x2 free
+    is 1 (take x2 = -2^1100). For the multiplier 2^-100 the product
+    2^-1000 * 2^-100 underflows to 0: the computed reduced cost of x2 is 0,
+    the exact one is -2^-1100 and meets the infinite end, so the exact value
+    of the certificate is +inf. With x2 in [-2^1023, 2^1023] the bound is
+    finite and holds the maximum 2^-77. Catches a reduced cost taken as
+    exactly zero although its products underflowed (the bound was 8.9e-16)."""
+    c = np.array([1.0, 0.0])
+    A, b = np.array([[2.0 ** 100, 2.0 ** -1000]]), np.array([0.0])
+    y = np.array([2.0 ** -100])
+    lb, ub = np.array([0.0, -np.inf]), np.array([1.0, np.inf])
+    assert ns_bound(c, y, A=A, b=b, lb=lb, ub=ub) == np.inf
+    assert _one(c, y, A, b, lb, ub) == np.inf
+    lb, ub = np.array([0.0, -2.0 ** 1023]), np.array([1.0, 2.0 ** 1023])
+    exact = exact_opt(c, A, b, lb, ub, False)
+    assert exact == F(2) ** -77
+    for bound in (ns_bound(c, y, A=A, b=b, lb=lb, ub=ub), _one(c, y, A, b, lb, ub)):
+        assert math.isfinite(bound) and holds(bound, exact, lower=False), bound
+
+
+def test_a_box_end_is_needed_only_on_the_side_the_reduced_cost_points_to():
+    """A reduced cost whose sign is certain meets one end of the box, and the
+    other end may be infinite. max -x over [0, inf) is 0 and min x is 0: the
+    bound is exactly 0. With the row x1 + x2 <= 1.5 (multiplier 1), x1 in
+    [0, inf) and x2 in [-1, 2], max -x1 + x2 is 1.5: a finite bound. The end
+    that is needed still decides: max x over [0, inf) is +inf. Catches the
+    larger end's magnitude charged for a coordinate whose sign is certain
+    (every one-sided box then gave +inf)."""
+    lb, ub = np.array([0.0]), np.array([np.inf])
+    assert ns_bound(np.array([-1.0]), np.zeros(0), lb=lb, ub=ub) == 0.0
+    assert ns_bound(np.array([1.0]), np.zeros(0), lb=lb, ub=ub, minimize=True) == 0.0
+    assert ns_bound(np.array([1.0]), np.zeros(0), lb=lb, ub=ub) == np.inf
+    c, y = np.array([-1.0, 1.0]), np.array([1.0])
+    A, b = np.array([[1.0, 1.0]]), np.array([1.5])
+    lb, ub = np.array([0.0, -1.0]), np.array([np.inf, 2.0])
+    for bound in (ns_bound(c, y, A=A, b=b, lb=lb, ub=ub), _one(c, y, A, b, lb, ub)):
+        assert math.isfinite(bound) and holds(bound, F(3, 2), lower=False), bound
+        assert bound <= 1.5 + 1e-12, bound
+
+
+def test_a_bound_that_ends_at_a_zero_box_end_is_exactly_zero():
+    """max x over [-1, 0] is 0, and a ReLU reads an upper bound of exactly 0
+    as inactive. The reduced cost 1 has a certain sign and meets the end 0,
+    so nothing is charged: the bound is 0.0, not a few units of rounding
+    above it. Likewise min x over [0, 1]."""
+    assert ns_bound(np.array([1.0]), np.zeros(0), lb=np.array([-1.0]),
+                    ub=np.array([0.0])) == 0.0
+    assert ns_bound(np.array([1.0]), np.zeros(0), lb=np.array([0.0]),
+                    ub=np.array([1.0]), minimize=True) == 0.0
+    assert _one([1.0], np.zeros(0), np.zeros((0, 1)), np.zeros(0), [-1.0], [0.0]) == 0.0
+
+
+def test_ns_bounds_population_holds_the_optimum_of_float32_arrays():
+    """max y x s.t. x <= b over [-1, 1] with y = float32(1/3) and 200 float32
+    values of b, every array float32. The optimum is y b, a product of two
+    float32 numbers that float32 cannot hold. The proof must be about those
+    numbers: computed in float32 its products round by 2^-24 relative while
+    the allowance is float64's (102 of 200 bounds then lay below the
+    optimum)."""
+    y = np.float32(1.0 / 3.0)
+    bad = []
+    for b in np.linspace(0.11, 0.97, 200).astype(np.float32):
+        one = np.ones((1, 1), dtype=np.float32)
+        r = ns_bounds_population(
+            np.full((1, 1, 1), y, dtype=np.float32),
+            np.full((1, 1, 1), y, dtype=np.float32),
+            np.ones((1, 1, 1), dtype=np.float32), b * one, -one, one, [False])
+        if not holds(r[0, 0], q(y) * q(b), lower=False):
+            bad.append((float(b), float(r[0, 0])))
+    assert not bad, (len(bad), bad[:3])
+
+
+def test_the_certificate_raises_no_numpy_warning():
+    """The certificate meets infinities and overflow by design and answers
+    with a bound; numpy's warnings about them are its own business. With
+    every floating-point event set to warn and warnings turned into errors:
+    a huge finite box (max 1e-300 x over [-2^1023, 2^1023] is 8.99e7, and the
+    bound is finite), an infinite end beside a coefficient of exactly 0, and
+    multipliers whose products overflow."""
+    with np.errstate(all="warn"), warnings.catch_warnings():
+        warnings.simplefilter("error")
+        huge = 2.0 ** 1023
+        bound = ns_bound(np.array([1e-300]), np.zeros(0), lb=np.array([-huge]),
+                         ub=np.array([huge]))
+        assert math.isfinite(bound) and holds(bound, q(1e-300) * q(huge), lower=False)
+        bound = ns_bound(np.array([1.0, 0.0]), np.array([1.0]),
+                         A=np.array([[1.0, 0.0]]), b=np.array([0.75]),
+                         lb=np.array([-5.0, -np.inf]), ub=np.array([5.0, np.inf]))
+        assert math.isfinite(bound) and holds(bound, F(3, 4), lower=False)
+        c, y, A, b, lb, ub = _NAN_CASES["multiplier-products-overflow"]
+        assert ns_bound(c, y, A=A, b=b, lb=lb, ub=ub) == np.inf
+        assert _one(c, y, A, b, lb, ub, minimize=True) == -np.inf
+
+
+# max / min c'x over {A x <= b, Aeq x = beq} in the box [-2, 3]^3; the
+# equality row passes through the box point (1/2, 1, -1/4). Dyadic data.
+_EQ_LP_A = np.array([[1.0, 2.0, -1.0], [-1.5, 0.5, 1.0]])
+_EQ_LP_B = np.array([3.0, 2.25])
+_EQ_LP_AEQ = np.array([[1.0, -0.5, 2.0]])
+_EQ_LP_BEQ = np.array([-0.5])
+_EQ_LP_BOX = (np.full(3, -2.0), np.full(3, 3.0))
+_EQ_LP_C = np.array([1.0, -0.75, 0.5])
+
+
+def _eq_exact(c, minimize):
+    A = np.vstack([_EQ_LP_A, _EQ_LP_AEQ, -_EQ_LP_AEQ])
+    b = np.concatenate([_EQ_LP_B, _EQ_LP_BEQ, -_EQ_LP_BEQ])
+    return exact_opt(c, A, b, *_EQ_LP_BOX, minimize)
+
+
+@pytest.mark.parametrize("z", [0.0, 0.625, -0.625, 7.5, -1e3, 1e200, -1e200,
+                               np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("y", [(0.0, 0.0), (0.5, 0.25), (3.0, 0.0), (-1.0, 2.0)])
+def test_ns_bound_with_an_equality_row_holds_the_optimum_for_any_multipliers(y, z):
+    """An equality row takes a multiplier of either sign, and any value of it
+    gives a bound: for every x of the system z (beq - Aeq x) is 0. Both
+    senses, the scalar and the batched form, zero slack in rationals. Catches
+    a missing beq'z, a missing Aeq'z in the reduced cost, and a wrong sign of
+    either."""
+    lb, ub = _EQ_LP_BOX
+    y, z = np.array(y), np.array([z])
+    for minimize in (False, True):
+        c = -_EQ_LP_C if minimize else _EQ_LP_C
+        exact = _eq_exact(c, minimize)
+        bound = ns_bound(c, y, A=_EQ_LP_A, b=_EQ_LP_B, lb=lb, ub=ub,
+                         minimize=minimize, Aeq=_EQ_LP_AEQ, beq=_EQ_LP_BEQ, z=z)
+        assert holds(bound, exact, lower=minimize), (minimize, bound, float(exact))
+        r = ns_bounds_population(
+            c[None, :, None], y[None, :, None], _EQ_LP_A[None], _EQ_LP_B[None],
+            lb[None], ub[None], [minimize], Aeq=_EQ_LP_AEQ[None],
+            beq=_EQ_LP_BEQ[None], Z=z[None, :, None])
+        assert holds(r[0, 0], exact, lower=minimize), (minimize, r[0, 0])
+
+
+def test_equality_rows_without_multipliers_are_left_out():
+    """Equality rows given with no multipliers add nothing to the proof: the
+    bounds are those of the LP without the rows, which hold for the smaller
+    set too. Two objectives, so the missing array has a shape to take."""
+    lb, ub = _EQ_LP_BOX
+    C = np.stack([_EQ_LP_C, -_EQ_LP_C], axis=1)[None]
+    Y = np.array([[0.5, 0.25], [3.0, 0.0]])[None]
+    args = (C, Y, _EQ_LP_A[None], _EQ_LP_B[None], lb[None], ub[None],
+            [False, True])
+    without = ns_bounds_population(*args)
+    with_rows = ns_bounds_population(*args, Aeq=_EQ_LP_AEQ[None],
+                                     beq=_EQ_LP_BEQ[None])
+    assert with_rows.tolist() == without.tolist()
+
+
+@pytest.mark.parametrize("minimize", [False, True])
+def test_ns_bound_with_the_solver_multipliers_of_an_equality_row_is_tight(minimize):
+    """With the multipliers of an optimal solve (scipy's HiGHS) the bound is
+    within 1e-9 of the optimum, on the outward side. The optimal multiplier
+    of the equality row is negative in one sense and positive in the other.
+    Catches an equality multiplier clamped at zero like an inequality's (the
+    bound stays valid and becomes loose)."""
+    lb, ub = _EQ_LP_BOX
+    c = _EQ_LP_C
+    # the certificate bounds a maximum: min c'x is -max (-c)'x
+    g = -c if minimize else c
+    res = linprog(-g, A_ub=_EQ_LP_A, b_ub=_EQ_LP_B, A_eq=_EQ_LP_AEQ,
+                  b_eq=_EQ_LP_BEQ, bounds=list(zip(lb, ub)), method="highs")
+    assert res.status == 0
+    y, z = -res.ineqlin.marginals, -res.eqlin.marginals
+    assert abs(z[0]) > 0.01, z
+    exact = _eq_exact(c, minimize)
+    bound = ns_bound(c, y, A=_EQ_LP_A, b=_EQ_LP_B, lb=lb, ub=ub,
+                     minimize=minimize, Aeq=_EQ_LP_AEQ, beq=_EQ_LP_BEQ, z=z)
+    assert holds(bound, exact, lower=minimize), (bound, float(exact))
+    assert abs(bound - float(exact)) <= 1e-9, (bound, float(exact))
+
+
+def test_outward_spec_rows_and_widen_relative_never_return_nan():
+    """A right-hand side that cannot be computed is +inf (the row then holds
+    everywhere, which claims nothing), and a row with g = -inf, which no
+    point satisfies, stays -inf. A function value that is not finite widens
+    to the infinite bound on its own side. NaN fails every comparison, so a
+    NaN bound can read as a decided one."""
+    V = np.array([[0.5, 1.0, -2.0], [1.5, 0.25, 3.0]])
+    H = np.array([[1.0, -1.0]])
+    box = (-np.ones(2), np.ones(2))
+    for g, expected in ((-np.inf, -np.inf), (np.inf, np.inf), (np.nan, np.inf)):
+        for lb, ub in (box, (None, None)):
+            _, rhs = outward_spec_rows(H, np.array([g]), V, lb, ub)
+            assert rhs[0] == expected, (g, rhs)
+    _, rhs = outward_spec_rows(np.array([[1e308, 1e308]]), np.array([0.0]),
+                               np.array([[1e308, 1.0, 0.0], [1e308, 0.0, 1.0]]),
+                               *box)
+    assert rhs[0] == np.inf, rhs
+    x = np.array([1.0, 1.0, 1.0, 1.0])
+    lo, hi = _widen_relative(np.array([np.nan, np.inf, -np.inf, 0.5]),
+                             np.array([np.nan, np.inf, -np.inf, 0.5]), x, x, 4)
+    assert lo[:3].tolist() == [-np.inf] * 3 and hi[:3].tolist() == [np.inf] * 3
+    assert lo[3] < 0.5 < hi[3]
+
+
+def test_outward_interval_slack_is_never_nan():
+    """A row whose slack cannot be computed (a generator or a centre that is
+    not finite) gets the slack +inf, which claims nothing, and the rows
+    beside it keep their finite slack. A NaN slack added to a bound makes the
+    bound NaN."""
+    lb, ub = np.array([0.0, -1.0]), np.array([0.0, 1.0])
+    G = np.array([[np.inf, 1.0], [np.nan, 1.0], [2.0, 1.0], [2.0, 1.0]])
+    centre = np.array([1.0, 1.0, np.nan, 1.0])
+    slack = outward_interval_slack(centre, G, lb, ub)
+    assert slack[:3].tolist() == [np.inf] * 3, slack
+    assert 0.0 < slack[3] < 1e-14, slack
 
 
 # --------------------------------------------------------------------------- #
@@ -801,17 +1066,7 @@ def test_widen_relative_encloses_a_value_of_relative_accuracy():
     assert lo.tolist() == [0.5, 0.0] and hi.tolist() == [0.5, 0.0]
 
 
-_WIDEN_F32_DEFECT = ("_widen_relative does its arithmetic in the dtype of its "
-                     "inputs (the other directed-rounding helpers convert to "
-                     "float64 first): float32 bounds come back unmoved, because "
-                     "a pad of gamma_ops relative rounds away in float32; no "
-                     "public route passes float32 today")
-
-
-@pytest.mark.parametrize("dtype", [
-    "float64",
-    pytest.param("float32", marks=known_bug(7, _WIDEN_F32_DEFECT)),
-])
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
 def test_widen_relative_moves_bounds_held_in_any_float_type(dtype):
     """Bounds whose values are within gamma_4 relative of the true value
     must be moved past it, also when they are handed in as float32 numbers
@@ -1406,7 +1661,6 @@ def test_neuron_bounds_dual_gpu_hold_the_exact_ranges(cpu_engine, rows):
         assert holds(hi[i, 0], ehi[i], lower=False), (i, hi[i, 0], float(ehi[i]))
 
 
-@known_bug(17, _NAN_DEFECT)
 def test_neuron_bounds_dual_gpu_on_a_star_with_a_vacuous_row(cpu_engine):
     """A constraint row whose right-hand side is +inf holds every point
     (``Star.convex_hull`` documents such rows); the certified ranges of
@@ -1477,3 +1731,400 @@ def test_certified_prune_wave_never_prunes_a_star_that_meets_the_unsafe_region()
     pruned = certified_prune_wave([box_star, cut_star, point], spec,
                                   max_iters=40, device="cpu")
     assert pruned == [False, False, False], pruned
+
+
+# --------------------------------------------------------------------------- #
+# The error model: rounded_sum_error, stored_row_slack, outward_ends            #
+# --------------------------------------------------------------------------- #
+def _sum_case(rng):
+    """A sum of products ``a_i * b_i`` and of given numbers ``c_j``, in one
+    of three regimes: magnitudes from 1e-200 to 1e200, products that land in
+    the subnormal range, and terms that cancel in pairs."""
+    k = int(rng.integers(0, 7))
+    t = int(rng.integers(0 if k else 1, 4))
+    regime = rng.choice(["wide", "tiny", "cancel"])
+    if regime == "tiny":
+        a = rng.uniform(0.5, 4.0, k) * rng.choice([-1.0, 1.0], k) * 2.0 ** -537
+        b = rng.uniform(0.5, 4.0, k) * 2.0 ** -538
+        c = rng.uniform(-4.0, 4.0, t) * 2.0 ** -1070
+    else:
+        a = rng.uniform(-3.0, 3.0, k) * 10.0 ** rng.integers(-100, 100, k)
+        b = rng.uniform(-3.0, 3.0, k) * 10.0 ** rng.integers(-100, 100, k)
+        c = rng.uniform(-3.0, 3.0, t) * 10.0 ** rng.integers(-200, 200, t)
+        if regime == "cancel" and k >= 2:
+            a[1], b[1] = -a[0], b[0] * (1.0 + 2.0 ** -40)
+    return a, b, c
+
+
+def test_rounded_sum_error_holds_the_error_of_a_sum_in_any_order():
+    """A sum of up to 6 products and 3 given numbers is computed left to
+    right, right to left, pairwise (``np.sum``) and with the products as one
+    ``np.dot``. Its magnitude is computed in float64 too. For each order the
+    exact sum, in rationals, is within ``rounded_sum_error`` of the computed
+    one, and inside the interval of ``outward_ends``, with zero slack."""
+    rng = np.random.default_rng(23)
+    inexact = 0
+    for case in range(600):
+        a, b, c = _sum_case(rng)
+        terms = [float(x * y) for x, y in zip(a, b)] + [float(x) for x in c]
+        forward = backward = magnitude = 0.0
+        for term in terms:
+            forward += term
+            magnitude += abs(term)
+        for term in reversed(terms):
+            backward += term
+        computed = [forward, backward, float(np.sum(np.array(terms))),
+                    float(np.dot(a, b) + np.sum(c))]
+        exact = sum(q(x) * q(y) for x, y in zip(a, b)) + sum(q(x) for x in c)
+        error = rounded_sum_error(magnitude, len(a), len(terms))
+        for order, value in enumerate(computed):
+            assert abs(q(value) - exact) <= q(error), (case, order)
+            lo, hi = outward_ends(value, value, error)
+            assert q(lo) <= exact <= q(hi), (case, order)
+            inexact += q(value) != exact
+    assert inexact > 600        # the orders do round: the test has teeth
+
+
+def test_rounded_sum_error_charges_each_product_that_underflows():
+    """``k`` products of exactly 0.6 eta each are computed as eta, so the
+    computed sum ``k eta`` lies 0.4 ``k`` eta above the exact one. At this
+    size the relative part of the bound rounds to 0; only the term per
+    product holds the error."""
+    a, b = 0.6 * 2.0 ** -537, 2.0 ** -537
+    assert a * b == ETA
+    for k in (1, 3, 40):
+        computed = sum([a * b] * k)
+        exact = k * q(a) * q(b)
+        assert q(computed) > exact
+        error = rounded_sum_error(computed, k, k)
+        assert q(computed) - exact <= q(error), k
+        lo, _ = outward_ends(computed, computed, error)
+        assert q(lo) <= exact, k
+
+
+def test_a_sum_of_one_given_term_has_no_error():
+    """One term that is not a product is the sum itself: its bound is
+    exactly 0 at any magnitude. One product, and two given terms, round."""
+    assert rounded_sum_error([1e300, 3.0, 0.0], 0, 1).tolist() == [0.0] * 3
+    mixed = rounded_sum_error(np.ones(3), np.array([0, 1, 0]),
+                              np.array([1, 1, 2]))
+    assert mixed[0] == 0.0 and mixed[1] > 0.0 and mixed[2] > 0.0
+    lo, hi = outward_ends(0.3, 0.7, rounded_sum_error(0.7, 0, 1))
+    assert (float(lo), float(hi)) == (0.3, 0.7)
+
+
+def test_the_error_model_never_returns_nan():
+    """A magnitude, a reach or an error that is not finite gives ``+inf``,
+    and an end that is not finite, or whose error is not, becomes the
+    infinity on its own side. No NumPy warning is raised on the way."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        error = rounded_sum_error([np.nan, np.inf, MAX], 3, [4, 4, 2 ** 52])
+        assert error.tolist() == [np.inf] * 3
+        slack = [stored_row_slack(np.nan, 2, 3, 1.0),
+                 stored_row_slack(1.0, 2, 3, np.inf),
+                 stored_row_slack(1.0, 2, 3, np.nan),
+                 stored_row_slack(MAX, 2, 2 ** 52, 1.0)]
+        assert [float(x) for x in slack] == [np.inf] * 4
+        ends = np.array([1.0, np.inf, -np.inf, np.nan, 2.0, MAX])
+        errors = np.array([np.nan, 0.0, 0.0, 0.0, np.inf, MAX])
+        lo, hi = outward_ends(-ends, ends, errors)
+    assert lo.tolist() == [-np.inf] * 6 and hi.tolist() == [np.inf] * 6
+
+
+def test_stored_row_slack_covers_the_rounding_of_a_stored_row():
+    """A row ``h'(c + V x) <= g`` is stored as ``a = fl(h'V)`` and ``b =
+    fl(g - h'c)``. With the slack, the stored row holds at every point of
+    the box ``|x_j| <= X_j`` where the exact row ``A'x <= B`` holds. In
+    rationals that is ``sum_j |a_j - A_j| X_j + (B - b) <= slack``."""
+    rng = np.random.default_rng(29)
+    rounded = 0
+    for case in range(300):
+        dim, n = int(rng.integers(1, 6)), int(rng.integers(1, 5))
+        h = rng.uniform(-3.0, 3.0, dim) * 10.0 ** rng.integers(-100, 100, dim)
+        V = rng.uniform(-3.0, 3.0, (dim, n)) * 10.0 ** rng.integers(-100, 100, (dim, n))
+        c = rng.uniform(-3.0, 3.0, dim) * 10.0 ** rng.integers(-100, 100, dim)
+        g = float(rng.uniform(-3.0, 3.0) * 10.0 ** rng.integers(-100, 100))
+        X = rng.uniform(0.0, 3.0, n) * 10.0 ** rng.integers(-3, 4, n)
+        a, b = h @ V, g - h @ c
+        magnitude = (np.abs(h) @ np.abs(V)) @ X + np.abs(h) @ np.abs(c) + abs(g)
+        slack = stored_row_slack(magnitude, dim, dim + 1, float(np.sum(X)))
+        A = [sum(q(h[i]) * q(V[i, j]) for i in range(dim)) for j in range(n)]
+        B = q(g) - sum(q(h[i]) * q(c[i]) for i in range(dim))
+        need = sum(abs(q(a[j]) - A[j]) * q(X[j]) for j in range(n)) + B - q(b)
+        assert need <= q(slack), case
+        rounded += need != 0
+    assert rounded > 250        # the stored rows do round
+
+
+def test_stored_row_slack_scales_an_underflowed_coefficient_by_the_box():
+    """A coefficient ``h * v`` of exactly 0.6 eta is stored as eta, 0.4 eta
+    too large. A variable that reaches 2^200 multiplies that error to
+    0.4 * 2^-874: far above eta, and far above the relative part of the
+    bound, which is about 1e-16 of the row's magnitude 2^-874. Only the
+    underflow term scaled by the box holds it."""
+    h, v, reach = 0.6 * 2.0 ** -537, 2.0 ** -537, 2.0 ** 200
+    a = h * v
+    assert a == ETA
+    need = (q(a) - q(h) * q(v)) * q(reach)
+    slack = stored_row_slack(abs(a) * reach, 1, 1, reach)
+    assert need <= q(slack)
+
+
+# --------------------------------------------------------------------------- #
+# The floating-point mode                                                       #
+# --------------------------------------------------------------------------- #
+# Calls require_gradual_underflow before, during and after the mode that
+# flushes tiny numbers to zero, and prints what each call raised.
+_FLUSH = r"""
+import json
+import torch
+from n2v.errors import N2VError
+from n2v.utils.ns_certificate import require_gradual_underflow
+
+
+def raised():
+    try:
+        require_gradual_underflow()
+    except N2VError as e:
+        return str(e)
+    return None
+
+
+before = raised()
+switched = torch.set_flush_denormal(True)
+during = raised()
+torch.set_flush_denormal(False)
+print(json.dumps({"before": before, "switched": switched, "during": during,
+                  "after": raised()}))
+"""
+
+
+def test_require_gradual_underflow_passes_in_the_default_mode():
+    """The test process computes with gradual underflow, and the check
+    returns without an error."""
+    assert require_gradual_underflow() is None
+
+
+def test_require_gradual_underflow_refuses_a_process_that_flushes_tiny_numbers():
+    """After ``torch.set_flush_denormal(True)`` the check raises an
+    ``N2VError`` that names the mode; before it, and once the mode is
+    switched back, it raises nothing. The mode is set in a fresh process, so
+    it never reaches the tests that run after this one."""
+    done = subprocess.run([sys.executable, "-c", _FLUSH], cwd=_REPO,
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout.splitlines()[-1])
+    if not seen["switched"]:
+        pytest.skip("this processor has no flush-to-zero mode to switch on")
+    assert seen["before"] is None and seen["after"] is None, seen
+    assert seen["during"] is not None and "flush" in seen["during"], seen
+
+
+
+# --------------------------------------------------------------------------- #
+# The data: float64 numbers, as given                                           #
+# --------------------------------------------------------------------------- #
+# np.longdouble holds more numbers than float64 on this platform (the 80-bit
+# format of x86); elsewhere it is float64 and there is nothing to refuse.
+wider_float = pytest.mark.skipif(
+    np.finfo(np.longdouble).nmant <= 52,
+    reason="np.longdouble is float64 on this platform")
+
+
+def _one_and_a_bit():
+    """``1 + 2^-60`` in extended precision: float64 rounds it to 1."""
+    return np.longdouble(1) + np.ldexp(np.longdouble(1), -60)
+
+
+# Numbers of an extended float that float64 cannot hold.
+_NOT_FLOAT64 = {
+    "more digits": _one_and_a_bit,
+    "below the smallest float64": lambda: np.ldexp(np.longdouble(1), -1100),
+    "above the largest float64": lambda: np.ldexp(np.longdouble(1), 1100),
+}
+
+
+@pytest.mark.parametrize("value, numbers", [
+    (np.array([1.5, -3.0, np.inf, -np.inf]), [1.5, -3.0, math.inf, -math.inf]),
+    (np.array([1.5, 2.0 ** -149, np.inf], dtype=np.float32),
+     [1.5, 2.0 ** -149, math.inf]),
+    (np.array([0.5, 2.0 ** -24], dtype=np.float16), [0.5, 2.0 ** -24]),
+    (np.array([3, -7]), [3, -7]),
+    (np.array([2 ** 53, -2 ** 53, 2 ** 60]), [2 ** 53, -2 ** 53, 2 ** 60]),
+    (np.array([2 ** 63], dtype=np.uint64), [2 ** 63]),
+    (np.array([True, False]), [1, 0]),
+    ([1, 2.5], [1, 2.5]),
+    (np.array([1.5, -3.0, np.inf], dtype=np.longdouble), [1.5, -3.0, math.inf]),
+], ids=["float64", "float32", "float16", "int64", "large integers", "uint64",
+        "bool", "list", "longdouble"])
+def test_exact_float64_reads_a_float64_number_of_any_type(value, numbers):
+    """Every number that float64 can hold comes back as that number in a
+    float64 array, whatever type held it (Python compares the integers and
+    the floats by value). Catches a check that refuses by type: integer
+    data and float32 data are in daily use."""
+    out = exact_float64("x", value)
+    assert out.dtype == np.float64
+    assert out.tolist() == numbers
+
+
+def test_exact_float64_keeps_a_float64_array_and_nan():
+    """A float64 array is returned as it is, without a copy. NaN stays NaN
+    in every type: each function has its own rule for it."""
+    given = np.array([1.0, np.nan])
+    assert exact_float64("x", given) is given
+    for dtype in (np.float32, np.longdouble):
+        out = exact_float64("x", np.array([np.nan, 2.0], dtype=dtype))
+        assert np.isnan(out[0]) and out[1] == 2.0
+
+
+@pytest.mark.parametrize("value", [
+    np.array([1, 2 ** 53 + 1]),
+    np.array([-2 ** 53 - 1, 0]),
+    np.array([2 ** 64 - 1], dtype=np.uint64),
+    [2 ** 70 + 1, 1],
+], ids=["2^53 + 1", "-2^53 - 1", "largest uint64", "Python integer"])
+def test_exact_float64_refuses_an_integer_that_float64_rounds(value):
+    """An integer between two float64 numbers raises ``ValueError`` naming
+    the array. float64 rounded ``2^53 + 1`` to ``2^53`` without notice."""
+    with pytest.raises(ValueError, match="x holds a number that float64"):
+        exact_float64("x", value)
+
+
+@wider_float
+@pytest.mark.parametrize("number", list(_NOT_FLOAT64))
+def test_exact_float64_refuses_an_extended_float_that_float64_rounds(number):
+    """An extended float with more digits than float64, or outside its
+    range, raises ``ValueError``. Such a number was rounded without notice:
+    ``2^-1100`` became 0."""
+    value = np.array([1.0, _NOT_FLOAT64[number]()], dtype=np.longdouble)
+    with pytest.raises(ValueError, match="x holds a number that float64"):
+        exact_float64("x", value)
+
+
+def _typed_lp():
+    """max x0 + 2 x1 with x0 + x1 <= 3, x0 = x1 and the box [0, 2]^2, as
+    the arguments of ``ns_bound``. The optimum is 4.5 at (1.5, 1.5), and
+    the multipliers 1.5 and -0.5 prove it."""
+    return dict(c=np.array([1.0, 2.0]), y=np.array([1.5]),
+                A=np.array([[1.0, 1.0]]), b=np.array([3.0]),
+                lb=np.zeros(2), ub=np.full(2, 2.0),
+                Aeq=np.array([[1.0, -1.0]]), beq=np.array([0.0]),
+                z=np.array([-0.5]))
+
+
+def _population_of(lp):
+    """The arguments of ``ns_bound`` as those of ``ns_bounds_population``
+    for one LP and one objective."""
+    return dict(C=lp["c"][None, :, None], Y=lp["y"][None, :, None],
+                A=lp["A"][None], b=lp["b"][None], lb=lp["lb"][None],
+                ub=lp["ub"][None], minimize_flags=[False],
+                Aeq=lp["Aeq"][None], beq=lp["beq"][None],
+                Z=lp["z"][None, :, None])
+
+
+def _with_one_and_a_bit(array):
+    """``array`` in extended precision with its first entry ``1 + 2^-60``."""
+    wider = np.array(array, dtype=np.longdouble)
+    wider.flat[0] = _one_and_a_bit()
+    return wider
+
+
+@wider_float
+@pytest.mark.parametrize("name", ["c", "A", "b", "lb", "ub", "Aeq", "beq"])
+def test_ns_bound_refuses_data_that_float64_would_round(name):
+    """An objective, a row, a right-hand side or a box end with more digits
+    than float64 raises ``ValueError`` naming the array. The proof is about
+    the numbers it computes with: it rounded such data first, and for
+    ``max x`` over ``[0, 2^-1100]`` it returned 0, below the exact maximum."""
+    lp = _typed_lp()
+    lp[name] = _with_one_and_a_bit(lp[name])
+    with pytest.raises(ValueError, match=f"{name} holds a number that float64"):
+        ns_bound(**lp)
+
+
+@wider_float
+@pytest.mark.parametrize("name", ["C", "A", "b", "lb", "ub", "Aeq", "beq"])
+def test_ns_bounds_population_refuses_data_that_float64_would_round(name):
+    """The same refusal for a population of LPs."""
+    population = _population_of(_typed_lp())
+    population[name] = _with_one_and_a_bit(population[name])
+    with pytest.raises(ValueError, match=f"{name} holds a number that float64"):
+        ns_bounds_population(**population)
+
+
+@wider_float
+def test_the_smallest_reproducer_of_rounded_data_is_refused():
+    """``max x`` over ``[0, 2^-1100]``, the box end in extended precision:
+    the bound was 0, below the exact maximum ``2^-1100``."""
+    tiny = np.array([np.ldexp(np.longdouble(1), -1100)])
+    with pytest.raises(ValueError, match="ub holds a number that float64"):
+        ns_bound(np.array([1.0]), None, lb=np.array([0.0]), ub=tiny)
+    with pytest.raises(ValueError, match="c holds a number that float64"):
+        ns_bound(tiny, None, lb=np.array([0.0]), ub=np.array([1.0]))
+
+
+@wider_float
+def test_multipliers_are_taken_in_any_type():
+    """Multipliers with more digits than float64 are rounded and used: any
+    multipliers give a valid bound. The bound still holds the exact optimum
+    4.5 and stays within 1e-9 of it."""
+    lp = _typed_lp()
+    lp["y"] = np.array([np.longdouble(1.5) * _one_and_a_bit()])
+    lp["z"] = np.array([np.longdouble(-0.5) * _one_and_a_bit()])
+    bound = ns_bound(**lp)
+    assert F(bound) >= F(9, 2), bound
+    assert bound - 4.5 <= 1e-9, bound
+    population = ns_bounds_population(**_population_of(lp))
+    assert F(float(population[0, 0])) >= F(9, 2), population
+
+
+# How each interval function is called with one of its arrays replaced.
+_INTERVAL_CALLS = {
+    "outward_interval_bounds": (
+        outward_interval_bounds,
+        dict(center=np.array([1.0, 2.0]), generators=np.eye(2),
+             lb=-np.ones(2), ub=np.ones(2))),
+    "outward_interval_slack": (
+        outward_interval_slack,
+        dict(center_abs=np.array([1.0, 2.0]), generators=np.eye(2),
+             lb=-np.ones(2), ub=np.ones(2))),
+    "outward_spec_rows": (
+        outward_spec_rows,
+        dict(H=np.eye(2), g=np.ones(2), V=np.ones((2, 3)),
+             pred_lb=-np.ones(2), pred_ub=np.ones(2))),
+    "outward_center_radius": (
+        outward_center_radius, dict(lb=-np.ones(2), ub=np.ones(2))),
+}
+
+
+@wider_float
+@pytest.mark.parametrize("function, name", [
+    (function, name) for function, (_, arguments) in _INTERVAL_CALLS.items()
+    for name in arguments])
+def test_the_interval_functions_refuse_data_that_float64_would_round(
+        function, name):
+    """Each array of each interval function is refused, by name, when it
+    holds a number with more digits than float64: the range they return is
+    about the numbers they computed with."""
+    call, arguments = _INTERVAL_CALLS[function]
+    arguments = dict(arguments)
+    arguments[name] = _with_one_and_a_bit(arguments[name])
+    with pytest.raises(ValueError, match=f"{name} holds a number that float64"):
+        call(**arguments)
+
+
+@pytest.mark.parametrize("rows", ["A", "Aeq"])
+@pytest.mark.parametrize("shape", [(3, 2), (6,), (1, 6)])
+def test_ns_bound_refuses_rows_of_another_shape(rows, shape):
+    """Two rows over three variables have the shape ``(2, 3)``. The same six
+    entries in another shape raise ``ValueError``: they were reshaped
+    without notice, and the bound was proven for other rows."""
+    data = np.arange(1.0, 7.0).reshape(shape)
+    names = dict(A=("b", "y"), Aeq=("beq", "z"))[rows]
+    arguments = {rows: data, names[0]: np.array([1.0, 2.0]),
+                 names[1]: np.array([0.5, 0.5])}
+    if rows == "Aeq":
+        arguments["y"] = None
+    with pytest.raises(ValueError, match=f"{rows} has shape"):
+        ns_bound(np.ones(3), lb=np.zeros(3), ub=np.ones(3), **arguments)

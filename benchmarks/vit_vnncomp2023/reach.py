@@ -18,7 +18,7 @@ Multi-head reshape is handled as exact row-permutations of the token-major
 state, so all heads run in single batched matmul calls.
 """
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -214,7 +214,7 @@ class ViTReacher:
         return star.affine_map(Wh, bh.reshape(-1, 1))
 
     def margins(self, out, label: int, margin_mode: str = "estimate",
-                lp_solver: str = "default") -> dict:
+                lp_solver: Optional[str] = None) -> dict:
         K = out.dim
         res = {}
         for i in range(K):
@@ -234,7 +234,7 @@ class ViTReacher:
         return res
 
     def verify(self, lb_chw, ub_chw, label, margin_mode="estimate",
-               lp_solver="default") -> dict:
+               lp_solver=None) -> dict:
         out = self.reach(np.asarray(lb_chw, float), np.asarray(ub_chw, float))
         m = self.margins(out, label, margin_mode=margin_mode, lp_solver=lp_solver)
         verified = all(v is not None and v > 0 for v in m.values())

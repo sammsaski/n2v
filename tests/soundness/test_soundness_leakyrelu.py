@@ -532,7 +532,7 @@ def test_leakyrelu_exact_on_a_coupled_star_is_exact(family, slope):
 
 
 @pytest.mark.parametrize("method", ["approx", "exact"])
-@pytest.mark.parametrize("lp_solver", ["linprog", "SCS"])
+@pytest.mark.parametrize("lp_solver", ["highs", "SCS"])
 def test_leakyrelu_with_another_lp_solver_holds_the_exact_image(
         request, lp_solver, method):
     """LeakyReLU(1/4) on the Star with a binding row, with ``lp_solver``

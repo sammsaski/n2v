@@ -80,8 +80,8 @@ class ReachConfig:
             (sound, complete on piecewise-linear nets) or ``'approx'``
             for over-approximate relaxation reachability (sound, sound-
             but-incomplete). Default ``'exact'``.
-        lp_solver: LP solver identifier passed to the underlying reach
-            kernels. ``'default'`` defers to the kernel's choice.
+        lp_solver: The LP solver of the reach kernels, one of LP_SOLVERS
+            (n2v.config); None for the solver set with n2v.set_lp_solver.
         verbose: ``'display'`` to print progress, ``None`` to stay quiet.
         parallel: Enable parallel Star processing (only relevant for
             ``method='exact'`` on Star sets).
@@ -105,7 +105,7 @@ class ReachConfig:
     """
 
     method: Literal['exact', 'approx'] = 'exact'
-    lp_solver: str = 'default'
+    lp_solver: Optional[str] = None
     verbose: Optional[str] = None
     parallel: bool = False
     n_workers: int = 1
@@ -336,7 +336,7 @@ def reach_pytorch_model(
         # unpacked so the caller's LP solver is used.
         from n2v.sets.predicate_box import ensure_finite_predicate_box
         input_set, _empty = ensure_finite_predicate_box(
-            input_set, lp_solver=kwargs.get('lp_solver', 'default'))
+            input_set, lp_solver=kwargs.get('lp_solver'))
         if _empty:
             return []
 
@@ -684,7 +684,7 @@ def _handle_graphmodule(
             if module_type == 'OnnxBinaryMathOperation':
                 current_sets = _handle_onnx_binary_op(
                     module, node, node_values, graph_module, set_type,
-                    node_shapes, lp_solver=kwargs.get('lp_solver', 'default'),
+                    node_shapes, lp_solver=kwargs.get('lp_solver'),
                 )
                 if current_sets is not None:
                     node_values[node.name] = current_sets
@@ -1734,7 +1734,7 @@ def _handle_onnx_binary_op(
     graph_module: fx.GraphModule,
     set_type: Type,
     node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-    lp_solver: str = 'default',
+    lp_solver: Optional[str] = None,
 ) -> Optional[List]:
     """Handle ONNX binary math operations (Add, Sub, etc.)."""
     input_nodes = node.args
@@ -2048,7 +2048,7 @@ def _handle_onnx_pow(
                     "Pow with exponent 0 only supported for star sets")
         return out
 
-    lp_solver = kwargs.get('lp_solver', 'default')
+    lp_solver = kwargs.get('lp_solver')
     first = sets[0]
     if isinstance(first, (Star, ImageStar)):
         return pow_reach.pow_star(sets, p, lp_solver=lp_solver)
@@ -2730,7 +2730,7 @@ def _add_sets(sets_a: List, sets_b: List, op_name: str) -> List:
 
 
 def _mul_sets(sets_a: List, sets_b: List,
-              lp_solver: str = 'default') -> List:
+              lp_solver: Optional[str] = None) -> List:
     """
     Element-wise multiplication of two lists of computed sets.
 
@@ -2828,7 +2828,7 @@ def _mccormick_operand_ranges(star: 'Star', solver,
     return lo, hi
 
 
-def _mul_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 'Star':
+def _mul_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -> 'Star':
     """
     Element-wise multiplication of two Stars using McCormick relaxation.
 
@@ -2979,7 +2979,7 @@ def _mul_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 
     return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
 
 
-def _div_sets(sets_a: List, sets_b: List, lp_solver: str = 'default') -> List:
+def _div_sets(sets_a: List, sets_b: List, lp_solver: Optional[str] = None) -> List:
     """
     Element-wise division z = a / b of two lists of computed sets.
 
@@ -3014,7 +3014,7 @@ def _div_sets(sets_a: List, sets_b: List, lp_solver: str = 'default') -> List:
     return output_sets
 
 
-def _div_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 'Star':
+def _div_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -> 'Star':
     """
     Element-wise division z = x / y of two Stars.
 

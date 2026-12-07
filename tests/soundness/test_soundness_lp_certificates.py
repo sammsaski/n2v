@@ -5,7 +5,7 @@ references in ``fractions`` (``tests/_oracles/rational.py``), never against
 another n2v path:
 
 * **An LP optimum used as a bound holds the true optimum.** Over a finite box
-  every optimum of ``solve_lp``, ``solve_lp_batch``, ``solve_lp_no_presolve``
+  every optimum of ``solve_lp``, ``solve_lp_batch``, ``_solve_lp_no_presolve``
   and the Star range queries is the more outward of the solver's value and a
   weak-duality bound (``_outward_optimum``, ``_outward_optima``); the LP
   ranges a relaxation is built on are padded outward (``_lp_pad``,
@@ -42,15 +42,13 @@ import pytest
 import n2v.utils.lpsolver as lpmod
 from n2v.config import config
 from n2v.sets import Star
-from n2v.utils.lp_solver_enum import LPSolver
 from n2v.utils.lpsolver import (LPFailure, _bound_lp_solver,
                                 _farkas_certified_empty, _outward_lp_ranges,
                                 _outward_optima, _outward_optimum,
                                 check_feasibility, confirm_infeasible,
                                 solve_lp, solve_lp_batch,
-                                solve_lp_no_presolve)
+                                _solve_lp_no_presolve)
 from tests._oracles.rational import decide, dot, frac, vertices
-from tests.known_bugs import known_bug
 
 
 # --------------------------------------------------------------------------- #
@@ -220,13 +218,13 @@ _EMPTY = {
 }
 
 # check_feasibility routes, one solver per code path: the highspy batch
-# members ('default' resolves to linprog; 'highs' takes the same path) take
+# member (None is the solver that is set, 'highs' at the start) takes
 # one careful solve with a certificate; highs-ds (highs-ipm takes the same
 # path) takes the default scipy solve and then confirm_infeasible; a CVXPY
 # solver takes its own default solve, whose undecided statuses raise
 # LPFailure (allowed: that is not a verdict). The route without highspy is
 # run in each case as well.
-_HIGHS_ROUTES = ("default", "highs-ds")
+_HIGHS_ROUTES = (None, "highs-ds")
 _CVXPY_ROUTES = ("CLARABEL",)
 
 
@@ -287,7 +285,7 @@ def test_a_feasible_system_is_never_shown_empty(name, monkeypatch):
         except LPFailure:
             pass
     star, point = _star_of(s)
-    for solver in ("default", "highs-ds"):
+    for solver in (None, "highs-ds"):
         if point is None:
             if star.is_empty_set(lp_solver=solver):
                 wrong.append(f"Star.is_empty_set[{solver}]")
@@ -297,7 +295,7 @@ def test_a_feasible_system_is_never_shown_empty(name, monkeypatch):
         _no_highspy(m)
         if confirm_infeasible(s.A, s.b, s.lb, s.ub, Aeq=s.Aeq, beq=s.beq):
             wrong.append("confirm_infeasible without highspy")
-        if _check(s, "default") is not True:
+        if _check(s, None) is not True:
             wrong.append("check_feasibility without highspy")
     assert not wrong, f"{name}: shown empty by {wrong}"
 
@@ -332,7 +330,7 @@ def test_a_clearly_empty_system_is_shown_empty(name, monkeypatch):
         except LPFailure:
             pass
     star, point = _star_of(s)
-    for solver in ("default", "highs-ds"):
+    for solver in (None, "highs-ds"):
         if point is None:
             if not star.is_empty_set(lp_solver=solver):
                 missed.append(f"Star.is_empty_set[{solver}]")
@@ -342,7 +340,7 @@ def test_a_clearly_empty_system_is_shown_empty(name, monkeypatch):
         _no_highspy(m)
         if not confirm_infeasible(s.A, s.b, s.lb, s.ub, Aeq=s.Aeq, beq=s.beq):
             missed.append("confirm_infeasible without highspy")
-        if _check(s, "default") is not False:
+        if _check(s, None) is not False:
             missed.append("check_feasibility without highspy")
     assert not missed, f"{name}: not shown empty by {missed}"
 
@@ -423,7 +421,7 @@ def test_a_default_infeasible_report_is_confirmed_before_emptiness(
     A = np.array([[1.0, 1.0], [-1.0, -1.0]])
     b = np.array([1.0, -1.0])                        # the line x0 + x1 = 1
     lb = ub = None
-    solver = "default"
+    solver = None
     if box == "partly infinite":
         lb, ub = np.array([0.0, 0.0]), np.array([np.inf, 1.0])
     elif box.startswith("finite"):
@@ -486,29 +484,20 @@ def test_without_highspy_a_failed_careful_solve_is_not_emptiness(monkeypatch):
 
 # The SET-7 system: a0 - 2**-41 a1 <= 0, a0 >= 0, |a1| <= 2**30 (all as rows)
 # and a0 >= 3 * 2**-13 (a cut x >= 3 of x = 2**13 a0). The point
-# a = (2**-11, 2**30) meets every row; HiGHS drops the entry 2**-41
-# (4.5e-13 <= 1e-12) and sees a0 <= 0, so its solves say 'infeasible'.
+# a = (2**-11, 2**30) meets every row. HiGHS drops an entry at or below
+# 1e-12, and 2**-41 is 4.5e-13: handed the first row as given, it sees
+# a0 <= 0 and says 'infeasible'.
 _TINY_A = np.array([[1.0, -2.0 ** -41], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0],
                     [-1.0, 0.0]])
 _TINY_B = np.array([0.0, 0.0, 2.0 ** 30, 2.0 ** 30, -3.0 * 2.0 ** -13])
-_TINY_DROPPED = known_bug(
-    17, "HiGHS drops constraint coefficients at or below 1e-12 and a system "
-        "without a finite box has no certificate: the status path of the "
-        "emptiness check reads a0 - 2**-41 a1 <= 0 as a0 <= 0 and calls a "
-        "feasible system empty, a false UNSAT behind verify_specification "
-        "(registry SET-7)")
-
-
-@pytest.mark.parametrize("box", [pytest.param("none", marks=_TINY_DROPPED),
-                                 "finite"])
+@pytest.mark.parametrize("box", ["none", "finite"])
 def test_a_coefficient_below_the_highs_threshold_does_not_empty_a_system(box):
-    """The SET-7 system has the point (2**-11, 2**30) (fractions), but HiGHS
-    drops its entry 2**-41. With no box the emptiness check accepts the
-    solver's 'infeasible' (marked); with the finite box [0, 2**-10] x
-    [-2**30, 2**30] the Farkas check on the stored rows rejects HiGHS's ray
-    (its bound is 2**-13 > 0), so the system is not shown empty: a natural
-    solver error that the certificate must catch. Catches a Farkas check
-    that takes the box ends in the wrong order."""
+    """The SET-7 system has the point (2**-11, 2**30) (fractions), so no
+    route may show it empty, with no box and with the finite box
+    [0, 2**-10] x [-2**30, 2**30]. Its entry 2**-41 reaches HiGHS only if
+    the first row is scaled up before the solve. With no box nothing checks
+    the solver's 'infeasible', and the feasible system was called empty.
+    Catches a row handed to HiGHS with an entry it drops."""
     point = [F(1, 2 ** 11), F(2 ** 30)]
     lb = ub = None
     if box == "finite":
@@ -526,6 +515,111 @@ def test_a_coefficient_below_the_highs_threshold_does_not_empty_a_system(box):
         "Star.is_empty_set": S.is_empty_set(),
     }
     assert not any(shown_empty.values()), shown_empty
+
+
+@pytest.mark.skipif(
+    lpmod._SCIPY_SMALL_MATRIX_VALUE != lpmod._HIGHS_SMALL_MATRIX_VALUE,
+    reason="the installed scipy ignores the lowered small-matrix threshold")
+def test_the_coefficient_below_the_threshold_is_decided_without_highspy(
+        monkeypatch):
+    """The SET-7 system on a machine without highspy: the emptiness solves
+    go through scipy, whose HiGHS keeps the entry 2**-41 once the first row
+    is multiplied by 8. The system is found to have a point, and with the
+    cut a0 >= 3 * 2**-11 in place of its last row it is shown empty (the
+    rows allow a0 <= 2**-11 at most). Catches scipy rows scaled against
+    HiGHS's default threshold of 1e-9 where scipy applies the lowered one:
+    8 does not bring the entry above 1e-9, and the empty system was left
+    undecided."""
+    _no_highspy(monkeypatch)
+    assert check_feasibility(A=_TINY_A, b=_TINY_B) is True
+    assert not confirm_infeasible(_TINY_A, _TINY_B, None, None)
+    cut = _TINY_B.copy()
+    cut[4] = -3.0 * 2.0 ** -11
+    assert confirm_infeasible(_TINY_A, cut, None, None)
+
+
+def _lost_entry_star(A, b, lb, ub):
+    """The Star x = a over rows that lose an entry to the solver (checked),
+    in the box given."""
+    assert not lpmod._scaled_system(2, A, b, None, None, lb, ub,
+                                    lpmod._HIGHS_SMALL_MATRIX_VALUE).intact
+    return Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), A,
+                b.reshape(-1, 1), lb.reshape(-1, 1), ub.reshape(-1, 1))
+
+
+@pytest.mark.skipif(not lpmod._HAS_HIGHSPY,
+                    reason="the certificate needs highspy's dual ray")
+def test_an_empty_system_that_loses_an_entry_is_shown_empty_by_its_ray():
+    """x0 + 1e-30 x1 <= 1 beside x0 >= 2 in the box [0, 4] x [-1, 1] has no
+    point. The entry 1e-30 is rounding noise beside 1 and does not reach the
+    solver, which calls the rows it sees infeasible. Its dual ray proves the
+    rows as given empty, so every emptiness function says empty. Catches a
+    careful solve that gives up on a system that is not intact: a benchmark
+    instance that had been proven safe ended unknown."""
+    A = np.array([[1.0, 1e-30], [-1.0, 0.0]])
+    b = np.array([1.0, -2.0])
+    lb, ub = np.array([0.0, -1.0]), np.array([4.0, 1.0])
+    S = _lost_entry_star(A, b, lb, ub)
+    assert check_feasibility(A=A, b=b, lb=lb, ub=ub) is False
+    assert confirm_infeasible(A, b, lb, ub)
+    assert S.is_empty_set()
+
+
+@pytest.mark.parametrize("highspy", [
+    pytest.param(True, marks=pytest.mark.skipif(
+        not lpmod._HAS_HIGHSPY, reason="highspy is not installed")),
+    False])
+def test_a_system_that_needs_its_lost_entry_is_never_shown_empty(
+        highspy, monkeypatch):
+    """a0 - 2**-60 a1 <= 0 beside a0 >= 3 * 2**-13 in the box
+    [0, 2**-10] x [-2**49, 2**49] holds the point (2**-11, 2**49). The entry
+    2**-60 does not reach the solver, which sees a0 <= 0 and calls the rows
+    infeasible. With highspy its dual ray proves nothing about the rows as
+    given, and without highspy there is no ray. The careful solve reports a
+    failure, and no function shows the system empty (an LPFailure is
+    allowed: it is not a verdict). Catches an 'infeasible' taken on the
+    solver's word for a system that is not intact."""
+    if not highspy:
+        _no_highspy(monkeypatch)
+    A = np.array([[1.0, -2.0 ** -60], [-1.0, 0.0]])
+    b = np.array([0.0, -3.0 * 2.0 ** -13])
+    lb = np.array([0.0, -2.0 ** 49])
+    ub = np.array([2.0 ** -10, 2.0 ** 49])
+    if not _exact_point_is_feasible(_sys(A, b, lb=lb, ub=ub),
+                                    [F(1, 2 ** 11), F(2 ** 49)]):
+        pytest.fail("the point is not feasible")
+    S = _lost_entry_star(A, b, lb, ub)
+    assert lpmod._feasibility_robust(A, b, lb, ub) == ("failed", None)
+    shown_empty = {}
+    for name, ask in (
+            ("check_feasibility",
+             lambda: check_feasibility(A=A, b=b, lb=lb, ub=ub) is False),
+            ("confirm_infeasible", lambda: confirm_infeasible(A, b, lb, ub)),
+            ("Star.is_empty_set", S.is_empty_set)):
+        try:
+            shown_empty[name] = ask()
+        except LPFailure:
+            shown_empty[name] = False
+    assert not any(shown_empty.values()), shown_empty
+
+
+@pytest.mark.skipif(not lpmod._HAS_HIGHSPY,
+                    reason="without highspy such a system is not solved")
+def test_the_careful_solve_finds_no_point_for_rows_the_solver_did_not_see():
+    """a0 + 2**-60 a1 <= 0 beside a0 >= -2**-13 in the box
+    [-1, 1] x [2**48, 2**49] has no point: the first row gives
+    a0 <= -2**-12. The entry 2**-60 does not reach the solver, and the rows
+    it sees have the point (0, 2**48). The careful solve reports no point
+    and no emptiness, and no function shows the system empty. Catches a
+    careful solve that hands on the solver's 'feasible' for a system that is
+    not intact."""
+    A = np.array([[1.0, 2.0 ** -60], [-1.0, 0.0]])
+    b = np.array([0.0, 2.0 ** -13])
+    lb, ub = np.array([-1.0, 2.0 ** 48]), np.array([1.0, 2.0 ** 49])
+    _lost_entry_star(A, b, lb, ub)
+    assert lpmod._feasibility_robust(A, b, lb, ub) == ("failed", None)
+    assert check_feasibility(A=A, b=b, lb=lb, ub=ub) is True
+    assert not confirm_infeasible(A, b, lb, ub)
 
 
 # --------------------------------------------------------------------------- #
@@ -602,16 +696,16 @@ def _optima_by_route(A, b, lb, ub, f):
     and the Star queries on the star with basis ``[0 | f]`` (zero centre, so
     the centre addition plays no part)."""
     out = {}
-    for s in ("default", "highs-ds", "highs-ipm"):
+    for s in (None, "highs-ds", "highs-ipm"):
         out[f"solve_lp[{s}]"] = (
             solve_lp(f, A, b, lb=lb, ub=ub, lp_solver=s, minimize=True)[1],
             solve_lp(f, A, b, lb=lb, ub=ub, lp_solver=s, minimize=False)[1])
-    for s in ("default", "highs-ds"):
+    for s in (None, "highs-ds"):
         out[f"solve_lp_batch[{s}]"] = tuple(solve_lp_batch(
             [f, f], A, b, lb, ub, [True, False], lp_solver=s))
-    out["solve_lp_no_presolve"] = (
-        solve_lp_no_presolve(f, A, b, lb, ub, minimize=True)[1],
-        solve_lp_no_presolve(f, A, b, lb, ub, minimize=False)[1])
+    out["_solve_lp_no_presolve"] = (
+        _solve_lp_no_presolve(f, A, b, lb, ub, minimize=True)[1],
+        _solve_lp_no_presolve(f, A, b, lb, ub, minimize=False)[1])
     C = A if A is not None else np.zeros((0, 3))
     d = b.reshape(-1, 1) if b is not None else np.zeros((0, 1))
     S = Star(np.hstack([np.zeros((1, 1)), f.reshape(1, -1)]), C, d,
@@ -679,19 +773,19 @@ def test_the_certificate_moves_an_inward_optimum_outward():
     A_hi, b_hi = np.array([[1.0, 2.0]]), np.array([2.0])
     y = np.array([0.5])
     step = 2.0 ** -40
-    got = _outward_optimum(0.5 + step, f, y, A_lo, b_lo, box, True)
-    assert frac(got) <= F(1, 2)
-    got = _outward_optimum(1.5 - step, f, y, A_hi, b_hi, box, False)
-    assert frac(got) >= F(3, 2)
+    got, proven = _outward_optimum(0.5 + step, f, y, A_lo, b_lo, box, True)
+    assert proven and frac(got) <= F(1, 2)
+    got, proven = _outward_optimum(1.5 - step, f, y, A_hi, b_hi, box, False)
+    assert proven and frac(got) >= F(3, 2)
     g = np.array([1 / 3, -2 / 3])
     gbox = (np.array([-0.7, -0.1]), np.array([0.3, 0.9]))
     lo_ex = frac(g[0]) * frac(-0.7) + frac(g[1]) * frac(0.9)
     hi_ex = frac(g[0]) * frac(0.3) + frac(g[1]) * frac(-0.1)
     lo_in, hi_in = float(lo_ex) + 1e-12, float(hi_ex) - 1e-12
-    assert frac(_outward_optimum(lo_in, g, None, None, None, gbox,
-                                 True)) <= lo_ex
-    assert frac(_outward_optimum(hi_in, g, None, None, None, gbox,
-                                 False)) >= hi_ex
+    got, proven = _outward_optimum(lo_in, g, None, None, None, gbox, True)
+    assert proven and frac(got) <= lo_ex
+    got, proven = _outward_optimum(hi_in, g, None, None, None, gbox, False)
+    assert proven and frac(got) >= hi_ex
     # a batch of five over the same rows, two per chunk, flags mixed
     results = [0.5 + step, 1.5 - step, 0.5 + step, 1.5 - step, 0.5 + step]
     A2 = np.vstack([A_lo, A_hi])
@@ -742,23 +836,23 @@ def test_padded_lp_ranges_hold_the_exact_range_on_both_sides_of_zero():
 
 
 @pytest.mark.parametrize("requested, configured, expected", [
-    ("SCS", None, LPSolver.LINPROG),
-    ("highs-ds", None, LPSolver.HIGHS_DS),
-    (LPSolver.DEFAULT, "highs-ipm", LPSolver.HIGHS_IPM),
-    (None, "highs-ds", LPSolver.HIGHS_DS),
-    ("default", "SCS", LPSolver.LINPROG),
+    ("SCS", None, "highs"),
+    ("highs-ds", None, "highs-ds"),
+    (None, "highs-ipm", "highs-ipm"),
+    (None, "highs-ds", "highs-ds"),
+    (None, "SCS", "highs"),
 ])
 def test_bound_lps_run_on_highs_and_keep_a_highs_method(
         requested, configured, expected):
     """The LPs whose optimum is used as a bound run on HiGHS: a CVXPY solver
-    (requested or set globally) is replaced by LINPROG, a HiGHS method the
+    (requested or set globally) is replaced by 'highs', a HiGHS method the
     caller or the global setting picks is kept. Catches the reroute dropped,
     a HiGHS method replaced, and the default not resolved against the global
     setting."""
     try:
         if configured is not None:
             config.lp_solver = configured
-        assert _bound_lp_solver(requested) is expected
+        assert _bound_lp_solver(requested) == expected
     finally:
         config.reset()
 

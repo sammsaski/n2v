@@ -323,7 +323,6 @@ def test_contract_input_boxes_outward_of_exact(seed, engine_device):
     """Certified domain contraction must stay OUTWARD of the exact input-dim
     range over {C alpha <= d, box} (never cut a feasible point), and must
     declare ``empty`` only for a truly infeasible system."""
-    from n2v.utils.lp_solver_enum import LPSolver
     from n2v.refine.tighten import contract_input_boxes
 
     net = _rand_net(600 + seed, dims=(3, 6, 6, 2))
@@ -343,7 +342,7 @@ def test_contract_input_boxes_outward_of_exact(seed, engine_device):
         e[i] = 1.0
         objectives.extend([e, e])
         flags.extend([True, False])
-    exact = root._solve_lp_batch(objectives, flags, LPSolver.DEFAULT)
+    exact = root._solve_lp_batch(objectives, flags, None)
     feasible = all(v is not None for v in exact)
     if feasible:
         assert not empty, "certified-empty on a feasible system"
@@ -793,15 +792,6 @@ def test_bounds_hold_the_exact_range_when_the_centre_sum_rounds(kind, entry,
     _assert_bounds_hold(lb, ub, S, f"{entry} on the {kind} star")
 
 
-_VACUOUS_ROW_BUG = (
-    "a constraint row with right-hand side +inf (a vacuous row, which "
-    "Star.convex_hull documents as possible) makes the certificate of the "
-    "population solve NaN (0 * inf in b'y), so neuron_bounds_population "
-    "returns NaN bounds, which tighten.py's own comment says the ReLU "
-    "classifier reads as stably active, and contract_input_boxes returns a "
-    "NaN box that it does not call empty (registry LP-1)")
-
-
 def _vacuous_row_star(rhs):
     """The box a in [-1, 1]^2 cut by a0 + a1 <= 1/2 and by
     0.5 a0 - 0.25 a1 <= ``rhs``: with ``rhs`` = +inf the second row is
@@ -815,9 +805,7 @@ def _vacuous_row_star(rhs):
 
 
 @pytest.mark.parametrize("entry", ["population", "contract"])
-@pytest.mark.parametrize("row", [
-    pytest.param("vacuous", marks=known_bug(17, _VACUOUS_ROW_BUG)),
-    "finite"])
+@pytest.mark.parametrize("row", ["vacuous", "finite"])
 def test_population_solves_hold_a_star_with_a_vacuous_row(row, entry,
                                                           engine_device):
     """``neuron_bounds_population`` and ``contract_input_boxes`` on a star

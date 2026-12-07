@@ -45,7 +45,7 @@ from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.sets.star import Star
 from n2v.sets.zono import Zono
 from n2v.utils.lpsolver import (LPFailure, check_feasibility,
-                                confirm_infeasible, solve_lp_no_presolve)
+                                confirm_infeasible, _solve_lp_no_presolve)
 from n2v.utils.ns_certificate import outward_interval_slack, outward_spec_rows
 from n2v.utils import load_vnnlib
 from n2v.utils.verify_specification import (_verify_specification_star,
@@ -147,7 +147,7 @@ def test_solve_lp_no_presolve_returns_optimum():
     and an optimum returned as the solver gives it (inside by ulps)."""
     pytest.importorskip("highspy")
     A = np.eye(2)
-    x, fval, st, _ = solve_lp_no_presolve(np.ones(2), A, np.ones(2),
+    x, fval, st, _ = _solve_lp_no_presolve(np.ones(2), A, np.ones(2),
                                           np.zeros(2), np.ones(2))
     assert st == "optimal"
     assert np.allclose(x, 0.0)
@@ -163,7 +163,7 @@ def test_solve_lp_no_presolve_returns_optimum():
         verts = _polytope_vertices(C, d, lb, ub)
         values = [dot(vector(f), v) for v in verts]
         for minimize, exact in ((True, min(values)), (False, max(values))):
-            _, fval, st, _ = solve_lp_no_presolve(f, C, d, lb, ub,
+            _, fval, st, _ = _solve_lp_no_presolve(f, C, d, lb, ub,
                                                   minimize=minimize)
             assert st == "optimal", minimize
             if minimize:
@@ -285,7 +285,7 @@ def test_check_feasibility_confirms_a_default_infeasible(route, monkeypatch):
     assert lpmod.check_feasibility(A=A, b=np.array([-3.0, 1.0, 1.0]),
                                    **options) is False
     # the public route: Star.is_empty_set on the same rows and box
-    solver = options.get("lp_solver", "default")
+    solver = options.get("lp_solver")
     for b, empty in ((np.array([[1.0], [1.0], [1.0]]), False),
                      (np.array([[-3.0], [1.0], [1.0]]), True)):
         S = Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), A, b,
@@ -382,18 +382,6 @@ def test_verify_specification_lp_failure_leaves_later_groups_deciding(
     spec = [{"Hg": meets}, {"Hg": apart}]
     assert vs.verify_specification([S], spec).verdict == "UNSAT"
     assert vs.verify_specification([S], [{"Hg": meets}]).verdict == "UNKNOWN"
-
-
-def test_lp_failure_status_never_reads_as_infeasible():
-    """The HiGHS wrapper used to collapse EVERY non-optimal status into
-    'infeasible' -- so a solver failure (e.g. a NaN-poisoned model) became
-    an emptiness certificate. Failures must surface as failures."""
-    from n2v.utils.lpsolver import solve_lp
-
-    _, _, status, _ = solve_lp(
-        np.array([1.0]), A=None, b=None,
-        lb=np.array([np.nan]), ub=np.array([1.0]))
-    assert status != 'infeasible'
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +499,7 @@ def _exact_ranges(V, verts):
     return out
 
 
-@pytest.mark.parametrize("lp_solver", ["linprog", "highs-ds"])
+@pytest.mark.parametrize("lp_solver", ["highs", "highs-ds"])
 def test_lp_ranges_of_a_constrained_star_hold_the_exact_range(lp_solver):
     """``get_ranges`` and ``get_range`` of a star whose rows cut its finite
     predicate box return each LP optimum pushed outward to a rigorous bound
@@ -522,7 +510,7 @@ def test_lp_ranges_of_a_constrained_star_hold_the_exact_range(lp_solver):
     (registry SET-5, marked in ``test_soundness_range_rounding.py``) cannot
     move a bound. Catches an optimum returned as the solver gives it: about
     half of these bounds then lie inside by ulps, on the highspy batch route
-    ('linprog') and on the scipy route ('highs-ds') alike; and a certificate
+    ('highs') and on the scipy route ('highs-ds') alike; and a certificate
     built from wrong multipliers, which leaves a valid but much looser bound
     where the exact range is documented."""
     rng = np.random.default_rng(3)

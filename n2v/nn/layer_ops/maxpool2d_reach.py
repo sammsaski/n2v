@@ -12,9 +12,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from n2v.sets import Star, ImageStar, ImageZono, Hexatope, Octatope
-from n2v.utils.lp_solver_enum import LPSolver
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import count, is_enabled
@@ -26,7 +25,7 @@ def maxpool2d_star(
     layer: nn.MaxPool2d,
     input_stars: List[Star],
     method: str = 'exact',
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False,
     **kwargs
 ) -> List[Star]:
@@ -65,7 +64,7 @@ def maxpool2d_star(
 def _maxpool2d_star_exact_single(
     layer: nn.MaxPool2d,
     input_star: ImageStar,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False
 ) -> List[ImageStar]:
     """
@@ -185,7 +184,7 @@ def _maxpool2d_star_exact_single(
 def _maxpool2d_star_exact_multiple(
     layer: nn.MaxPool2d,
     input_stars: List[ImageStar],
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False
 ) -> List[ImageStar]:
     """
@@ -203,7 +202,7 @@ def _maxpool2d_star_exact_multiple(
 def _maxpool2d_star_approx_single(
     layer: nn.MaxPool2d,
     input_star: ImageStar,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False
 ) -> ImageStar:
     """
@@ -353,7 +352,7 @@ def _maxpool2d_star_approx_single(
 def _maxpool2d_star_approx_multiple(
     layer: nn.MaxPool2d,
     input_stars: List[ImageStar],
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False
 ) -> List[ImageStar]:
     """
@@ -589,7 +588,7 @@ def _step_split_4d(
     original_star: ImageStar,
     pos: Tuple[int, int, int],
     max_indices: List[Tuple[int, int]],
-    lp_solver: "LPSolver | str"
+    lp_solver: Optional[str]
 ) -> List[ImageStar]:
     """
     Split an ImageStar into multiple stars based on which pixel is max.

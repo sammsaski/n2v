@@ -401,7 +401,7 @@ def _scaled_star(n, seed):
 
 
 @pytest.mark.parametrize("p", [2, 3])
-@pytest.mark.parametrize("lp_solver", [None, "linprog", "SCS"])
+@pytest.mark.parametrize("lp_solver", [None, "highs", "SCS"])
 def test_pow_of_a_badly_scaled_star_under_each_lp_solver(tmp_path, lp_solver,
                                                          p):
     """The range LPs of the Star kernel are bounds: they must run on HiGHS

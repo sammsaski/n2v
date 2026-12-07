@@ -13,7 +13,7 @@ includes degenerate inputs) map exactly. Sound over-approximation.
 """
 
 import numpy as np
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
@@ -37,7 +37,7 @@ def _np_fn_and_error(layer) -> Tuple:
     return getattr(np, name), _ROUND_ERROR[name]
 
 
-def round_star(layer, input_sets: List, lp_solver: str = 'default') -> List:
+def round_star(layer, input_sets: List, lp_solver: Optional[str] = None) -> List:
     """Star reachability for Round/Ceil/Floor."""
     npf, (e_lo, e_hi) = _np_fn_and_error(layer)
     output_sets = []

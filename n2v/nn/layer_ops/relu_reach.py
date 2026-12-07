@@ -26,7 +26,6 @@ from n2v.nn.layer_ops._profiling import (
     record_classification,
     record_relax_outcome,
 )
-from n2v.utils.lp_solver_enum import LPSolver
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _lp_pad
 from n2v.utils.ns_certificate import outward_interval_bounds, outward_interval_slack
 
@@ -86,7 +85,7 @@ def _intersect_precomputed(lb, ub, precomputed_bounds, pad: bool = False):
     return new_lb.reshape(shape), new_ub.reshape(shape)
 
 
-def _certified_empty(I: Star, lp_solver: "LPSolver | str") -> bool:
+def _certified_empty(I: Star, lp_solver: Optional[str]) -> bool:
     """True only if ``I`` is shown empty by the certified emptiness check
     (``Star.is_empty_set``, i.e. ``confirm_infeasible``). A solver failure is
     not evidence of emptiness and gives False."""
@@ -97,7 +96,7 @@ def _certified_empty(I: Star, lp_solver: "LPSolver | str") -> bool:
         return False
 
 
-def _phase_range(I: Star, index: int, lp_solver: "LPSolver | str"):
+def _phase_range(I: Star, index: int, lp_solver: Optional[str]):
     """Enclosure of neuron ``index`` over ``I`` for deciding its phase.
 
     Returns ``None`` when ``I`` is certified empty. Otherwise returns
@@ -179,7 +178,7 @@ def _phase_sliver_star(I: Star, index: int, row_scale: float, width: float) -> S
 
 def _thin_neuron_side(I: Star, index: int, xmin: float, xmax: float,
                       pad_lo: float, pad_hi: float,
-                      lp_solver: "LPSolver | str") -> Optional[int]:
+                      lp_solver: Optional[str]) -> Optional[int]:
     """Stable side of a neuron whose whole padded range lies within the pads.
 
     Such a neuron is split (exact), but when the raw LP range is on one side
@@ -220,7 +219,7 @@ def _preserve_imagestar_type(original: Star, new_star: Star) -> Star:
 
 def relu_star_exact(
     input_stars: List[Star],
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False,
     parallel: bool = None,
     n_workers: int = None,
@@ -270,7 +269,7 @@ def relu_star_exact(
 
 def _relu_single_star_exact(
     I: Star,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False,
     precomputed_bounds: tuple = None,
 ) -> List[Star]:
@@ -351,7 +350,7 @@ def _relu_single_star_exact(
     return current_stars
 
 
-def _step_relu(I: Star, index: int, lp_solver: "LPSolver | str" = LPSolver.DEFAULT) -> List[Star]:
+def _step_relu(I: Star, index: int, lp_solver: Optional[str] = None) -> List[Star]:
     """
     Split a single neuron in ReLU (exact step reach).
 
@@ -455,7 +454,7 @@ def _step_relu(I: Star, index: int, lp_solver: "LPSolver | str" = LPSolver.DEFAU
 def relu_star_approx(
     input_stars: List[Star],
     relax_factor: float = 0.5,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     relax_method: str = 'standard',
     precomputed_bounds: tuple = None,
 ) -> List[Star]:
@@ -518,7 +517,7 @@ def relu_star_approx(
 
 def _relu_single_star_approx(
     I: Star,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     precomputed_bounds: tuple = None,
 ) -> Optional[Star]:
     """
@@ -811,7 +810,7 @@ def relu_box(input_boxes: List) -> List:
 def _relu_single_star_relax_range(
     I: Star,
     relax_factor: float,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     precomputed_bounds: tuple = None,
 ) -> Optional[Star]:
     """
@@ -930,7 +929,7 @@ def _relu_single_star_relax_range(
 def _relu_single_star_relax_area(
     I: Star,
     relax_factor: float,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     precomputed_bounds: tuple = None,
 ) -> Optional[Star]:
     """
@@ -1038,7 +1037,7 @@ def _relu_single_star_relax_area(
 def _relu_single_star_relax_bound(
     I: Star,
     relax_factor: float,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     precomputed_bounds: tuple = None,
 ) -> Optional[Star]:
     """
@@ -1281,7 +1280,7 @@ def _apply_triangle_approx_multi(
 def _get_maxs(
     star: Star,
     indices: np.ndarray,
-    lp_solver: "LPSolver | str",
+    lp_solver: Optional[str],
     fallback: np.ndarray,
 ) -> np.ndarray:
     """
@@ -1318,7 +1317,7 @@ def _get_maxs(
 def _get_mins(
     star: Star,
     indices: np.ndarray,
-    lp_solver: "LPSolver | str",
+    lp_solver: Optional[str],
     fallback: np.ndarray,
 ) -> np.ndarray:
     """
@@ -1410,7 +1409,7 @@ def _get_star_workers(n_stars: int, n_workers: int = None) -> int:
 
 def _relu_star_exact_parallel(
     input_stars: List[Star],
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     verbose: bool = False,
     n_workers: int = None,
     precomputed_bounds: tuple = None,

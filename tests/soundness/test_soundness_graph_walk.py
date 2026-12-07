@@ -1671,7 +1671,7 @@ def test_entry_refuses_a_contradictory_configuration(bad):
     lo, hi = flat_box(3)
     options = {
         "config-and-keyword": {"config": ReachConfig(method="approx"),
-                               "lp_solver": "default"},
+                               "lp_solver": None},
         "config-of-another-type": {"config": ConformalReachConfig()},
         "config-method-disagrees": {"config": ReachConfig(method="exact")},
     }[bad]
@@ -2307,11 +2307,11 @@ def _undershooting_lp(monkeypatch):
             return v
         return v + _LP_UNDERSHOOT if minimize else v - _LP_UNDERSHOOT
 
-    def one(self, f, minimize=True, lp_solver='default'):
+    def one(self, f, minimize=True, lp_solver=None):
         calls.append(1)
         return inward(single(self, f, minimize, lp_solver), f, minimize)
 
-    def many(self, objectives, minimize_flags, lp_solver='default'):
+    def many(self, objectives, minimize_flags, lp_solver=None):
         calls.append(len(objectives))
         values = batch(self, objectives, minimize_flags, lp_solver)
         return [inward(v, f, m)

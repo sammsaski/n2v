@@ -34,7 +34,6 @@ from typing import Optional
 import numpy as np
 
 from n2v.sets.star import Star
-from n2v.utils.lp_solver_enum import LPSolver
 from n2v.utils.lpsolver import _bound_lp_solver, _lp_pad
 from n2v.utils.lpsolver_gpu import solve_lp_batch_gpu, solve_lp_population_gpu
 
@@ -95,7 +94,7 @@ def _lp_ranges(S: Star, backend: str, dims: np.ndarray,
             objectives.extend([gens[i], gens[i]])
             flags.extend([True, False])
         res = S._solve_lp_batch(objectives, flags,
-                                _bound_lp_solver(LPSolver.DEFAULT))
+                                _bound_lp_solver(None))
     elif backend == "dual_gpu":
         # NS requires finite predicate bounds; without them fall back to exact CPU.
         if S.predicate_lb is None or S.predicate_ub is None:

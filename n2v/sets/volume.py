@@ -432,7 +432,7 @@ def star_union_volume_mc(
     batch_size: int = 50_000,
     seed: int = 0,
     confidence: float = 0.99,
-    lp_solver: str = 'default',
+    lp_solver: Optional[str] = None,
     contains_method: str = 'lp',
     n_workers: int = 1,
 ) -> VolumeEstimate:

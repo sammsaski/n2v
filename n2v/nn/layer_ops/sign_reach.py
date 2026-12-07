@@ -15,7 +15,6 @@ from typing import List, Optional
 
 from n2v.sets import Star, Zono, Box
 from n2v.nn.layer_ops.relu_reach import _phase_range
-from n2v.utils.lp_solver_enum import LPSolver
 
 
 def sign_box(input_sets: List[Box]) -> List[Box]:
@@ -78,7 +77,7 @@ def sign_star(
     layer,
     input_stars: List[Star],
     method: str = 'approx',
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     **kwargs,
 ) -> List[Star]:
     """Sign activation reachability for Star sets.
@@ -104,7 +103,7 @@ def sign_star(
     return output_stars
 
 
-def _sign_ranges(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEFAULT):
+def _sign_ranges(I: Star, lp_solver: Optional[str] = None):
     """Enclosures ``(lo, hi)`` of every neuron of ``I`` for deciding its sign,
     or ``None`` when ``I`` is certified empty.
 
@@ -128,7 +127,7 @@ def _sign_ranges(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEFAULT):
     return lo, hi
 
 
-def _sign_star_approx(input_stars: List[Star], lp_solver: "LPSolver | str" = LPSolver.DEFAULT) -> List[Star]:
+def _sign_star_approx(input_stars: List[Star], lp_solver: Optional[str] = None) -> List[Star]:
     """Approximate Sign reachability using linear relaxation."""
     output_stars = []
     for I in input_stars:
@@ -140,7 +139,7 @@ def _sign_star_approx(input_stars: List[Star], lp_solver: "LPSolver | str" = LPS
     return output_stars
 
 
-def _sign_single_star_approx(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEFAULT) -> Optional[Star]:
+def _sign_single_star_approx(I: Star, lp_solver: Optional[str] = None) -> Optional[Star]:
     """
     Approximate Sign for a single Star.
 
@@ -212,7 +211,7 @@ def _sign_single_star_approx(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEF
     return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
 
 
-def _sign_star_exact(input_stars: List[Star], lp_solver: "LPSolver | str" = LPSolver.DEFAULT) -> List[Star]:
+def _sign_star_exact(input_stars: List[Star], lp_solver: Optional[str] = None) -> List[Star]:
     """
     Sign reachability by splitting each undecided neuron at x = 0.
 
@@ -233,7 +232,7 @@ def _sign_star_exact(input_stars: List[Star], lp_solver: "LPSolver | str" = LPSo
     return output_stars
 
 
-def _sign_exact_single(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEFAULT) -> List[Star]:
+def _sign_exact_single(I: Star, lp_solver: Optional[str] = None) -> List[Star]:
     """Exact Sign for a single Star.
 
     Each branch carries the sign it assigns to every neuron, fixed when the
@@ -277,7 +276,7 @@ def _step_sign(
     I: Star,
     index: int,
     signs: np.ndarray,
-    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+    lp_solver: Optional[str] = None,
     bound_lo: float = -np.inf,
     bound_hi: float = np.inf,
 ) -> List[tuple]:

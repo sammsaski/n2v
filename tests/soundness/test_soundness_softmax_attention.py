@@ -276,7 +276,7 @@ def _attention_inputs(kind, family, shape, axis):
     if family == "lp-default":
         lo, hi = _logit_bounds(n, seed=5)
         star, pts = _cut_logit_star(lo, hi, shape, axis, rng)
-        return [star], {"bounds": "lp", "lp_solver": "default"}, [pts]
+        return [star], {"bounds": "lp", "lp_solver": None}, [pts]
     if family == "extra-variables":
         lo, hi = _logit_bounds(n, seed=7, scale=4.0)
         s, pts = _extra_variable_set(kind, lo, hi, shape, axis, rng)
@@ -383,7 +383,7 @@ def _softmax_over_rows(shape, axis):
     return proof.chain(proof.function(softmax))
 
 
-@pytest.mark.parametrize("lp_solver", ["default", "linprog", "SCS"])
+@pytest.mark.parametrize("lp_solver", [None, "highs", "SCS"])
 def test_attention_softmax_star_lp_ranges_hold_the_extreme_members(lp_solver):
     """``bounds='lp'`` on the cut logit Star above: at every vertex of the
     predicate polytope (exact, from its rows), the softmax enclosed at 100

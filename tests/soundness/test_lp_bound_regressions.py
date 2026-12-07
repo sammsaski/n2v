@@ -26,7 +26,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from n2v.config import config
+from n2v.config import HIGHS_SOLVERS, config, resolve_lp_solver
 from n2v.nn.layer_ops.bilinear_matmul_reach import bilinear_matmul_star
 from n2v.nn.layer_ops.pow_reach import pow_star
 from n2v.nn.layer_ops.round_reach import round_star
@@ -38,7 +38,6 @@ from n2v.nn.layer_ops.trig_reach import trig_star
 from n2v.nn.reach import _div_sets, _mul_sets
 from n2v.refine.tighten import _lp_ranges
 from n2v.sets import HalfSpace, Star
-from n2v.utils.lp_solver_enum import LPSolver, resolve
 from n2v.utils.verify_specification import verify_specification
 
 
@@ -108,7 +107,7 @@ def _spy_solvers(monkeypatch):
     seen = []
     orig = Star._solve_lp_batch
 
-    def spy(self, objectives, minimize_flags, lp_solver=LPSolver.DEFAULT):
+    def spy(self, objectives, minimize_flags, lp_solver=None):
         seen.append(lp_solver)
         return orig(self, objectives, minimize_flags, lp_solver)
 
@@ -117,7 +116,7 @@ def _spy_solvers(monkeypatch):
 
 
 def _all_highs(solvers):
-    return all(resolve(s, allow_sentinel=False).is_scipy() for s in solvers)
+    return all(resolve_lp_solver(s) in HIGHS_SOLVERS for s in solvers)
 
 
 @pytest.mark.parametrize("op", sorted(_CASES))
@@ -140,7 +139,7 @@ def test_mccormick_operand_lps_use_highs_whatever_the_requested_solver(
 
 def test_refine_lp_cpu_bounds_use_highs_whatever_the_global_solver(
         monkeypatch):
-    monkeypatch.setattr(config, "_default_lp_solver", LPSolver.SCS)
+    monkeypatch.setattr(config, "lp_solver", "SCS")
     seen = _spy_solvers(monkeypatch)
     _lp_ranges(_X2, "lp_cpu", np.arange(2))
     assert seen and _all_highs(seen), seen
@@ -161,7 +160,7 @@ def test_relaxation_box_survives_lp_undershoot(monkeypatch, op):
     orig = Star._solve_lp_batch
 
     def undershooting(self, objectives, minimize_flags,
-                      lp_solver=LPSolver.DEFAULT):
+                      lp_solver=None):
         vals = orig(self, objectives, minimize_flags, lp_solver)
         return [v if v is None or not np.any(np.asarray(f) != 0)
                 else v + _UNDERSHOOT if mn else v - _UNDERSHOOT
@@ -169,7 +168,7 @@ def test_relaxation_box_survives_lp_undershoot(monkeypatch, op):
 
     monkeypatch.setattr(Star, "_solve_lp_batch", undershooting)
     run, (lo, hi) = _CASES[op]
-    outs = run("linprog")
+    outs = run("highs")
     monkeypatch.undo()
     out_lo = min(float(o.estimate_ranges()[0][0, 0]) for o in outs)
     out_hi = max(float(o.estimate_ranges()[1][0, 0]) for o in outs)
@@ -195,7 +194,7 @@ def test_relaxation_box_survives_lp_undershoot_below_minus_one_and_at_zero(
     orig = Star._solve_lp_batch
 
     def undershooting(self, objectives, minimize_flags,
-                      lp_solver=LPSolver.DEFAULT):
+                      lp_solver=None):
         vals = orig(self, objectives, minimize_flags, lp_solver)
         return [v if v is None or not np.any(np.asarray(f) != 0)
                 else v + _UNDERSHOOT if mn else v - _UNDERSHOOT
@@ -203,10 +202,10 @@ def test_relaxation_box_survives_lp_undershoot_below_minus_one_and_at_zero(
 
     monkeypatch.setattr(Star, "_solve_lp_batch", undershooting)
     if op == "ceil":
-        outs = round_star(_CEIL, [X], lp_solver="linprog")
+        outs = round_star(_CEIL, [X], lp_solver="highs")
         lo, hi = np.ceil(lo_x), np.ceil(hi_x)
     else:
-        outs = sigmoid_star_approx([X], lp_solver="linprog")
+        outs = sigmoid_star_approx([X], lp_solver="highs")
         lo, hi = _sigmoid(lo_x), _sigmoid(hi_x)
     monkeypatch.undo()
     out_lo = min(float(o.estimate_ranges()[0][0, 0]) for o in outs)
@@ -215,21 +214,21 @@ def test_relaxation_box_survives_lp_undershoot_below_minus_one_and_at_zero(
 
 
 @pytest.mark.parametrize("requested, configured, expected", [
-    ("highs-ds", None, LPSolver.HIGHS_DS),
-    (LPSolver.DEFAULT, "highs-ipm", LPSolver.HIGHS_IPM),
+    ("highs-ds", None, "highs-ds"),
+    (None, "highs-ipm", "highs-ipm"),
 ], ids=["requested highs-ds", "global highs-ipm"])
 def test_relaxation_box_lps_keep_a_requested_highs_method(
         monkeypatch, requested, configured, expected):
     """A HiGHS method that the caller or the global setting picks is the one
     the relaxation-box LPs run on (``_bound_lp_solver`` keeps it, and only a
-    CVXPY solver is replaced). Catches the method replaced by LINPROG and the
+    CVXPY solver is replaced). Catches the method replaced by 'highs' and the
     default not resolved against the global setting."""
     try:
         if configured is not None:
             config.lp_solver = configured
         seen = _spy_solvers(monkeypatch)
         sigmoid_star_approx([_X], lp_solver=requested)
-        assert seen and all(resolve(s, allow_sentinel=False) is expected
+        assert seen and all(resolve_lp_solver(s) == expected
                             for s in seen), seen
     finally:
         config.reset()

@@ -133,7 +133,7 @@ def verify_instance(
         if workers is None:
             workers = multiprocessing.cpu_count()
         n2v.set_parallel(True, n_workers=workers)
-        n2v.set_lp_solver('linprog')
+        n2v.set_lp_solver('highs')
 
         # Stage 1: Falsification
         if no_falsify:

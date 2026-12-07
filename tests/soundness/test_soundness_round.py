@@ -379,8 +379,8 @@ def test_rounding_with_another_lp_solver_holds_the_exact_image(inexact_scs,
     rounded range end; the ``inexact_scs`` fixture makes every SCS optimum
     2e-5 inward, as SCS is at its default tolerance, so the result holds the
     exact image only if the range LPs run on HiGHS whatever the caller names
-    (``_bound_lp_solver``; ``'linprog'`` and ``'highs'`` take the same HiGHS
-    path as the default solver of every other Star cell here). Exact image
+    (``_bound_lp_solver``; ``'highs'`` takes the same HiGHS path as the
+    default solver of every other Star cell here). Exact image
     in fractions, from the vertices of the predicate polytope. Catches range
     LPs run on the caller's inexact solver (the tie 3/2 rounds to 1) and
     range LPs that read the rows with the wrong sign (the minimum 1/4 moves

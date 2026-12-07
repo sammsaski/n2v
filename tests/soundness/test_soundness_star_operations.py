@@ -662,7 +662,7 @@ _EMPTINESS = {
 }
 
 
-@pytest.mark.parametrize("solver", ["default", "linprog"])
+@pytest.mark.parametrize("solver", [None, "highs"])
 @pytest.mark.parametrize("case", list(_EMPTINESS))
 def test_is_empty_set_answers_as_the_exact_feasibility(case, solver):
     """``Star.is_empty_set`` is True exactly when the predicate polytope has
@@ -1011,7 +1011,7 @@ def _finite_box_case(name):
     return make(name)
 
 
-@pytest.mark.parametrize("solver", [None, "linprog"])
+@pytest.mark.parametrize("solver", [None, "highs"])
 @pytest.mark.parametrize("name", ["no-box", "half-open", "lower-missing"])
 def test_ensure_finite_predicate_box_holds_every_feasible_predicate_point(
         name, solver):

@@ -494,10 +494,10 @@ def test_violation_lp_hands_the_solver_choice_to_the_solver(monkeypatch):
     S = Star(np.array([[0.0, 1.0]]), np.zeros((0, 1)), np.zeros((0, 1)),
              np.array([[-1.0]]), np.array([[1.0]]))
     spec = LinearSpec(G=np.array([[1.0]]), g=np.array([0.0]))
-    for solver in ("linprog", "highs"):
+    for solver in ("highs-ds", "highs"):
         _, t = violation_lp(S, spec, include_Cd=True, lp_solver=solver)
         assert t == pytest.approx(-1.0, abs=1e-9)
-    assert seen == ["linprog", "highs"]
+    assert seen == ["highs-ds", "highs"]
 
 
 # ---------------------------------------------------------------------------

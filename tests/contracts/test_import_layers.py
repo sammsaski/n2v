@@ -59,7 +59,6 @@ MOVES = {
     "n2v.errors": "errors",
     "n2v.profiling": "_profiling",
     "n2v.utils": "top",                       # the legacy facade; lazy forwards after step 24
-    "n2v.utils.lp_solver_enum": "config",
     "n2v.utils.lpsolver": "_numerics",
     "n2v.utils.lpsolver_gpu": "_numerics",
     "n2v.utils.ns_certificate": "_numerics",
@@ -143,22 +142,21 @@ ALLOWLIST = [
 # Cross-package import cycles that exist today at runtime, each given by
 # modules it must contain. Any other cross-package cycle fails.
 ALLOWED_CYCLES = [
-    ({"n2v.config", "n2v.utils", "n2v.sets", "n2v.sets.star"},
-     "config -> utils/__init__ -> load_vnnlib -> sets/__init__ -> star -> config: latent (n2v/__init__ runs first), "
-     "gone when utils/__init__ becomes lazy forwards and lp_solver_enum merges into config.py", "step 24"),
+    ({"n2v.utils", "n2v.sets", "n2v.sets.star"},
+     "sets/star -> utils.lpsolver, which runs utils/__init__ -> load_vnnlib and falsify -> sets/__init__ -> star: "
+     "latent (n2v/__init__ imports the sets first), gone when the LP layer leaves the utils package", "step 24"),
 ]
 
 # Lazy imports that close a cycle, counted per target package of the importer
 # and frozen: a new one must be a conscious decision recorded here.
 LAZY_CYCLE_CLOSERS = {
-    "config": 1,         # lp_solver_enum:211 -> config (closes config -> lp_solver_enum); gone when they merge
     "reachability": 3,   # bounds_precomputation -> nn.reach x3 (closes nn.reach -> bounds_precomputation)
     "sets": 12,          # star/box/zono/image_star/predicate_box converting into each other
 }
 
 # Edges that must be found for the scanner to be trusted on the real tree.
 SENTINEL_EDGES = [
-    ("n2v.config", "n2v.utils.lp_solver_enum", "eager"),
+    ("n2v.utils.lpsolver", "n2v.config", "eager"),
     ("n2v.nn.reach", "n2v.utils.bounds_precomputation", "eager"),
     ("n2v.utils.verify_specification", "n2v.nn.layer_ops.flatten_reach", "lazy"),
 ]

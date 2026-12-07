@@ -59,7 +59,7 @@ def _trig_range(func, l, u, crit_off):
 # Star
 # --------------------------------------------------------------------------
 
-def trig_star(input_stars: List, kind: str, lp_solver: str = 'default') -> List:
+def trig_star(input_stars: List, kind: str, lp_solver: Optional[str] = None) -> List:
     out = []
     for s in input_stars:
         star = s.to_star() if isinstance(s, ImageStar) else s

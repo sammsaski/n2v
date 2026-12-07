@@ -34,7 +34,7 @@ from typing import List, Optional, Sequence, Union
 from n2v.sets import HalfSpace
 from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.sets.star import Star
-from n2v.utils.lp_solver_enum import LPSolver, resolve as _resolve_lp
+from n2v.config import resolve_lp_solver
 from n2v.utils.lpsolver import LPFailure
 from n2v.utils.lpsolver_gpu import gpu_available
 from n2v.utils.verify_specification import verify_specification
@@ -166,7 +166,7 @@ def verify_refine(
     layers=None,
     node_budget: int = 20000,
     time_budget: Optional[float] = None,
-    lp_solver=LPSolver.DEFAULT,
+    lp_solver=None,
     bound_mode: Optional[str] = None,
     prune_mode: Optional[str] = None,
     witness_mode: Optional[str] = None,
@@ -235,8 +235,8 @@ def verify_refine(
         node_budget: max nodes expanded before returning UNKNOWN.
         time_budget: optional wall-clock limit (seconds); returns UNKNOWN when
             exceeded (checked between nodes).
-        lp_solver: LP backend (an ``LPSolver``, a solver name, or ``None``
-            for the global config); an unknown name raises ``ValueError`` at
+        lp_solver: LP solver (one of LP_SOLVERS in n2v.config, or None for
+            the solver that is set); an unknown name raises ValueError at
             entry, before the input box is finitized.
         bound_mode: neuron-range mode for the reach: "box" (interval bounds
             from the predicate box), "lp_cpu" (exact LP bounds over the
@@ -322,8 +322,7 @@ def verify_refine(
     # Argument checks come before the finitizer: it turns every ValueError
     # into UNKNOWN, so a caller mistake reported only from inside it (a bad
     # solver name, a malformed spec) would be hidden on infinite-box inputs.
-    # The sentinel is kept, so the global config is still read per solve.
-    lp_solver = _resolve_lp(lp_solver)
+    lp_solver = resolve_lp_solver(lp_solver)
     if isinstance(spec, LinearSpec):
         specs: List[LinearSpec] = [spec]
     else:

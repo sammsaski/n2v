@@ -117,7 +117,7 @@ def softmax_attn_zono(
 
 def softmax_attn_star(
     input_stars: List[Star], shape: Sequence[int], axis: int = -1,
-    lp_solver: str = "default", bounds: str = "estimate",
+    lp_solver: Optional[str] = None, bounds: str = "estimate",
 ) -> List[Star]:
     """Sound softmax for Star logits (box-precision enclosure).
 

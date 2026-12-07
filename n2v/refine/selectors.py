@@ -18,7 +18,6 @@ from typing import List, Optional
 import numpy as np
 
 from n2v.sets.star import Star
-from n2v.utils.lp_solver_enum import LPSolver
 from n2v.refine.types import LinearSpec, NeuronKey, NeuronMeta, Witness
 from n2v.refine.witness import score_vector
 
@@ -34,7 +33,7 @@ class Selector:
         spec: LinearSpec,
         meta: List[NeuronMeta],
         faithful_witness: Witness,
-        lp_solver=LPSolver.DEFAULT,
+        lp_solver=None,
     ) -> Optional[NeuronKey]:
         raise NotImplementedError
 
@@ -42,7 +41,7 @@ class Selector:
 class FaithfulSelector(Selector):
     name = "faithful"
 
-    def choose(self, S_out, spec, meta, faithful_witness, lp_solver=LPSolver.DEFAULT):
+    def choose(self, S_out, spec, meta, faithful_witness, lp_solver=None):
         if not meta:
             return None
         h = spec.G[faithful_witness.binding_row]
@@ -69,7 +68,7 @@ class LayerOrderSelector(Selector):
 
     name = "layer_order"
 
-    def choose(self, S_out, spec, meta, faithful_witness, lp_solver=LPSolver.DEFAULT):
+    def choose(self, S_out, spec, meta, faithful_witness, lp_solver=None):
         if not meta:
             return None
         return min(meta, key=lambda nm: (nm.key.layer, nm.key.neuron)).key

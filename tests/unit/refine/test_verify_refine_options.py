@@ -28,7 +28,6 @@ import torch.nn as nn
 
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets.star import Star
-from n2v.utils.lp_solver_enum import LPSolver
 from n2v.utils.lpsolver import LPFailure, check_feasibility
 from n2v.refine import (FaithfulSelector, LayerOrderSelector, LinearSpec,
                         Status, verify_refine, verify_refine_input_crown)
@@ -571,7 +570,7 @@ def test_contract_input_boxes_on_cpu_torch_is_outward_of_exact(
         e[i] = 1.0
         objectives.extend([e, e])
         flags.extend([True, False])
-    exact = root._solve_lp_batch(objectives, flags, LPSolver.DEFAULT)
+    exact = root._solve_lp_batch(objectives, flags, None)
     assert all(v is not None for v in exact), "test setup: infeasible system"
     assert not empty, "certified-empty on a feasible system"
     for i in range(k0):
@@ -1089,7 +1088,7 @@ def test_the_default_selector_is_faithful(monkeypatch):
 
 
 def test_lp_solver_reaches_every_lp_of_the_search(monkeypatch):
-    """An explicit ``lp_solver`` (here the name 'linprog', not the default)
+    """An explicit ``lp_solver`` (here 'highs-ds', not the solver that is set)
     reaches every place that solves an LP with it: the finitizer of the input
     box, the exact witness LP and the plain split under the CPU
     configuration; the wave witness and the contracted split under the GPU
@@ -1115,14 +1114,14 @@ def test_lp_solver_reaches_every_lp_of_the_search(monkeypatch):
                  "violation_witness_wave", "split_wave"):
         spy(name)
     net, lb, ub, S_in, spec, truth = _tau_instance(0, "near")
-    res = verify_refine(S_in, net, spec, FaithfulSelector(), lp_solver="linprog",
+    res = verify_refine(S_in, net, spec, FaithfulSelector(), lp_solver="highs-ds",
                         **CPU_CONFIG)
     assert res.status is truth, res
     res = verify_refine(S_in, net, spec, LayerOrderSelector(),
-                        lp_solver="linprog", contract_inputs=True,
+                        lp_solver="highs-ds", contract_inputs=True,
                         gpu_iters=50, **GPU_CONFIG)
     assert res.status is truth, res
     for name in ("ensure_finite_predicate_box", "violation_lp", "split",
                  "violation_witness_wave", "split_wave"):
         assert seen.get(name), f"test setup: {name} was not reached"
-        assert set(seen[name]) == {LPSolver.LINPROG}, (name, seen[name])
+        assert set(seen[name]) == {"highs-ds"}, (name, seen[name])

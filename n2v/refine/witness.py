@@ -47,7 +47,6 @@ from n2v.refine.types import LinearSpec, NeuronMeta, Witness
 from n2v.utils.lpsolver import (LPFailure, _solve_lp_careful,
                                 confirm_infeasible, solve_lp)
 from n2v.utils.ns_certificate import outward_spec_rows
-from n2v.utils.lp_solver_enum import LPSolver
 
 
 def clip_to_raw_box(x: np.ndarray, input_star) -> np.ndarray:
@@ -126,7 +125,7 @@ def violation_lp(
     S: Star,
     spec: LinearSpec,
     include_Cd: bool,
-    lp_solver=LPSolver.DEFAULT,
+    lp_solver=None,
 ) -> Optional[Tuple[np.ndarray, float]]:
     """
     Solve the epigraph violation LP (module docstring) over ``S``'s predicate
@@ -259,7 +258,7 @@ def certified_prune_wave(stars: List[Star], spec: LinearSpec,
 
 def violation_witness_wave(
     stars: List[Star], spec: LinearSpec, max_iters: int = 400,
-    lp_solver=LPSolver.DEFAULT, device: Optional[str] = None,
+    lp_solver=None, device: Optional[str] = None,
 ) -> List[Optional[Tuple[np.ndarray, float]]]:
     """Approximate faithful witnesses via GPU PDHG on the epigraph LP, batched
     over a frontier wave: assemble every star's epigraph LP (variables

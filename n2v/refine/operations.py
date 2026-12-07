@@ -31,7 +31,6 @@ from typing import List, Optional
 import numpy as np
 
 from n2v.sets.star import Star
-from n2v.utils.lp_solver_enum import LPSolver
 from n2v.refine.reach_relaxed import (ConvLayer, Layer, LinearLayer, ReluLayer,
                                       _attach_provenance, _relu_layer_relaxed,
                                       apply_affine, relaxed_reach, resume_reach,
@@ -63,7 +62,7 @@ def split(
     selector: Selector,
     witness: Witness,
     *,
-    lp_solver=LPSolver.DEFAULT,
+    lp_solver=None,
     incremental: bool = True,
     gpu_iters: Optional[int] = None,
     warm_starts: bool = True,
@@ -237,7 +236,7 @@ def split_wave(
     spec: LinearSpec,
     selector: Selector,
     *,
-    lp_solver=LPSolver.DEFAULT,
+    lp_solver=None,
     deadline: Optional[float] = None,
     gpu_iters: Optional[int] = None,
 ) -> List[Optional[List[Star]]]:

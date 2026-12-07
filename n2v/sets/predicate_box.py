@@ -52,9 +52,9 @@ def ensure_finite_predicate_box(star, lp_solver=None):
             class this helper defends against), not a bound with interval
             semantics -- and it makes LP solvers fail in ways that must never
             be mistaken for an emptiness certificate.
-        lp_solver: solver for the second solve of each bound (``None`` or
-            ``'default'`` resolves via the global config); the first always
-            takes the presolve-off HiGHS path.
+        lp_solver: solver for the second solve of each bound (None is the
+            solver set with n2v.set_lp_solver); the first always takes the
+            presolve-off HiGHS path.
 
     Raises:
         ValueError: NaN in the box or ``C``/``d``; a predicate variable

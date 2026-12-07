@@ -30,7 +30,6 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from n2v.sets.star import Star
-from n2v.utils.lp_solver_enum import LPSolver
 from n2v.refine.bab import (_eval_mode_model, _finite_input_star,
                             _require_float64_model)
 from n2v.refine.reach_relaxed import extract_layers
@@ -114,7 +113,7 @@ def verify_refine_input_crown(
     # Interval bounds (the CROWN search box) are undefined on infinite
     # predicate intervals: finitize first, exactly as verify_refine does
     # (an unconfirmed emptiness report gives UNKNOWN, never a vacuous UNSAT).
-    input_star, decided = _finite_input_star(input_star, LPSolver.DEFAULT,
+    input_star, decided = _finite_input_star(input_star, None,
                                              "verify_refine_input_crown")
     if decided is not None:
         return RefineResult(decided, 0, 0)

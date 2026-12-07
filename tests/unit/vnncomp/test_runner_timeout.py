@@ -459,12 +459,11 @@ def test_a_relational_instance_proved_safe_is_written_unsat(
         onnx_arg = '"' + onnx_arg + '"'
     try:
         n2v.set_parallel(True, n_workers=3)
-        n2v.set_lp_solver("highs")
-        before = (config.parallel_lp, config.n_workers,
-                  str(config.lp_solver.value))
+        n2v.set_lp_solver("highs-ds")
+        before = (config.parallel_lp, config.n_workers, config.lp_solver)
         assert _main(monkeypatch, tmp_path, onnx_arg, spec) == R.RESULT_UNSAT
         assert (config.parallel_lp, config.n_workers,
-                str(config.lp_solver.value)) == before
+                config.lp_solver) == before
     finally:
         config.reset()
 

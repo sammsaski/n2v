@@ -5,12 +5,20 @@ What the wrapper promises, cell by cell:
 - ``solve_lp`` and ``solve_lp_batch`` return, for each objective, a value on
   the outward side of the exact optimum (a minimum not above it, a maximum
   not below it) and within the documented pad ``1e-7 * (1 + |opt|)`` of it,
-  on every HiGHS backend (the highspy path behind ``'default'``,
-  ``'linprog'`` and ``'highs'``; scipy's ``'highs-ds'`` and ``'highs-ipm'``),
+  on every HiGHS backend (the highspy path behind None and ``'highs'``;
+  scipy's ``'highs-ds'`` and ``'highs-ipm'``),
   for single and batched calls, with a finite predicate box (the certificate
   pushes a round-to-nearest optimum outward) and without one (rows only, a
   half-open box). A batch mixes minimise and maximise in an order that is not
   sorted, so an answer handed to the wrong objective is seen.
+- ``lp_bounds``, the query for optima used as bounds, returns each value one
+  safety margin outward of the exact optimum, with the status of its solve
+  and a flag that says whether a proof stands behind the value. ``solve_lp``
+  carries the same flag in its info.
+- No value that is not a number leaves the wrapper as an optimum: where
+  HiGHS reports ``inf`` or NaN (a cost of 1e20 or more), the answer is the
+  proven bound or a failure, and a bound whose sum with its constant
+  overflows is the infinity that claims nothing.
 - An LP with no optimum has no value: an infeasible system is ``None`` and
   status ``'infeasible'``, an unbounded objective is ``None`` and status
   ``'unbounded'`` (never a finite number that a caller would use as a bound).
@@ -33,6 +41,7 @@ only the certificate keeps it outward. There is no layout in this file: every
 vector is in the variable order of ``A``'s columns.
 """
 
+import logging
 import types
 import warnings
 from fractions import Fraction
@@ -40,27 +49,26 @@ from fractions import Fraction
 import cvxpy as cp
 import numpy as np
 import pytest
-import scipy.sparse as sparse
 from scipy.optimize import OptimizeResult
 
 import n2v.utils.lpsolver as lpsolver
-from n2v.config import config
+from n2v.config import HIGHS_SOLVERS, config
 from n2v.sets import Star
 from n2v.sets.predicate_box import ensure_finite_predicate_box
-from n2v.utils.lpsolver import (LPFailure, _solve_lp_careful,
+from n2v.utils.lpsolver import (LPFailure, _outward_optima,
+                                _outward_optimum, _solve_lp_careful,
                                 check_feasibility, confirm_infeasible,
-                                solve_lp, solve_lp_batch,
-                                solve_lp_no_presolve)
+                                lp_bounds, solve_lp, solve_lp_batch,
+                                _solve_lp_no_presolve)
 from tests._oracles import rational as R
-from tests.known_bugs import known_bug
 
-# Every HiGHS solver name, for the loops of a cell.
-HIGHS_SINGLE = ("default", "linprog", "highs", "highs-ds", "highs-ipm")
-HIGHS_BATCH = ("default", "linprog", "highs-ds", "highs-ipm")
-# One name per distinct route, for the grids: 'linprog' and 'highs' take the
-# same highspy path, so 'highs' is run in the loops only; 'default' differs
-# from 'linprog' by its resolution through the global setting.
-HIGHS_ROUTES = ("default", "linprog", "highs-ds", "highs-ipm")
+# Every HiGHS solver, for the loops of a cell and for the grids. None is the
+# solver that is set: it takes the path of 'highs' and differs from it by its
+# resolution through the setting. The single and the batched calls take the
+# same names.
+HIGHS_SINGLE = (None, "highs", "highs-ds", "highs-ipm")
+HIGHS_BATCH = HIGHS_SINGLE
+HIGHS_ROUTES = HIGHS_SINGLE
 CVXPY_SOLVERS = ("CLARABEL", "SCS", "OSQP")
 # The documented pad of an LP optimum used as a bound (lpsolver._LP_PAD).
 PAD = 1e-7
@@ -242,7 +250,7 @@ def test_single_solve_without_a_finite_box_is_exact_on_dyadic_rows(solver,
 
 @pytest.mark.parametrize("box", ["finite", "none"])
 def test_solve_without_presolve_is_outward_and_within_the_pad(box):
-    """``solve_lp_no_presolve``, the careful re-solve that the default solve
+    """``_solve_lp_no_presolve``, the careful re-solve that the default solve
     and the predicate-box finitizer fall back to: same promise as
     ``solve_lp``. Catches a sense or row error in that separate model."""
     if box == "finite":
@@ -253,11 +261,11 @@ def test_solve_without_presolve_is_outward_and_within_the_pad(box):
         verts = _vertices(A, b, lb, ub)
         for k, f in enumerate(objectives):
             for minimize in (True, False):
-                _, value, status, _ = solve_lp_no_presolve(f, A, b, lb, ub,
+                _, value, status, _ = _solve_lp_no_presolve(f, A, b, lb, ub,
                                                            minimize=minimize)
                 assert status == "optimal", status
                 _check(value, _exact(f, verts, minimize), minimize,
-                       f"solve_lp_no_presolve(box={box}) objective {k}")
+                       f"_solve_lp_no_presolve(box={box}) objective {k}")
 
 
 def test_equality_rows_are_kept():
@@ -269,7 +277,7 @@ def test_equality_rows_are_kept():
     A = np.vstack([_DYADIC_A, Aeq, -Aeq])
     b = np.concatenate([_DYADIC_B, beq, -beq])
     verts = _dyadic_vertices(A, b)
-    for solver in ("default", "highs-ds"):
+    for solver in (None, "highs-ds"):
         for k, f in enumerate(_DYADIC_F):
             for minimize in (True, False):
                 _, value, status, _ = solve_lp(
@@ -281,8 +289,8 @@ def test_equality_rows_are_kept():
 
 
 def test_the_default_solver_follows_the_global_setting():
-    """``lp_solver='default'`` resolves to ``config.lp_solver``; with the
-    global default set to scipy's dual simplex the answer must still be the
+    """``lp_solver=None`` resolves to ``config.lp_solver``; with the
+    setting at scipy's dual simplex the answer must still be the
     exact optimum (catches a resolution that drops the sense or the rows on
     the scipy route)."""
     verts = _dyadic_vertices(_DYADIC_A, _DYADIC_B)
@@ -291,7 +299,7 @@ def test_the_default_solver_follows_the_global_setting():
         for k, f in enumerate(_DYADIC_F):
             for minimize in (True, False):
                 value = _single(f, _DYADIC_A, _DYADIC_B, None, None,
-                                "default", minimize)
+                                None, minimize)
                 _check(value, _exact(f, verts, minimize), minimize,
                        f"default -> highs-ds, objective {k}")
         values = solve_lp_batch(_DYADIC_F, _DYADIC_A, _DYADIC_B,
@@ -552,7 +560,7 @@ def test_cvxpy_backends_give_no_value_without_an_optimum(solver):
 
 
 # --------------------------------------------------------------------------- #
-# A box alone, sparse rows, feasibility without inequality rows                 #
+# A box alone, feasibility without inequality rows                              #
 # --------------------------------------------------------------------------- #
 _BOX_LB = np.array([-1.0, -0.5, 0.25])
 _BOX_UB = np.array([0.75, 1.0, 1.5])
@@ -591,13 +599,7 @@ def test_an_lp_on_a_box_alone_is_outward_and_within_the_pad(solver, rows):
                    f"objective {k}")
 
 
-@pytest.mark.parametrize("rows", [
-    "none",
-    pytest.param("zero-rows", marks=known_bug(
-        17, "solve_lp on a CVXPY solver crashes on a row matrix with no rows "
-            "(A of shape (0, n), b of shape (0,)): CVXPY raises 'Invalid "
-            "dimensions (0, n)' while every HiGHS route answers",
-        raises=ValueError))])
+@pytest.mark.parametrize("rows", ["none", "zero-rows"])
 @pytest.mark.parametrize("solver", CVXPY_SOLVERS)
 def test_cvxpy_backends_solve_an_lp_on_a_box_alone(solver, rows):
     """The box-only LPs above on the CVXPY route: each value within the
@@ -616,35 +618,6 @@ def test_cvxpy_backends_solve_an_lp_on_a_box_alone(solver, rows):
             assert status in ("optimal", "optimal_inaccurate"), status
             assert abs(value - exact) <= tol * (1 + abs(exact)), (
                 solver, k, minimize, value, exact)
-
-
-@pytest.mark.parametrize("solver", ["highs-ds", "highs-ipm"])
-def test_sparse_rows_on_the_scipy_route_are_kept(solver):
-    """``scipy.sparse`` inequality rows, and sparse equality rows, on the
-    single scipy solve (the route that accepts them; no certificate is formed
-    for sparse rows, and the dyadic optima need none): the exact optimum of
-    each objective in both senses. Catches sparse rows dropped, or passed
-    without their right-hand side."""
-    import scipy.sparse as sparse
-    A = sparse.csr_matrix(_DYADIC_A)
-    Aeq, beq = sparse.csr_matrix([[1.0, 0.0, -1.0]]), np.array([-1.0])
-    plain = _dyadic_vertices(_DYADIC_A, _DYADIC_B)
-    cut = _dyadic_vertices(
-        np.vstack([_DYADIC_A, Aeq.toarray(), -Aeq.toarray()]),
-        np.concatenate([_DYADIC_B, beq, -beq]))
-    for k, f in enumerate(_DYADIC_F):
-        for minimize in (True, False):
-            _, value, status, _ = solve_lp(f, A, _DYADIC_B, lp_solver=solver,
-                                           minimize=minimize)
-            assert status == "optimal", status
-            _check(value, _exact(f, plain, minimize), minimize,
-                   f"solve_lp({solver}) with sparse A, objective {k}")
-            _, value, status, _ = solve_lp(f, A, _DYADIC_B, Aeq=Aeq, beq=beq,
-                                           lp_solver=solver,
-                                           minimize=minimize)
-            assert status == "optimal", status
-            _check(value, _exact(f, cut, minimize), minimize,
-                   f"solve_lp({solver}) with sparse A and Aeq, objective {k}")
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -740,20 +713,18 @@ def test_padded_lp_ranges_move_outward_and_keep_constants():
 
 @pytest.mark.parametrize("asked, kept", [
     ("SCS", False), ("CLARABEL", False), ("OSQP", False),
-    ("highs-ds", True), ("highs-ipm", True), ("linprog", True),
-    ("highs", True)])
+    ("highs-ds", True), ("highs-ipm", True), ("highs", True)])
 def test_bound_lps_are_routed_to_highs(asked, kept):
     """``_bound_lp_solver``, which picks the solver for every LP whose
     optimum becomes a bound inside a reach: a CVXPY solver is replaced by
     HiGHS (the pad is sized for HiGHS; SCS optima lie up to 5.7e-5 inside
     the range), and a HiGHS variant the caller chose is kept. Catches the
     requested solver returned unchanged."""
-    from n2v.utils.lp_solver_enum import LPSolver
     from n2v.utils.lpsolver import _bound_lp_solver
     got = _bound_lp_solver(asked)
-    assert got.is_scipy(), f"bound LPs asked for {asked!r} run on {got!r}"
+    assert got in HIGHS_SOLVERS, f"bound LPs asked for {asked!r} run on {got!r}"
     if kept:
-        assert got == LPSolver(asked), (asked, got)
+        assert got == asked, (asked, got)
 
 
 # --------------------------------------------------------------------------- #
@@ -771,18 +742,14 @@ def test_bound_lps_are_routed_to_highs(asked, kept):
 # - "wide-row": 1024 x0 - 2**-33 x1 <= 0 with x1 <= 2**43, so x0 <= 1 again.
 #   Scaling this row into [0.5, 1) would push 2**-33 below 1e-12; the row
 #   scaling must stop short of that.
-# - "huge-row": 2**66 x0 + 2**-30 x1 <= 2**66 with x1 fixed at 0 by two rows
-#   (a degenerate coordinate), so x0 <= 1. HiGHS rejects a row with an entry
-#   above 1e15 and the wide range of the row stops the scaling early, so only
-#   the cap that scales every row below 2**49 lets the row reach HiGHS (lost,
-#   x0 has no upper bound).
 # - "row-factors": the dyadic polytope with every row multiplied by its own
 #   power of two between 2**-40 and 2**40 (exact: the same polytope). Row 6,
 #   which binds, then has entries of 2**-42 (2.3e-13): it must be scaled up
 #   before HiGHS sees it, and every right-hand side must be scaled with its
 #   row.
 # - "entry-below-threshold": the tiny-entry problem with 2**-41 (4.5e-13),
-#   below the lowered threshold, where HiGHS drops it (registry SET-7).
+#   below the lowered threshold: the row must be scaled up before HiGHS sees
+#   it, or HiGHS drops the entry and solves x0 <= 0.
 _ROW_FACTORS = 2.0 ** np.array([-30, 27, -12, 40, 3, -27, -40, 30, 0, -20,
                                 12])
 
@@ -797,21 +764,10 @@ _SCALED_PROBLEMS = {
     "wide-row": (np.array([[1024.0, -2.0 ** -33], [-1.0, 0.0], [0.0, 1.0],
                            [0.0, -1.0]]),
                  np.array([0.0, 0.0, 2.0 ** 43, 0.0])),
-    "huge-row": (np.array([[2.0 ** 66, 2.0 ** -30], [-1.0, 0.0], [0.0, 1.0],
-                           [0.0, -1.0]]),
-                 np.array([2.0 ** 66, 0.0, 0.0, 0.0])),
     "row-factors": (_DYADIC_A * _ROW_FACTORS[:, None],
                     _DYADIC_B * _ROW_FACTORS),
     "entry-below-threshold": _tiny_entry(2.0 ** -41),
 }
-
-_ENTRY_DROPPED = known_bug(
-    17, "HiGHS drops constraint coefficients at or below 1e-12 and an LP "
-        "without a finite box has no certificate that would catch it: "
-        "solve_lp, solve_lp_batch, the careful re-solve and the Star range "
-        "queries answer max x0 = 0 over x0 - 2**-41 x1 <= 0, 0 <= x1 <= "
-        "2**41, for the exact maximum 1 (registry SET-7)")
-
 
 def _float_vertices(A, b, lb=None, ub=None):
     """``_vertices`` of a problem whose vertices must all be float64 numbers
@@ -822,10 +778,7 @@ def _float_vertices(A, b, lb=None, ub=None):
     return verts
 
 
-@pytest.mark.parametrize("problem", [
-    pytest.param(name, marks=(_ENTRY_DROPPED
-                              if name == "entry-below-threshold" else ()))
-    for name in _SCALED_PROBLEMS])
+@pytest.mark.parametrize("problem", list(_SCALED_PROBLEMS))
 def test_rows_of_very_different_scales_are_solved_as_given(problem):
     """The problems above with no finite box, min and max of each coordinate
     and of their sum: the exact optimum, on the outward side, from every
@@ -835,9 +788,9 @@ def test_rows_of_very_different_scales_are_solved_as_given(problem):
     finite predicate box that ``ensure_finite_predicate_box`` computes for
     it). Catches a HiGHS model built without the lowered small-matrix
     threshold, scipy not asked for it, a row scaling that ignores the
-    guard on its smallest entry, drops the cap below 2**49, does not scale
-    small rows up or forgets a right-hand side: each solves another
-    polytope, and nothing here can certify the answer back."""
+    guard on its smallest entry, does not scale small rows up or forgets a
+    right-hand side: each solves another polytope, and nothing here can
+    certify the answer back."""
     A, b = _SCALED_PROBLEMS[problem]
     n = A.shape[1]
     verts = _float_vertices(A, b)
@@ -849,7 +802,7 @@ def test_rows_of_very_different_scales_are_solved_as_given(problem):
         for solver in HIGHS_SINGLE:
             _check(_single(f, A, b, None, None, solver, minimize), opt,
                    minimize, f"solve_lp({solver}) {problem} objective {k}")
-        for name, solve in (("solve_lp_no_presolve", solve_lp_no_presolve),
+        for name, solve in (("_solve_lp_no_presolve", _solve_lp_no_presolve),
                             ("_solve_lp_careful", _solve_lp_careful)):
             _, value, status, _ = solve(f, A, b, None, None,
                                         minimize=minimize)
@@ -865,7 +818,7 @@ def test_rows_of_very_different_scales_are_solved_as_given(problem):
             _check(value, exact[k, minimize], minimize,
                    f"solve_lp_batch({solver}) {problem} objective {k}")
     star = Star(np.hstack([np.zeros((n, 1)), np.eye(n)]), A, b.reshape(-1, 1))
-    for solver in ("default", "highs-ds"):
+    for solver in (None, "highs-ds"):
         lo, hi = star.get_ranges(lp_solver=solver)
         for i in range(n):
             what = f"Star({solver}) {problem} entry {i}"
@@ -882,6 +835,151 @@ def test_rows_of_very_different_scales_are_solved_as_given(problem):
             f"{problem}: predicate box lower end {i} above the exact minimum")
         assert Fraction(float(boxed.predicate_ub[i, 0])) >= exact[i, False], (
             f"{problem}: predicate box upper end {i} below the exact maximum")
+
+
+# --------------------------------------------------------------------------- #
+# A row too wide for the solver                                                 #
+# --------------------------------------------------------------------------- #
+# 2**66 x0 + 2**-30 x1 <= 2**66 with x0 >= 0 and x1 fixed at 0 by two rows, so
+# x0 <= 1. The entries of the first row are 2**96 apart. HiGHS rejects an
+# entry above 1e15 and drops one at or below 1e-12, a window of 2**88, so no
+# factor brings the whole row to the solver: scaled under the upper limit, its
+# small entry is dropped.
+_TOO_WIDE_A = np.array([[2.0 ** 66, 2.0 ** -30], [-1.0, 0.0], [0.0, 1.0],
+                        [0.0, -1.0]])
+_TOO_WIDE_B = np.array([2.0 ** 66, 0.0, 0.0, 0.0])
+_TOO_WIDE_F = [np.array([1.0, 0.0]), np.array([0.0, 1.0]), np.ones(2)]
+_NO_ANSWER_NEEDED = ("optimal", "optimal_inaccurate", "infeasible",
+                     "unbounded")
+
+
+def test_a_row_too_wide_for_the_solver_is_not_answered_without_a_box():
+    """With no finite box nothing can check a solve of the system that HiGHS
+    sees, which is not the system given. Every HiGHS route must give no value
+    and no verdict: single solves, batches, the careful re-solve and its
+    wrapper. The Star over the same rows claims no finite range, and the step
+    that makes its box finite refuses. Catches an LP solved without its
+    dropped entry and answered as if it were the LP given."""
+    A, b = _TOO_WIDE_A, _TOO_WIDE_B
+    for f in _TOO_WIDE_F:
+        for minimize in (True, False):
+            for solver in HIGHS_SINGLE:
+                _, value, status, _ = solve_lp(f, A, b, lp_solver=solver,
+                                               minimize=minimize)
+                assert value is None and status not in _NO_ANSWER_NEEDED, (
+                    solver, minimize, status, value)
+            for solve in (_solve_lp_no_presolve, _solve_lp_careful):
+                _, value, status, _ = solve(f, A, b, None, None,
+                                            minimize=minimize)
+                assert value is None and status not in _NO_ANSWER_NEEDED, (
+                    solve.__name__, minimize, status, value)
+    for solver in HIGHS_BATCH:
+        values = solve_lp_batch(_TOO_WIDE_F + _TOO_WIDE_F, A, b, None, None,
+                                [True] * 3 + [False] * 3, lp_solver=solver)
+        assert values == [None] * 6, (solver, values)
+    star = Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), A, b.reshape(-1, 1))
+    for solver in (None, "highs-ds"):
+        lo, hi = star.get_ranges(lp_solver=solver)
+        assert np.all(lo == -np.inf) and np.all(hi == np.inf), (solver, lo, hi)
+    with pytest.raises(ValueError, match="no trustworthy finite predicate box"):
+        ensure_finite_predicate_box(star)
+
+
+def test_a_row_too_wide_for_the_solver_is_solved_outward_over_a_finite_box():
+    """Inside the box [0, 4] x [-1, 1] the optimum of every objective is
+    checked against the rows as given, so each HiGHS route answers: the exact
+    optimum, on the outward side and within the pad, singly and in a batch.
+    Catches a row scaling without the limit below 2**49 (HiGHS then rejects
+    the whole row and x0 runs to the box end 4) and a proof computed from the
+    scaled rows."""
+    A, b = _TOO_WIDE_A, _TOO_WIDE_B
+    lb, ub = np.array([0.0, -1.0]), np.array([4.0, 1.0])
+    verts = _float_vertices(A, b, lb, ub)
+    exact = {(k, mn): _exact(f, verts, mn)
+             for k, f in enumerate(_TOO_WIDE_F) for mn in (True, False)}
+    for (k, minimize), opt in exact.items():
+        for solver in HIGHS_SINGLE:
+            _check(_single(_TOO_WIDE_F[k], A, b, lb, ub, solver, minimize),
+                   opt, minimize, f"solve_lp({solver}) objective {k}")
+    order = [(2, False), (0, True), (1, False), (0, False), (2, True),
+             (1, True)]
+    for solver in HIGHS_BATCH:
+        values = solve_lp_batch([_TOO_WIDE_F[k] for k, _ in order], A, b, lb,
+                                ub, [mn for _, mn in order], lp_solver=solver)
+        for (k, minimize), value in zip(order, values):
+            _check(value, exact[k, minimize], minimize,
+                   f"solve_lp_batch({solver}) objective {k}")
+
+
+# x0 - 2**-96 x1 <= 0 over the box [0, 4] x [0, 2**96], so x0 <= 2**-96 x1 <= 1.
+# No row scaling keeps both entries, and HiGHS sees x0 <= 0 on every route: its
+# own maximum of x0 is 0 for the exact 1.
+_LOST_A, _LOST_B = np.array([[1.0, -2.0 ** -96]]), np.array([0.0])
+_LOST_LB, _LOST_UB = np.zeros(2), np.array([4.0, 2.0 ** 96])
+_LOST_F = np.array([1.0, 0.0])
+
+
+def test_a_lost_entry_over_a_finite_box_is_answered_by_the_proof():
+    """The maximum of x0 comes from the bound proven for the rows as given,
+    not from the solver's value: 1 on the outward side and within the pad,
+    from every HiGHS route, singly, in a batch and from the careful solve.
+    Catches the solver's value of the rows it kept returned as the optimum
+    (0, which cuts off every point with x0 > 0)."""
+    exact = Fraction(1)
+    for solver in HIGHS_SINGLE:
+        _check(_single(_LOST_F, _LOST_A, _LOST_B, _LOST_LB, _LOST_UB, solver,
+                       False), exact, False, f"solve_lp({solver})")
+    for solver in HIGHS_BATCH:
+        (value,) = solve_lp_batch([_LOST_F], _LOST_A, _LOST_B, _LOST_LB,
+                                  _LOST_UB, [False], lp_solver=solver)
+        _check(value, exact, False, f"solve_lp_batch({solver})")
+    _, value, status, info = _solve_lp_careful(_LOST_F, _LOST_A, _LOST_B,
+                                               _LOST_LB, _LOST_UB,
+                                               minimize=False)
+    assert status == "optimal" and info["proven"] is True, (status, info)
+    _check(value, exact, False, "_solve_lp_careful")
+    for solver in HIGHS_BATCH:
+        (bound,) = lp_bounds([_LOST_F], _LOST_A, _LOST_B, _LOST_LB, _LOST_UB,
+                             [False], lp_solver=solver)
+        _check_bound(bound, exact, False, f"lp_bounds({solver})")
+
+
+@pytest.mark.parametrize("solver", HIGHS_SINGLE)
+def test_a_lost_entry_beside_an_equality_row_is_answered_by_the_proof(solver):
+    """The same row in three variables with the equality row x2 = 1/2. The
+    proof covers equality rows, so the maximum of x0 comes from the bound
+    proven for the rows as given: 1, on the outward side, within the pad and
+    flagged proven. Catches the solver's 0 returned as the maximum, and a
+    proof that stops at an equality row (no answer)."""
+    A = np.array([[1.0, -2.0 ** -96, 0.0]])
+    Aeq, beq = np.array([[0.0, 0.0, 1.0]]), np.array([0.5])
+    lb, ub = np.zeros(3), np.array([4.0, 2.0 ** 96, 1.0])
+    _, value, status, info = solve_lp(np.array([1.0, 0.0, 0.0]), A, _LOST_B,
+                                      Aeq, beq, lb, ub, lp_solver=solver,
+                                      minimize=False)
+    assert status == "optimal", status
+    _check(value, Fraction(1), False, f"solve_lp({solver}) with Aeq")
+    assert info["proven"] is True, info
+
+
+def test_a_lost_entry_without_row_multipliers_is_not_answered(monkeypatch):
+    """The proof is built from the solver's row multipliers. A solve that
+    returns none leaves the solver's value unchecked: no value from a single
+    solve, a batch or the careful solve. Catches a fall back to the solver's
+    value when there is nothing to prove it with."""
+    monkeypatch.setattr(lpsolver, "_highs_row_multipliers", lambda *a, **k: None)
+    monkeypatch.setattr(lpsolver, "_scipy_row_multipliers", lambda *a, **k: None)
+    for solver in (None, "highs-ds"):
+        _, value, status, _ = solve_lp(_LOST_F, _LOST_A, _LOST_B, lb=_LOST_LB,
+                                       ub=_LOST_UB, lp_solver=solver,
+                                       minimize=False)
+        assert value is None and status not in _NO_ANSWER_NEEDED, (
+            solver, status, value)
+        assert solve_lp_batch([_LOST_F], _LOST_A, _LOST_B, _LOST_LB, _LOST_UB,
+                              [False], lp_solver=solver) == [None], solver
+    _, value, status, _ = _solve_lp_careful(_LOST_F, _LOST_A, _LOST_B,
+                                            _LOST_LB, _LOST_UB, minimize=False)
+    assert value is None and status not in _NO_ANSWER_NEEDED, (status, value)
 
 
 # --------------------------------------------------------------------------- #
@@ -918,23 +1016,58 @@ def test_equality_rows_with_a_finite_box_keep_the_exact_optimum():
                        f"solve_lp({solver}) with Aeq and a box, objective {k}")
 
 
+def _cut_problem(seed):
+    """``_finite_box_problem`` cut by one random plane through its interior
+    point (the first draw of that problem)."""
+    A, b, lb, ub, objectives = _finite_box_problem(seed)
+    x0 = (np.random.default_rng(seed).uniform(-1, 1, 3)
+          + np.array([0.0, 0.5, -0.25]))
+    Aeq = np.random.default_rng(1000 + seed).standard_normal((1, 3))
+    return A, b, Aeq, Aeq @ x0, lb, ub, objectives
+
+
+@pytest.mark.parametrize("solver", HIGHS_SINGLE)
+def test_equality_rows_with_a_finite_box_are_outward_on_random_rows(solver):
+    """Random float64 rows, one equality row and a finite box. The solver's
+    own optimum lands inside the exact one about half of the time, and only
+    a proof that knows the equality row moves it out: each value is outward
+    with zero slack, within the pad, and flagged proven. Catches an optimum
+    with equality rows returned as the solver gave it."""
+    for seed in _SEEDS[:6]:
+        A, b, Aeq, beq, lb, ub, objectives = _cut_problem(seed)
+        verts = _vertices(np.vstack([A, Aeq, -Aeq]),
+                          np.concatenate([b, beq, -beq]), lb, ub)
+        for k, f in enumerate(objectives):
+            for minimize in (True, False):
+                _, value, status, info = solve_lp(
+                    f, A, b, Aeq=Aeq, beq=beq, lb=lb, ub=ub, lp_solver=solver,
+                    minimize=minimize)
+                assert status == "optimal", (solver, seed, k, status)
+                _check(value, _exact(f, verts, minimize), minimize,
+                       f"solve_lp({solver}) with Aeq, seed {seed}, "
+                       f"objective {k}")
+                assert info["proven"] is True, (solver, seed, k, info)
+
+
 @pytest.mark.parametrize("solver", CVXPY_SOLVERS)
 def test_cvxpy_backends_keep_equality_rows(solver):
     """The equality cut above on the CVXPY route, without and with the finite
     box: each value within the solver's accuracy of the exact optimum of the
-    cut polytope (``_CVXPY_TOL``; outwardness is registry row SET-6). Catches
-    the equality rows dropped or written as one inequality on that route,
-    which the other equality cells do not run."""
+    cut polytope (``_CVXPY_TOL``; outwardness is registry row SET-6), and
+    never flagged proven, since nothing on this route proves it. Catches the
+    equality rows dropped or written as one inequality on that route, which
+    the other equality cells do not run."""
     tol = _CVXPY_TOL[solver]
     for lb, ub in ((None, None), (_EQ_LB, _EQ_UB)):
         verts = _cut_vertices(lb, ub)
         for k, f in enumerate(_DYADIC_F):
             for minimize in (True, False):
-                _, value, status, _ = _cvxpy(lambda: solve_lp(
+                _, value, status, info = _cvxpy(lambda: solve_lp(
                     f, _DYADIC_A, _DYADIC_B, Aeq=_EQ_AEQ, beq=_EQ_BEQ, lb=lb,
                     ub=ub, lp_solver=solver, minimize=minimize))
                 exact = float(_exact(f, verts, minimize))
                 assert status in ("optimal", "optimal_inaccurate"), status
+                assert info["proven"] is False, info
                 assert abs(value - exact) <= tol * (1 + abs(exact)), (
                     solver, lb is not None, k, minimize, value, exact)
 
@@ -1007,23 +1140,6 @@ def test_a_solve_stopped_by_a_limit_is_a_failure_not_a_verdict(solver):
                 f"{what}: {value!r} for the exact {float(exact)!r}")
         else:
             assert value is None, f"{what}: status {status!r}, value {value!r}"
-
-
-@pytest.mark.parametrize("solver", ["highs-ds", "highs-ipm"])
-def test_a_model_error_is_a_failure_not_a_verdict(solver):
-    """``scipy.sparse`` rows reach HiGHS unscaled, and a row with an entry
-    above HiGHS's limit of 1e15 (2**54 x0 + x1 <= 2**54) is a model error,
-    which scipy files under its infeasible code 2. The LP is feasible
-    (x = 0), so the status must be a failure and carry no value, in both
-    senses. Catches a status read from scipy's code 2 alone."""
-    A = sparse.csr_matrix(np.array([[2.0 ** 54, 1.0], [-1.0, 0.0],
-                                    [0.0, 1.0]]))
-    b = np.array([2.0 ** 54, 0.5, 1.0])
-    for minimize in (True, False):
-        _, value, status, _ = solve_lp(np.array([1.0, 0.0]), A, b,
-                                       lb=-np.ones(2), ub=np.ones(2),
-                                       lp_solver=solver, minimize=minimize)
-        assert value is None and status.startswith("failed"), (status, value)
 
 
 def _scipy_result(code, message, n, m):
@@ -1199,8 +1315,8 @@ def test_an_unconfirmed_infeasible_report_is_not_emptiness(box, monkeypatch):
     slab_b = _DYADIC_B.copy()
     slab_b[0] = -1.875 + 1.0 / 1024
     _vertices(_DYADIC_A, slab_b)            # setup check: the slab holds points
-    lb, ub, solver = {"none": (None, None, "default"),
-                      "half_open": (np.full(3, -10.0), None, "default"),
+    lb, ub, solver = {"none": (None, None, None),
+                      "half_open": (np.full(3, -10.0), None, None),
                       "finite": (np.full(3, -10.0), np.full(3, 10.0),
                                  "highs-ds")}[box]
     for b in (_DYADIC_B, slab_b):
@@ -1257,7 +1373,7 @@ def test_a_row_of_zeros_still_constrains(rhs):
     for minimize in (True, False):
         results = [(s, *solve_lp(f, A, b, lp_solver=s, minimize=minimize)[1:3])
                    for s in HIGHS_SINGLE]
-        results.append(("solve_lp_no_presolve", *solve_lp_no_presolve(
+        results.append(("_solve_lp_no_presolve", *_solve_lp_no_presolve(
             f, A, b, None, None, minimize=minimize)[1:3]))
         results += [(f"batch {s}", solve_lp_batch(
             [f], A, b, None, None, [minimize], lp_solver=s)[0],
@@ -1272,14 +1388,14 @@ def test_a_row_of_zeros_still_constrains(rhs):
 
 
 def test_the_careful_solves_have_no_optimum_without_one():
-    """``solve_lp_no_presolve`` and ``_solve_lp_careful`` (the re-solve of
+    """``_solve_lp_no_presolve`` and ``_solve_lp_careful`` (the re-solve of
     an undecided LP and the solve behind the finite predicate box) on the
     empty system, on a box with crossed bounds and on the set open below:
     'infeasible' for the first two and 'unbounded' for min x1 over the last,
     no value for any, while max x1 over that set keeps its exact value 1.
     Catches an unbounded objective reported 'infeasible' (an empty set to
     the caller) and a placeholder value given for an LP with no optimum."""
-    for solve in (solve_lp_no_presolve, _solve_lp_careful):
+    for solve in (_solve_lp_no_presolve, _solve_lp_careful):
         for minimize in (True, False):
             for A, b, lb, ub in ((_EMPTY_A, _EMPTY_B, None, None),
                                  (_OPEN_A, _OPEN_B, np.array([1.0, -1.0]),
@@ -1307,8 +1423,8 @@ def test_an_lp_without_variables_is_never_reported_empty():
     f = np.zeros(0)
     calls = [(f"solve_lp({s})", lambda s=s: solve_lp(f, lp_solver=s))
              for s in HIGHS_SINGLE + CVXPY_SOLVERS]
-    calls.append(("solve_lp_no_presolve",
-                  lambda: solve_lp_no_presolve(f, None, None, None, None)))
+    calls.append(("_solve_lp_no_presolve",
+                  lambda: _solve_lp_no_presolve(f, None, None, None, None)))
     for name, call in calls:
         try:
             _, value, status, _ = _cvxpy(call)
@@ -1326,3 +1442,362 @@ def test_an_lp_without_variables_is_never_reported_empty():
         except ValueError:
             continue
         assert values in ([None], [0.0]), (s, values)
+
+
+# --------------------------------------------------------------------------- #
+# The bound query                                                               #
+# --------------------------------------------------------------------------- #
+def _check_bound(bound, exact, minimize, what, proven=True):
+    """``bound`` is an optimum of ``lp_bounds``: its flag is ``proven`` and
+    its value lies outward of ``exact`` by the safety margin, no less (the
+    margin is added) and at most twice (what is under the margin is within
+    the pad). A value without a proof may start a tenth of the margin
+    inside."""
+    assert bound.status == "optimal", f"{what}: status {bound.status!r}"
+    assert bound.proven is proven, f"{what}: proven is {bound.proven}"
+    gap = float(Fraction(float(bound.value)) - exact)
+    if minimize:
+        gap = -gap
+    margin = PAD * (1 + abs(float(exact)))
+    least = 0.99 if proven else 0.9
+    assert least * margin <= gap <= 2.01 * margin, (
+        f"{what}: the bound {bound.value!r} is {gap:.3g} outward of the "
+        f"exact optimum {float(exact)!r}; the margin is {margin:.3g}")
+
+
+@pytest.mark.parametrize("solver", HIGHS_ROUTES + CVXPY_SOLVERS)
+def test_lp_bounds_are_proven_and_carry_the_margin_over_a_finite_box(solver):
+    """Each bound of a batch that mixes senses holds the exact optimum, is
+    flagged proven and lies one safety margin outward of it, whichever
+    solver the caller names (a CVXPY name is answered by HiGHS). Catches a
+    margin left out or added twice, a flag that is not set, and an answer at
+    the wrong position or sense."""
+    order = [(k, mn) for k, mn in _MIXED_ORDER if k < 3]
+    for seed in _SEEDS[:4]:
+        A, b, lb, ub, objectives = _finite_box_problem(seed)
+        verts = _vertices(A, b, lb, ub)
+        bounds = lp_bounds([objectives[k] for k, _ in order], A, b, lb, ub,
+                           [mn for _, mn in order], lp_solver=solver)
+        for (k, minimize), bound in zip(order, bounds):
+            _check_bound(bound, _exact(objectives[k], verts, minimize),
+                         minimize,
+                         f"lp_bounds({solver}) seed {seed} objective {k}")
+
+
+def test_lp_bounds_log_the_replacement_of_a_cvxpy_solver_once(monkeypatch,
+                                                               caplog):
+    """A CVXPY solver named for a bound is replaced by HiGHS, and the log
+    says so once per solver, not once per call. The answers are those of
+    HiGHS."""
+    monkeypatch.setattr(lpsolver, "_REPLACED_SOLVERS_LOGGED", set())
+    A, b, lb, ub, objectives = _finite_box_problem(0)
+    with caplog.at_level(logging.WARNING, logger="n2v.lp"):
+        first = lp_bounds(objectives, A, b, lb, ub, lp_solver="SCS")
+        again = lp_bounds(objectives, A, b, lb, ub, lp_solver="SCS")
+        lp_bounds(objectives, A, b, lb, ub, lp_solver="CLARABEL")
+        highs = lp_bounds(objectives, A, b, lb, ub, lp_solver="highs")
+    notices = [record.getMessage() for record in caplog.records
+               if "HiGHS and not with" in record.getMessage()]
+    assert [("SCS" in n, "CLARABEL" in n) for n in notices] == [
+        (True, False), (False, True)], notices
+    assert first == again == highs
+
+
+def test_lp_bounds_take_the_margin_on_the_value_with_its_constant():
+    """The bound is on ``constant + f'x``. With the constant 2**40 the sum
+    rounds by 1e-4, far more than the margin of the LP optimum alone, so the
+    margin must be taken on the sum. Both senses, the reference in
+    rationals. Catches the margin taken before the constant is added, and a
+    constant dropped or handed to the wrong objective."""
+    A, b, lb, ub, objectives = _finite_box_problem(1)
+    verts = _vertices(A, b, lb, ub)
+    constants = [2.0 ** 40, -3.25, 0.0]
+    for minimize in (True, False):
+        bounds = lp_bounds(objectives, A, b, lb, ub, [minimize] * 3,
+                           constants=constants)
+        for k, bound in enumerate(bounds):
+            exact = (Fraction(constants[k])
+                     + _exact(objectives[k], verts, minimize))
+            _check_bound(bound, exact, minimize,
+                         f"objective {k} with its constant")
+
+
+def test_an_objective_of_zeros_is_its_constant_exactly():
+    """An entry without generators is a constant: its bound is that number
+    itself, proven and without a margin, in both senses, so a caller can
+    still read the entry as a constant. On an empty system there is no
+    value. Catches a margin put on a constant, and a constant answered for
+    an empty set."""
+    A, b, lb, ub, objectives = _finite_box_problem(2)
+    zero = np.zeros(3)
+    bounds = lp_bounds([zero, objectives[0], zero], A, b, lb, ub,
+                       [True, True, False], constants=[0.1, 0.0, -7.0])
+    assert tuple(bounds[0]) == (0.1, "optimal", True), bounds[0]
+    assert tuple(bounds[2]) == (-7.0, "optimal", True), bounds[2]
+    assert bounds[1].value != 0.0, bounds[1]
+    (empty,) = lp_bounds([np.zeros(2)], _EMPTY_A, _EMPTY_B, constants=[0.1])
+    assert tuple(empty) == (None, "infeasible", False), empty
+
+
+@pytest.mark.parametrize("box", ["none", "half_open"])
+@pytest.mark.parametrize("solver", HIGHS_ROUTES)
+def test_without_the_box_ends_it_needs_the_proof_is_not_claimed(solver, box):
+    """On the dyadic polytope with no box, or only a lower one, every
+    variable lies strictly inside the ends it has, so the proof would need
+    both ends of each and has one or none. The bound is the solver's value
+    with the margin, flagged as not proven; ``solve_lp`` says the same in
+    its info and returns the value as it is. Catches a flag set without a
+    proof behind it."""
+    lb, ub = (None, None) if box == "none" else (np.full(3, -10.0), None)
+    verts = _dyadic_vertices(_DYADIC_A, _DYADIC_B, lb, ub)
+    flags = [k % 2 == 0 for k in range(len(_DYADIC_F))]
+    bounds = lp_bounds(_DYADIC_F, _DYADIC_A, _DYADIC_B, lb, ub, flags,
+                       lp_solver=solver)
+    for k, (f, minimize, bound) in enumerate(zip(_DYADIC_F, flags, bounds)):
+        what = f"({solver}, box={box}) objective {k}"
+        exact = _exact(f, verts, minimize)
+        _check_bound(bound, exact, minimize, "lp_bounds" + what, proven=False)
+        _, value, status, info = solve_lp(f, _DYADIC_A, _DYADIC_B, lb=lb,
+                                          ub=ub, lp_solver=solver,
+                                          minimize=minimize)
+        assert status == "optimal" and info["proven"] is False, (what, info)
+        _check(value, exact, minimize, "solve_lp" + what)
+
+
+def _no_proof(c, y, minimize=False, **rows):
+    return -np.inf if minimize else np.inf
+
+
+def _no_proofs(C, Y, A, b, lb, ub, minimize_flags, **rows):
+    return np.where(minimize_flags, -np.inf, np.inf)[None, :].repeat(
+        C.shape[0], axis=0)
+
+
+@pytest.mark.parametrize("missing", ["multipliers", "finite-proof"])
+def test_a_solve_without_a_proof_gives_the_solver_s_value_unproven(
+        missing, monkeypatch):
+    """Over a finite box a value still leaves without a proof when the
+    solver returns no row multipliers, and when the proven bound is not
+    finite (an overflow inside it). ``solve_lp`` and ``solve_lp_batch`` then
+    return the solver's own value, within its accuracy of the exact optimum
+    on either side, and the info says that it is not proven; the query adds
+    the margin and carries the flag. Catches a value flagged proven when
+    nothing proved it."""
+    if missing == "multipliers":
+        for name in ("_highs_row_multipliers", "_scipy_row_multipliers"):
+            monkeypatch.setattr(lpsolver, name, lambda *a, **k: None)
+    else:
+        monkeypatch.setattr(lpsolver, "ns_bound", _no_proof)
+        monkeypatch.setattr(lpsolver, "ns_bounds_population", _no_proofs)
+    A, b, lb, ub, objectives = _finite_box_problem(3)
+    verts = _vertices(A, b, lb, ub)
+    for solver in (None, "highs-ds"):
+        for minimize in (True, False):
+            flags = [minimize] * len(objectives)
+            bounds = lp_bounds(objectives, A, b, lb, ub, flags,
+                               lp_solver=solver)
+            values = solve_lp_batch(objectives, A, b, lb, ub, flags,
+                                    lp_solver=solver)
+            for k, (f, bound) in enumerate(zip(objectives, bounds)):
+                what = f"({solver}) objective {k}, minimize={minimize}"
+                exact = _exact(f, verts, minimize)
+                _check_bound(bound, exact, minimize, "lp_bounds" + what,
+                             proven=False)
+                _, value, status, info = solve_lp(
+                    f, A, b, lb=lb, ub=ub, lp_solver=solver,
+                    minimize=minimize)
+                assert status == "optimal" and info["proven"] is False, (
+                    what, status, info)
+                for got in (value, values[k]):
+                    assert abs(got - float(exact)) <= 1e-8 * (
+                        1 + abs(float(exact))), (what, got, float(exact))
+
+
+@pytest.mark.parametrize("solver", HIGHS_BATCH)
+def test_lp_bounds_tell_no_optimum_from_no_answer(solver):
+    """``solve_lp_batch`` answers ``None`` for an LP that has no optimum and
+    for a solve that gave no answer. The query keeps them apart:
+    'infeasible' for the empty system, 'unbounded' for the open one, and a
+    failure, which is no verdict, for the rows that the solver cannot hold.
+    None of them has a value or the flag. Catches a failed solve reported as
+    an empty set, which a caller reads as safe."""
+    f = [np.array([1.0, 0.0]), np.array([0.0, 1.0])]
+    empty = lp_bounds(f, _EMPTY_A, _EMPTY_B, lp_solver=solver)
+    assert [tuple(bound) for bound in empty] == [
+        (None, "infeasible", False)] * 2, empty
+    bounded, open_below = lp_bounds(f, _OPEN_A, _OPEN_B, None, None,
+                                    [False, True], lp_solver=solver)
+    assert tuple(open_below) == (None, "unbounded", False), open_below
+    _check_bound(bounded, Fraction(1), False,
+                 f"lp_bounds({solver}) beside an unbounded objective",
+                 proven=False)
+    for bound in lp_bounds(_TOO_WIDE_F, _TOO_WIDE_A, _TOO_WIDE_B,
+                           lp_solver=solver):
+        assert bound.value is None and bound.proven is False, bound
+        assert bound.status in ("failed", "error"), bound
+    assert solve_lp_batch(f, _EMPTY_A, _EMPTY_B,
+                          lp_solver=solver) == [None, None]
+    assert solve_lp_batch(_TOO_WIDE_F, _TOO_WIDE_A, _TOO_WIDE_B,
+                          lp_solver=solver) == [None] * 3
+
+
+@pytest.mark.parametrize("solver", HIGHS_BATCH)
+def test_a_bound_is_proven_where_only_the_box_end_it_uses_is_finite(solver):
+    """min x0 with x0 >= -3 from the box, no upper end, and one row on x1
+    alone: the proof uses the lower end of x0 and nothing else, so the bound
+    is proven. The maximum of x0 has no optimum. Catches a proof refused
+    for any infinite end of the box."""
+    A, b = np.array([[0.0, 1.0]]), np.array([1.0])
+    lb = np.array([-3.0, -np.inf])
+    f = np.array([1.0, 0.0])
+    low, high = lp_bounds([f, f], A, b, lb, None, [True, False],
+                          lp_solver=solver)
+    _check_bound(low, Fraction(-3), True, f"lp_bounds({solver})")
+    assert tuple(high) == (None, "unbounded", False), high
+
+
+def test_lp_bounds_check_how_the_pieces_fit():
+    """No objective gives no bound; flags or constants that do not match the
+    objectives, and a constant that is not finite, are refused."""
+    A, b, lb, ub, objectives = _finite_box_problem(0)
+    assert lp_bounds([], A, b, lb, ub) == []
+    with pytest.raises(ValueError, match="minimize_flags"):
+        lp_bounds(objectives, A, b, lb, ub, [True])
+    with pytest.raises(ValueError, match="constants"):
+        lp_bounds(objectives, A, b, lb, ub, constants=[0.0])
+    with pytest.raises(ValueError, match="constants"):
+        lp_bounds(objectives, A, b, lb, ub, constants=[0.0, np.nan, 0.0])
+
+
+# --------------------------------------------------------------------------- #
+# Optima that are not numbers                                                   #
+# --------------------------------------------------------------------------- #
+# HiGHS reads a cost of 1e20 or more as infinite and reports inf or NaN as
+# the optimum. Each case is ``(objective, lb, ub)`` of an LP on a box.
+_HUGE_COSTS = {
+    "two fixed variables that cancel": ([1e20, -1e20], [1.0, 1.0], [1.0, 1.0]),
+    "three fixed variables": ([1e20, -1e20, 1.0], [1.0] * 3, [1.0] * 3),
+    "one fixed variable": ([1e20, -1e20], [1.0, 0.0], [1.0, 1.0]),
+    "the unit square": ([1e20, -1e20], [0.0, 0.0], [1.0, 1.0]),
+    "one cost of 1e30": ([1e30], [0.0], [1.0]),
+}
+_LARGEST = float.fromhex("0x1.fffffffffffffp+1023")
+
+
+def _exact_on_a_box(f, lb, ub, minimize):
+    """The exact optimum of ``f'x`` over the box, in fractions."""
+    pick = min if minimize else max
+    return sum(pick(Fraction(c) * Fraction(lo), Fraction(c) * Fraction(hi))
+               for c, lo, hi in zip(f, lb, ub))
+
+
+def _is_outward(value, exact, minimize):
+    """``value`` is a finite float at or beyond ``exact``."""
+    if not (isinstance(value, float) and np.isfinite(value)):
+        return False
+    return Fraction(value) <= exact if minimize else Fraction(value) >= exact
+
+
+@pytest.mark.parametrize("solver", HIGHS_ROUTES)
+@pytest.mark.parametrize("case", list(_HUGE_COSTS))
+def test_a_cost_that_highs_reads_as_infinite_gives_a_bound_or_a_failure(
+        case, solver):
+    """With a cost of 1e20 or more, ``solve_lp``, ``lp_bounds`` and
+    ``solve_lp_batch`` answer with a finite value that holds the exact
+    optimum, or with a failure and no value. HiGHS reported NaN for the
+    two fixed variables, and that NaN came back as an optimum flagged as
+    proven, although the proof had given a finite bound."""
+    f, lb, ub = (np.array(part) for part in _HUGE_COSTS[case])
+    for minimize in (False, True):
+        exact = _exact_on_a_box(f, lb, ub, minimize)
+        what = f"{case}, {solver}, minimize={minimize}"
+
+        _, fval, status, info = solve_lp(f, lb=lb, ub=ub, minimize=minimize,
+                                         lp_solver=solver)
+        if status == "optimal":
+            assert info["proven"] is True, what
+            assert _is_outward(float(fval), exact, minimize), (what, fval)
+        else:
+            assert status in ("failed", "error") and fval is None, (
+                what, status, fval)
+
+        bound, = lp_bounds([f], lb=lb, ub=ub, minimize_flags=[minimize],
+                           lp_solver=solver)
+        if bound.status == "optimal":
+            assert bound.proven is True, what
+            assert _is_outward(bound.value, exact, minimize), (what, bound)
+        else:
+            assert bound.status in ("failed", "error"), (what, bound)
+            assert bound.value is None and bound.proven is False, (what, bound)
+
+        value, = solve_lp_batch([f], None, None, lb, ub, [minimize],
+                                lp_solver=solver)
+        assert value is None or _is_outward(float(value), exact, minimize), (
+            what, value)
+
+
+@pytest.mark.parametrize("reported", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("minimize", [False, True])
+def test_the_proof_stands_alone_where_the_solver_value_is_not_a_number(
+        reported, minimize):
+    """A solver value of NaN or of an infinity is replaced by the proven
+    bound, for a single optimum and in a batch: the result is finite, holds
+    the exact optimum and is flagged as proven. Python's ``max`` and
+    ``min`` kept the NaN, and kept the infinity that claims nothing."""
+    f = np.array([1.0, -2.0])
+    box = (np.array([0.5, -1.0]), np.array([1.5, 3.0]))
+    exact = _exact_on_a_box(f, *box, minimize)
+
+    value, proven = _outward_optimum(reported, f, None, None, None, box,
+                                     minimize)
+    assert proven is True and _is_outward(float(value), exact, minimize), value
+
+    values = [reported]
+    assert _outward_optima(values, [(0, f, None, minimize)], None, None,
+                           box) == [0]
+    assert _is_outward(float(values[0]), exact, minimize), values
+
+
+@pytest.mark.parametrize("solver", [None, "highs-ds"])
+def test_an_optimum_that_is_not_a_number_and_not_proven_is_a_failure(solver):
+    """``max 1e20 x0 + x1`` with ``x0 = 1``, ``x1 <= 5`` and no upper end
+    on ``x1``: HiGHS calls a value optimal that is not finite, and the
+    proof needs the missing end. The answer is a failure with its reason,
+    never an optimum that is ``inf`` or NaN."""
+    f = np.array([1e20, 1.0])
+    A, b = np.array([[0.0, 1.0]]), np.array([5.0])
+    lb, ub = np.array([1.0, 0.0]), np.array([1.0, np.inf])
+
+    x, fval, status, info = solve_lp(f, A, b, lb=lb, ub=ub, minimize=False,
+                                     lp_solver=solver)
+    assert (x, fval, status) == (None, None, "failed"), (x, fval, status)
+    assert "not a finite number" in info["detail"], info
+
+    bound, = lp_bounds([f], A, b, lb, ub, [False], lp_solver=solver)
+    assert bound == (None, "failed", False), bound
+    assert solve_lp_batch([f], A, b, lb, ub, [False],
+                          lp_solver=solver) == [None]
+
+
+@pytest.mark.parametrize("solver", HIGHS_ROUTES)
+def test_a_bound_whose_sum_with_its_constant_overflows_claims_nothing(solver):
+    """Where the constant plus the optimum, or that sum with its margin,
+    overflows, the bound is the infinity on the outward side and is not
+    flagged as proven. ``min 1e300 x`` over ``[1, 2]`` plus the largest
+    float64 came back as NaN flagged as proven."""
+    box = dict(lb=np.array([1.0]), ub=np.array([2.0]), lp_solver=solver)
+    below, = lp_bounds([np.array([1e300])], minimize_flags=[True],
+                       constants=[_LARGEST], **box)
+    assert below == (-np.inf, "optimal", False), below
+    above, = lp_bounds([np.array([-1e300])], minimize_flags=[False],
+                       constants=[-_LARGEST], **box)
+    assert above == (np.inf, "optimal", False), above
+    # The sum is finite and its margin overflows on the outward side.
+    margin, = lp_bounds([np.array([1.0])], minimize_flags=[False],
+                        constants=[_LARGEST], **box)
+    assert margin == (np.inf, "optimal", False), margin
+    # On the inward side of the largest float64 the bound is a number.
+    inside, = lp_bounds([np.array([1.0])], minimize_flags=[True],
+                        constants=[_LARGEST], **box)
+    assert inside.proven is True and np.isfinite(inside.value), inside
+    assert Fraction(inside.value) <= Fraction(_LARGEST) + 1, inside

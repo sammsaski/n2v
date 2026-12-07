@@ -129,7 +129,7 @@ class TestConfigurationSystem:
         assert config.auto_parallel is True
         assert config.parallel_threshold == 10
         assert config.n_workers >= 1  # Should auto-detect
-        assert config.lp_solver == 'linprog'
+        assert config.lp_solver == 'highs'
 
     def test_set_parallel_boolean(self):
         """Test setting parallel mode with boolean."""
@@ -189,36 +189,34 @@ class TestConfigurationSystem:
     def test_set_lp_solver(self):
         """Test setting LP solver.
 
-        After the LPSolver enum refactor, ``config.lp_solver`` is an
-        :class:`LPSolver` member. The str-mixin preserves equality against the
-        legacy string names. Setting the sentinel ``'default'`` resolves to
-        the canonical :attr:`LPSolver.LINPROG` so consumers never see the
-        sentinel at rest.
+        The setting holds the name that was set. The two solvers set here
+        come with CVXPY: a solver that is not installed is refused when it
+        is set.
         """
-        set_lp_solver('GUROBI')
-        assert config.lp_solver == 'GUROBI'
+        set_lp_solver('CLARABEL')
+        assert config.lp_solver == 'CLARABEL'
 
-        set_lp_solver('MOSEK')
-        assert config.lp_solver == 'MOSEK'
+        set_lp_solver('SCS')
+        assert config.lp_solver == 'SCS'
 
-        set_lp_solver('default')
-        assert config.lp_solver == 'linprog'
+        set_lp_solver('highs')
+        assert config.lp_solver == 'highs'
 
     def test_get_config(self):
         """Test getting configuration as dictionary."""
         set_parallel(True, n_workers=4)
-        set_lp_solver('GUROBI')
+        set_lp_solver('CLARABEL')
 
         cfg = get_config()
         assert cfg['parallel_lp'] is True
         assert cfg['n_workers'] == 4
-        assert cfg['lp_solver'] == 'GUROBI'
+        assert cfg['lp_solver'] == 'CLARABEL'
 
     def test_config_reset(self):
         """Test configuration reset."""
         # Modify config
         set_parallel(True, n_workers=16)
-        set_lp_solver('MOSEK')
+        set_lp_solver('SCS')
 
         # Reset
         config.reset()
@@ -226,7 +224,7 @@ class TestConfigurationSystem:
         # Should be back to defaults
         assert config.parallel_lp is False
         assert config.auto_parallel is True
-        assert config.lp_solver == 'linprog'
+        assert config.lp_solver == 'highs'
 
 
 class TestParallelIntegration:

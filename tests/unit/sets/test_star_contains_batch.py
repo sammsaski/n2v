@@ -7,7 +7,6 @@ import pytest
 
 from n2v.sets.star import Star
 from tests._oracles import rational
-from tests.known_bugs import known_bug
 
 
 def _identity_star(dim, lb=-1.0, ub=1.0, C=None, d=None):
@@ -36,12 +35,7 @@ class TestSinglePoint:
         s = _identity_star(2)
         assert s.contains(np.array([[0.0], [0.0]])) is True
 
-    @pytest.mark.parametrize("point", ["finite-far", pytest.param("non-finite", marks=known_bug(
-        8, "Star.contains with the default LP method answers True for a point with a NaN or an infinite "
-           "entry: the point is the right-hand side of the equality rows of a feasibility check whose "
-           "answer True means only 'not shown empty', and contains reads that answer as 'a member' "
-           "(the algebraic method answers False; registry row SET-50, the Hexatope and Octatope twin has "
-           "a row of its own)"))])
+    @pytest.mark.parametrize("point", ["finite-far", "non-finite"])
     def test_point_far_outside_or_not_finite_is_not_contained(self, point):
         """A point far outside the box [-1, 3] x [2, 5], and points with a NaN or an infinite entry, are not members of a bounded set: ``contains`` answers False, or refuses a point that is not finite with ``ValueError``. The finite point is the passing neighbour. Catches a membership test that a NaN passes."""
         s = Star.from_bounds(np.array([-1.0, 2.0]), np.array([3.0, 5.0]))

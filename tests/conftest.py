@@ -37,7 +37,7 @@ import numpy as np
 import pytest
 import torch
 
-from n2v.config import config as _global_config
+from n2v.config import config_context, get_config
 
 
 def assert_star_valid(star):
@@ -138,23 +138,6 @@ def pytest_runtest_makereport(item, call):
 # Test independence: global config and global RNGs
 # ---------------------------------------------------------------------------
 
-def _config_snapshot():
-    c = _global_config
-    return {"parallel_lp": c.parallel_lp, "n_workers": c.n_workers,
-            "auto_parallel": c.auto_parallel,
-            "parallel_threshold": c.parallel_threshold,
-            "lp_solver": c.lp_solver}
-
-
-def _config_restore(snap):
-    c = _global_config
-    c.parallel_lp = snap["parallel_lp"]
-    c.n_workers = snap["n_workers"]
-    c.auto_parallel = snap["auto_parallel"]
-    c.parallel_threshold = snap["parallel_threshold"]
-    c.lp_solver = snap["lp_solver"]
-
-
 @pytest.fixture(autouse=True)
 def _isolate_global_config():
     """Fail a test that leaves ``n2v.config`` changed, and restore it anyway.
@@ -164,11 +147,12 @@ def _isolate_global_config():
     how every later test solves its LPs, which made at least one regression
     guard's verdict depend on test order (MUTATIONS.md, row C9). A test that
     needs a different configuration sets it and restores it itself
-    (``try/finally`` or ``config.reset()`` in a teardown)."""
-    before = _config_snapshot()
-    yield
-    after = _config_snapshot()
-    _config_restore(before)
+    (a config_context block, ``try/finally`` or ``config.reset()`` in a
+    teardown)."""
+    before = get_config()
+    with config_context():      # restores the settings when the block ends
+        yield
+        after = get_config()
     changed = {k: (before[k], after[k]) for k in before if before[k] != after[k]}
     if changed:
         pytest.fail(

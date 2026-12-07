@@ -17,17 +17,21 @@
     solves and never returns an inverted (empty) box.
 """
 
+import types
+
 import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+from scipy.optimize import linprog
 
 import n2v.utils.lpsolver as lpmod
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets.halfspace import HalfSpace
 from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.sets.star import Star
-from n2v.utils.lpsolver import (_HAS_HIGHSPY, _row_scaled, _scipy_status,
+from n2v.utils.lpsolver import (_HAS_HIGHSPY, _drops_an_entry, _row_scaled,
+                                _scaled_system, _scipy_status,
                                 check_feasibility, confirm_infeasible,
                                 solve_lp, solve_lp_batch)
 from n2v.utils.verify_specification import verify_specification
@@ -181,6 +185,28 @@ def test_certifiable_check_runs_one_careful_solve(rhs, expected, monkeypatch):
                                  lb=np.zeros(2), ub=np.ones(2))
     assert feasible is expected
     assert calls == {"default": 0, "careful": 1}
+
+
+@needs_highspy
+def test_an_infeasible_report_that_is_not_proven_is_not_solved_again(
+        monkeypatch):
+    """The careful solve reports 'infeasible' and its ray does not prove it
+    (the check of the ray is replaced by one that refuses): the system is
+    not shown empty, and no second solve is run to say so."""
+    default_solves = []
+    solve = lpmod.solve_lp
+
+    def spy_solve(*a, **k):
+        default_solves.append(a)
+        return solve(*a, **k)
+
+    monkeypatch.setattr(lpmod, "solve_lp", spy_solve)
+    monkeypatch.setattr(lpmod, "_farkas_certified_empty", lambda *a: False)
+    A = np.array([[1.0, 1.0], [1.0, -1.0]])
+    feasible = check_feasibility(A=A, b=np.array([-2.0, 1.0]),
+                                 lb=np.zeros(2), ub=np.ones(2))
+    assert feasible is True
+    assert not default_solves
 
 
 # ---------------------------------------------------------------------------
@@ -440,6 +466,77 @@ def test_row_scaling_keeps_small_entries_of_wide_range_rows():
     assert np.abs(A2).max() < 1e15
 
 
+@pytest.mark.parametrize("keep", [1e-12, 1e-9])
+def test_row_scaling_multiplies_a_row_by_eight_at_most(keep):
+    """A row is multiplied only where a factor of 8 or less brings its
+    smallest entry to twice the threshold. Rounding noise far below the other
+    entries of a row stays where it is: the row keeps the scale of its
+    largest entry, and the scaled system says that it is not intact.
+    Catches a scaling that multiplies a row as far as it takes to keep its
+    smallest entry. HiGHS's tolerances are absolute, and on a star whose
+    rows had been multiplied by 2^48 it made no progress for minutes."""
+    below = 2.0 ** (int(np.frexp(keep)[1]) - 2)     # under the threshold
+    assert below <= keep < 8 * below
+    A = np.array([[1.0, below, 0.0],            # saved by a factor of 8
+                  [1.0, below / 2, 0.0],        # 8 does not save it
+                  [3.0, 4.5e-42, -2.0],         # rounding noise
+                  [2.0 ** -20, 2.0 ** -90, 0.0],
+                  [0.7, 0.1, 0.0]])
+    b = np.arange(5.0)
+    A2, b2, s = _row_scaled(A, b, keep)
+    assert np.array_equal(s, [2.0 ** -3, 1.0, 1.0, 2.0 ** -19, 1.0])
+    assert np.array_equal(A2 * s[:, None], A)
+    assert np.array_equal(b2 * s, b)
+    assert abs(A2[0, 1]) >= 2 * keep
+    lost = [_drops_an_entry(A2[[i]], keep) for i in range(5)]
+    assert lost == [False, True, True, True, False]
+    assert not _scaled_system(3, A, b, None, None, None, None, keep).intact
+    assert _scaled_system(3, A[[0, 4]], b[[0, 4]], None, None, None, None,
+                          keep).intact
+
+
+def _linprog_that_ignores_the_threshold(c, options=None, **kwargs):
+    """scipy's linprog as an older scipy runs it: the small-matrix threshold
+    asked for never reaches HiGHS."""
+    options = {name: value for name, value in (options or {}).items()
+               if name != 'small_matrix_value'}
+    return linprog(c, options=options, **kwargs)
+
+
+def test_the_threshold_of_scipy_is_measured(monkeypatch):
+    """The threshold the scipy routes scale against is the one measured for
+    the installed scipy, and a scipy that ignores the option is measured at
+    HiGHS's default of 1e-9. Catches a threshold that is assumed."""
+    assert (lpmod._SCIPY_SMALL_MATRIX_VALUE
+            == lpmod._measured_scipy_small_matrix_value())
+    monkeypatch.setattr(lpmod, "scipy_linprog",
+                        _linprog_that_ignores_the_threshold)
+    assert lpmod._measured_scipy_small_matrix_value() == 1e-9
+
+
+def test_a_scipy_that_ignores_the_threshold_gives_no_answer_for_a_lost_entry(
+        monkeypatch):
+    """max x0 over x0 - 2^-33 x1 <= 0 and 0 <= x1 <= 2^33 (rows only) is 1.
+    The HiGHS of a scipy that ignores the lowered threshold drops the entry
+    2^-33 and would answer 0. A factor of 8 does not bring the entry above
+    that scipy's 1e-9, so the scipy routes give no answer. Catches scipy
+    rows scaled against the lowered threshold whatever scipy does with it."""
+    monkeypatch.setattr(lpmod, "scipy_linprog",
+                        _linprog_that_ignores_the_threshold)
+    monkeypatch.setattr(lpmod, "_SCIPY_SMALL_MATRIX_VALUE",
+                        lpmod._measured_scipy_small_matrix_value())
+    entry = 2.0 ** -33
+    A = np.array([[1.0, -entry], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
+    b = np.array([0.0, 0.0, 1.0 / entry, 0.0])
+    f = np.array([1.0, 0.0])
+    for solver in ("highs-ds", "highs-ipm"):
+        _, value, status, _ = solve_lp(f, A, b, lp_solver=solver,
+                                       minimize=False)
+        assert (value, status) == (None, "failed"), solver
+        assert solve_lp_batch([f], A, b, minimize_flags=[False],
+                              lp_solver=solver) == [None], solver
+
+
 def test_scipy_failures_are_not_read_as_infeasible():
     """scipy reports HiGHS kModelError under its infeasible code 2, and a
     code-4 failure message names HiGHS's primal status ('Infeasible'); both
@@ -461,6 +558,32 @@ def test_scipy_failures_are_not_read_as_infeasible():
 
 
 @pytest.mark.parametrize("highspy_available", [False, True])
+def test_the_careful_feasibility_solve_reports_one_of_three_statuses(
+        highspy_available, monkeypatch):
+    """With highspy and without, the careful solve reports 'optimal' for a
+    system with a point, 'infeasible' for one without, and 'failed' where
+    there is nothing to solve or the solver stops without an answer."""
+    if highspy_available and not _HAS_HIGHSPY:
+        pytest.skip("needs highspy")
+    monkeypatch.setattr(lpmod, "_HAS_HIGHSPY", highspy_available)
+    A, lb, ub = np.array([[1.0, 1.0]]), np.zeros(2), np.ones(2)
+    with_a_point, without_a_point = np.array([1.0]), np.array([-1.0])
+    careful = lpmod._feasibility_robust
+    assert careful(A, with_a_point, lb, ub) == ("optimal", None)
+    assert careful(A, without_a_point, lb, ub)[0] == "infeasible"
+    assert careful(None, None, None, None) == ("failed", None)
+
+    if highspy_available:
+        limit = lpmod.highspy.HighsModelStatus.kIterationLimit
+        monkeypatch.setattr(lpmod, "_run_highs", lambda *args, **kw: limit)
+    else:
+        monkeypatch.setattr(
+            lpmod, "_scipy_linprog", lambda *args, **kw: types.SimpleNamespace(
+                status=1, message="Iteration limit reached"))
+    assert careful(A, with_a_point, lb, ub) == ("failed", None)
+
+
+@pytest.mark.parametrize("highspy_available", [False, True])
 def test_row_with_an_entry_above_the_highs_limit_is_still_solved(
         highspy_available, monkeypatch):
     """x = (0.5, 0.5) is feasible; row 1 spans 1e30 .. 1e-10. Unscaled,
@@ -479,11 +602,11 @@ def test_row_with_an_entry_above_the_highs_limit_is_still_solved(
 
 
 @pytest.mark.parametrize("path", ["solve_lp", "solve_lp_batch"])
-@pytest.mark.parametrize("solver", ["default", "highs-ds"])
+@pytest.mark.parametrize("solver", [None, "highs-ds"])
 def test_lp_optima_never_lie_inside_the_true_range(path, solver):
     """On wide-range rows HiGHS put min x_2 1.5e-6 ABOVE the known point and
     max x_2 below it (min > max). With a finite box every optimum must bound
-    the known point: 'default' is highspy's path, 'highs-ds' scipy's."""
+    the known point: None is highspy's path, 'highs-ds' scipy's."""
     n = _WIDE_X0.size
     lb, ub = _WIDE_X0 - 5.0, _WIDE_X0 + 5.0
     for i in range(n):
@@ -521,7 +644,7 @@ def test_exact_reach_on_a_wide_range_star_is_not_a_false_unsat():
         assert verify_specification(R, unsafe).verdict != "UNSAT", method
 
 
-@pytest.mark.parametrize("solver", ["default", "highs-ds"])
+@pytest.mark.parametrize("solver", [None, "highs-ds"])
 def test_outward_optima_stay_tight_on_a_well_conditioned_lp(solver):
     """min x0 + x1 s.t. x0 + 2 x1 >= 1 over [0, 1]^2 is 0.5; max x0 + x1
     s.t. x0 + 2 x1 <= 2 is 1.5. The rigorous value may move outward only by

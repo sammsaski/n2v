@@ -298,7 +298,7 @@ def _scaled_star(seed=93, scale=1e4):
     return star, points
 
 
-@pytest.mark.parametrize("lp_solver", [None, "linprog", "SCS"])
+@pytest.mark.parametrize("lp_solver", [None, "highs", "SCS"])
 def test_softmax_layer_on_a_badly_scaled_star_under_each_lp_solver(lp_solver):
     """The range LPs of ``softmax_star`` are bounds: they must run on HiGHS
     whatever ``lp_solver`` asks for. On this star the first-order solver SCS

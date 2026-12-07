@@ -2,8 +2,8 @@
 
 import pytest
 
+from n2v.config import resolve_lp_solver
 from n2v.sets.star import Star
-from n2v.utils.lp_solver_enum import LPSolver, resolve
 
 
 @pytest.fixture
@@ -22,15 +22,15 @@ def inexact_scs(monkeypatch):
     orig_single, orig_batch = Star._solve_lp, Star._solve_lp_batch
 
     def is_scs(lp_solver):
-        return resolve(lp_solver, allow_sentinel=False) is LPSolver.SCS
+        return resolve_lp_solver(lp_solver) == "SCS"
 
-    def single(self, f, minimize=True, lp_solver=LPSolver.DEFAULT):
+    def single(self, f, minimize=True, lp_solver=None):
         if not is_scs(lp_solver):
             return orig_single(self, f, minimize, lp_solver)
         v = orig_single(self, f, minimize, "highs")
         return None if v is None else (v + delta if minimize else v - delta)
 
-    def batch(self, objectives, minimize_flags, lp_solver=LPSolver.DEFAULT):
+    def batch(self, objectives, minimize_flags, lp_solver=None):
         if not is_scs(lp_solver):
             return orig_batch(self, objectives, minimize_flags, lp_solver)
         vals = orig_batch(self, objectives, minimize_flags, "highs")

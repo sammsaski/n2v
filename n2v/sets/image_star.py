@@ -14,7 +14,7 @@ Translated from MATLAB NNV ImageStar.m
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Optional, Tuple, Union, TYPE_CHECKING
+from typing import List, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
 
@@ -24,11 +24,11 @@ if TYPE_CHECKING:
 
 # Import LP solver utilities
 from n2v.utils.lpsolver import solve_lp, check_feasibility, solve_lp_batch
-from n2v.utils.lp_solver_enum import LPSolver, resolve as _resolve_lp
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
 from n2v.utils.ns_certificate import outward_center_radius
 
-from n2v.config import config as global_config
+from n2v.config import (check_lp_solver, config as global_config,
+                        resolve_lp_solver)
 
 
 class ImageStar:
@@ -371,7 +371,7 @@ class ImageStar:
                                  self.predicate_lb, self.predicate_ub)
         return float(lb), float(ub)
 
-    def get_ranges(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+    def get_ranges(self, lp_solver: Optional[str] = None,
                    parallel: bool = None,
                    n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -385,7 +385,7 @@ class ImageStar:
         Returns:
             Tuple of (lb, ub) arrays, each shape (dim, 1)
         """
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         # Determine parallelism settings
         if parallel is None:
             use_parallel = global_config.should_use_parallel(self.dim)
@@ -400,7 +400,7 @@ class ImageStar:
         # Batch path
         return self._get_ranges_batch(solver)
 
-    def _get_ranges_parallel(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+    def _get_ranges_parallel(self, lp_solver: Optional[str] = None,
                              n_workers: int = 4) -> Tuple[np.ndarray, np.ndarray]:
         """Compute ranges in parallel using ThreadPoolExecutor."""
         lb = np.zeros((self.dim, 1))
@@ -425,7 +425,7 @@ class ImageStar:
         return lb, ub
 
     def _get_ranges_batch(
-        self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        self, lp_solver: Optional[str] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute ranges for all pixels using a single batched LP call.
@@ -473,7 +473,7 @@ class ImageStar:
         return lb, ub
 
     def get_range(self, h: int, w: int, c: int,
-                  lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> Tuple[float, float]:
+                  lp_solver: Optional[str] = None) -> Tuple[float, float]:
         """
         Get exact bounds for a single pixel using LP.
 
@@ -493,7 +493,7 @@ class ImageStar:
         if c < 0 or c >= self.num_channels:
             raise ValueError(f"c={c} out of range [0, {self.num_channels})")
 
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         center = self.V[h, w, c, 0]
         f = self.V[h, w, c, 1:].flatten()
 
@@ -508,7 +508,7 @@ class ImageStar:
         return center + xmin_val, center + xmax_val
 
     def get_range_flat(self, index: int,
-                       lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> Tuple[float, float]:
+                       lp_solver: Optional[str] = None) -> Tuple[float, float]:
         """
         Get exact bounds for a pixel by flat index.
 
@@ -519,7 +519,7 @@ class ImageStar:
         Returns:
             Tuple of (min, max) values
         """
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         # Convert flat index to (h, w, c)
         h = index // (self.width * self.num_channels)
         remainder = index % (self.width * self.num_channels)
@@ -531,7 +531,7 @@ class ImageStar:
         self,
         objectives: List[np.ndarray],
         minimize_flags: List[bool],
-        lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        lp_solver: Optional[str] = None,
     ) -> List[Optional[float]]:
         """
         Batch solve LPs sharing this ImageStar's constraints.
@@ -561,7 +561,7 @@ class ImageStar:
 
     def _solve_lp(
         self, f: np.ndarray, minimize: bool = True,
-        lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        lp_solver: Optional[str] = None,
     ) -> Optional[float]:
         """
         Solve LP: min/max f^T * alpha subject to C * alpha <= d and bounds.
@@ -612,7 +612,7 @@ class ImageStar:
         return image
 
     def contains(self, image: np.ndarray,
-                 lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> bool:
+                 lp_solver: Optional[str] = None) -> bool:
         """
         Check if an image is contained in the ImageStar set.
 
@@ -628,7 +628,8 @@ class ImageStar:
         """
         import cvxpy as cp
 
-        solver = _resolve_lp(lp_solver)
+        if lp_solver is not None:
+            check_lp_solver(lp_solver)
         image = np.asarray(image, dtype=np.float64)
 
         # Handle both image-shaped and flattened inputs
@@ -659,10 +660,10 @@ class ImageStar:
 
         prob = cp.Problem(cp.Minimize(0), constraints)
         try:
-            if solver is LPSolver.DEFAULT:
+            if lp_solver is None:
                 prob.solve()
             else:
-                prob.solve(solver=solver.cvxpy_name or solver.value)
+                prob.solve(solver=lp_solver)
             return prob.status in ['optimal', 'optimal_inaccurate']
         except Exception:
             return False
@@ -730,14 +731,14 @@ class ImageStar:
 
     # ======================== Set Operations ========================
 
-    def is_empty_set(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> bool:
+    def is_empty_set(self, lp_solver: Optional[str] = None) -> bool:
         """
         Check if ImageStar is empty (constraints are infeasible).
 
         Returns:
             True if empty, False otherwise
         """
-        solver = _resolve_lp(lp_solver)
+        solver = resolve_lp_solver(lp_solver)
         A = self.C if self.C.size > 0 else None
         b = self.d if self.C.size > 0 else None
         lb = self.predicate_lb if self.predicate_lb is not None else None

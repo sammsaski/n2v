@@ -73,7 +73,7 @@ class TestSignImageStar:
         s = ImageStar.from_bounds(vals, vals, height=H, width=W,
                                   num_channels=C)
         out = sign_reach.sign_star(None, [s], method='approx',
-                                   lp_solver='linprog')[0]
+                                   lp_solver='highs')[0]
         assert isinstance(out, ImageStar)
         lo, hi = out.get_ranges()
         expected = np.sign(vals.flatten())

@@ -321,9 +321,8 @@ def test_trig_with_another_lp_solver_covers_float64(request, op, lp_solver):
     2, and the points include every vertex of the predicate polytope. The
     neuron ranges are the box of the relaxation, so they must come from
     HiGHS (padded) whatever the caller names. Catches the range LPs run on
-    the caller's inexact solver. Other spellings ('default', 'linprog',
-    'highs') are HiGHS solvers the kernel keeps, the code of the default
-    cells."""
+    the caller's inexact solver. None and 'highs' are HiGHS, which the
+    kernel keeps: the code of the default cells."""
     request.getfixturevalue("inexact_scs")
     sets, points = _family("Star with a binding row")
     layer = OnnxFunction(op)

@@ -450,7 +450,7 @@ def _cut_operand(V, H, g):
     return star, points
 
 
-@pytest.mark.parametrize("lp_solver", ["default", "linprog", "SCS"])
+@pytest.mark.parametrize("lp_solver", [None, "highs", "SCS"])
 def test_bilinear_star_kernel_lp_ranges_hold_the_extreme_members(lp_solver):
     """``bounds='lp'`` on two Stars whose cut rows bind the ranges of their
     entries strictly inside the predicate-box ranges. Every output entry of

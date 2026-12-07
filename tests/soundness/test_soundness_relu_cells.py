@@ -725,9 +725,9 @@ def test_relu_star_ignores_an_inexact_solver_choice(inexact_scs, method, opts):
     _assert_holds_image(pieces, out, what)
 
 
-# A HiGHS variant named by the caller ('linprog', 'highs') has no cell of its
-# own: the phase LPs keep any solver HiGHS runs (``_bound_lp_solver``), and
-# 'linprog', 'highs' and the default (linprog) reach the same call,
+# A HiGHS solver named by the caller ('highs') has no cell of its own: the
+# phase LPs keep any solver HiGHS runs (``_bound_lp_solver``), and 'highs'
+# and the solver that is set at the start reach the same call,
 # ``scipy.optimize.linprog(method='highs')``, which every cell of
 # test_relu_star_holds_the_exact_image runs; the replaced solver is checked by
 # test_relu_star_ignores_an_inexact_solver_choice.

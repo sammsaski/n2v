@@ -175,7 +175,7 @@ def _feasible_star_with_an_unbounded_variable():
                 np.array([[np.inf], [1.0]]))
 
 
-_LP_BACKENDS = ("solve_lp_no_presolve", "_solve_lp_highspy", "_solve_lp_scipy",
+_LP_BACKENDS = ("_solve_lp_no_presolve", "_solve_lp_highspy", "_solve_lp_scipy",
                 "_solve_lp_cvxpy")
 
 
@@ -1251,7 +1251,7 @@ def _star_of_the_box():
                  TypeError, id="config-of-another-type"),
     pytest.param(lambda net: net.reach(_star_of_the_box(), method="approx",
                                        config=ReachConfig(method="approx"),
-                                       lp_solver="default"),
+                                       lp_solver="highs"),
                  TypeError, id="config-beside-keywords"),
     pytest.param(lambda net: net.reach(_star_of_the_box(), method="approx",
                                        config=ReachConfig(method="exact")),

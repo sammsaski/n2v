@@ -722,8 +722,7 @@ def test_an_instance_with_a_counterexample_at_a_corner_is_never_proved(
 def _snapshot():
     c = n2v_config
     return (c.parallel_lp, c.n_workers, c.auto_parallel,
-            c.parallel_threshold, str(getattr(c.lp_solver, "value",
-                                              c.lp_solver)))
+            c.parallel_threshold, c.lp_solver)
 
 
 @pytest.mark.parametrize("ends", ["returns", "raises"])
@@ -747,7 +746,7 @@ def test_verify_instance_gives_back_the_callers_configuration(
         n2v.set_parallel(False, n_workers=3)
         n2v_config.auto_parallel = False
         n2v_config.parallel_threshold = 7
-        n2v.set_lp_solver("highs")
+        n2v.set_lp_solver("highs-ds")
         before = _snapshot()
         if ends == "raises":
             with pytest.raises(RuntimeError, match="construction failed"):

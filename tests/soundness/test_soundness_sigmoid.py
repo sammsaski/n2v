@@ -271,7 +271,7 @@ def test_sigmoid_on_a_coupled_set_covers_float64(family):
     assert_covered(out, replay_torch(layer, points, (1, 6)), what)
 
 
-@pytest.mark.parametrize("lp_solver", ["linprog", "SCS"])
+@pytest.mark.parametrize("lp_solver", ["highs", "SCS"])
 def test_sigmoid_with_another_lp_solver_covers_float64(request, lp_solver):
     """Sigmoid on the Star with a binding row with ``lp_solver`` named; for SCS
     the ``inexact_scs`` fixture makes every SCS optimum 2e-5 inward, as SCS

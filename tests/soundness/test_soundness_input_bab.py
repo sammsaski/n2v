@@ -1234,10 +1234,10 @@ def test_relu_bab_hands_its_options_to_the_node_bound(monkeypatch):
 
 
 @pytest.mark.parametrize("lp_solver, relax_factor", [
-    pytest.param("linprog", 0.5, id="linprog"),
+    pytest.param("highs", 0.5, id="highs"),
     pytest.param("highs-ds", 0.5, id="highs-ds"),
     pytest.param("CLARABEL", 0.5, id="cvxpy-clarabel"),
-    pytest.param("default", 1.0, id="relax-factor-1"),
+    pytest.param(None, 1.0, id="relax-factor-1"),
 ])
 def test_relu_bab_options_keep_the_verdicts(lp_solver, relax_factor):
     """Every lp_solver family (scipy HiGHS, a HiGHS variant, a CVXPY solver)
@@ -1357,7 +1357,7 @@ def test_phase_pattern_bound_holds_the_exact_image_of_its_region(net,
     pieces = _pattern_pieces(net, _LB, _UB, decisions)
     model = net.torch()
     out, unstable, empty = _seq_reach_relu(
-        list(model), Star.from_bounds(_LB, _UB), decisions, 0.5, "default")
+        list(model), Star.from_bounds(_LB, _UB), decisions, 0.5, None)
     if not pieces:
         assert empty
         return
@@ -1397,5 +1397,5 @@ def test_an_infeasible_phase_pattern_is_called_empty():
         pytest.fail("the pattern has inputs")
     _, _, empty = _seq_reach_relu(list(_CORNER.torch()),
                                   Star.from_bounds(lb, ub), {0: {0: -1}},
-                                  0.5, "default")
+                                  0.5, None)
     assert empty

@@ -8,7 +8,6 @@ Translated from the original MATLAB NNV tool by the VeriVital research group.
 """
 
 __version__ = "0.1.0"
-__author__ = "NNV Team"
 
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, HalfSpace, ProbabilisticBox
 from n2v.nn import NeuralNetwork, ReachConfig
@@ -21,8 +20,8 @@ from n2v.probabilistic import (
 )
 from n2v import utils
 from n2v import probabilistic
-from n2v.config import config, set_parallel, set_lp_solver, get_config
-from n2v.utils.lp_solver_enum import Backend, LPSolver
+from n2v.config import (config, config_context, get_config, set_lp_solver,
+                        set_parallel)
 
 __all__ = [
     # Sets
@@ -52,6 +51,5 @@ __all__ = [
     "set_parallel",
     "set_lp_solver",
     "get_config",
-    "Backend",
-    "LPSolver",
+    "config_context",
 ]

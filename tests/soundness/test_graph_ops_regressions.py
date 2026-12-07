@@ -742,11 +742,11 @@ def _install_undershooting_lp(monkeypatch):
             return v                       # a constant row is exact
         return v + _UNDERSHOOT if minimize else v - _UNDERSHOOT
 
-    def single(self, f, minimize=True, lp_solver='default'):
+    def single(self, f, minimize=True, lp_solver=None):
         calls.append('single')
         return shrink(orig_single(self, f, minimize, lp_solver), f, minimize)
 
-    def batch(self, objectives, minimize_flags, lp_solver='default'):
+    def batch(self, objectives, minimize_flags, lp_solver=None):
         calls.append('batch')
         vals = orig_batch(self, objectives, minimize_flags, lp_solver)
         return [shrink(v, f, m) for v, f, m in zip(vals, objectives, minimize_flags)]
@@ -815,10 +815,10 @@ def test_finitization_uses_callers_lp_solver(monkeypatch, use_config):
     if use_config:
         reach_pytorch_model(model, S, method='approx',
                             config=ReachConfig(method='approx',
-                                               lp_solver='linprog'))
+                                               lp_solver='highs-ds'))
     else:
-        reach_pytorch_model(model, S, method='approx', lp_solver='linprog')
-    assert seen == ['linprog']
+        reach_pytorch_model(model, S, method='approx', lp_solver='highs-ds')
+    assert seen == ['highs-ds']
 
 
 def test_shape_propagation_matches_float64_models(capsys):

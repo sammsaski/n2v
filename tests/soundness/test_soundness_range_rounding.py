@@ -1050,12 +1050,13 @@ def test_hexoct_relu_pieces_hold_the_exact_image(cls, scale, case, solver):
 # 5a. A coefficient at or below HiGHS's small-coefficient threshold (SET-7).
 # x = 2**13 a0 over a0 - 2**-41 a1 <= 0, -a0 <= 0, -2**30 <= a1 <= 2**30 (all
 # four as constraint rows): a0 ranges over [0, 2**-11], so x over [0, 4]. The
-# entry 2**-41 (4.5e-13) is dropped by HiGHS, which then sees a0 <= 0. The
+# entry 2**-41 (4.5e-13) is dropped by HiGHS, which then sees a0 <= 0, unless
+# row 0 is scaled up before the solve. The
 # dyadic form of the Star first measured (coefficient 5e-13, range
 # [0, 5]): every end here is a float, so an LP that keeps the row gets 4.0
-# exactly and the cells see only the dropped coefficient. Neighbours that pass
-# today: the same rows with a finite predicate box (the certificate takes
-# over), and row 0 multiplied by 2**20, the same set with no small entry.
+# exactly and the cells see only the dropped coefficient. Neighbours: the
+# same rows with a finite predicate box (the certificate takes over), and
+# row 0 multiplied by 2**20, the same set with no small entry.
 _TINY_ROW_V = np.array([[0.0, 2.0 ** 13, 0.0]])
 _TINY_ROW_C = np.array([[1.0, -2.0 ** -41], [-1.0, 0.0], [0.0, 1.0],
                         [0.0, -1.0]])
@@ -1079,15 +1080,6 @@ def _tiny_row_star(variant):
                 np.array([[2.0 ** -10], [2.0 ** 30]]))
 
 
-_TINY_COEFFICIENT_DROPPED = known_bug(
-    17, "HiGHS drops constraint coefficients at or below 1e-12 and a Star "
-        "without a finite predicate box has no certificate that would catch "
-        "it: the range LPs, ensure_finite_predicate_box and the "
-        "disjointness LP of verify_specification work on a larger cut "
-        "(a0 <= 0 for a0 <= 2**-41 a1), so x = 2**13 a0 gets the range "
-        "[0, 0] for the exact [0, 4], true outputs are left out and the "
-        "verdict is a false UNSAT")
-
 _TINY_ROW_QUERIES = {
     "get_ranges": lambda s: s.get_ranges(),
     "get_range": lambda s: s.get_range(0),
@@ -1097,28 +1089,22 @@ _TINY_ROW_QUERIES = {
 }
 
 
-def _tiny_row_marks(variant, query):
-    """SET-7 on a Star whose predicate box is absent or infinite: one marked
-    cell per path that solves the bound LPs, the batch of ``get_ranges``
-    (which ``get_range`` and ``get_box`` reach as well, so their cells keep
-    only the neighbours) and the single LPs of ``get_min`` and ``get_max``,
-    for each of the two kinds of missing box; and the interval query of a
-    Star with no box, which takes its LP box from
-    ``ensure_finite_predicate_box`` (an infinite box gives infinite
-    interval bounds, which hold the range: a neighbour)."""
-    if variant not in ("none", "infinite"):
-        return ()
-    if query in ("get_ranges", "get_min_get_max"):
-        return _TINY_COEFFICIENT_DROPPED
-    if query == "estimate_ranges":
-        return _TINY_COEFFICIENT_DROPPED if variant == "none" else ()
-    return None
+def _tiny_row_cell(variant, query):
+    """Whether the cell is run. On a Star whose predicate box is absent or
+    infinite, one cell per path that solves the bound LPs: the batch of
+    ``get_ranges`` (which ``get_range`` and ``get_box`` reach as well, so
+    their cells keep only the neighbours) and the single LPs of ``get_min``
+    and ``get_max``; and the interval query, which on a Star with no box
+    takes its LP box from ``ensure_finite_predicate_box`` (an infinite box
+    gives infinite interval bounds, which hold the range)."""
+    return (variant not in ("none", "infinite")
+            or query in ("get_ranges", "get_min_get_max", "estimate_ranges"))
 
 
 @pytest.mark.parametrize("variant,query", [
-    pytest.param(v, q, marks=_tiny_row_marks(v, q), id=f"{v}-{q}")
+    pytest.param(v, q, id=f"{v}-{q}")
     for v in ("none", "infinite", "finite", "lifted")
-    for q in _TINY_ROW_QUERIES if _tiny_row_marks(v, q) is not None])
+    for q in _TINY_ROW_QUERIES if _tiny_row_cell(v, q)])
 def test_a_range_query_keeps_a_tiny_constraint_coefficient(variant, query):
     """Catches a range query that answers for a polytope with a constraint
     coefficient dropped (registry SET-7, direct calls): the exact range of
@@ -1156,7 +1142,8 @@ _TINY_ROW_LAYERS = {
 }
 
 
-# The marked cells: one per place that answers on the dropped coefficient.
+# The cells without a box: one per place that answered on the dropped
+# coefficient.
 # Through reach_layer, the approx ReLU and LeakyReLU kernels each take their
 # ranges from such an LP, and Linear (approx or exact, the same affine map)
 # and the exact ReLU and LeakyReLU hold the true output and leave the false
@@ -1166,7 +1153,7 @@ _TINY_ROW_LAYERS = {
 # NeuralNetwork.reach calls reach_pytorch_model with the same arguments; its
 # cells were removed as duplicates of the reach_pytorch_model
 # ones.
-_TINY_ROW_MARKED = {("reach_layer", "Linear", "approx"),
+_TINY_ROW_NO_BOX = {("reach_layer", "Linear", "approx"),
                     ("reach_layer", "ReLU", "approx"),
                     ("reach_layer", "LeakyReLU", "approx"),
                     ("reach_pytorch_model", "Linear", "approx")}
@@ -1178,12 +1165,11 @@ def _tiny_row_cells():
         for layer in _TINY_ROW_LAYERS:
             for method in ("approx", "exact"):
                 for variant in ("none", "finite", "lifted"):
-                    marked = variant == "none"
-                    if marked and (entry, layer, method) not in _TINY_ROW_MARKED:
+                    if (variant == "none"
+                            and (entry, layer, method) not in _TINY_ROW_NO_BOX):
                         continue
                     cells.append(pytest.param(
                         entry, layer, method, variant,
-                        marks=_TINY_COEFFICIENT_DROPPED if marked else (),
                         id=f"{entry}-{layer}-{method}-{variant}"))
     return cells
 
@@ -1268,13 +1254,12 @@ _SMOOTH = {"Sigmoid": (nn.Sigmoid, proof.SIGMOID),
            "Tanh": (nn.Tanh, proof.TANH)}
 
 
-# One marked cell per kernel that reads the ranges: the LeakyReLU kernel and
-# the S-curve kernel that Sigmoid and Tanh share (``_s_curve_single_star_
-# approx``); the Tanh cell without a box was removed as an excess
-# expected failure of the same path. Tanh keeps its neighbours.
+# One cell without a box per kernel that reads the ranges: the LeakyReLU
+# kernel and the S-curve kernel that Sigmoid and Tanh share
+# (``_s_curve_single_star_approx``); the Tanh cell without a box was removed
+# as a duplicate of the same path. Tanh keeps its neighbours.
 @pytest.mark.parametrize("layer,variant", [
-    pytest.param(layer, variant, marks=_TINY_COEFFICIENT_DROPPED
-                 if variant == "none" else (), id=f"{layer}-{variant}")
+    pytest.param(layer, variant, id=f"{layer}-{variant}")
     for layer in ("LeakyReLU", "Sigmoid", "Tanh")
     for variant in ("none", "lifted", "finite")
     if not (layer == "Tanh" and variant == "none")])
@@ -1321,7 +1306,7 @@ def test_a_kernel_on_a_doubly_scaled_star_holds_every_output(layer, variant):
 # the LP's own. Without a finite predicate box the optimum of every solver is
 # returned with no certificate and no pad; with a finite box the HiGHS
 # solvers are certified (the neighbours) and the CVXPY solvers are not.
-_HIGHS_SOLVERS = ("default", "linprog", "highs-ds", "highs-ipm")
+_HIGHS_SOLVERS = (None, "highs", "highs-ds", "highs-ipm")
 _CVXPY_SOLVERS = ("SCS", "CLARABEL", "OSQP")
 
 
@@ -1393,17 +1378,17 @@ _CVXPY_OPTIMUM_WITH_A_BOX = known_bug(
 # The marked cells, one per branch of the LP layer that returns an optimum
 # with no certificate (the Star cells run the batch of get_ranges, get_range
 # and get_box and the single LPs of get_min and get_max): the highspy branch
-# ('default'; 'linprog' takes the same one), the scipy branch ('highs-ds';
+# (None; 'highs' takes the same one), the scipy branch ('highs-ds';
 # 'highs-ipm' the same) and the CVXPY branch (SCS, CLARABEL and OSQP share
 # ``_solve_lp_cvxpy``), each with no predicate box and with an infinite one,
 # and the CVXPY branch with a finite box, which is never certified. The
 # ImageStar queries forward to the same branches: one marked cell. The other
 # marked cells were removed as excess expected failures.
-_SOLVER_MARKED = {("Star", "none", "default"), ("Star", "none", "highs-ds"),
-                  ("Star", "none", "SCS"), ("Star", "infinite", "default"),
+_SOLVER_MARKED = {("Star", "none", None), ("Star", "none", "highs-ds"),
+                  ("Star", "none", "SCS"), ("Star", "infinite", None),
                   ("Star", "infinite", "highs-ds"),
                   ("Star", "infinite", "CLARABEL"), ("Star", "finite", "SCS"),
-                  ("ImageStar", "none", "default")}
+                  ("ImageStar", "none", None)}
 
 
 def _solver_cells():

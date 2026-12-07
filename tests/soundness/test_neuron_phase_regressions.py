@@ -55,6 +55,7 @@ import torch.nn as nn
 from onnx import helper
 from onnx2torch.node_converters.functions import OnnxFunction
 
+from n2v.config import HIGHS_SOLVERS, resolve_lp_solver
 from n2v.nn import NeuralNetwork
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.layer_ops.leakyrelu_reach import (
@@ -76,7 +77,6 @@ from n2v.sets.halfspace import HalfSpace
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils import lpsolver
-from n2v.utils.lp_solver_enum import LPSolver, resolve
 from n2v.utils.model_loader import load_onnx
 from n2v.utils.verify_specification import verify_specification
 from tests._oracles import rational as R
@@ -193,17 +193,17 @@ def lp_error(monkeypatch):
     low, minima reported high."""
     orig_range, orig_max, orig_min = Star.get_range, Star.get_max, Star.get_min
 
-    def get_range(self, index, lp_solver=LPSolver.DEFAULT):
+    def get_range(self, index, lp_solver=None):
         lo, hi = orig_range(self, index, lp_solver)
         if lo is None or hi is None:
             return lo, hi
         return lo + LP_ERR, hi - LP_ERR
 
-    def get_max(self, index, lp_solver=LPSolver.DEFAULT):
+    def get_max(self, index, lp_solver=None):
         v = orig_max(self, index, lp_solver)
         return None if v is None else v - LP_ERR
 
-    def get_min(self, index, lp_solver=LPSolver.DEFAULT):
+    def get_min(self, index, lp_solver=None):
         v = orig_min(self, index, lp_solver)
         return None if v is None else v + LP_ERR
 
@@ -663,7 +663,7 @@ def test_phase_lps_use_highs_whatever_the_requested_solver(monkeypatch):
     for name in seen:
         orig = getattr(Star, name)
 
-        def spy(self, index, lp_solver=LPSolver.DEFAULT, _orig=orig, _log=seen[name]):
+        def spy(self, index, lp_solver=None, _orig=orig, _log=seen[name]):
             _log.append(lp_solver)
             return _orig(self, index, lp_solver)
 
@@ -678,7 +678,7 @@ def test_phase_lps_use_highs_whatever_the_requested_solver(monkeypatch):
     sign_star(None, [S], method="exact", lp_solver="SCS")
     assert all(seen.values())
     for solvers in seen.values():
-        assert all(resolve(s, allow_sentinel=False).is_scipy() for s in solvers)
+        assert all(resolve_lp_solver(s) in HIGHS_SOLVERS for s in solvers)
 
 
 def test_exact_relu_keeps_a_neuron_whose_max_is_inside_the_solver_shortfall(inexact_scs):

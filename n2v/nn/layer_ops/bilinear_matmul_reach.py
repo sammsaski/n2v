@@ -29,7 +29,7 @@ reshaped row-major). Standard batched-matmul semantics apply: the last two axes
 are the matrix dims and any leading axes broadcast, exactly like ``np.matmul``.
 """
 
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -278,7 +278,7 @@ def bilinear_matmul_star(
     left_stars: List[Star], right_stars: List[Star],
     left_shape: Sequence[int], right_shape: Sequence[int],
     scale: float = 1.0, mode: str = "concretize",
-    lp_solver: str = "default", bounds: str = "estimate",
+    lp_solver: Optional[str] = None, bounds: str = "estimate",
 ) -> List[Star]:
     """Sound ``scale * (left @ right)`` for Star operands.
 

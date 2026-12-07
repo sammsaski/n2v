@@ -66,13 +66,11 @@ import torch
 import torch.nn as nn
 from scipy.optimize import linprog
 
-from n2v.config import config
+from n2v.config import config, resolve_lp_solver
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
 from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.sets.star import fresh_predicate_tag
-from n2v.utils.lp_solver_enum import LPSolver
-from n2v.utils.lp_solver_enum import resolve as resolve_solver
 from tests._oracles import rational as Q
 from tests._oracles.membership import LP_TOL, distance, uncovered
 from tests._oracles.membership import rows as stored_rows
@@ -1127,13 +1125,12 @@ def test_range_queries_refuse_an_unknown_solver_name():
             pytest.fail(f"{query} answered for an unknown solver name")
 
 
-# Every HiGHS value of ``lp_solver`` the range queries accept, in several
-# spellings: the highspy batch and single-LP paths ('linprog', 'HIGHS'), the
-# scipy paths ('highs-ds', LPSolver.HIGHS_IPM), None, and the global setting
-# (``config.lp_solver``) with the argument left out.
-_HIGHS_VALUES = {"linprog": "linprog", "HIGHS": "HIGHS",
-                 "highs-ds": "highs-ds", "LPSolver.HIGHS_IPM":
-                 LPSolver.HIGHS_IPM, "None": None,
+# Every HiGHS value of ``lp_solver`` the range queries accept: the highspy
+# batch and single-LP paths ('highs'), the scipy paths ('highs-ds',
+# 'highs-ipm'), None, and the global setting (``config.lp_solver``) with the
+# argument left out.
+_HIGHS_VALUES = {"highs": "highs", "highs-ds": "highs-ds",
+                 "highs-ipm": "highs-ipm", "None": None,
                  "global-highs-ipm": "global"}
 
 
@@ -1141,8 +1138,7 @@ def _recording(real, seen):
     """``real`` (``solve_lp`` or ``solve_lp_batch``), recording the solver
     each call is given, resolved as the solver resolves it."""
     def wrapper(*args, **kwargs):
-        seen.append(resolve_solver(kwargs.get("lp_solver"),
-                                   allow_sentinel=False))
+        seen.append(resolve_lp_solver(kwargs.get("lp_solver")))
         return real(*args, **kwargs)
     return wrapper
 
@@ -1176,7 +1172,7 @@ def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
         if value == "global":
             config.lp_solver = "highs-ipm"
             value = None
-        expected = resolve_solver(value, allow_sentinel=False)
+        expected = resolve_lp_solver(value)
         queries = {
             "get_range": lambda: tuple(zip(*[star.get_range(i, value)
                                              for i in range(n)])),

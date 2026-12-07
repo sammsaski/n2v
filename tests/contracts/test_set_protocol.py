@@ -54,16 +54,25 @@ def test_zono_contains_rejects_points_between_the_set_and_its_bounding_box(
 # ImageStar.contains                                                            #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("lp_solver", [
-    "default", "highs",
-    pytest.param("linprog", marks=known_bug(
+    None, "highs",
+    pytest.param("highs-ds", marks=known_bug(
         8, "ImageStar.contains hands the solver name to cvxpy, which has no "
-           "'linprog'; the error is swallowed and reported as 'not a member'")),
+           "'highs-ds'; the error is swallowed and reported as 'not a member'")),
 ])
 def test_image_star_contains_its_centre_with_every_solver(lp_solver):
     lo = np.arange(30.0).reshape(3, 5, 2) / 4.0
     star = ImageStar.from_bounds(lo, lo + 0.5, 3, 5, 2)
     assert star.contains(lo + 0.25, lp_solver=lp_solver)
     assert not star.contains(lo + 1.0, lp_solver=lp_solver)
+
+
+def test_image_star_contains_refuses_an_unknown_solver_name():
+    """A name that is not an LP solver raises ValueError. Handed on to the
+    solver, its error would be swallowed and read as 'not a member'."""
+    lo = np.arange(30.0).reshape(3, 5, 2) / 4.0
+    star = ImageStar.from_bounds(lo, lo + 0.5, 3, 5, 2)
+    with pytest.raises(ValueError, match="simplex"):
+        star.contains(lo + 0.25, lp_solver="simplex")
 
 
 # --------------------------------------------------------------------------- #

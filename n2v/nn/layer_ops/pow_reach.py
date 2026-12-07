@@ -54,7 +54,7 @@ def _range_of_power(l: float, u: float, p: int):
 # Star
 # --------------------------------------------------------------------------
 
-def pow_star(input_stars: List, p, lp_solver: str = 'default') -> List:
+def pow_star(input_stars: List, p, lp_solver: Optional[str] = None) -> List:
     p = _validate_p(p)
     out = []
     for s in input_stars:

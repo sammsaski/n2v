@@ -470,7 +470,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
 
     workers = _resolve_workers(workers)
     n2v.set_parallel(True, n_workers=workers)
-    n2v.set_lp_solver("linprog")
+    n2v.set_lp_solver("highs")
 
     # Stage 1: falsification (counterexample search) per pair. The sample
     # budget is shared across pairs so many-region specs (e.g. lindex_200
@@ -638,7 +638,7 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
     # all cores, one instance at a time) -- the sound reach is the bottleneck.
     workers = _resolve_workers(workers)
     n2v.set_parallel(True, n_workers=workers)
-    n2v.set_lp_solver("linprog")
+    n2v.set_lp_solver("highs")
 
     # Stage 1: falsification. A candidate is emitted only if its input,
     # replayed through onnxruntime, still satisfies the spec — the VNN-COMP
@@ -872,7 +872,7 @@ def verify_relational_instance(onnx_arg, vnnlib_arg, category):
             return {"result": RESULT_UNKNOWN, "counterexample": None}
 
         n2v.set_parallel(False)
-        n2v.set_lp_solver("linprog")
+        n2v.set_lp_solver("highs")
         cfg = get_config(category, str(pairs), vnnlib_arg)
         n_rand = cfg.get("n_rand", 200)
         verdict, cex = solve_relational(

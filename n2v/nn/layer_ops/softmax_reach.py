@@ -21,7 +21,7 @@ higher-rank tensor would group differently and is rejected loudly.
 """
 
 import numpy as np
-from typing import List
+from typing import List, Optional
 
 from n2v.sets import Star, Box
 from n2v.sets.image_star import ImageStar
@@ -53,7 +53,7 @@ def _check_dim(layer, ndim_hint: int = 2) -> None:
 
 
 def softmax_star(layer, input_stars: List[Star],
-                 lp_solver: str = 'default') -> List[Star]:
+                 lp_solver: Optional[str] = None) -> List[Star]:
     """Star reachability for Softmax (sound interval relaxation)."""
     _check_dim(layer)
     output_stars = []
