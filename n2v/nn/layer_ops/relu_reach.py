@@ -15,6 +15,7 @@ import warnings
 import numpy as np
 from typing import List, Optional
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from n2v.config import get_config
 from n2v.sets import Star, Zono, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -1372,17 +1373,9 @@ def _should_use_star_parallel(n_stars: int, parallel: bool = None, n_workers: in
     if parallel is not None:
         return parallel
 
-    # Check global config
-    from n2v.config import config as global_config
-    # Use star_parallel setting if available, otherwise check if parallel is enabled
-    if hasattr(global_config, 'star_parallel'):
-        return global_config.star_parallel and n_stars >= 2
-    elif hasattr(global_config, 'parallel_lp'):
-        # If LP parallel is enabled, also enable Star parallel for n_stars >= 2
-        return global_config.parallel_lp and n_stars >= 2
-
-    # Default: use parallel if we have multiple Stars
-    return n_stars >= 4  # Conservative threshold
+    # The setting that switches parallel LP solving on also sends two or
+    # more Stars to the process pool.
+    return get_config()['parallel_lp']
 
 
 def _get_star_workers(n_stars: int, n_workers: int = None) -> int:
@@ -1399,12 +1392,8 @@ def _get_star_workers(n_stars: int, n_workers: int = None) -> int:
     if n_workers is not None:
         return max(1, min(n_workers, n_stars))
 
-    # Check global config
-    from n2v.config import config as global_config
-    workers = global_config.n_workers if hasattr(global_config, 'n_workers') else 4
-
     # Don't use more workers than Stars
-    return max(1, min(workers, n_stars))
+    return max(1, min(get_config()['n_workers'], n_stars))
 
 
 def _relu_star_exact_parallel(

@@ -321,7 +321,7 @@ _CENTRE_ADDED_TO_NEAREST = known_bug(
 # generator 2**-60): Star._get_ranges_batch (get_ranges, and through it
 # get_box and parallel=False), Star.get_range (and _get_ranges_parallel, which
 # calls it), Star.get_min and Star.get_max, ImageStar._get_ranges_batch (a
-# set of fewer than ``config.parallel_threshold`` entries takes it by
+# set of fewer entries than the setting parallel_threshold takes it by
 # default) and ImageStar.get_range (and get_range_flat and
 # _get_ranges_parallel, which call it). The random families keep their
 # interval queries only; their LP queries ran the same lines.

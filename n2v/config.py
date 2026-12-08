@@ -13,9 +13,13 @@ Settings
     - n_workers: the size of a thread or process pool.
 
     set_lp_solver and set_parallel change them, get_config reads them, and
-    config_context changes them for the length of a with block. A value is
+    config_context changes them for the length of a with block. These
+    functions are the only way to read or change a setting. A value is
     checked when it is set, so one that cannot be used is refused there and
     not at the first LP.
+
+    should_use_parallel and get_n_workers answer for a range query of a
+    given size: whether it runs on threads, and on how many.
 
 LP solvers
     A solver is named by a string, one of LP_SOLVERS, spelled as listed
@@ -30,7 +34,7 @@ LP solvers
     named (see lp_bounds in n2v.utils.lpsolver).
 
 Threads and processes
-    The settings are one object in this process. A thread reads them when it
+    The settings are kept once per process. A thread reads them when it
     runs. A worker process does not see what the process that started it has
     set: with the spawn start method it imports n2v anew and reads the
     starting values. Code that starts a pool therefore reads the solver and
@@ -159,106 +163,62 @@ def _as_switch(name: str, value) -> bool:
     return value
 
 
-class Config:
-    """The five settings (see the module docstring). One instance, `config`,
-    holds them for the process."""
+def _checked(name: str, value):
+    """`value` as the setting `name` stores it.
 
-    def __init__(self) -> None:
-        self.reset()
-
-    @property
-    def parallel_lp(self) -> bool:
-        """Solve the LPs of a range query on several threads, whatever the
-        size of the query."""
-        return self._parallel_lp
-
-    @parallel_lp.setter
-    def parallel_lp(self, value: bool) -> None:
-        self._parallel_lp = _as_switch("parallel_lp", value)
-
-    @property
-    def n_workers(self) -> int:
-        """The size of a thread or process pool: an integer of at least 1."""
-        return self._n_workers
-
-    @n_workers.setter
-    def n_workers(self, value: int) -> None:
-        self._n_workers = _as_count("n_workers", value)
-
-    @property
-    def auto_parallel(self) -> bool:
-        """Use threads for a range query over at least parallel_threshold
-        dimensions."""
-        return self._auto_parallel
-
-    @auto_parallel.setter
-    def auto_parallel(self, value: bool) -> None:
-        self._auto_parallel = _as_switch("auto_parallel", value)
-
-    @property
-    def parallel_threshold(self) -> int:
-        """The number of dimensions from which auto_parallel uses threads:
-        an integer of at least 1."""
-        return self._parallel_threshold
-
-    @parallel_threshold.setter
-    def parallel_threshold(self, value: int) -> None:
-        self._parallel_threshold = _as_count("parallel_threshold", value)
-
-    @property
-    def lp_solver(self) -> str:
-        """The solver of an LP that names none: one of LP_SOLVERS, installed
-        in this environment."""
-        return self._lp_solver
-
-    @lp_solver.setter
-    def lp_solver(self, value: str) -> None:
-        check_lp_solver(value)
-        self._lp_solver = value
-
-    def should_use_parallel(self, dim: int) -> bool:
-        """Whether a range query over `dim` dimensions uses threads."""
-        if self.parallel_lp:
-            return True
-        return self.auto_parallel and dim >= self.parallel_threshold
-
-    def get_n_workers(self, dim: int) -> int:
-        """The number of workers for a range query over `dim` dimensions:
-        n_workers, capped at 2 below 10 dimensions and at 4 below 20. A
-        small query finishes before a larger pool has started."""
-        if dim < 10:
-            return min(2, self.n_workers)
-        if dim < 20:
-            return min(4, self.n_workers)
-        return self.n_workers
-
-    def reset(self) -> None:
-        """Set the five settings to the values that n2v starts with."""
-        self._parallel_lp = False
-        self._n_workers = 4
-        self._auto_parallel = True
-        self._parallel_threshold = 10
-        self._lp_solver = 'highs'
-
-    def __repr__(self) -> str:
-        return (f"Config(parallel_lp={self.parallel_lp}, "
-                f"n_workers={self.n_workers}, "
-                f"auto_parallel={self.auto_parallel}, "
-                f"parallel_threshold={self.parallel_threshold}, "
-                f"lp_solver={self.lp_solver!r})")
+    Raises:
+        TypeError, ValueError: the setting does not take the value (see
+            _as_switch, _as_count and check_lp_solver).
+        UnsupportedError: the value is a solver that is not installed.
+    """
+    if name in ('parallel_lp', 'auto_parallel'):
+        return _as_switch(name, value)
+    if name in ('n_workers', 'parallel_threshold'):
+        return _as_count(name, value)
+    assert name == 'lp_solver', name
+    check_lp_solver(value)
+    return value
 
 
-# The settings of this process.
-config = Config()
+# The settings of this process, at the values n2v starts with. The functions
+# below are the only code that reads and changes them, and every value is
+# checked before it is stored.
+_settings = {
+    'parallel_lp': False,
+    'n_workers': 4,
+    'auto_parallel': True,
+    'parallel_threshold': 10,
+    'lp_solver': 'highs',
+}
 
 
 def resolve_lp_solver(lp_solver: Optional[str]) -> str:
     """The solver that a solver argument stands for: the solver that is set
     for None, else the name itself, checked as by check_lp_solver."""
     if lp_solver is None:
-        return config.lp_solver
+        return _settings['lp_solver']
     check_lp_solver(lp_solver)
     return lp_solver
+
+
+def should_use_parallel(dim: int) -> bool:
+    """Whether a range query over `dim` dimensions uses threads."""
+    if _settings['parallel_lp']:
+        return True
+    return (_settings['auto_parallel']
+            and dim >= _settings['parallel_threshold'])
+
+
+def get_n_workers(dim: int) -> int:
+    """The number of workers for a range query over `dim` dimensions: the
+    setting n_workers, capped at 2 below 10 dimensions and at 4 below 20. A
+    small query finishes before a larger pool has started."""
+    n_workers = _settings['n_workers']
+    if dim < 10:
+        return min(2, n_workers)
+    if dim < 20:
+        return min(4, n_workers)
+    return n_workers
 
 
 def set_parallel(enabled: Union[bool, str] = True,
@@ -297,16 +257,16 @@ def set_parallel(enabled: Union[bool, str] = True,
         threshold = _as_count("threshold", threshold)
 
     if auto:
-        config.parallel_lp = False
-        config.auto_parallel = True
+        _settings['parallel_lp'] = False
+        _settings['auto_parallel'] = True
     else:
-        config.parallel_lp = enabled
+        _settings['parallel_lp'] = enabled
         if not enabled:
-            config.auto_parallel = False
+            _settings['auto_parallel'] = False
     if n_workers is not None:
-        config.n_workers = n_workers
+        _settings['n_workers'] = n_workers
     if threshold is not None:
-        config.parallel_threshold = threshold
+        _settings['parallel_threshold'] = threshold
 
 
 def set_lp_solver(solver: str) -> None:
@@ -325,19 +285,13 @@ def set_lp_solver(solver: str) -> None:
         >>> import n2v
         >>> n2v.set_lp_solver('highs-ds')
     """
-    config.lp_solver = solver
+    _settings['lp_solver'] = _checked('lp_solver', solver)
 
 
 def get_config() -> dict:
-    """The five settings as a dictionary. config_context(**get_config())
-    sets them again."""
-    return {
-        'parallel_lp': config.parallel_lp,
-        'n_workers': config.n_workers,
-        'auto_parallel': config.auto_parallel,
-        'parallel_threshold': config.parallel_threshold,
-        'lp_solver': config.lp_solver,
-    }
+    """The five settings as a dictionary. It is a copy: changing it changes
+    no setting. config_context(**get_config()) sets them again."""
+    return dict(_settings)
 
 
 @contextlib.contextmanager
@@ -369,15 +323,15 @@ def config_context(**changes) -> Iterator[None]:
         raise TypeError(
             f"config_context() got {', '.join(map(repr, unknown))}; the "
             f"settings are {', '.join(map(repr, saved))}")
+    checked = {name: _checked(name, value) for name, value in changes.items()}
+    _settings.update(checked)
     try:
-        for name, value in changes.items():
-            setattr(config, name, value)
         yield
     finally:
-        for name, value in saved.items():
-            setattr(config, name, value)
+        _settings.update(saved)
 
 
 __all__ = ['HIGHS_SOLVERS', 'CVXPY_SOLVER_PACKAGES', 'LP_SOLVERS',
-           'check_lp_solver', 'resolve_lp_solver', 'Config', 'config',
-           'set_parallel', 'set_lp_solver', 'get_config', 'config_context']
+           'check_lp_solver', 'resolve_lp_solver', 'should_use_parallel',
+           'get_n_workers', 'set_parallel', 'set_lp_solver', 'get_config',
+           'config_context']

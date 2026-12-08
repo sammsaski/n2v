@@ -26,7 +26,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from n2v.config import HIGHS_SOLVERS, config, resolve_lp_solver
+from n2v.config import HIGHS_SOLVERS, config_context, resolve_lp_solver
 from n2v.nn.layer_ops.bilinear_matmul_reach import bilinear_matmul_star
 from n2v.nn.layer_ops.pow_reach import pow_star
 from n2v.nn.layer_ops.round_reach import round_star
@@ -139,9 +139,9 @@ def test_mccormick_operand_lps_use_highs_whatever_the_requested_solver(
 
 def test_refine_lp_cpu_bounds_use_highs_whatever_the_global_solver(
         monkeypatch):
-    monkeypatch.setattr(config, "lp_solver", "SCS")
     seen = _spy_solvers(monkeypatch)
-    _lp_ranges(_X2, "lp_cpu", np.arange(2))
+    with config_context(lp_solver="SCS"):
+        _lp_ranges(_X2, "lp_cpu", np.arange(2))
     assert seen and _all_highs(seen), seen
 
 
@@ -223,15 +223,12 @@ def test_relaxation_box_lps_keep_a_requested_highs_method(
     the relaxation-box LPs run on (``_bound_lp_solver`` keeps it, and only a
     CVXPY solver is replaced). Catches the method replaced by 'highs' and the
     default not resolved against the global setting."""
-    try:
-        if configured is not None:
-            config.lp_solver = configured
+    changes = {} if configured is None else {"lp_solver": configured}
+    with config_context(**changes):
         seen = _spy_solvers(monkeypatch)
         sigmoid_star_approx([_X], lp_solver=requested)
         assert seen and all(resolve_lp_solver(s) == expected
                             for s in seen), seen
-    finally:
-        config.reset()
 
 
 def test_constant_rows_stay_exact():

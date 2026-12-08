@@ -27,8 +27,8 @@ from n2v.utils.lpsolver import solve_lp, check_feasibility, solve_lp_batch
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
 from n2v.utils.ns_certificate import outward_center_radius
 
-from n2v.config import (check_lp_solver, config as global_config,
-                        resolve_lp_solver)
+from n2v.config import (check_lp_solver, get_n_workers, resolve_lp_solver,
+                        should_use_parallel)
 
 
 class ImageStar:
@@ -388,11 +388,11 @@ class ImageStar:
         solver = resolve_lp_solver(lp_solver)
         # Determine parallelism settings
         if parallel is None:
-            use_parallel = global_config.should_use_parallel(self.dim)
+            use_parallel = should_use_parallel(self.dim)
         else:
             use_parallel = parallel and self.dim > 1
         if n_workers is None:
-            n_workers = global_config.get_n_workers(self.dim)
+            n_workers = get_n_workers(self.dim)
 
         if use_parallel:
             return self._get_ranges_parallel(solver, n_workers)

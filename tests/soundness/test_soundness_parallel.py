@@ -17,7 +17,7 @@ import numpy as np
 
 import n2v
 from n2v.sets import Star, Box, Hexatope, Octatope
-from n2v.config import set_parallel, config
+from n2v.config import config_context, set_parallel
 
 
 class TestParallelLPSoundness:
@@ -36,15 +36,13 @@ class TestParallelLPSoundness:
     registry SET-5) and lie within LP error of it (1e-9 relative), which a
     query that falls back to the interval estimate does not.
 
-    ``setup_method`` and ``teardown_method`` reset ``n2v.config``."""
+    These tests switch parallel LP on; a fixture undoes it."""
 
-    def setup_method(self):
-        """Reset configuration before each test."""
-        config.reset()
-
-    def teardown_method(self):
-        """These tests switch parallel LP on; leave the process as found."""
-        config.reset()
+    @pytest.fixture(autouse=True)
+    def _settings_restored(self):
+        """Leave the process as found."""
+        with config_context():
+            yield
 
     @staticmethod
     def tall_star(dim, dtype=np.float64):
@@ -97,7 +95,7 @@ class TestParallelLPSoundness:
 
     def test_simple_bounds_soundness(self):
         """``set_parallel(True, n_workers=4)`` sends ``get_ranges()`` down the
-        parallel path whatever the dimension (``config.parallel_lp``), with
+        parallel path whatever the dimension (the setting parallel_lp), with
         at most two workers below ten entries: a star of one entry and one of
         three entries given as float32 arrays. ``get_ranges(parallel=True)``
         of a star of one entry takes the batch path instead. Each result is
@@ -111,7 +109,7 @@ class TestParallelLPSoundness:
             self.assert_exact(lo, hi, e_lo, e_hi,
                               f"set_parallel(True): get_ranges(), {dim} "
                               f"entries ({np.dtype(dtype).name})")
-        config.reset()
+        set_parallel("auto")
         star, e_lo, e_hi = self.tall_star(1)
         lo, hi = star.get_ranges(parallel=True)
         self.assert_exact(lo, hi, e_lo, e_hi,
@@ -231,10 +229,6 @@ class TestHexatopeSoundness:
                   [-1.0, 0.0, 0.5, 0.75], [0.0, 2.0, 1.0, -0.25],
                   [0.5, -0.25, 0.0, 1.0]])
     B = np.array([[1.0], [-0.5], [0.25], [-2.0], [0.125]])
-
-    def setup_method(self):
-        """Reset configuration before each test."""
-        config.reset()
 
     @staticmethod
     def corner_images(W, b, lb, ub):
@@ -367,10 +361,6 @@ class TestOctatopeSoundness:
     ``Octatope.estimate_ranges``: the same box, map and exact references as
     ``TestHexatopeSoundness`` (whose helpers these tests call); the set is
     read from its stored UTVPI rows."""
-
-    def setup_method(self):
-        """Reset configuration before each test."""
-        config.reset()
 
     def test_octatope_bounds_computation(self):
         """``Octatope.from_bounds`` of the dyadic box holds every corner of
@@ -524,14 +514,12 @@ def test_parallel_exact_relu_from_the_global_setting():
     must not change the answer)."""
     sets, pieces, points = _family("several", "Star")
     what = "exact ReLU on 3 Stars with the global parallel setting on"
-    try:
+    with config_context():
         set_parallel(True, n_workers=2)
         assert _relu_reach._should_use_star_parallel(len(sets)), (
             "the global setting did not select the process pool, so this "
             "cell would not test it")
         out = reach_one_layer(_nn.ReLU(), sets, "exact", what)
-    finally:
-        config.reset()
     _assert_holds_image(pieces, out, what)
     _assert_no_extra_point(pieces, out, what)
 

@@ -40,7 +40,7 @@ import numpy as np
 import pytest
 
 import n2v.utils.lpsolver as lpmod
-from n2v.config import config
+from n2v.config import config_context
 from n2v.sets import Star
 from n2v.utils.lpsolver import (LPFailure, _bound_lp_solver,
                                 _farkas_certified_empty, _outward_lp_ranges,
@@ -849,12 +849,9 @@ def test_bound_lps_run_on_highs_and_keep_a_highs_method(
     caller or the global setting picks is kept. Catches the reroute dropped,
     a HiGHS method replaced, and the default not resolved against the global
     setting."""
-    try:
-        if configured is not None:
-            config.lp_solver = configured
+    changes = {} if configured is None else {"lp_solver": configured}
+    with config_context(**changes):
         assert _bound_lp_solver(requested) == expected
-    finally:
-        config.reset()
 
 
 def test_bound_lp_solver_refuses_an_unknown_name():

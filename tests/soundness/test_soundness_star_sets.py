@@ -66,7 +66,7 @@ import torch
 import torch.nn as nn
 from scipy.optimize import linprog
 
-from n2v.config import config, resolve_lp_solver
+from n2v.config import config_context, resolve_lp_solver
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
 from n2v.sets.predicate_box import ensure_finite_predicate_box
@@ -1127,8 +1127,7 @@ def test_range_queries_refuse_an_unknown_solver_name():
 
 # Every HiGHS value of ``lp_solver`` the range queries accept: the highspy
 # batch and single-LP paths ('highs'), the scipy paths ('highs-ds',
-# 'highs-ipm'), None, and the global setting (``config.lp_solver``) with the
-# argument left out.
+# 'highs-ipm'), None, and the solver that is set with the argument left out.
 _HIGHS_VALUES = {"highs": "highs", "highs-ds": "highs-ds",
                  "highs-ipm": "highs-ipm", "None": None,
                  "global-highs-ipm": "global"}
@@ -1168,10 +1167,10 @@ def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
     e_lo, e_hi = exact.ranges()
     n = star.dim
     value = _HIGHS_VALUES[solver]
-    try:
-        if value == "global":
-            config.lp_solver = "highs-ipm"
-            value = None
+    changes = {}
+    if value == "global":
+        changes, value = {"lp_solver": "highs-ipm"}, None
+    with config_context(**changes):
         expected = resolve_lp_solver(value)
         queries = {
             "get_range": lambda: tuple(zip(*[star.get_range(i, value)
@@ -1193,13 +1192,11 @@ def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
             what = f"{name}: {query} with lp_solver={solver}"
             if not seen:
                 pytest.fail(f"{what}: no LP was solved")
-            other = sorted({s.value for s in seen if s is not expected})
+            other = sorted({s for s in seen if s != expected})
             assert not other, (f"{what}: LPs solved with {other} instead of "
-                               f"{expected.value}")
+                               f"{expected}")
             assert_encloses(lo, hi, e_lo, e_hi, what, rel=LP_REL,
                             tight=TIGHT_REL)
-    finally:
-        config.reset()
 
 
 @pytest.mark.parametrize("name", ["rows", "no-box"])
@@ -1247,15 +1244,12 @@ def test_estimate_query_without_a_box_solves_on_highs_under_a_global_cvxpy_solve
     Catches the enclosure LPs handed to the global solver: SCS stops inside
     the range of this star by up to about 1.2."""
     exact, star = make("no-box-scaled-columns")
-    try:
-        config.lp_solver = "SCS"
+    with config_context(lp_solver="SCS"):
         if query == "estimate_ranges":
             lo, hi = star.estimate_ranges()
         else:
             pairs = [star.estimate_range(i) for i in range(star.dim)]
             lo, hi = [p[0] for p in pairs], [p[1] for p in pairs]
-    finally:
-        config.reset()
     e_lo, e_hi = exact.ranges()
     assert_encloses(lo, hi, e_lo, e_hi, f"{query} under lp_solver SCS")
 

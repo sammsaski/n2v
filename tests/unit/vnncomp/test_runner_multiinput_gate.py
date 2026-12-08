@@ -18,7 +18,6 @@ from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
-from n2v.config import config as n2v_config  # noqa: E402
 from tests._oracles.membership import LP_TOL, hwc, uncovered  # noqa: E402
 from tests.cell_support import assert_covered, replay_onnx  # noqa: E402
 
@@ -719,12 +718,6 @@ def test_an_instance_with_a_counterexample_at_a_corner_is_never_proved(
 # The global configuration around a call                                      #
 # --------------------------------------------------------------------------- #
 
-def _snapshot():
-    c = n2v_config
-    return (c.parallel_lp, c.n_workers, c.auto_parallel,
-            c.parallel_threshold, c.lp_solver)
-
-
 @pytest.mark.parametrize("ends", ["returns", "raises"])
 def test_verify_instance_gives_back_the_callers_configuration(
         tmp_path, monkeypatch, ends):
@@ -742,21 +735,17 @@ def test_verify_instance_gives_back_the_callers_configuration(
         def broken(model):
             raise RuntimeError("network construction failed")
         monkeypatch.setattr(R, "NeuralNetwork", broken)
-    try:
-        n2v.set_parallel(False, n_workers=3)
-        n2v_config.auto_parallel = False
-        n2v_config.parallel_threshold = 7
+    with n2v.config_context():
+        n2v.set_parallel(False, n_workers=3, threshold=7)
         n2v.set_lp_solver("highs-ds")
-        before = _snapshot()
+        before = n2v.get_config()
         if ends == "raises":
             with pytest.raises(RuntimeError, match="construction failed"):
                 R.verify_instance(onnx_p, spec, "config_demo", workers=2)
         else:
             assert R.verify_instance(onnx_p, spec, "config_demo",
                                      workers=2)["result"] == R.RESULT_UNSAT
-        assert _snapshot() == before
-    finally:
-        n2v_config.reset()
+        assert n2v.get_config() == before
 
 
 @pytest.mark.parametrize("workers,env,expected", [

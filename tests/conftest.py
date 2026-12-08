@@ -19,9 +19,9 @@ redundant with this file; consolidating them is a safe follow-up cleanup.
 This file also holds the suite-wide infrastructure:
 
 * two autouse fixtures that keep tests independent of each other: one
-  snapshots ``n2v.config`` and fails a test that changed it without restoring
-  it, the other seeds the global RNGs from the test id and restores their
-  state afterwards;
+  snapshots the settings of n2v and fails a test that changed them without
+  restoring them, the other seeds the global RNGs from the test id and
+  restores their state afterwards;
 * the ``engine_device`` fixture that runs the certified GPU bound engine on
   CPU torch (the path CI takes) and, where a CUDA device exists, on CUDA;
 * a report hook that turns a skip into a failure when the ``gpu`` or
@@ -140,15 +140,15 @@ def pytest_runtest_makereport(item, call):
 
 @pytest.fixture(autouse=True)
 def _isolate_global_config():
-    """Fail a test that leaves ``n2v.config`` changed, and restore it anyway.
+    """Fail a test that leaves the settings of n2v changed, and restore them
+    anyway.
 
     ``set_parallel`` and ``set_lp_solver`` are process-wide. A test (or the
     code it calls) that switches them on and does not switch them back changes
     how every later test solves its LPs, which made at least one regression
     guard's verdict depend on test order (MUTATIONS.md, row C9). A test that
-    needs a different configuration sets it and restores it itself
-    (a config_context block, ``try/finally`` or ``config.reset()`` in a
-    teardown)."""
+    needs other settings sets them and restores them itself, with a
+    config_context block."""
     before = get_config()
     with config_context():      # restores the settings when the block ends
         yield
@@ -156,7 +156,8 @@ def _isolate_global_config():
     changed = {k: (before[k], after[k]) for k in before if before[k] != after[k]}
     if changed:
         pytest.fail(
-            f"the test changed n2v.config without restoring it: {changed}",
+            f"the test changed the settings of n2v without restoring them: "
+            f"{changed}",
             pytrace=False)
 
 

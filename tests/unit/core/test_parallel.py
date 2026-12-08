@@ -12,7 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import n2v
 from n2v.sets import Star
-from n2v.config import config, set_parallel, set_lp_solver, get_config
+from n2v.config import (config_context, get_config, get_n_workers,
+                        set_lp_solver, set_parallel, should_use_parallel)
 
 
 class TestParallelLPSolving:
@@ -116,74 +117,73 @@ class TestParallelLPSolving:
 class TestConfigurationSystem:
     """Test the global configuration system."""
 
-    def setup_method(self):
-        """Reset configuration before each test."""
-        config.reset()
-
-    def teardown_method(self):
-        config.reset()
+    @pytest.fixture(autouse=True)
+    def _settings_restored(self):
+        """Undo what a test sets."""
+        with config_context():
+            yield
 
     def test_default_config(self):
         """Test default configuration values."""
-        assert config.parallel_lp is False
-        assert config.auto_parallel is True
-        assert config.parallel_threshold == 10
-        assert config.n_workers >= 1  # Should auto-detect
-        assert config.lp_solver == 'highs'
+        assert get_config()['parallel_lp'] is False
+        assert get_config()['auto_parallel'] is True
+        assert get_config()['parallel_threshold'] == 10
+        assert get_config()['n_workers'] >= 1  # Should auto-detect
+        assert get_config()['lp_solver'] == 'highs'
 
     def test_set_parallel_boolean(self):
         """Test setting parallel mode with boolean."""
         set_parallel(True)
-        assert config.parallel_lp is True
+        assert get_config()['parallel_lp'] is True
 
         set_parallel(False)
-        assert config.parallel_lp is False
+        assert get_config()['parallel_lp'] is False
 
     def test_set_parallel_with_workers(self):
         """Test setting parallel mode with worker count."""
         set_parallel(True, n_workers=8)
-        assert config.parallel_lp is True
-        assert config.n_workers == 8
+        assert get_config()['parallel_lp'] is True
+        assert get_config()['n_workers'] == 8
 
     def test_set_parallel_auto_mode(self):
         """Test setting auto-parallel mode."""
         set_parallel('auto')
-        assert config.parallel_lp is False
-        assert config.auto_parallel is True
+        assert get_config()['parallel_lp'] is False
+        assert get_config()['auto_parallel'] is True
 
         # Set explicit threshold
         set_parallel('auto', threshold=15)
-        assert config.parallel_threshold == 15
+        assert get_config()['parallel_threshold'] == 15
 
     def test_should_use_parallel(self):
         """Test parallel decision logic."""
         # Explicit mode
         set_parallel(True)
-        assert config.should_use_parallel(5) is True
-        assert config.should_use_parallel(15) is True
+        assert should_use_parallel(5) is True
+        assert should_use_parallel(15) is True
 
         set_parallel(False)
-        assert config.should_use_parallel(5) is False
-        assert config.should_use_parallel(15) is False
+        assert should_use_parallel(5) is False
+        assert should_use_parallel(15) is False
 
         # Auto mode
         set_parallel('auto', threshold=10)
-        assert config.should_use_parallel(5) is False
-        assert config.should_use_parallel(15) is True
+        assert should_use_parallel(5) is False
+        assert should_use_parallel(15) is True
 
     def test_get_n_workers(self):
         """Test worker count selection based on dimension."""
         set_parallel(True, n_workers=8)
 
         # Small dimension: use fewer workers
-        assert config.get_n_workers(5) <= 2
+        assert get_n_workers(5) <= 2
 
         # Medium dimension
-        workers_10 = config.get_n_workers(15)
+        workers_10 = get_n_workers(15)
         assert workers_10 <= 4
 
         # Large dimension: use configured workers
-        workers_20 = config.get_n_workers(25)
+        workers_20 = get_n_workers(25)
         assert workers_20 <= 8
 
     def test_set_lp_solver(self):
@@ -194,13 +194,13 @@ class TestConfigurationSystem:
         is set.
         """
         set_lp_solver('CLARABEL')
-        assert config.lp_solver == 'CLARABEL'
+        assert get_config()['lp_solver'] == 'CLARABEL'
 
         set_lp_solver('SCS')
-        assert config.lp_solver == 'SCS'
+        assert get_config()['lp_solver'] == 'SCS'
 
         set_lp_solver('highs')
-        assert config.lp_solver == 'highs'
+        assert get_config()['lp_solver'] == 'highs'
 
     def test_get_config(self):
         """Test getting configuration as dictionary."""
@@ -212,30 +212,14 @@ class TestConfigurationSystem:
         assert cfg['n_workers'] == 4
         assert cfg['lp_solver'] == 'CLARABEL'
 
-    def test_config_reset(self):
-        """Test configuration reset."""
-        # Modify config
-        set_parallel(True, n_workers=16)
-        set_lp_solver('SCS')
-
-        # Reset
-        config.reset()
-
-        # Should be back to defaults
-        assert config.parallel_lp is False
-        assert config.auto_parallel is True
-        assert config.lp_solver == 'highs'
-
-
 class TestParallelIntegration:
     """Test integration of parallel LP solving with configuration system."""
 
-    def setup_method(self):
-        """Reset configuration before each test."""
-        config.reset()
-
-    def teardown_method(self):
-        config.reset()
+    @pytest.fixture(autouse=True)
+    def _settings_restored(self):
+        """Undo what a test sets."""
+        with config_context():
+            yield
 
     def test_star_respects_global_config(self):
         """Test that Star.get_ranges() respects global configuration."""
@@ -361,12 +345,11 @@ class TestParallelEdgeCases:
 class TestStarLevelParallelism:
     """Test Star-level parallel processing in ReLU."""
 
-    def setup_method(self):
-        """Reset configuration before each test."""
-        config.reset()
-
-    def teardown_method(self):
-        config.reset()
+    @pytest.fixture(autouse=True)
+    def _settings_restored(self):
+        """Undo what a test sets."""
+        with config_context():
+            yield
 
     def test_single_star_no_parallel(self):
         """Test that single Star doesn't trigger parallelization."""

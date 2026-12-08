@@ -52,7 +52,7 @@ import pytest
 from scipy.optimize import OptimizeResult
 
 import n2v.utils.lpsolver as lpsolver
-from n2v.config import HIGHS_SOLVERS, config
+from n2v.config import HIGHS_SOLVERS, config_context
 from n2v.sets import Star
 from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.utils.lpsolver import (LPFailure, _outward_optima,
@@ -289,13 +289,12 @@ def test_equality_rows_are_kept():
 
 
 def test_the_default_solver_follows_the_global_setting():
-    """``lp_solver=None`` resolves to ``config.lp_solver``; with the
+    """lp_solver=None resolves to the solver that is set; with the
     setting at scipy's dual simplex the answer must still be the
     exact optimum (catches a resolution that drops the sense or the rows on
     the scipy route)."""
     verts = _dyadic_vertices(_DYADIC_A, _DYADIC_B)
-    try:
-        config.lp_solver = "highs-ds"
+    with config_context(lp_solver="highs-ds"):
         for k, f in enumerate(_DYADIC_F):
             for minimize in (True, False):
                 value = _single(f, _DYADIC_A, _DYADIC_B, None, None,
@@ -307,8 +306,6 @@ def test_the_default_solver_follows_the_global_setting():
         for k, (f, value) in enumerate(zip(_DYADIC_F, values)):
             _check(value, _exact(f, verts, False), False,
                    f"batch default -> highs-ds, objective {k}")
-    finally:
-        config.reset()
 
 
 # --------------------------------------------------------------------------- #

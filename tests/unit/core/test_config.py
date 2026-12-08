@@ -9,6 +9,7 @@ solvers, and the ways to set a setting: the two functions and the with
 block.
 """
 
+import importlib
 from concurrent.futures import Future, ThreadPoolExecutor
 
 import cvxpy as cp
@@ -17,8 +18,9 @@ import pytest
 
 import n2v
 from n2v.config import (CVXPY_SOLVER_PACKAGES, HIGHS_SOLVERS, LP_SOLVERS,
-                        check_lp_solver, config, config_context, get_config,
-                        resolve_lp_solver, set_lp_solver, set_parallel)
+                        check_lp_solver, config_context, get_config,
+                        get_n_workers, resolve_lp_solver, set_lp_solver,
+                        set_parallel, should_use_parallel)
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops import relu_reach
 from n2v.sets import ImageStar, Star, image_star, star
@@ -26,11 +28,27 @@ from n2v.utils.lpsolver import solve_lp
 
 
 @pytest.fixture(autouse=True)
-def _default_settings():
-    """Start each test from the defaults and return to them afterwards."""
-    config.reset()
-    yield
-    config.reset()
+def _settings_restored():
+    """Undo what a test sets, so that every test starts from the values n2v
+    starts with."""
+    with config_context():
+        yield
+
+
+def _set(name, value):
+    """Set the setting `name` for a block and return what is stored."""
+    with config_context(**{name: value}):
+        return get_config()[name]
+
+
+# ---------------------------------------------------------------------------
+# The settings module
+# ---------------------------------------------------------------------------
+
+def test_n2v_config_is_the_settings_module():
+    """n2v.config is the module n2v/config.py: no other object is bound to
+    the name."""
+    assert n2v.config is importlib.import_module("n2v.config")
 
 
 # ---------------------------------------------------------------------------
@@ -41,20 +59,19 @@ def _default_settings():
 @pytest.mark.parametrize("value", [0, -1, 0.5])
 def test_a_count_below_one_is_refused(name, value):
     """The worker count and the threshold are counts: 0, a negative number
-    and a fraction below 1 raise ``ValueError`` and leave the setting as it
+    and a fraction below 1 raise ValueError and leave the setting as it
     was."""
-    before = getattr(config, name)
+    before = get_config()
     with pytest.raises(ValueError, match=name):
-        setattr(config, name, value)
-    assert getattr(config, name) == before
+        _set(name, value)
+    assert get_config() == before
 
 
 @pytest.mark.parametrize("name", ["n_workers", "parallel_threshold"])
 def test_a_count_of_one_is_accepted(name):
     """1 is the smallest valid worker count and the smallest valid
     threshold."""
-    setattr(config, name, 1)
-    assert getattr(config, name) == 1
+    assert _set(name, 1) == 1
 
 
 @pytest.mark.parametrize("name", ["n_workers", "parallel_threshold"])
@@ -76,19 +93,19 @@ def test_a_count_that_is_not_an_integer_is_refused(name, value, error):
     setting stays as it was. A stored NaN made a range query of 20 or more
     dimensions wait forever, and a stored 2.5 crashed the exact ReLU in its
     process pool."""
-    before = getattr(config, name)
+    before = get_config()
     with pytest.raises(error) as refusal:
-        setattr(config, name, value)
+        _set(name, value)
     assert name in str(refusal.value) and repr(value) in str(refusal.value)
-    assert getattr(config, name) == before
+    assert get_config() == before
 
 
 @pytest.mark.parametrize("name", ["n_workers", "parallel_threshold"])
 def test_a_numpy_integer_is_stored_as_an_int(name):
-    """A numpy integer is an integer; it is stored as a Python ``int``."""
-    setattr(config, name, np.int64(3))
-    assert getattr(config, name) == 3
-    assert type(getattr(config, name)) is int
+    """A numpy integer is an integer; it is stored as a Python int."""
+    stored = _set(name, np.int64(3))
+    assert stored == 3
+    assert type(stored) is int
 
 
 @pytest.mark.parametrize("name", ["parallel_lp", "auto_parallel"])
@@ -97,36 +114,24 @@ def test_a_switch_that_is_not_a_bool_is_refused(name, value):
     """The two switches take ``True`` or ``False`` only. Any other value
     raises ``TypeError`` naming the setting and the value; the string
     ``'false'`` was read as on."""
-    before = getattr(config, name)
+    before = get_config()
     with pytest.raises(TypeError) as refusal:
-        setattr(config, name, value)
+        _set(name, value)
     assert name in str(refusal.value) and repr(value) in str(refusal.value)
-    assert getattr(config, name) is before
+    assert get_config() == before
 
 
 def test_the_defaults():
-    """The values a fresh process starts with: sequential LPs below 10
-    dimensions, threads from 10 dimensions on, 4 workers."""
-    assert config.n_workers == 4
-    assert config.parallel_threshold == 10
-    assert config.parallel_lp is False
-    assert config.auto_parallel is True
-
-
-def test_reset_restores_all_five_settings():
-    """``reset()`` brings every setting back to its default, the worker count
-    and the threshold included."""
-    defaults = get_config()
-    config.parallel_lp = True
-    config.auto_parallel = False
-    config.n_workers = 7
-    config.parallel_threshold = 3
-    config.lp_solver = "highs-ds"
-    assert all(get_config()[key] != defaults[key] for key in defaults)
-
-    config.reset()
-
-    assert get_config() == defaults
+    """The values n2v starts with: sequential LPs below 10 dimensions,
+    threads from 10 dimensions on, 4 workers, HiGHS under the name
+    'highs'."""
+    assert get_config() == {
+        "parallel_lp": False,
+        "n_workers": 4,
+        "auto_parallel": True,
+        "parallel_threshold": 10,
+        "lp_solver": "highs",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -141,58 +146,57 @@ def test_reset_restores_all_five_settings():
 def test_get_n_workers_caps_small_problems(n_workers, expected):
     """A problem below 10 dimensions gets at most 2 workers, one below 20 at
     most 4, a larger one the configured count; never more than configured."""
-    config.n_workers = n_workers
-    assert {dim: config.get_n_workers(dim) for dim in expected} == expected
+    with config_context(n_workers=n_workers):
+        assert {dim: get_n_workers(dim) for dim in expected} == expected
 
 
 def test_should_use_parallel_with_the_defaults_switches_at_the_threshold():
     """With the defaults the threads start at exactly 10 dimensions."""
-    assert config.should_use_parallel(9) is False
-    assert config.should_use_parallel(10) is True
+    assert should_use_parallel(9) is False
+    assert should_use_parallel(10) is True
 
 
 @pytest.mark.parametrize("dim", [0, 1, 9, 10, 10_000])
 def test_should_use_parallel_is_false_with_both_switches_off(dim):
     """With ``parallel_lp`` and ``auto_parallel`` off no size is parallel."""
-    config.auto_parallel = False
-    assert config.should_use_parallel(dim) is False
+    with config_context(auto_parallel=False):
+        assert should_use_parallel(dim) is False
 
 
 @pytest.mark.parametrize("dim", [0, 1, 9])
 def test_should_use_parallel_is_true_with_parallel_lp_on(dim):
     """``parallel_lp`` answers for every size, below the threshold too."""
-    config.parallel_lp = True
-    assert config.should_use_parallel(dim) is True
+    with config_context(parallel_lp=True):
+        assert should_use_parallel(dim) is True
 
 
 # ---------------------------------------------------------------------------
-# set_parallel, get_config, repr
+# set_parallel, get_config
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("auto_before", [True, False])
 def test_set_parallel_true_leaves_auto_parallel_as_it_was(auto_before):
     """``set_parallel(True)`` switches ``parallel_lp`` on and does not touch
     ``auto_parallel``."""
-    config.auto_parallel = auto_before
-    set_parallel(True)
-    assert config.parallel_lp is True
-    assert config.auto_parallel is auto_before
+    with config_context(auto_parallel=auto_before):
+        set_parallel(True)
+        assert get_config()["parallel_lp"] is True
+        assert get_config()["auto_parallel"] is auto_before
 
 
 def test_set_parallel_false_clears_auto_parallel():
     """``set_parallel(False)`` switches both ``parallel_lp`` and
     ``auto_parallel`` off, so no size is solved in parallel."""
-    assert config.auto_parallel is True
+    assert get_config()["auto_parallel"] is True
     set_parallel(False)
-    assert config.parallel_lp is False
-    assert config.auto_parallel is False
+    assert get_config()["parallel_lp"] is False
+    assert get_config()["auto_parallel"] is False
 
 
 def test_get_config_returns_exactly_the_five_settings():
     """``get_config()`` is a dict of the five settings with their current
     values, the solver as its name."""
-    set_parallel(True, n_workers=6)
-    config.parallel_threshold = 25
+    set_parallel(True, n_workers=6, threshold=25)
     set_lp_solver("highs-ipm")
     assert get_config() == {
         "parallel_lp": True,
@@ -203,17 +207,13 @@ def test_get_config_returns_exactly_the_five_settings():
     }
 
 
-def test_repr_shows_the_five_values():
-    """``repr(config)`` names every setting's current value."""
-    config.parallel_lp = True
-    config.auto_parallel = False
-    config.n_workers = 6
-    config.parallel_threshold = 25
-    config.lp_solver = "highs-ipm"
-    text = repr(config)
-    for shown in ("parallel_lp=True", "auto_parallel=False", "n_workers=6",
-                  "parallel_threshold=25", "highs-ipm"):
-        assert shown in text, (shown, text)
+def test_get_config_returns_a_copy():
+    """The dictionary is the caller's: changing it changes no setting. The
+    functions stay the only way to change one, with their checks."""
+    get_config()["n_workers"] = 0
+    get_config()["lp_solver"] = "simplex"
+    assert get_config()["n_workers"] == 4
+    assert get_config()["lp_solver"] == "highs"
 
 
 # ---------------------------------------------------------------------------
@@ -264,8 +264,8 @@ def test_get_ranges_follows_the_settings(make_set, dim, n_workers, pools,
     """``get_ranges()`` with ``parallel=None`` builds a thread pool exactly
     when ``should_use_parallel(dim)`` is true, with ``get_n_workers(dim)``
     workers, and the ranges are those of the box either way."""
-    config.n_workers = n_workers
-    lb, ub = make_set(dim).get_ranges()
+    with config_context(n_workers=n_workers):
+        lb, ub = make_set(dim).get_ranges()
     assert thread_pools == pools
     np.testing.assert_allclose(np.ravel(lb), -1.0, atol=1e-6)
     np.testing.assert_allclose(np.ravel(ub), 1.0, atol=1e-6)
@@ -310,9 +310,8 @@ class _SynchronousPool:
 ])
 def test_exact_relu_sizes_its_process_pool_from_the_settings(
         monkeypatch, n_workers, n_stars, pool_size):
-    """``relu_star_exact`` with ``n_workers=None`` and ``parallel_lp`` on
-    gives its process pool ``min(config.n_workers, number of stars)``
-    workers."""
+    """relu_star_exact with n_workers=None and parallel_lp on gives its
+    process pool min(the setting n_workers, number of stars) workers."""
     _SynchronousPool.built = []
     monkeypatch.setattr(relu_reach, "ProcessPoolExecutor", _SynchronousPool)
     set_parallel(True, n_workers=n_workers)
@@ -375,11 +374,10 @@ def test_a_solver_that_can_run_passes_the_check_and_solves(name):
 def test_a_name_that_is_not_in_the_list_is_refused(name, error):
     """A name is one of the strings of the list, spelled as there: another
     string raises ValueError with the list, and a value that is not a
-    string raises TypeError. Both functions and the setting refuse it, and
-    the setting keeps its value."""
+    string raises TypeError. Both functions and the with block refuse it,
+    and the setting keeps its value."""
     set_lp_solver("highs-ds")
-    for refuse in (check_lp_solver, set_lp_solver,
-                   lambda value: setattr(config, "lp_solver", value)):
+    for refuse in (check_lp_solver, set_lp_solver, _in_a_block):
         with pytest.raises(error) as refusal:
             refuse(name)
         if error is ValueError:
@@ -387,7 +385,7 @@ def test_a_name_that_is_not_in_the_list_is_refused(name, error):
     if name is not None:
         with pytest.raises(error):
             resolve_lp_solver(name)
-    assert config.lp_solver == "highs-ds"
+    assert get_config()["lp_solver"] == "highs-ds"
 
 
 def test_none_stands_for_the_solver_that_is_set():
@@ -404,13 +402,9 @@ def test_none_stands_for_the_solver_that_is_set():
 # ---------------------------------------------------------------------------
 
 def test_the_default_solver_is_highs():
-    """n2v starts with HiGHS under the name 'highs', and reset() sets it
-    again."""
-    assert config.lp_solver == "highs"
+    """n2v starts with HiGHS under the name 'highs'."""
     assert get_config()["lp_solver"] == "highs"
-    set_lp_solver("highs-ds")
-    config.reset()
-    assert config.lp_solver == "highs"
+    assert resolve_lp_solver(None) == "highs"
 
 
 def _in_a_block(solver):
@@ -420,11 +414,8 @@ def _in_a_block(solver):
 
 @pytest.mark.skipif(not _MISSING,
                     reason="every CVXPY solver of the list is installed here")
-@pytest.mark.parametrize("set_it", [
-    set_lp_solver,
-    lambda solver: setattr(config, "lp_solver", solver),
-    _in_a_block,
-], ids=["set_lp_solver", "the attribute", "config_context"])
+@pytest.mark.parametrize("set_it", [set_lp_solver, _in_a_block],
+                         ids=["set_lp_solver", "config_context"])
 def test_a_solver_that_is_not_installed_is_refused_when_it_is_set(set_it):
     """Setting a solver that this environment cannot run raises
     UnsupportedError with the package to install, and the setting keeps its
@@ -434,7 +425,7 @@ def test_a_solver_that_is_not_installed_is_refused_when_it_is_set(set_it):
     with pytest.raises(UnsupportedError,
                        match=CVXPY_SOLVER_PACKAGES[missing]):
         set_it(missing)
-    assert config.lp_solver == "highs-ds"
+    assert get_config()["lp_solver"] == "highs-ds"
 
 
 @pytest.mark.parametrize("name", _BUNDLED)
@@ -442,8 +433,8 @@ def test_an_installed_cvxpy_solver_is_set(name):
     """A CVXPY solver that is installed is accepted and reported under its
     name."""
     set_lp_solver(name)
-    assert config.lp_solver == name
     assert get_config()["lp_solver"] == name
+    assert resolve_lp_solver(None) == name
 
 
 # ---------------------------------------------------------------------------
@@ -473,11 +464,12 @@ def test_set_parallel_changes_nothing_when_a_count_is_refused(enabled, counts,
                                                              error):
     """A call that raises leaves all five settings as they were: the mode
     and the other count are not applied first."""
-    config.auto_parallel = enabled is True     # each mode would change a switch
-    before = get_config()
-    with pytest.raises(error):
-        set_parallel(enabled, **counts)
-    assert get_config() == before
+    # each mode would change a switch
+    with config_context(auto_parallel=enabled is True):
+        before = get_config()
+        with pytest.raises(error):
+            set_parallel(enabled, **counts)
+        assert get_config() == before
 
 
 @pytest.mark.parametrize("enabled", [True, False, "auto"])
@@ -485,8 +477,8 @@ def test_set_parallel_applies_both_counts_in_every_mode(enabled):
     """The worker count and the threshold are set whatever the mode. The
     count was dropped with 'auto' and the threshold with a bool."""
     set_parallel(enabled, n_workers=7, threshold=33)
-    assert config.n_workers == 7
-    assert config.parallel_threshold == 33
+    assert get_config()["n_workers"] == 7
+    assert get_config()["parallel_threshold"] == 33
 
 
 def test_set_parallel_auto_is_the_mode_n2v_starts_with():
@@ -495,7 +487,9 @@ def test_set_parallel_auto_is_the_mode_n2v_starts_with():
     for mode in (True, False):
         set_parallel(mode)
         set_parallel("auto")
-        assert (config.parallel_lp, config.auto_parallel) == (False, True)
+        settings = get_config()
+        assert settings["parallel_lp"] is False
+        assert settings["auto_parallel"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -552,10 +546,11 @@ def test_config_context_takes_what_get_config_returns():
     """config_context(**get_config()) sets a saved state again, and blocks
     nest."""
     defaults = get_config()
-    set_parallel(True, n_workers=6, threshold=25)
-    set_lp_solver("highs-ipm")
-    saved = get_config()
-    config.reset()
+    with config_context():
+        set_parallel(True, n_workers=6, threshold=25)
+        set_lp_solver("highs-ipm")
+        saved = get_config()
+    assert get_config() == defaults
     with config_context(**saved):
         assert get_config() == saved
         with config_context(n_workers=2):

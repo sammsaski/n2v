@@ -453,19 +453,15 @@ def test_a_relational_instance_proved_safe_is_written_unsat(
     ``verify_specification`` (a proof written as unknown), a quote left on
     the argument (it no longer parses), and a configuration not restored."""
     import n2v
-    from n2v.config import config
     onnx_arg, spec = _relational(tmp_path, g_bias=-1.0)
     if quoted:
         onnx_arg = '"' + onnx_arg + '"'
-    try:
+    with n2v.config_context():
         n2v.set_parallel(True, n_workers=3)
         n2v.set_lp_solver("highs-ds")
-        before = (config.parallel_lp, config.n_workers, config.lp_solver)
+        before = n2v.get_config()
         assert _main(monkeypatch, tmp_path, onnx_arg, spec) == R.RESULT_UNSAT
-        assert (config.parallel_lp, config.n_workers,
-                config.lp_solver) == before
-    finally:
-        config.reset()
+        assert n2v.get_config() == before
 
 
 def test_a_relational_instance_with_a_counterexample_is_not_written_unsat(

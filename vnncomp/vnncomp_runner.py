@@ -56,7 +56,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 
 import n2v  # noqa: E402
-from n2v.config import config as _n2v_config  # noqa: E402
 from n2v.nn import NeuralNetwork  # noqa: E402
 from n2v.utils import load_vnnlib, falsify  # noqa: E402
 from n2v.utils.verify_specification import verify_specification  # noqa: E402
@@ -381,22 +380,17 @@ def _witness_satisfies_spec(prop, groups, x, y):
 
 
 def _restores_global_config(fn):
-    """Restore ``n2v.config`` (parallel LP, workers, LP solver) after ``fn``.
+    """Restore the settings of n2v (parallel LP, workers, LP solver) after
+    `fn`.
 
-    The runner switches the process-wide configuration to use every core;
-    callers that run several instances in one process (the test suite, the
-    internal harness) must get it back unchanged.
+    The runner switches the process-wide settings to use every core; callers
+    that run several instances in one process (the test suite, the internal
+    harness) must get them back unchanged.
     """
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        c = _n2v_config
-        saved = (c.parallel_lp, c.n_workers, c.auto_parallel,
-                 c.parallel_threshold, c.lp_solver)
-        try:
+        with n2v.config_context():
             return fn(*args, **kwargs)
-        finally:
-            (c.parallel_lp, c.n_workers, c.auto_parallel,
-             c.parallel_threshold, c.lp_solver) = saved
     return wrapper
 
 

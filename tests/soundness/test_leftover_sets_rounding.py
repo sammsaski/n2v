@@ -30,7 +30,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from n2v.config import config
+from n2v.config import config_context
 from n2v.nn.reach import _mul_boxes, _mul_sets_by_constant
 from n2v.sets import Box, Star
 from n2v.utils.lpsolver import solve_lp
@@ -50,12 +50,8 @@ def scs_default():
     import cvxpy as cp
     if "SCS" not in cp.installed_solvers():
         pytest.skip("SCS not installed")
-    original = config.lp_solver
-    config.lp_solver = "SCS"
-    try:
+    with config_context(lp_solver="SCS"):
         yield
-    finally:
-        config.lp_solver = original
 
 
 def test_estimate_ranges_without_predicate_box_contain_feasible_points(scs_default):

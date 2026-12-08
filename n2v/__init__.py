@@ -20,8 +20,7 @@ from n2v.probabilistic import (
 )
 from n2v import utils
 from n2v import probabilistic
-from n2v.config import (config, config_context, get_config, set_lp_solver,
-                        set_parallel)
+from n2v.config import config_context, get_config, set_lp_solver, set_parallel
 
 __all__ = [
     # Sets
@@ -46,8 +45,7 @@ __all__ = [
     # Sub-packages
     "utils",
     "probabilistic",
-    # Config
-    "config",
+    # Settings
     "set_parallel",
     "set_lp_solver",
     "get_config",
