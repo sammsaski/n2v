@@ -125,25 +125,32 @@ def _all_specs(version=None):
     return sorted(out)
 
 
-def _subset(version=None):
-    if FULL:
+def _subset_specs(version=None):
+    """The spec files of the subset, in order and without repeats. It checks
+    nothing and reads the corpus only where there is one, so it can be
+    called when the tests are collected."""
+    if FULL and os.path.isdir(BENCH):
         rels = _all_specs(version)
     else:
         rels = [r for r in _first_instance_specs()
                 if version is None or f"/{version}/" in r]
         rels += [r for r in REGRESSION_FILES
                  if version is None or f"/{version}/" in r]
-    if os.path.isdir(BENCH):
-        missing = [r for r in REGRESSION_FILES if _resolve(r) is None]
-        assert not missing, (
-            "REGRESSION_FILES names specs that are not in the corpus, so their "
-            f"guards would never run: {missing}")
     seen, out = set(), []
     for r in rels:
         if r not in seen:
             seen.add(r)
             out.append(r)
     return out
+
+
+def _subset(version=None):
+    if os.path.isdir(BENCH):
+        missing = [r for r in REGRESSION_FILES if _resolve(r) is None]
+        assert not missing, (
+            "REGRESSION_FILES names specs that are not in the corpus, so their "
+            f"guards would never run: {missing}")
+    return _subset_specs(version)
 
 
 def _run_differential(rels, reference_fn, reference_name,

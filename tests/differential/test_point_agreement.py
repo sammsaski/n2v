@@ -1,8 +1,8 @@
 """Point-agreement tests: parsed representation vs naive text evaluation.
 
 Default: representative corpus subset (every benchmark's first instance in
-both encodings + all regression files), 120 points each. N2V_DIFF_FULL=1
-sweeps every corpus spec. Skips without the corpus.
+both encodings + all regression files), 120 points each, one test case per
+spec file. N2V_DIFF_FULL=1 sweeps every corpus spec. Skips without the corpus.
 
 Known, deliberate representation deviation (documented, not a bug):
 strict ``<``/``>`` are represented non-strictly — random continuous
@@ -19,7 +19,7 @@ from n2v.utils import load_vnnlib
 from n2v.utils.vnnlib2 import evaluate_nonlinear
 from tests.differential import naive_eval, point_agreement
 from tests.differential.test_parser_differential import (
-    BENCH, _resolve, _subset, needs_corpus,
+    BENCH, _resolve, _subset_specs, needs_corpus,
 )
 from tests.differential.canon import materialize
 
@@ -52,42 +52,37 @@ def _check_nonlinear(text, parsed, n_points=120, seed=0):
 
 @needs_corpus
 @pytest.mark.slow
-def test_point_agreement_corpus():
-    checked, rejected, failures = 0, [], []
-    for rel in _subset():
-        path = _resolve(rel)
-        assert path is not None, rel
-        local, cleanup = materialize(path)
+@pytest.mark.parametrize("rel", _subset_specs())
+def test_point_agreement_corpus(rel):
+    """One case per spec file: the cases can run side by side, and a failure
+    names its file."""
+    path = _resolve(rel)
+    assert path is not None, rel
+    local, cleanup = materialize(path)
+    try:
         try:
-            try:
-                parsed = load_vnnlib(local)
-            except Exception as e:  # noqa: BLE001
-                # A corpus spec our parser rejects is a parser bug (every
-                # corpus spec is valid), not a file to leave out of the check.
-                rejected.append(f"{rel}: {type(e).__name__}: {e}")
-                continue
-            with open(local) as f:
-                text = f.read()
-            fmt = parsed.get("format", "pairs")
-            if fmt == "relational":
-                n, disagreements = point_agreement.check_relational_agreement(
-                    text, parsed)
-            elif fmt == "nonlinear":
-                n, disagreements = _check_nonlinear(text, parsed)
-            else:
-                n, disagreements = point_agreement.check_file_agreement(
-                    text, parsed["pairs"])
-            checked += 1
-            if disagreements:
-                x, y, naive, ours = disagreements[0]
-                failures.append(
-                    f"{rel}: {len(disagreements)}/{n} points disagree "
-                    f"(first: naive={naive} ours={ours})")
-        finally:
-            cleanup()
-    assert not rejected, (
-        "our parser rejected corpus specs:\n  " + "\n  ".join(rejected))
-    assert checked > 0
-    assert not failures, (
-        f"representation disagrees with naive evaluation on "
-        f"{len(failures)} file(s):\n  " + "\n  ".join(failures))
+            parsed = load_vnnlib(local)
+        except Exception as e:  # noqa: BLE001
+            # A corpus spec our parser rejects is a parser bug (every
+            # corpus spec is valid), not a file to leave out of the check.
+            pytest.fail(f"our parser rejected the corpus spec {rel}: "
+                        f"{type(e).__name__}: {e}")
+        with open(local) as f:
+            text = f.read()
+        fmt = parsed.get("format", "pairs")
+        if fmt == "relational":
+            n, disagreements = point_agreement.check_relational_agreement(
+                text, parsed)
+        elif fmt == "nonlinear":
+            n, disagreements = _check_nonlinear(text, parsed)
+        else:
+            n, disagreements = point_agreement.check_file_agreement(
+                text, parsed["pairs"])
+    finally:
+        cleanup()
+    if disagreements:
+        x, y, naive, ours = disagreements[0]
+        pytest.fail(
+            f"representation disagrees with naive evaluation on {rel}: "
+            f"{len(disagreements)}/{n} points disagree "
+            f"(first: naive={naive} ours={ours})")
