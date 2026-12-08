@@ -7,7 +7,7 @@ The tests exist to fail when n2v is wrong. A test earns its place by naming a bu
 | Directory | What it checks | Oracle |
 |---|---|---|
 | `contracts/` | the public promises: import layering, reach coverage, the set protocol, specs, the verify entry, verdicts, the probabilistic guarantees, outward rounding of smooth operations | the design document, read with `ast` or exercised through public names only; values are checked by the oracles below |
-| `_oracles/` | not n2v: the three oracles the tests are checked against, each with a self-test that plants bugs in a correct enclosure and watches the oracle reject them | `rational` (exact image and membership in `fractions.Fraction`), `interval_proof` (containment proof for smooth operations, mpmath intervals), `membership` (one LP on the set's own rows; it reads Star, ImageStar, Zono, ImageZono, Box, Hexatope with its anchor pinned to 0 and Octatope, and solves in scaled variables, rechecking the solver's point, so a predicate box as narrow as the solver tolerance stays reliable) |
+| `_oracles/` | not n2v: the three oracles the tests are checked against, each with a self-test that plants bugs in a correct enclosure and watches the oracle reject them | `rational` (exact image and membership in `fractions.Fraction`), `interval_proof` (containment proof for smooth operations, mpmath intervals), `membership` (one LP on the set's own rows; it reads Star, ImageStar, Zono, ImageZono, Box, Hexatope and Octatope, and solves in scaled variables, rechecking the solver's point, so a predicate box as narrow as the solver tolerance stays reliable) |
 | `soundness/` | enclosure soundness of every reach kernel, pre-pass, certificate and spec check, plus witness validity; guards for fixed soundness bugs, one file per component | onnxruntime samples, exact arithmetic (`fractions.Fraction`, mpmath) and LP membership against the constraint rows, never the code's own helpers |
 | `unit/` | internal behaviour that nothing above reaches, light touch | small analytic cases |
 | `integration/` | small real models end to end, the competition runner | onnxruntime replay |
@@ -55,7 +55,7 @@ The default tier needs `onnx`, `onnxruntime` (pinned to the VNN-COMP grading ver
 
 - Say in the docstring which bug the test catches. If you cannot, the test is probably not needed.
 - Soundness is one-sided: the computed set must contain the true value, with zero slack against exact references, a pad of the `1e-12` class against float64 references and a derived per-cell bound against float32 onnxruntime samples. Never a two-sided `allclose` on a bound, never slack that forgives an inward error.
-- Check membership against the constraint rows (`Star.contains(method="lp")` or the exact oracle), not the bounding box: a wrong row leaves the box unchanged.
+- Check membership against the constraint rows (`Star.contains` or the exact oracle), not the bounding box: a wrong row leaves the box unchanged.
 - Use inputs that can trigger the bug: asymmetric image shapes such as `(2, 3, 5)` with more than one channel, non-uniform bounds, a star with a binding non-box row, inputs on both sides of every kink.
 - Prefer a deterministic injected fault (a stubbed solver, a patched bound) to a search for a host where the fault happens to occur; a test must not skip when the host is well behaved.
 - A missing tracked asset is a broken checkout: raise, never skip. Skip only for the optional packages above, and mark external data `corpus` and CUDA `gpu`.

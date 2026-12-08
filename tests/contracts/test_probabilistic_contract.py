@@ -13,8 +13,6 @@ was asked about. Two rules follow and every test here is one of them:
 
 Four defects against these rules were deferred by the owner (DEFERRED-BUGS.md,
 bugs 1 to 4): the tests are written to the rule and carry ``deferred_bug``.
-The other two (the sum of two probabilistic boxes, a probabilistic box read as
-a sound one) are fixed in PLAN step 13.
 
 The last two sections test the probabilistic lane of ``verify_specification``
 itself (``_verify_specification_probabilistic`` and the validation of
@@ -52,6 +50,7 @@ from n2v.probabilistic.flow.importance_sampling import (
 from n2v.probabilistic.flow.scores import HyperrectScore
 from n2v.probabilistic.flow.sets import AffineTransform, ProbabilisticSet
 from n2v.sets import Box, HalfSpace, ProbabilisticBox
+from n2v.sets.base import is_probabilistic
 from n2v.utils.verify_specification import (ProbVerifyConfig,
                                             verify_specification)
 from tests.known_bugs import DID_NOT_RAISE, deferred_bug, known_bug
@@ -65,8 +64,6 @@ def _at_least(row, bound):
 # --------------------------------------------------------------------------- #
 # The sum of two probabilistic boxes                                            #
 # --------------------------------------------------------------------------- #
-@known_bug(13, "ProbabilisticBox.minkowski_sum states the larger of the two "
-               "miss probabilities instead of their sum")
 def test_sum_of_two_probabilistic_boxes_adds_the_miss_probabilities():
     """The sum holds the true output only when both operands do, so with no
     assumption about how the two draws depend on each other it misses with
@@ -74,9 +71,9 @@ def test_sum_of_two_probabilistic_boxes_adds_the_miss_probabilities():
     section 14): it may state no smaller epsilon. One-sided: a larger stated
     epsilon is sound. The operands have different m and ell (1000, 999 and
     500, 490), so a combination of the two calibrations that is not a valid
-    one (a rank above the sample size) fails here too. Replaces
-    ``test_probabilistic_box.py::test_minkowski_sum_with_probabilistic_box``,
-    which asserted the maximum."""
+    one (a rank above the sample size) fails here too. Catches a sum that
+    states the larger of the two epsilons (0.02), and one that takes the two
+    draws for independent (0.0298)."""
     a = ProbabilisticBox([0, 0], [1, 1], m=1000, ell=999, epsilon=0.01)
     b = ProbabilisticBox([0, 0], [1, 1], m=500, ell=490, epsilon=0.02)
     total = a.minkowski_sum(b)
@@ -86,14 +83,12 @@ def test_sum_of_two_probabilistic_boxes_adds_the_miss_probabilities():
         f"{float(union_bound)}")
 
 
-@known_bug(13, "ProbabilisticBox.minkowski_sum states a miss probability "
-               "below the exact one")
 def test_stated_miss_probability_of_a_sum_covers_the_exact_one():
     """u and v are independent and uniform on [0, 1]. The box [0, 0.95] x {0}
     holds (u, 0) with probability exactly 0.95, and {0} x [0, 0.95] holds
     (0, v) with probability exactly 0.95. Their sum is [0, 0.95]^2, which
-    holds (u, v) with probability 0.95^2: it misses with probability 0.0975,
-    and the sum states 0.05."""
+    holds (u, v) with probability 0.95^2: it misses with probability 0.0975.
+    Catches a sum that states the larger of the two epsilons (0.05)."""
     a = ProbabilisticBox([0, 0], [0.95, 0], m=1000, ell=999, epsilon=0.05)
     b = ProbabilisticBox([0, 0], [0, 0.95], m=1000, ell=999, epsilon=0.05)
     total = a.minkowski_sum(b)
@@ -114,20 +109,17 @@ def _union_bound(*values):
     return sum(Fraction(v) for v in values) - (len(values) - 1)
 
 
-@known_bug(13, "ProbabilisticBox.minkowski_sum states a confidence above "
-               "a.confidence + b.confidence - 1, the value that needs no "
-               "assumption about how the two draws depend on each other: "
-               "it recomputes the confidence from the larger epsilon")
 def test_confidence_of_a_sum_is_at_most_the_union_bound_of_its_operands():
     """The statement about the sum is derived from both operands' statements
     holding together. Each fails with probability 1 - confidence, so both
     hold with probability at least a.confidence + b.confidence - 1, and
     without an assumption about how the two draws depend on each other the
     sum may state no more (owner decision 2026-11-13). The operands state
-    0.9995207555 and 0.9999999640, so the limit is 0.9995207195. Today the
-    sum recomputes the confidence from the larger epsilon, which raises it to
-    0.9999999640. The limit is computed in fractions from the operands; the
-    slack of 1e-12 forgives only the rounding of a correct sum."""
+    0.9995207555 and 0.9999999640, so the limit is 0.9995207195. Catches a
+    sum that recomputes the confidence from the larger epsilon (0.9999999640)
+    and one that multiplies the two confidences (above the limit by 1.7e-11).
+    The limit is computed in fractions from the operands; the slack of 1e-12
+    forgives only the rounding of a correct sum."""
     a = ProbabilisticBox([0, 0], [1, 1], m=1000, ell=999, epsilon=0.01)
     b = ProbabilisticBox([0, 0], [1, 1], m=1000, ell=999, epsilon=0.02)
     if not a.confidence < b.confidence:         # the case the test relies on
@@ -173,16 +165,6 @@ def _two_probabilistic_boxes():
                              epsilon=0.02))
 
 
-_INHERITED_BOX_METHOD = known_bug(
-    13, "ProbabilisticBox inherits intersect, convex_hull and union from Box, "
-        "and they return a plain Box: the combination of two probabilistic "
-        "boxes reads as a sound set and states no coverage or confidence")
-_BOX_OPERATION_TAKES_A_PROBABILISTIC_OPERAND = known_bug(
-    13, "a sound Box operation (Box.minkowski_sum, intersect, convex_hull, "
-        "union, Box.box_hull) given a ProbabilisticBox as its other operand "
-        "returns a plain Box: the result reads as a sound set and states no "
-        "coverage or confidence")
-
 _NOT_OFFERED, _REFUSED = object(), object()
 
 
@@ -219,26 +201,19 @@ def _first_operand_only(limit):
     pytest.param("a", "minkowski_sum", "sound b", _first_operand_only(
         _within_union_bound), id="sum-with-a-sound-box"),
     pytest.param("sound b", "minkowski_sum", "a", _first_operand_only(
-        _within_union_bound), id="sound-box-plus-probabilistic-box",
-        marks=_BOX_OPERATION_TAKES_A_PROBABILISTIC_OPERAND),
+        _within_union_bound), id="sound-box-plus-probabilistic-box"),
     pytest.param("sound b", "intersect", "a", _first_operand_only(
-        _within_union_bound), id="sound-box-intersect-probabilistic-box",
-        marks=_BOX_OPERATION_TAKES_A_PROBABILISTIC_OPERAND),
+        _within_union_bound), id="sound-box-intersect-probabilistic-box"),
     pytest.param("sound b", "convex_hull", "a", _first_operand_only(
-        _within_one_operand), id="sound-box-convex-hull-probabilistic-box",
-        marks=_BOX_OPERATION_TAKES_A_PROBABILISTIC_OPERAND),
+        _within_one_operand), id="sound-box-convex-hull-probabilistic-box"),
     pytest.param("sound b", "union", "a", _first_operand_only(
-        _within_one_operand), id="sound-box-union-probabilistic-box",
-        marks=_BOX_OPERATION_TAKES_A_PROBABILISTIC_OPERAND),
+        _within_one_operand), id="sound-box-union-probabilistic-box"),
     pytest.param("Box", "box_hull", "[a, b]", _within_one_operand,
-                 id="box-hull",
-                 marks=_BOX_OPERATION_TAKES_A_PROBABILISTIC_OPERAND),
-    pytest.param("a", "intersect", "b", _within_union_bound, id="intersect",
-                 marks=_INHERITED_BOX_METHOD),
+                 id="box-hull"),
+    pytest.param("a", "intersect", "b", _within_union_bound, id="intersect"),
     pytest.param("a", "convex_hull", "b", _within_one_operand,
-                 id="convex-hull", marks=_INHERITED_BOX_METHOD),
-    pytest.param("a", "union", "b", _within_one_operand, id="union",
-                 marks=_INHERITED_BOX_METHOD),
+                 id="convex-hull"),
+    pytest.param("a", "union", "b", _within_one_operand, id="union"),
 ])
 def test_a_combination_of_probabilistic_boxes_states_no_more_than_its_operands_support(
         receiver, name, other, limit):
@@ -253,8 +228,8 @@ def test_a_combination_of_probabilistic_boxes_states_no_more_than_its_operands_s
     probabilistic operand's pair. A plain ``Box`` result states coverage 1 at
     confidence 1, which no probabilistic operand supports: it is the harm of
     reading a probabilistic box as a sound one. Catches a Box operation that
-    takes a probabilistic operand without notice (PROB-14), an inherited Box
-    method on a probabilistic box (PROB-4), and, in the passing case
+    takes a probabilistic operand without notice (PROB-14), a Box method on a
+    probabilistic box that returns a plain Box (PROB-4), and, in the case
     ``[sum-with-a-sound-box]``, a sum with a sound box that changes the
     probabilistic operand's guarantee or crashes. The sum of two
     probabilistic boxes is the three tests above."""
@@ -427,13 +402,30 @@ def _probabilistic_box():
     return ProbabilisticBox([0.0, 0.5], [0.3, 1.0], m=1000, ell=999, epsilon=0.01)
 
 
-@known_bug(13, "ProbabilisticBox is a subclass of Box, so every function "
-               "that takes a sound box takes it without notice")
 def test_probabilistic_box_is_not_a_box():
-    """Replaces ``test_integration.py::
-    test_probabilistic_box_is_instance_of_box``, which asserted the
-    subclassing."""
+    """A subclass of ``Box`` is taken without notice by every function that
+    takes a sound box."""
     assert not isinstance(_probabilistic_box(), Box)
+
+
+def test_the_probabilistic_sets_are_told_apart_from_the_sound_sets():
+    """``is_probabilistic`` is the one question library code asks before it
+    treats a set as sound: true for a probabilistic box and for a flow set,
+    false for a Box and a Star."""
+    assert is_probabilistic(_probabilistic_box())
+    assert is_probabilistic(_standard_normal_set())
+    assert not is_probabilistic(Box([0.0], [1.0]))
+    assert not is_probabilistic(Box([0.0], [1.0]).to_star())
+
+
+@pytest.mark.parametrize("method", ["approx", "exact"])
+def test_sound_reach_refuses_a_probabilistic_box(method):
+    """A probabilistic box that went through a sound reach would come out as
+    a sound set: the layers would map its bounds and drop its statement. The
+    entry refuses it and names its type."""
+    network = NeuralNetwork(_small_network())
+    with pytest.raises(TypeError, match="ProbabilisticBox"):
+        network.reach(_probabilistic_box(), method=method)
 
 
 _PROBABILISTIC_BOX_ROUTES = {

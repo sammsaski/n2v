@@ -199,7 +199,7 @@ _X_SQUARE = "(>= (* X[2] X[2]) 1.0)"   # a product: the text is nonlinear; true
 def _output_star(shift_y0=0.0):
     V = _V.copy()
     V[0, 0] += shift_y0
-    return Star(V=V, C=_C, d=_D, pred_lb=np.array(_PLB), pred_ub=np.array(_PUB))
+    return Star(V=V, C=_C, d=_D, predicate_lb=np.array(_PLB), predicate_ub=np.array(_PUB))
 
 
 def _point_of_star(alpha):
@@ -436,12 +436,12 @@ def _input_set(kind):
     if kind == "rotated-Star":        # x0 = a0 + a1, x1 = a0 - a1
         return Star(V=np.array([[0.0, 1.0, 1.0], [0.0, 1.0, -1.0],
                                 [-4.5, 0.0, 0.0], [0.25, 0.0, 0.0]]),
-                    pred_lb=-np.ones(2), pred_ub=np.ones(2))
+                    predicate_lb=-np.ones(2), predicate_ub=np.ones(2))
     if kind == "Star-with-more-predicates-than-entries":   # x1 = (a1 + a4) / 2
         V = np.zeros((4, 6))
         V[:, 0] = [0.5, 0.0, -4.5, 0.25]
         V[0, 1], V[1, 2], V[2, 3], V[3, 4], V[1, 5] = 1.5, 0.5, 0.5, 0.25, 0.5
-        return Star(V=V, pred_lb=-np.ones(5), pred_ub=np.ones(5))
+        return Star(V=V, predicate_lb=-np.ones(5), predicate_ub=np.ones(5))
     if kind == "Star-without-predicate-bounds":
         box = Star.from_bounds(_IMG_LO.reshape(-1, 1), _IMG_HI.reshape(-1, 1))
         return Star(V=box.V, C=np.vstack([np.eye(4), -np.eye(4)]), d=np.ones((8, 1)))
@@ -484,7 +484,7 @@ def test_sharing_asked_for_a_star_with_fewer_predicates_than_the_input_falls_bac
     spec = _load(tmp_path, text)
     if not _holds(text, [2, 0], [1]):
         pytest.fail("setup: the witness does not satisfy the assertions")
-    one = Star(V=np.array([[0.0, 1.0]]), pred_lb=-np.ones(1), pred_ub=np.ones(1))
+    one = Star(V=np.array([[0.0, 1.0]]), predicate_lb=-np.ones(1), predicate_ub=np.ones(1))
     iset = _input_star(spec)
     if iset.nVar != 2:
         pytest.fail("setup: the input set does not have two predicates")
@@ -622,7 +622,7 @@ def _pinned(s, prefix):
     d = np.asarray(s.d, dtype=np.float64).reshape(-1)
     return Star(V=np.hstack([c.reshape(-1, 1), V[:, n + 1:]]),
                 C=C[:, n:], d=(d - C[:, :n] @ p).reshape(-1, 1),
-                pred_lb=plb[n:], pred_ub=pub[n:])
+                predicate_lb=plb[n:], predicate_ub=pub[n:])
 
 
 @pytest.mark.parametrize("method, prepass", [("approx", None), ("approx", "ibp"),
@@ -1010,7 +1010,7 @@ def test_a_denominator_whose_exact_range_starts_at_zero_is_not_decided_by_roundi
     Y0 = 2^-61 and 1 / Y0 = 2^61 >= 2^60."""
     g = [2.0 ** -54, 1.0 - 2.0 ** -53, 2.0 ** -54]
     star = Star(V=np.array([[1.0] + g, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]),
-                pred_lb=-np.ones(3), pred_ub=np.ones(3))
+                predicate_lb=-np.ones(3), predicate_ub=np.ones(3))
     text = _three_output_text(f"(>= (/ 1.0 Y[0]) {_lit(2.0 ** 60)})")
     spec = _load(tmp_path, text)
     d = Fraction(1, 2 ** 61) / (1 - Fraction(1, 2 ** 53))
@@ -1036,7 +1036,7 @@ def test_a_product_compared_with_the_float_below_its_exact_maximum_is_not_unsat(
     V[:, 0] = 384.0
     for i in range(3):
         V[i, i + 1] = w
-    star = Star(V=V, pred_lb=-np.ones(3), pred_ub=np.ones(3))
+    star = Star(V=V, predicate_lb=-np.ones(3), predicate_ub=np.ones(3))
     exact_max = (Fraction(384) + Fraction(w)) ** 3
     K = _float_outward(exact_max, up=False)
     text = _three_output_text(f"(>= (* Y[0] Y[1] Y[2]) {_lit(K)})")
@@ -1055,7 +1055,7 @@ def test_an_affine_output_at_its_exact_maximum_is_kept_by_the_rounding_margin(tm
     two rounding defects above and catches a margin removed or made
     relative only."""
     star = Star(V=np.array([[0.3, 0.2, 0.2, 0.2], [0.0] * 4, [0.0] * 4]),
-                pred_lb=-np.ones(3), pred_ub=np.ones(3))
+                predicate_lb=-np.ones(3), predicate_ub=np.ones(3))
     text = _three_output_text(f"(>= Y[0] {_lit(0.9)})")
     spec = _load(tmp_path, text)
     top = Fraction(0.3) + 3 * Fraction(0.2)

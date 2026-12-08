@@ -2,20 +2,20 @@
 
 What the file covers: ``from_bounds``; ``affine_map`` through the Linear
 kernel (``reach_layer`` and the model entry); the range queries
-(``get_range``, ``get_ranges`` sequential and parallel, ``get_bounds``,
-``get_box``, ``optimize_linear``, ``estimate_range(s)``) with the solvers
-'lp' (CVXPY OSQP) and 'mcf' (min-cost flow on the constraint graph, through
-``UTVPIConstraintSystem.to_dcs`` for an Octatope), each against the exact
-range in both directions where the docstring says exact, on kernels with
+(``get_range``, ``get_ranges``, ``get_bounds``, ``get_box``,
+``optimize_linear``, ``estimate_range(s)``) with the solvers
+'lp' (the certified LP layer) and 'mcf' (min-cost flow on the constraint
+graph, through ``UTVPIConstraintSystem.to_dcs`` for an Octatope), each
+against the exact range in both directions, on kernels with
 and without a negative edge, with two rows on one pair of variables, with no
-row, and with a row the flow cannot take; their refusals (an unknown solver,
+row, and with a row of infinite bound; their refusals (an unknown solver,
 an index outside the set, a constraint system given an index outside it or
-a UTVPI row it cannot hold); ``intersect_half_space`` in each branch of the
-bounding-box functions (a row that is already a difference or UTVPI row, a
+a UTVPI row it cannot hold); ``intersect_half_space`` on each kind of row
+(a row that is already a difference or UTVPI row, a
 scaled one, a general one, two rows, coefficients equal only up to a
-tolerance); the ReLU split those functions serve (``reach_layer`` with and
+tolerance); the ReLU split those cuts serve (``reach_layer`` with and
 without a phase solver, and the model entry); ``contains``,
-``is_empty_set`` (``DifferenceConstraintSystem.is_feasible``) and
+``is_empty_set`` and
 ``Octatope.sample``. ``to_star`` is in ``test_soundness_to_star.py``. ReLU
 cells of other shapes (coupled families, several input sets, a kernel
 variable beyond one) belong to ``test_soundness_hexoct_relu.py``.
@@ -23,7 +23,7 @@ variable beyond one) belong to ``test_soundness_hexoct_relu.py``.
 Oracle. A set means what its stored arrays say, read by ``tests/_oracles``
 (``membership.rows``, ``rational.star``) and never by a method of the set:
 a Hexatope is ``center + generators x`` for every ``x`` that satisfies each
-stored difference row ``x_i - x_j <= b`` with the anchor ``x_0`` pinned to 0;
+stored difference row (``x_i - x_j <= b``, ``x_i <= b`` or ``-x_j <= b``);
 an Octatope is ``center + generators x`` for every ``x`` that satisfies each
 stored UTVPI row. Exact vertices come from ``rational.set_vertices``, exact
 ranges are the extremes over them, exact images of piecewise-linear maps from
@@ -31,15 +31,19 @@ ranges are the extremes over them, exact images of piecewise-linear maps from
 ``rational.Membership`` with zero slack. Every input is dyadic, so the float
 arithmetic of the library is exact wherever it has no solver in it.
 
-Where the library's answer carries a number computed by CVXPY OSQP at 1e-7
-(the 'lp' solver of the range queries, the bounding box of a split by a
-general half-space) membership is decided by the LP oracle
-(``membership.distance``) with the slack ``LP_TOL`` relative to the size of
-the point, and a range by the same slack: that solver's missing outward pad
-is registry row HEXOCT-4, marked elsewhere. The other side of
-an exactness check (a range no wider than the exact one) allows
-``_OUTWARD``: 1e-12 relative for 'mcf', 1e-6 for 'lp'. Every other check
-here has zero slack.
+Slack. A range holds the exact range with zero slack for both solvers: 'lp'
+is a bound of the certified LP layer, on the outward side of the optimum,
+and 'mcf' is checked on dyadic data. A set returned by a cut or by a ReLU
+split holds the exact image with zero slack as well (exact membership): its
+rows come from the same LP layer. The other side of an exactness check (a
+range no wider than the exact one) allows ``_OUTWARD``: 1e-12 relative for
+'mcf', 1e-6 for 'lp'. Only a float64 point that the library computes (a
+sample, a point of ``to_star``) is checked by the LP oracle
+(``membership.distance``) with the slack ``LP_TOL``.
+
+The 'mcf' option is experimental and not certified, and no reach reads it.
+Its registered defects (a query that does not end, a value moved by the
+cost shift, a system without rows) carry ``flow_path_bug``.
 
 Layout: all sets are flat; entries are in the network's own order.
 """
@@ -62,7 +66,7 @@ from tests._oracles.membership import LP_TOL, distance
 from tests.cell_support import (assert_covered, flat_box, flat_set,
                                 reach_model, reach_one_layer, replay_torch,
                                 samples, split_cover)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.known_bugs import flow_path_bug
 
 KINDS = ("Hexatope", "Octatope")
 SOLVERS = ("lp", "mcf")
@@ -72,8 +76,9 @@ SOLVERS = ("lp", "mcf")
 # Building sets with the public constructors                                    #
 # --------------------------------------------------------------------------- #
 def _hexatope(center, generators, rows):
-    """A Hexatope from its centre, generators (anchor column first) and
-    difference rows ``(i, j, b)`` meaning ``x_i - x_j <= b``."""
+    """A Hexatope from its centre, generators (one column per variable) and
+    difference rows ``(i, j, b)`` meaning ``x_i - x_j <= b``, with ``None``
+    in the place of a variable for the constant 0."""
     generators = np.asarray(generators, dtype=np.float64)
     dcs = DifferenceConstraintSystem(generators.shape[1])
     for i, j, b in rows:
@@ -93,21 +98,21 @@ def _octatope(center, generators, rows):
 
 
 def _box_rows(n):
-    """Difference rows that give each of the kernel variables 1..n the
-    interval [-1, 1] against the anchor."""
-    return [r for i in range(1, n + 1) for r in ((i, 0, 1.0), (0, i, 1.0))]
+    """Difference rows that give each of the n kernel variables the
+    interval [-1, 1]."""
+    return [r for i in range(n) for r in ((i, None, 1.0), (None, i, 1.0))]
 
 
 # The Hexatope kernel of the range cells: the box plus rows that are not
-# mirror-symmetric (x1 - x2 <= 1/4, x3 <= 1/2, x1 >= -3/4, x2 - x3 <= 1/2).
+# mirror-symmetric (x0 - x1 <= 1/4, x2 <= 1/2, x0 >= -3/4, x1 - x2 <= 1/2).
 # Every bound is non-negative: a negative difference bound with these
 # generators makes the min-cost-flow query hang (HEXOCT-10, cell below).
-_HEX_ROWS = _box_rows(3) + [(1, 2, 0.25), (3, 0, 0.5), (0, 1, 0.75),
-                            (2, 3, 0.5)]
+_HEX_ROWS = _box_rows(3) + [(0, 1, 0.25), (2, None, 0.5), (None, 0, 0.75),
+                            (1, 2, 0.5)]
 _CENTER = [-0.375, 0.5, -1.25]
-_HEX_G = [[0.0, 0.5, -0.25, 0.75],
-          [0.0, -1.0, 0.5, 0.25],
-          [0.0, 0.25, 0.25, -0.5]]
+_HEX_G = [[0.5, -0.25, 0.75],
+          [-1.0, 0.5, 0.25],
+          [0.25, 0.25, -0.5]]
 # The Octatope kernel: the box plus two-variable rows of every sign pattern
 # (-x0 - x1 <= 1/2, x1 + x2 <= 3/4, x0 - x2 <= 1/4, -x2 + x1 <= 1) and
 # one-variable rows written with ai == 0 (-x2 <= 3/4, x0 <= 1/2).
@@ -120,20 +125,46 @@ _OCT_G = [[0.5, -0.25, 0.75],
           [0.25, 0.25, -0.5]]
 
 
-def _kernel_set(kind):
-    """The cut set of ``kind`` used by the range and membership cells."""
+def _kernel_set(kind, extra=()):
+    """The cut set of ``kind`` used by the range and membership cells, with
+    the rows ``extra`` after its own."""
     if kind == "Hexatope":
-        return _hexatope(_CENTER, _HEX_G, _HEX_ROWS)
-    return _octatope(_CENTER, _OCT_G, _OCT_ROWS)
+        return _hexatope(_CENTER, _HEX_G, _HEX_ROWS + list(extra))
+    return _octatope(_CENTER, _OCT_G, _OCT_ROWS + list(extra))
 
 
 # --------------------------------------------------------------------------- #
 # The exact reference                                                           #
 # --------------------------------------------------------------------------- #
+def _given_polytope(kind, n, rows):
+    """``(A, b)`` of ``A x <= b`` over n variables, written out from rows as
+    they are given to a constraint system, by the meaning its
+    ``add_constraint`` documents: ``(i, j, b)`` is ``x_i - x_j <= b`` with
+    ``None`` for the constant 0, and ``(i, j, ai, aj, b)`` is
+    ``ai x_i + aj x_j <= b``. A row with an infinite bound is no row."""
+    A, b = [], []
+    for row in rows:
+        line = [Fraction(0)] * n
+        if kind == "Hexatope":
+            i, j, bound = row
+            if i is not None:
+                line[i] += 1
+            if j is not None:
+                line[j] -= 1
+        else:
+            i, j, ai, aj, bound = row
+            line[i] += ai
+            line[j] += aj
+        if bound != np.inf:
+            A.append(line)
+            b.append(Fraction(bound))
+    return A, b
+
+
 def _polytope(s):
     """``(c, G, A, b)``: the set ``{c + G a : A a <= b}`` read from its stored
-    arrays by ``rational.star``. A pinned predicate variable (the anchor of a
-    Hexatope, ``lb == ub``) is replaced by its value; ``A`` holds the stored
+    arrays by ``rational.star``. A pinned predicate variable (``lb == ub``)
+    is replaced by its value; ``A`` holds the stored
     rows and every other finite predicate bound."""
     c, G, C, d, lb, ub = R.star(s)
     n = len(lb)
@@ -201,22 +232,19 @@ def _assert_range(lo, hi, exact_lo, exact_hi, slack, what):
             f"maximum {float(eb)!r}")
 
 
-# How far a range that its docstring calls exact ('Compute exact range',
-# 'Compute exact ranges', 'Compute exact bounding box') may lie outside the
-# exact range. 'mcf' is network simplex on dyadic data: exact up to the float64
-# class (1e-12 relative, room for a value recomputed and rounded outward by one
-# unit in the last place). 'lp' is an LP optimum, which DESIGN section 12 pads
-# outward by the library's LP pad (1e-7 relative, ``_LP_PAD`` of
-# ``n2v/utils/lpsolver.py``): ten times that. Neither forgives a bound inside
-# the exact range; that side keeps the slack of ``_assert_range``.
+# How far a range may lie outside the exact range. 'mcf' is network simplex on
+# dyadic data: exact up to the float64 class (1e-12 relative, room for a value
+# recomputed and rounded outward by one unit in the last place). 'lp' is a
+# bound of the certified LP layer, which moves an optimum outward by the
+# library's LP pad (1e-7 relative, ``_LP_PAD`` of ``n2v/utils/lpsolver.py``):
+# ten times that. Neither forgives a bound inside the exact range.
 _OUTWARD = {"mcf": 1e-12, "lp": 1e-6}
 
 
 def _assert_exact_range(lo, hi, exact_lo, exact_hi, solver, what):
-    """``[lo, hi]`` is the exact range: it holds it (slack ``LP_TOL`` for 'lp',
-    none for 'mcf') and lies outside it by no more than ``_OUTWARD``."""
-    _assert_range(lo, hi, exact_lo, exact_hi,
-                  LP_TOL if solver == "lp" else 0.0, what)
+    """``[lo, hi]`` is the exact range: it holds it (zero slack) and lies
+    outside it by no more than ``_OUTWARD[solver]``."""
+    _assert_range(lo, hi, exact_lo, exact_hi, 0, what)
     lo = np.asarray(lo, dtype=np.float64).reshape(-1)
     hi = np.asarray(hi, dtype=np.float64).reshape(-1)
     out = Fraction(_OUTWARD[solver])
@@ -239,20 +267,12 @@ def _maximal(pieces):
     return [sorted(images[i]) for i in keep]
 
 
-def _assert_image_held(pieces, sets, what, exact):
-    """All vertices of each exact piece lie in one returned set: exactly
-    (``rational.Membership``, zero slack) or by the LP oracle with
-    ``LP_TOL``. A convex set holding the vertices of a polytope holds the
-    polytope; a piece spread over several sets proves nothing and fails."""
-    if exact:
-        readers = [R.Membership(R.star(s)) for s in sets]
-    else:
-        def reader(s):
-            def member(y):
-                y = np.array([float(v) for v in y])
-                return distance(s, y) <= LP_TOL * max(1.0, np.max(np.abs(y)))
-            return member
-        readers = [reader(s) for s in sets]
+def _assert_image_held(pieces, sets, what):
+    """All vertices of each exact piece lie in one returned set, exactly
+    (``rational.Membership``, zero slack). A convex set holding the vertices
+    of a polytope holds the polytope; a piece spread over several sets
+    proves nothing and fails."""
+    readers = [R.Membership(R.star(s)) for s in sets]
     images = _maximal(pieces)
     escaped, spread = [], []
     for k, image in enumerate(images):
@@ -321,8 +341,8 @@ def test_from_bounds_is_the_box_of_dyadic_bounds(kind):
     """``from_bounds`` on dyadic bounds (four coordinates: straddling,
     positive, negative and one of zero width) is the box itself: every corner
     is a member, exactly, and every vertex of the set lies in the box.
-    Catches a generator placed on the anchor column (that coordinate loses
-    its width), a centre computed as (ub - lb) / 2, a half-width halved, and
+    Catches a generator placed in the column of another variable (that
+    coordinate loses its width), a centre computed as (ub - lb) / 2, a half-width halved, and
     a lost or doubled kernel row."""
     lo, hi = flat_box(4, seed=3, zero_width=True)
     s = flat_set(kind, lo, hi)
@@ -339,15 +359,12 @@ def test_from_bounds_is_the_box_of_dyadic_bounds(kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-@known_bug(9, "Hexatope.from_bounds and Octatope.from_bounds compute the "
-              "centre (lb + ub) / 2 and the half-widths (ub - lb) / 2 by "
-              "round to nearest, so the set can leave out a corner of the box "
-              "it was built from (registry HEXOCT-8)")
 def test_from_bounds_holds_every_corner_of_a_non_dyadic_box(kind):
     """The promise of ``from_bounds`` for any finite bounds: the set holds the
     box, so every corner is a member, decided exactly. Forty random 3-dimensional
-    boxes with float64 ends (seed 0). The neighbour with dyadic bounds above
-    passes with the same membership code."""
+    boxes with float64 ends (seed 0). Catches a centre (lb + ub) / 2 and
+    half-widths (ub - lb) / 2 taken by round to nearest, which can leave out
+    a corner (registry HEXOCT-8)."""
     rng = np.random.default_rng(0)
     missed = []
     for k in range(40):
@@ -377,8 +394,7 @@ def _generator_sets(kind, data):
             c = rng.uniform(-2, 2, 3)
             G = rng.uniform(-1, 1, (3, 3))
         if kind == "Hexatope":
-            out.append(_hexatope(c, np.hstack([np.zeros((3, 1)), G]),
-                                 _box_rows(3)))
+            out.append(_hexatope(c, G, _box_rows(3)))
         else:
             out.append(_octatope(c, G, [r for i in range(3) for r in
                                         ((i, i, 1, 0, 1.0),
@@ -386,12 +402,7 @@ def _generator_sets(kind, data):
     return out
 
 
-@pytest.mark.parametrize("data", [
-    "dyadic",
-    pytest.param("float64", marks=known_bug(
-        9, "Hexatope.estimate_range and Octatope.estimate_range sum the "
-           "centre and the generator magnitudes by round to nearest, so a "
-           "bound can lie inside the exact range (registry HEXOCT-8)"))])
+@pytest.mark.parametrize("data", ["dyadic", "float64"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_estimate_ranges_hold_the_exact_range(kind, data):
     """``estimate_range`` and ``estimate_ranges`` (the bounds the ReLU split
@@ -399,7 +410,8 @@ def test_estimate_ranges_hold_the_exact_range(kind, data):
     is the box [-1, 1]^3, zero slack. Catches a sum of signed generator
     entries instead of magnitudes (a neuron whose generators are mostly
     negative gets an upper bound below its maximum), an absolute value of the
-    sum, a centre left out; with float64 data, a sum rounded inward."""
+    sum, a centre left out; with float64 data, a sum rounded to nearest,
+    which can lie inside the exact range (registry HEXOCT-8)."""
     for k, s in enumerate(_generator_sets(kind, data)):
         exact_lo, exact_hi = _exact_ranges(s)
         lo, hi = s.estimate_ranges()
@@ -416,15 +428,14 @@ def test_estimate_ranges_hold_the_exact_range(kind, data):
 # --------------------------------------------------------------------------- #
 def _single_variable(kind, low, high):
     """The set ``(t, 2 t)`` for the kernel variable t in [low, high], built
-    with the public constructor (a Hexatope keeps the anchor x_0 with a zero
-    generator and bounds x_1 against it)."""
+    with the public constructor (``None`` for an end leaves it open)."""
     if kind == "Hexatope":
         rows = []
         if high is not None:
-            rows.append((1, 0, high))
+            rows.append((0, None, high))
         if low is not None:
-            rows.append((0, 1, -low))
-        return _hexatope([0.0, 0.0], [[0.0, 1.0], [0.0, 2.0]], rows)
+            rows.append((None, 0, -low))
+        return _hexatope([0.0, 0.0], [[1.0], [2.0]], rows)
     rows = []
     if high is not None:
         rows.append((0, 0, 1, 0, high))
@@ -433,22 +444,16 @@ def _single_variable(kind, low, high):
     return _octatope([0.0, 0.0], [[1.0], [2.0]], rows)
 
 
-_BEYOND_ONE = known_bug(
-    9, "Hexatope.estimate_range and Octatope.estimate_range assume every "
-       "kernel variable lies in [-1, 1]; for a set whose rows allow more the "
-       "range leaves members out (t in [-3, 3]: (-1, 1) instead of (-3, 3))")
-
-
 @pytest.mark.parametrize("bounds", [
     pytest.param((-0.5, 1.0), id="t-in-[-1/2,1]"),
-    pytest.param((-3.0, 3.0), id="t-in-[-3,3]", marks=_BEYOND_ONE)])
+    pytest.param((-3.0, 3.0), id="t-in-[-3,3]")])
 @pytest.mark.parametrize("kind", KINDS)
 def test_estimate_ranges_of_a_kernel_variable_beyond_one(kind, bounds):
     """A legal set ``(t, 2 t)`` whose rows give the kernel variable t the
     interval ``bounds``: ``estimate_ranges`` and ``estimate_range`` hold its
-    exact range. The neighbour with t in [-1/2, 1] passes with the same
-    reference. What the ReLU kernel does with these bounds is marked in
-    ``test_soundness_hexoct_relu.py``."""
+    exact range. Catches an estimate that assumes every kernel variable lies
+    in [-1, 1] (t in [-3, 3] then gets (-1, 1); registry HEXOCT-11). The
+    ReLU kernel on such a set is in ``test_soundness_hexoct_relu.py``."""
     s = _single_variable(kind, *bounds)
     exact_lo, exact_hi = _exact_ranges(s)
     lo, hi = s.estimate_ranges()
@@ -460,43 +465,32 @@ def test_estimate_ranges_of_a_kernel_variable_beyond_one(kind, bounds):
                       f"{kind}.estimate_range({i}), t in {bounds}")
 
 
-_OPEN_BELOW = known_bug(
-    9, "get_ranges of a Hexatope or Octatope whose rows leave a kernel "
-       "variable unbounded falls back to estimate_range, which assumes "
-       "[-1, 1]: the set {t <= 3} gets the range [-1, 1] although t = -100 "
-       "and t = 3 are members")
-
-
 @pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("case", [
     pytest.param("t-in-[-3,3]", id="bounded"),
-    pytest.param("t<=3", id="open-below", marks=_OPEN_BELOW)])
+    pytest.param("t<=3", id="open-below")])
 @pytest.mark.parametrize("kind", KINDS)
 def test_get_ranges_hold_every_member(kind, case, solver):
-    """``get_ranges`` returns a range that holds every member of the set, or
-    refuses (``NotImplementedError``), the refusal only for the set open
-    below. Members: t = -100 (only for the set open below), -3, 0 and 3, with
-    outputs ``(t, 2 t)``. Catches the fallback to the [-1, 1] estimate when
-    the solver finds no optimum (an unbounded objective), and for the bounded
-    neighbour a solver that assumes the kernel box [-1, 1] or refuses a
-    bounded set."""
+    """``get_ranges`` returns a range that holds every member of the set,
+    with an infinite end where the set has none. Members: t = -100 (only for
+    the set open below), -3, 0 and 3, with outputs ``(t, 2 t)``; zero slack.
+    The bounded set gets finite ends. Catches an entry answered by a [-1, 1]
+    estimate when the solver finds no optimum (an unbounded objective), and
+    for the bounded neighbour a solver that assumes the kernel box [-1, 1]
+    or gives up on a bounded set."""
     s = _single_variable(kind, -3.0 if case == "t-in-[-3,3]" else None, 3.0)
     members = [-3.0, 0.0, 3.0] + ([-100.0] if case == "t<=3" else [])
-    try:
-        lo, hi = s.get_ranges(solver=solver)
-    except NotImplementedError:
-        if case != "t<=3":
-            raise                   # a bounded set is supported: no refusal
-        return
+    lo, hi = s.get_ranges(solver=solver)
     lo, hi = np.asarray(lo).reshape(-1), np.asarray(hi).reshape(-1)
-    slack = LP_TOL if solver == "lp" else 0.0
+    what = f"{kind}.get_ranges(solver={solver!r}) on the set with {case}"
     for t in members:
         y = np.array([t, 2 * t])
-        pad = slack * max(1.0, float(np.max(np.abs(y))))
-        assert np.all(lo <= y + pad) and np.all(y - pad <= hi), (
-            f"{kind}.get_ranges(solver={solver!r}) on the set with {case} "
-            f"returns [{lo.tolist()}, {hi.tolist()}], which leaves out the "
-            f"member {y.tolist()}")
+        assert np.all(lo <= y) and np.all(y <= hi), (
+            f"{what} returns [{lo.tolist()}, {hi.tolist()}], which leaves "
+            f"out the member {y.tolist()}")
+    if case == "t-in-[-3,3]":
+        assert np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)), (
+            f"{what} returns [{lo.tolist()}, {hi.tolist()}] for a bounded set")
 
 
 # --------------------------------------------------------------------------- #
@@ -558,7 +552,7 @@ def test_linear_is_the_exact_affine_image(kind, family, entry):
         pieces = _pieces(s)
         for W, b in maps:
             pieces = R.affine(pieces, W, b)
-        _assert_image_held(pieces, [o], f"{what}, input set {k}", exact=True)
+        _assert_image_held(pieces, [o], f"{what}, input set {k}")
         extra = R.unreached(pieces, _vertices(o))
         assert not extra, (f"{what}, input set {k}: the returned set has the "
                            f"vertex {[float(v) for v in extra[0][1]]}, which "
@@ -575,12 +569,10 @@ def _query(s, query, solver):
     """``(lo, hi)`` per entry from one of the range queries."""
     if query == "get_ranges":
         return s.get_ranges(solver=solver)
-    if query == "get_ranges-parallel":
-        return s.get_ranges(solver=solver, parallel=True, n_workers=2)
     if query == "get_bounds":
         return s.get_bounds(solver=solver)
-    if query == "get_box":
-        box = s.get_box(solver=solver)
+    if query == "get_box":          # takes no solver: the certified LP
+        box = s.get_box()
         return box.lb, box.ub
     if query == "get_range":
         pairs = [s.get_range(i, solver=solver) for i in range(s.dim)]
@@ -588,18 +580,22 @@ def _query(s, query, solver):
     raise ValueError(query)
 
 
-@pytest.mark.parametrize("query", ["get_ranges", "get_ranges-parallel",
-                                   "get_bounds", "get_box", "get_range"])
-@pytest.mark.parametrize("solver", SOLVERS)
+_RANGE_QUERIES = [(solver, query) for solver in SOLVERS
+                  for query in ("get_ranges", "get_bounds", "get_range")
+                  ] + [("lp", "get_box")]
+
+
+@pytest.mark.parametrize("solver,query", _RANGE_QUERIES)
 @pytest.mark.parametrize("kind", KINDS)
 def test_range_queries_hold_the_exact_range(kind, solver, query):
     """The range of every entry of a set with non-zero centres and a kernel
     cut by rows that are not mirror-symmetric (Hexatope: one-sided
     difference rows; Octatope: two-variable rows of every sign pattern and
     one-variable rows written with a zero first coefficient), against the
-    exact range from the vertices, in both directions: the docstrings call
-    each of these queries exact. Holding it: zero slack for 'mcf', ``LP_TOL``
-    for 'lp' (HEXOCT-4). Being it: at most ``_OUTWARD`` outside. Every edge of
+    exact range from the vertices, in both directions. Holding it: zero
+    slack (an 'lp' bound without its outward step is registry HEXOCT-4).
+    Being it: at most ``_OUTWARD`` outside. ``get_box`` takes no solver and
+    is checked as 'lp'. Every edge of
     these kernels has a non-negative cost, so the min-cost flow takes no cost
     shift. Catches a constraint-graph edge pointing the wrong way (the
     min-cost flow then optimises over the mirror image of the kernel), a
@@ -609,7 +605,7 @@ def test_range_queries_hold_the_exact_range(kind, solver, query):
     without its constant, lower and upper bounds exchanged; and, by the
     second direction, a range that is sound and too wide: an Octatope flow
     objective not halved for the split variables, a row dropped on the way
-    to the solver, an entry answered by the [-1, 1] estimate."""
+    to the solver, an entry answered by an interval estimate."""
     s = _kernel_set(kind)
     exact_lo, exact_hi = _exact_ranges(s)
     lo, hi = _query(s, query, solver)
@@ -629,18 +625,93 @@ _SAME_VARIABLE_ROWS = [(0, 0, 1, 1, 1.0), (0, 0, -1, -1, 1.0),
 def test_octatope_rows_with_both_coefficients_on_one_variable(solver):
     """``get_ranges`` of an Octatope with rows ``(i, i, ai, aj, b)`` whose two
     coefficients are both nonzero, which ``UTVPIConstraintSystem`` reads as
-    ``(ai + aj) x_i <= b`` (``to_matrix_form`` adds them; ``to_dcs`` emits
-    both difference rows, or self-loops): the exact range in both directions
-    (``_assert_exact_range``). Catches a matrix row that keeps only the first
+    ``(ai + aj) x_i <= b``: the exact range in both directions
+    (``_assert_exact_range``). Catches a row that keeps only the first
     coefficient (2 x0 <= 1 read as x0 <= 1, and the vacuous 0 <= 1/2 read as
     x1 <= 1/2, which cuts the set) and a conversion to difference rows that
     drops the second coefficient."""
-    s = _octatope([0.25, -0.5], [[1.0, 0.5], [-0.5, 1.0]], _SAME_VARIABLE_ROWS)
-    exact_lo, exact_hi = _exact_ranges(s)
+    center, generators = [0.25, -0.5], [[1.0, 0.5], [-0.5, 1.0]]
+    s = _octatope(center, generators, _SAME_VARIABLE_ROWS)
+    # the exact range from the rows as given: the system stores other rows
+    verts = [[Fraction(c) + R.dot([Fraction(g) for g in row], x)
+              for c, row in zip(center, generators)]
+             for x in R.vertices(*_given_polytope("Octatope", 2,
+                                                  _SAME_VARIABLE_ROWS))]
+    exact_lo = [min(v[i] for v in verts) for i in range(2)]
+    exact_hi = [max(v[i] for v in verts) for i in range(2)]
     lo, hi = _in_child(lambda: s.get_ranges(solver=solver), _MCF_LIMIT)
     _assert_exact_range(lo, hi, exact_lo, exact_hi, solver,
                         f"Octatope with two coefficients on one variable: "
                         f"get_ranges({solver!r})")
+
+
+# The exact reference of every other cell of this file is read from the rows a
+# system stores, and a system does not store a row as it was given: it keeps
+# one bound per row direction, an Octatope keeps 2 x_i <= b as x_i <= b / 2
+# and orders the two variables of a row, and a row that binds nothing is not
+# kept. The cells below write the polytope out from the rows as given.
+_OCT_BOX = [r for i in range(3) for r in ((i, i, 1, 0, 1.0),
+                                          (i, i, -1, 0, 1.0))]
+_GIVEN_ROWS = {
+    # a difference, both rows on one variable, a second difference, and a
+    # difference whose variables are given in descending order
+    ("Hexatope", "every-form"): _box_rows(3) + [
+        (0, 1, 0.25), (2, None, 0.5), (None, 0, 0.75), (1, 2, 0.5),
+        (2, 0, 0.75)],
+    ("Hexatope", "tighter-first"): _box_rows(3) + [
+        (0, 1, 0.25), (0, 1, 0.5), (2, None, 0.5), (2, None, 0.75),
+        (None, 1, 0.25), (None, 1, 0.5)],
+    ("Hexatope", "tighter-last"): _box_rows(3) + [
+        (0, 1, 0.5), (0, 1, 0.25), (2, None, 0.75), (2, None, 0.5),
+        (None, 1, 0.5), (None, 1, 0.25)],
+    # x1 - x1 <= 1/2, x2 - x2 <= 0 and the infinite bounds bind nothing
+    ("Hexatope", "rows-that-bind-nothing"): _box_rows(3) + [
+        (0, 1, 0.25), (1, 1, 0.5), (2, 2, 0.0), (0, 2, np.inf),
+        (1, None, np.inf)],
+    # every sign pattern on two variables, in ascending and descending
+    # order, and a row on one variable in each way of writing it
+    ("Octatope", "every-form"): _OCT_BOX + [
+        (0, 1, 1, 1, 0.5), (1, 0, 1, -1, 0.25), (2, 0, -1, 1, 0.75),
+        (1, 2, -1, -1, 1.0), (2, 1, 1, 0, 0.5), (0, 1, 0, -1, 0.75),
+        (0, 0, 0, -1, 0.5)],
+    # 2 x0 <= 1 and -2 x1 <= 1/2
+    ("Octatope", "both-coefficients-on-one-variable"): _OCT_BOX + [
+        (0, 0, 1, 1, 1.0), (1, 1, -1, -1, 0.5), (0, 2, 1, 1, 0.75)],
+    # one row direction given twice, the second time with its variables in
+    # the other order
+    ("Octatope", "tighter-first"): _OCT_BOX + [
+        (0, 1, 1, -1, 0.25), (1, 0, -1, 1, 0.5), (2, 2, 1, 0, 0.5),
+        (2, 0, 1, 0, 0.75)],
+    ("Octatope", "tighter-last"): _OCT_BOX + [
+        (0, 1, 1, -1, 0.5), (1, 0, -1, 1, 0.25), (2, 2, 1, 0, 0.75),
+        (2, 0, 1, 0, 0.5)],
+    # x1 - x1 <= 1/2, -x2 + x2 <= 0 and the infinite bound bind nothing
+    ("Octatope", "rows-that-bind-nothing"): _OCT_BOX + [
+        (0, 1, 1, 1, 0.5), (1, 1, 1, -1, 0.5), (2, 2, -1, 1, 0.0),
+        (0, 2, 1, -1, np.inf)],
+}
+
+
+@pytest.mark.parametrize("kind, case", sorted(_GIVEN_ROWS))
+def test_a_constraint_system_stores_the_rows_it_was_given(kind, case):
+    """Soundness: the set of a Hexatope or an Octatope built from a
+    constraint system is the set of the rows given to that system. The
+    vertices of the polytope written out from the rows as given
+    (``_given_polytope``) are the vertices of the stored system, exactly.
+    Catches a row stored with another meaning than the one it was given
+    with: 2 x_i <= b kept as x_i <= b, a coefficient moved to the other
+    variable when the two are ordered, the looser of two bounds on one row
+    direction kept, a row on one variable written against the wrong side of
+    the constant 0, and a row that binds nothing stored as a bound."""
+    rows = _GIVEN_ROWS[(kind, case)]
+    build = _hexatope if kind == "Hexatope" else _octatope
+    s = build(np.zeros(3), np.eye(3), rows)
+    given = R.vertices(*_given_polytope(kind, 3, rows))
+    if len(given) < 4:
+        pytest.fail("test setup: the rows as given do not bound a solid set")
+    _, _, A, b = _polytope(s)
+    assert R.vertices(A, b) == given, (
+        f"{kind} {case}: the stored system is not the set of the rows given")
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -648,12 +719,11 @@ def test_octatope_rows_with_both_coefficients_on_one_variable(solver):
 def test_optimize_linear_is_outward_of_the_exact_optimum(kind, solver):
     """``optimize_linear`` of two objectives that mix every entry, both
     senses: a maximum not below the exact maximum and a minimum not above the
-    exact minimum (zero slack for 'mcf', ``LP_TOL`` for 'lp'). Catches the
+    exact minimum (zero slack). Catches the
     objective composed with the generators in the wrong order, the sense
     ignored, and the centre term dropped."""
     s = _kernel_set(kind)
     verts = _vertices(s)
-    slack = Fraction(LP_TOL) if solver == "lp" else Fraction(0)
     for f in _OBJECTIVES:
         values = [R.dot([Fraction(v) for v in f], y) for y in verts]
         for maximize, exact in ((True, max(values)), (False, min(values))):
@@ -662,12 +732,11 @@ def test_optimize_linear_is_outward_of_the_exact_optimum(kind, solver):
             what = (f"{kind}.optimize_linear({f}, maximize={maximize}, "
                     f"solver={solver!r})")
             assert got is not None and np.isfinite(got), f"{what}: {got!r}"
-            pad = slack * max(1, abs(exact))
             if maximize:
-                assert Fraction(float(got)) >= exact - pad, (
+                assert Fraction(float(got)) >= exact, (
                     f"{what} = {got!r} is below the exact {float(exact)!r}")
             else:
-                assert Fraction(float(got)) <= exact + pad, (
+                assert Fraction(float(got)) <= exact, (
                     f"{what} = {got!r} is above the exact {float(exact)!r}")
 
 
@@ -675,29 +744,38 @@ def test_optimize_linear_is_outward_of_the_exact_optimum(kind, solver):
 # The min-cost-flow query that does not terminate (HEXOCT-10)                   #
 # --------------------------------------------------------------------------- #
 # Seconds. The answering neighbour of the range cell needs milliseconds, that
-# of the ReLU cell about a second (its split runs OSQP in the child).
+# of the ReLU cell about a second (its split solves LPs in the child).
 _MCF_LIMIT = 3.0
 _MCF_RELU_LIMIT = 6.0
 
 
 def _difference_bound_set(bound):
     """The box kernel of three variables with generators that couple them,
-    cut by the difference row x1 - x2 <= ``bound``."""
-    return _hexatope(_CENTER, _HEX_G, _box_rows(3) + [(1, 2, bound)])
+    cut by the difference row x0 - x1 <= ``bound``."""
+    return _hexatope(_CENTER, _HEX_G, _box_rows(3) + [(0, 1, bound)])
 
 
-_MCF_HANG = known_bug(
-    9, "the min-cost-flow optimisation of a Hexatope (networkx network_simplex "
-       "on float costs and demands, after a cost shift of |min cost| + 1e-10) "
-       "does not terminate when the kernel has a negative difference bound "
-       "(x1 - x2 <= -1/4 with coupled generators); get_ranges and a ReLU "
-       "with solver='mcf' never answer (registry HEXOCT-10)",
+_MCF_HANG = flow_path_bug(
+    "the min-cost-flow optimisation of a Hexatope (networkx network_simplex "
+    "on float costs and demands, after a cost shift of |min cost| + 1e-10) "
+    "does not terminate when the kernel has a negative difference bound "
+    "(x0 - x1 <= -1/4 with coupled generators): get_ranges(solver='mcf') "
+    "never answers (registry HEXOCT-10)",
     raises=TimeoutError)
+
+_COST_SHIFT_ROUNDED = flow_path_bug(
+    "the min-cost-flow optimum of a set whose constraint graph has a negative "
+    "edge is computed with every cost shifted by |min cost| + 1e-10 and "
+    "corrected by shift * total flow in round to nearest, so a bound can land "
+    "inside the range (Octatope [-1, 1]^2 cut by y0 - y1 <= -1/4: lower bound "
+    "-0.9999999999999999 of entry 0 for the minimum -1; Octatope with coupled "
+    "generators cut by x0 - x2 <= -1/2: upper bound 1.2499999999999998 of "
+    "entry 1, while the member kernel point (-1, 1, 1) gives 5/4)")
 
 
 @pytest.mark.parametrize("bound", [
-    pytest.param(0.25, id="x1-x2<=1/4"),
-    pytest.param(-0.25, id="x1-x2<=-1/4", marks=_MCF_HANG)])
+    pytest.param(0.25, id="x0-x1<=1/4"),
+    pytest.param(-0.25, id="x0-x1<=-1/4", marks=_MCF_HANG)])
 def test_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
     """``get_ranges(solver='mcf')`` run in a child process with a time limit
     of 3 s: it answers, and the range holds the exact range (zero slack).
@@ -707,30 +785,19 @@ def test_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
     exact_lo, exact_hi = _exact_ranges(s)
     lo, hi = _in_child(lambda: s.get_ranges(solver="mcf"), _MCF_LIMIT)
     _assert_range(lo, hi, exact_lo, exact_hi, 0,
-                  f"Hexatope.get_ranges(solver='mcf'), x1 - x2 <= {bound}")
-
-
-_MCF_HANG_OCTATOPE = known_bug(
-    9, "the min-cost-flow optimisation of an Octatope (to_dcs, then networkx "
-       "network_simplex on float costs and demands after the cost shift of "
-       "Hexatope._optimize_dcs_mcf) does not terminate on the box [-1, 1]^2 "
-       "cut by y0 - y1 <= -1/4: get_ranges(solver='mcf') never answers "
-       "(registry HEXOCT-10, which names the Hexatope; the Hexatope of the "
-       "same box and cut hangs as well)",
-    raises=TimeoutError)
+                  f"Hexatope.get_ranges(solver='mcf'), x0 - x1 <= {bound}")
 
 
 @pytest.mark.parametrize("bound", [
     pytest.param(0.25, id="y0-y1<=1/4"),
-    pytest.param(-0.25, id="y0-y1<=-1/4", marks=_MCF_HANG_OCTATOPE)])
+    pytest.param(-0.25, id="y0-y1<=-1/4", marks=_COST_SHIFT_ROUNDED)])
 def test_octatope_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
     """The Octatope [-1, 1]^2 cut by y0 - y1 <= ``bound`` through
     ``intersect_half_space``: ``get_ranges(solver='mcf')``, run in a child
     process with a time limit of 3 s, answers and holds the exact range
-    (zero slack). The smallest input I found on which the flow does not
-    terminate: two variables and one negative difference row. The neighbour
-    with a positive bound answers in milliseconds with the same harness and
-    reference."""
+    (zero slack). The negative bound gives the constraint graph a negative
+    edge, and the flow takes its cost shift (marked). The neighbour
+    with a positive bound has the same harness and reference."""
     s = Octatope.from_bounds(np.full(2, -1.0), np.full(2, 1.0))
     s = s.intersect_half_space(np.array([[1.0, -1.0]]), np.array([[bound]]))
     exact_lo, exact_hi = _exact_ranges(s)
@@ -740,25 +807,26 @@ def test_octatope_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
 
 
 @pytest.mark.parametrize("bound", [
-    pytest.param(0.25, id="x1-x2<=1/4"),
-    pytest.param(-0.25, id="x1-x2<=-1/4", marks=_MCF_HANG)])
+    pytest.param(0.25, id="x0-x1<=1/4"),
+    pytest.param(-0.25, id="x0-x1<=-1/4")])
 def test_relu_with_min_cost_flow_phases_answers_and_holds_the_image(bound):
     """ReLU on the same sets through ``reach_layer`` with ``solver='mcf'``,
     in a child process with a time limit of 6 s: it answers, and every piece
-    of the exact image is in one returned set (LP oracle, the split pieces
-    carry OSQP bounds)."""
+    of the exact image is in one returned set, exactly. The reach takes its phases from the
+    certified LP whichever solver is named, so the set on which the flow's
+    own range query does not end (the cell above) is answered here."""
     s = _difference_bound_set(bound)
     out = _in_child(lambda: reach_one_layer(
         nn.ReLU(), [s], "approx", "ReLU with solver='mcf'", solver="mcf"),
         _MCF_RELU_LIMIT)
     _assert_image_held(R.relu(_pieces(s)), out,
-                       f"ReLU(solver='mcf') on x1 - x2 <= {bound}", exact=False)
+                       f"ReLU(solver='mcf') on x0 - x1 <= {bound}")
 
 
 _OCT_BOX_ROWS = [r for i in range(3) for r in ((i, i, 1, 0, 1.0),
                                                 (i, i, -1, 0, 1.0))]
 _COUPLED = [[0.5, -0.25, 0.75], [-1.0, 0.5, 0.25], [0.25, 0.25, -0.5]]
-_IDENTITY = [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+_IDENTITY = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 _SMALL_C = [0.25, -0.5, 0.125]
 
 
@@ -767,10 +835,10 @@ def _negative_bound_set(case):
     min-cost flow shifts every cost by |min cost| + 1e-10 and corrects the
     total afterwards."""
     if case == "hex-identity":
-        return _hexatope(_SMALL_C, _IDENTITY, _box_rows(3) + [(1, 2, -0.25)])
+        return _hexatope(_SMALL_C, _IDENTITY, _box_rows(3) + [(0, 1, -0.25)])
     if case == "hex-identity-two-rows":
         return _hexatope(_SMALL_C, _IDENTITY,
-                         _box_rows(3) + [(1, 2, -0.25), (3, 1, -0.5)])
+                         _box_rows(3) + [(0, 1, -0.25), (2, 0, -0.5)])
     if case == "oct-identity-sum":
         return _octatope(_SMALL_C, np.eye(3),
                          _OCT_BOX_ROWS + [(0, 1, 1, 1, -0.25)])
@@ -786,17 +854,11 @@ def _negative_bound_set(case):
 @pytest.mark.parametrize("case", [
     "hex-identity", "hex-identity-two-rows", "oct-identity-sum",
     "oct-coupled-sum",
-    pytest.param("oct-coupled-difference", marks=known_bug(
-        9, "the min-cost-flow optimum of a set whose constraint graph has a "
-           "negative edge is computed with every cost shifted by |min cost| + "
-           "1e-10 and corrected by shift * total flow in round to nearest, so "
-           "a bound can land inside the range (Octatope cut by x0 - x2 <= "
-           "-1/2: upper bound 1.2499999999999998 of entry 1, while the member "
-           "kernel point (-1, 1, 1) gives 5/4)"))])
+    pytest.param("oct-coupled-difference", marks=_COST_SHIFT_ROUNDED)])
 def test_min_cost_flow_with_a_negative_edge_holds_the_exact_range(case):
     """``get_ranges(solver='mcf')`` on sets with a negative difference bound
     or a negative UTVPI bound (the cost-shift branch of
-    ``_optimize_dcs_mcf``), run in a child process with a time limit of 3 s:
+    ``flow_optimum``), run in a child process with a time limit of 3 s:
     the range holds the exact range, zero slack. These sets answer; the
     hanging ones are the HEXOCT-10 cells above. Catches a shift correction
     with the wrong flow total (a bound moved inward), and the negative-bound
@@ -811,24 +873,22 @@ def test_min_cost_flow_with_a_negative_edge_holds_the_exact_range(case):
 # --------------------------------------------------------------------------- #
 # The min-cost-flow range is documented as exact                                #
 # --------------------------------------------------------------------------- #
-_COST_SHIFT_NOT_EXACT = known_bug(
-    9, "get_ranges(solver='mcf'), documented as 'Compute exact ranges', shifts "
-       "every edge cost by |min cost| + 1e-10 when the constraint graph has a "
-       "negative edge, which changes which flow is cheapest (a path of fewer "
-       "edges gains); the value is that of a worse flow, sound and up to 0.25 "
-       "wider than the exact range here (Hexatope box cut by x1 - x2 <= -1/4: "
-       "upper bound 1.25 of entry 0 for the maximum 1). The comment at "
-       "hexatope.py:565 says the optimal flow is unchanged")
+_COST_SHIFT_NOT_EXACT = flow_path_bug(
+    "get_ranges(solver='mcf') shifts every edge cost by |min cost| + 1e-10 "
+    "when the constraint graph has a negative edge, which changes which flow "
+    "is cheapest (a path of fewer edges gains); the value is that of a worse "
+    "flow, sound and up to 0.25 wider than the exact range here (Hexatope box "
+    "cut by x0 - x1 <= -1/4: upper bound 1.25 of entry 0 for the maximum 1)")
 
 
 def _identity_cut_set(kind, bound):
     """The kernel box [-1, 1]^3 with identity generators and centre
     ``_SMALL_C``, cut by one two-variable row of bound ``bound``: Hexatope
-    x1 - x2 <= bound, Octatope x0 + x1 <= bound. A negative bound gives the
+    x0 - x1 <= bound, Octatope x0 + x1 <= bound. A negative bound gives the
     constraint graph a negative edge (the cost-shift branch of
-    ``_optimize_dcs_mcf``); a positive one does not."""
+    ``flow_optimum``); a positive one does not."""
     if kind == "Hexatope":
-        return _hexatope(_SMALL_C, _IDENTITY, _box_rows(3) + [(1, 2, bound)])
+        return _hexatope(_SMALL_C, _IDENTITY, _box_rows(3) + [(0, 1, bound)])
     return _octatope(_SMALL_C, np.eye(3),
                      _OCT_BOX_ROWS + [(0, 1, 1, 1, bound)])
 
@@ -855,23 +915,21 @@ def test_min_cost_flow_range_is_the_exact_range(kind, bound):
 # --------------------------------------------------------------------------- #
 # Two rows on the same ordered pair of variables                                #
 # --------------------------------------------------------------------------- #
-_LAST_ROW_ON_A_PAIR = known_bug(
-    9, "DifferenceConstraintSystem.to_constraint_graph adds one networkx DiGraph "
-       "edge per row, and add_edge on a pair that has an edge overwrites its "
-       "cost, so of several rows on one ordered pair only the last is read: "
-       "after the cuts y0 <= 1/2 and then y0 <= 3/2 of one difference, "
-       "get_ranges(solver='mcf') gives y0 the upper bound 3/2 for the maximum "
-       "1/2, and after y0 <= -3 and then y0 <= 3 is_empty_set calls the empty "
-       "set non-empty; the same for an Octatope through to_dcs")
+_MCF_HANG_AFTER_A_CUT = flow_path_bug(
+    "the min-cost-flow optimisation of a Hexatope (networkx network_simplex "
+    "on float costs) does not terminate on the box [-1, 1]^2 mapped to "
+    "(x0 - x1, x0 + x1) and cut by y0 <= 1/2: the cut stores its bound "
+    "rounded up, 0.5000000000000085, and the simplex cycles on that cost, "
+    "where it answers for a hand-built row of bound 1/2 "
+    "(registry HEXOCT-10)",
+    raises=TimeoutError)
 
 
 def _two_cuts_on_one_difference(kind, bounds):
-    """The box [-1, 1]^2 as ``kind`` mapped to (x1 - x2, x1 + x2), then cut by
+    """The box [-1, 1]^2 as ``kind`` mapped to (x0 - x1, x0 + x1), then cut by
     y0 <= b for each b of ``bounds`` in turn. Each cut is the generator-space
-    row x_i - x_j <= b, which the direct branch of the bounding box stores as
-    it is: the set holds one row per cut on the same ordered pair of
-    variables (an Octatope's ``to_dcs`` makes each the same two difference
-    rows)."""
+    row x_0 - x_1 <= b, a row the system holds as it is, and both cuts fall
+    on the same ordered pair of variables."""
     s = flat_set(kind, [-1.0, -1.0], [1.0, 1.0]).affine_map(
         np.array([[1.0, -1.0], [1.0, 1.0]]))
     for b in bounds:
@@ -879,82 +937,86 @@ def _two_cuts_on_one_difference(kind, bounds):
     return s
 
 
-@pytest.mark.parametrize("order", [
-    "tighter-last", pytest.param("tighter-first", marks=_LAST_ROW_ON_A_PAIR)])
-@pytest.mark.parametrize("consumer", ["get_ranges-mcf", "is_empty_set"])
-@pytest.mark.parametrize("kind", KINDS)
+def _two_cut_cells():
+    return [pytest.param(
+                kind, consumer, order, id=f"{kind}-{consumer}-{order}",
+                marks=(_MCF_HANG_AFTER_A_CUT
+                       if (kind, consumer) == ("Hexatope", "get_ranges-mcf")
+                       else ()))
+            for kind in KINDS
+            for consumer in ("get_ranges-mcf", "get_ranges-lp", "is_empty_set")
+            for order in ("tighter-last", "tighter-first")]
+
+
+@pytest.mark.parametrize("kind,consumer,order", _two_cut_cells())
 def test_two_cuts_on_one_difference_are_both_read(kind, consumer, order):
     """Two cuts on the same difference, a tight one and a loose one, in either
     order: the set is the intersection of both, whatever the order.
-    ``get_ranges-mcf`` (cuts 1/2 and 3/2): the min-cost-flow range is the
-    exact range (``_assert_exact_range``, in a child process with the 3 s
-    limit). ``is_empty_set`` (cuts -3 and 3, empty by the exact feasibility
-    of the rows): it says True. The order with the tight cut last passes
-    with the same reference. Catches a constraint graph that keeps one row
-    per ordered pair: the last (marked) or the first."""
-    tight, loose = (0.5, 1.5) if consumer == "get_ranges-mcf" else (-3.0, 3.0)
+    ``get_ranges-mcf`` and ``get_ranges-lp`` (cuts 1/2 and 3/2): the range
+    is the exact range (``_assert_exact_range``; the flow in a child process
+    with the 3 s limit, and marked for the Hexatope, where it does not end).
+    ``is_empty_set`` (cuts -3 and 3, empty by the exact feasibility
+    of the rows): it says True. Catches a system, or a constraint graph,
+    that keeps one row per ordered pair by position, the last or the first,
+    and not the tighter (after y0 <= 1/2 and then y0 <= 3/2 the upper bound
+    of y0 becomes 3/2)."""
+    tight, loose = (-3.0, 3.0) if consumer == "is_empty_set" else (0.5, 1.5)
     bounds = (loose, tight) if order == "tighter-last" else (tight, loose)
     s = _two_cuts_on_one_difference(kind, bounds)
     what = f"{kind} cut by y0 <= {bounds[0]} and then by y0 <= {bounds[1]}"
-    if consumer == "get_ranges-mcf":
-        exact_lo, exact_hi = _exact_ranges(s)
-        lo, hi = _in_child(lambda: s.get_ranges(solver="mcf"), _MCF_LIMIT)
-        _assert_exact_range(lo, hi, exact_lo, exact_hi, "mcf",
-                            f"{what}: get_ranges(solver='mcf')")
-    else:
+    if consumer == "is_empty_set":
         _, _, A, b = _polytope(s)
         if R.feasible((), (), A, b) is not None:
             pytest.fail("test setup: the cut set is not empty")
         assert s.is_empty_set() is True, f"{what}: is_empty_set() is not True"
+        return
+    solver = consumer.split("-")[1]
+    exact_lo, exact_hi = _exact_ranges(s)
+    lo, hi = _in_child(lambda: s.get_ranges(solver=solver), _MCF_LIMIT)
+    _assert_exact_range(lo, hi, exact_lo, exact_hi, solver,
+                        f"{what}: get_ranges(solver={solver!r})")
 
 
 # --------------------------------------------------------------------------- #
-# A flow that cannot be built, and a set without rows                           #
+# A row of infinite bound, and a set without rows                               #
 # --------------------------------------------------------------------------- #
-_PARALLEL_FALLBACK = known_bug(
-    9, "the parallel get_ranges (_get_ranges_parallel) gives an entry whose "
-       "solver finds no optimum the value of estimate_range at once, with no "
-       "'lp' retry, and estimate_range assumes the kernel box [-1, 1] "
-       "(registry HEXOCT-11): (t, 2 t) for t in [-3, 3] with a vacuous row of "
-       "infinite bound, which the min-cost flow cannot take, gets the range "
-       "[-1, 1] x [-2, 2]")
-
-
-@pytest.mark.parametrize("parallel", [
-    False, pytest.param(True, marks=_PARALLEL_FALLBACK)])
+@pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("kind", KINDS)
-def test_get_ranges_answers_when_the_min_cost_flow_cannot_be_built(kind,
-                                                                   parallel):
-    """The set ``(t, 2 t)`` for t in [-3, 3] with one more row of infinite
-    bound (Hexatope x_1 - x_0 <= inf, Octatope x_0 <= inf), which changes
-    nothing; networkx refuses an edge of infinite weight, so 'mcf' finds no
-    optimum. ``get_ranges(solver='mcf')`` must still hold the members
-    t = -3, 0, 3 (outputs ``(t, 2 t)``, slack ``LP_TOL``: the answer comes
-    from the 'lp' retry). The sequential path retries with 'lp' and passes.
-    Catches a sequential path that skips the 'lp' retry and answers with the
-    [-1, 1] estimate."""
-    s = _single_variable(kind, -3.0, 3.0)
+def test_get_ranges_with_a_row_of_infinite_bound_hold_every_member(kind, solver):
+    """The set ``(t, 2 t)`` for t in [-3, 3] built with one more row of
+    infinite bound (Hexatope x_0 <= inf, Octatope x_0 <= inf), which binds
+    nothing. ``get_ranges`` holds the members t = -3, 0, 3 (outputs
+    ``(t, 2 t)``, zero slack) and stays inside [-4, 4] x [-8, 8]. Catches a
+    row of infinite bound read as a cut, one that replaces the finite bound
+    on the same variable (the range becomes infinite), and one handed to the
+    min-cost flow as an edge of infinite cost with no answer afterwards."""
     if kind == "Hexatope":
-        s.dcs.add_constraint(1, 0, np.inf)
+        s = _hexatope([0.0, 0.0], [[1.0], [2.0]],
+                      [(0, None, 3.0), (None, 0, 3.0), (0, None, np.inf)])
     else:
-        s.utvpi.add_constraint(0, 0, 1, 0, np.inf)
-    lo, hi = s.get_ranges(solver="mcf", parallel=parallel, n_workers=2)
+        s = _octatope([0.0, 0.0], [[1.0], [2.0]],
+                      [(0, 0, 1, 0, 3.0), (0, 0, -1, 0, 3.0),
+                       (0, 0, 1, 0, np.inf)])
+    lo, hi = s.get_ranges(solver=solver)
     lo, hi = np.asarray(lo).reshape(-1), np.asarray(hi).reshape(-1)
+    what = f"{kind}.get_ranges(solver={solver!r}) with a row of infinite bound"
     for t in (-3.0, 0.0, 3.0):
         y = np.array([t, 2 * t])
-        pad = LP_TOL * max(1.0, float(np.max(np.abs(y))))
-        assert np.all(lo <= y + pad) and np.all(y - pad <= hi), (
-            f"{kind}.get_ranges(solver='mcf', parallel={parallel}) returns "
-            f"[{lo.tolist()}, {hi.tolist()}], which leaves out the member "
-            f"{y.tolist()}")
+        assert np.all(lo <= y) and np.all(y <= hi), (
+            f"{what} returns [{lo.tolist()}, {hi.tolist()}], which leaves "
+            f"out the member {y.tolist()}")
+    assert np.all(lo >= [-4.0, -8.0]) and np.all(hi <= [4.0, 8.0]), (
+        f"{what} returns [{lo.tolist()}, {hi.tolist()}] for the set "
+        f"[-3, 3] x [-6, 6]")
 
 
-_NO_EDGE = known_bug(
-    9, "Hexatope._optimize_dcs_mcf takes min() over the edges of the "
-       "constraint graph before its try, so for a set with no rows (a point: "
-       "its one kernel variable has a zero generator) get_ranges(solver='mcf') "
-       "raises 'ValueError: min() iterable argument is empty' where 'lp' "
-       "answers the point; an Octatope reaches the same line through to_dcs",
+_NO_EDGE = flow_path_bug(
+    "flow_optimum (n2v/sets/_constraints.py) takes min() over the edges of "
+    "the constraint graph before its try, so for a set with no rows (a "
+    "point: its one kernel variable has a zero generator) "
+    "get_ranges(solver='mcf') raises 'ValueError: min() iterable argument is "
+    "empty' where 'lp' answers the point; an Octatope reaches the same line "
+    "through to_dcs",
     raises=ValueError)
 
 
@@ -962,7 +1024,7 @@ _NO_EDGE = known_bug(
 @pytest.mark.parametrize("kind", KINDS)
 def test_ranges_of_a_point_set_without_rows(kind, solver):
     """The point (3/2, -1/2) built with the public constructor: one kernel
-    variable (for a Hexatope the anchor) with a zero generator and no row.
+    variable with a zero generator and no row.
     ``get_ranges`` is [3/2, 3/2] x [-1/2, -1/2] in both directions
     (``_assert_exact_range``); the 'lp' neighbour passes. Catches a crash of
     the min-cost flow on a graph with no edge (marked) and a centre term
@@ -978,42 +1040,6 @@ def test_ranges_of_a_point_set_without_rows(kind, solver):
 # --------------------------------------------------------------------------- #
 # Refusals                                                                       #
 # --------------------------------------------------------------------------- #
-_PARALLEL_SWALLOWS_REFUSAL = known_bug(
-    9, "Hexatope._get_ranges_parallel and Octatope._get_ranges_parallel run "
-       "each entry's get_range inside 'except Exception', so the ValueError "
-       "of an unknown solver name becomes the [-1, 1] estimate: "
-       "get_ranges(solver='highs', parallel=True) answers where the "
-       "sequential get_ranges and every other range query refuse",
-    raises=DID_NOT_RAISE)
-
-_ESTIMATE_INDEX_CRASH = known_bug(
-    9, "Hexatope.estimate_range and Octatope.estimate_range do not check "
-       "their index: estimate_range(dim) raises IndexError from numpy where "
-       "get_range refuses the same index with ValueError",
-    raises=IndexError)
-
-_ESTIMATE_INDEX_WRAPS = known_bug(
-    9, "Hexatope.estimate_range and Octatope.estimate_range do not check "
-       "their index: estimate_range(-1) answers the range of the last entry "
-       "(a numpy negative index) where get_range(-1) refuses with ValueError",
-    raises=DID_NOT_RAISE)
-
-_BOUND_OF_ANOTHER_LENGTH = known_bug(
-    9, "Hexatope.intersect_half_space and Octatope.intersect_half_space "
-       "compute g - H c by numpy broadcasting and cut one row per row of H, "
-       "so a bound vector g with more entries than H has rows is answered "
-       "with its first entries and the rest dropped, where "
-       "Star.intersect_half_space refuses the same arrays with ValueError",
-    raises=DID_NOT_RAISE)
-
-_REFUSAL_MARKS = {
-    "get_ranges-parallel-unknown-solver": _PARALLEL_SWALLOWS_REFUSAL,
-    "estimate_range-index-dim": _ESTIMATE_INDEX_CRASH,
-    "estimate_range-index-minus-1": _ESTIMATE_INDEX_WRAPS,
-    "intersect_half_space-bound-of-another-length": _BOUND_OF_ANOTHER_LENGTH,
-}
-
-
 def _refused_call(kind, call):
     """Run the call named ``call`` on the cut kernel set of ``kind``, on the
     box [-1, 1]^3 of ``kind`` (the cuts: the row y0 - y1 is a difference row
@@ -1021,17 +1047,11 @@ def _refused_call(kind, call):
     variables."""
     s = _kernel_set(kind)
     n = s.dim
-    one_entry = s.affine_map(np.array([[1.0, -0.5, 0.25]]))
     cube = flat_set(kind, -np.ones(3), np.ones(3))
     queries = {
         "get_ranges-unknown-solver": lambda: s.get_ranges(solver="highs"),
-        "get_ranges-parallel-unknown-solver": lambda: s.get_ranges(
-            solver="highs", parallel=True, n_workers=2),
-        "get_ranges-parallel-unknown-solver-one-entry": lambda: (
-            one_entry.get_ranges(solver="highs", parallel=True, n_workers=2)),
         "get_range-unknown-solver": lambda: s.get_range(0, solver="highs"),
         "get_bounds-unknown-solver": lambda: s.get_bounds(solver="highs"),
-        "get_box-unknown-solver": lambda: s.get_box(solver="highs"),
         "optimize_linear-unknown-solver": lambda: s.optimize_linear(
             np.ones(n), solver="highs"),
         "get_range-index-dim": lambda: s.get_range(n, solver="lp"),
@@ -1067,10 +1087,9 @@ def _refused_call(kind, call):
 
 def _refusal_cells():
     cells = []
-    calls = ["get_ranges-unknown-solver", "get_ranges-parallel-unknown-solver",
-             "get_ranges-parallel-unknown-solver-one-entry",
+    calls = ["get_ranges-unknown-solver",
              "get_range-unknown-solver", "get_bounds-unknown-solver",
-             "get_box-unknown-solver", "optimize_linear-unknown-solver",
+             "optimize_linear-unknown-solver",
              "get_range-index-dim", "get_range-index-minus-1",
              "optimize_linear-objective-too-long",
              "estimate_range-index-dim", "estimate_range-index-minus-1",
@@ -1081,9 +1100,7 @@ def _refusal_cells():
     for kind in KINDS:
         for call in calls + (["utvpi-coefficient-2", "utvpi-both-coefficients-0"]
                              if kind == "Octatope" else []):
-            marks = _REFUSAL_MARKS.get(call, ())
-            cells.append(pytest.param(kind, call, marks=marks,
-                                      id=f"{kind}-{call}"))
+            cells.append(pytest.param(kind, call, id=f"{kind}-{call}"))
     return cells
 
 
@@ -1091,21 +1108,15 @@ def _refusal_cells():
 def test_queries_and_constraint_systems_refuse_what_they_cannot_read(kind,
                                                                      call):
     """Every range query given a solver name other than 'lp' and 'mcf', an
-    index outside the set, or an objective of the wrong size,
+    index outside the set (the index dim, and -1, which numpy would read as
+    the last entry), or an objective of the wrong size,
     ``intersect_half_space`` given a row of another width or a bound vector
     of another length than its rows, and every constraint system given a
     variable index outside it or a UTVPI row with a coefficient outside
-    {-1, 0, 1} or with both coefficients 0, raises ``ValueError``.
-    Marked where today's library answers or crashes instead:
-    the parallel ``get_ranges`` of a set of several entries (that of a
-    one-entry set takes the sequential path and refuses, its passing
-    neighbour), ``estimate_range`` at the index dim (``IndexError``) and -1
-    (an answer; ``get_range-index-*`` are the passing neighbours), and a
-    bound vector longer than the rows (the row of another width is the
-    passing neighbour). Catches an
+    {-1, 0, 1} or with both coefficients 0, raises ``ValueError``. Catches an
     index check off by one (an ``IndexError`` later, or a stored row on no
-    variable), a query that drops its solver argument, a one-entry set sent
-    to the parallel path, and a UTVPI row validation that lets a row
+    variable), a query that drops its solver argument, a bound vector cut to
+    the number of rows, and a UTVPI row validation that lets a row
     through."""
     with pytest.raises(ValueError):
         _refused_call(kind, call)
@@ -1115,49 +1126,37 @@ def test_queries_and_constraint_systems_refuse_what_they_cannot_read(kind,
 # A difference row on one variable (HEXOCT-13)                                #
 # --------------------------------------------------------------------------- #
 def _one_variable_row_set(b):
-    """t in [-1, 1] against the anchor, generator 2, plus the hand-built row
-    (1, 1, b), which on one variable reads x_1 - x_1 <= b, that is 0 <= b
-    (the constraint graph's self-loop, and the oracle's reading). The library
+    """t in [-1, 1], generator 2, plus the hand-built row (0, 0, b), which
+    reads x_0 - x_0 <= b, that is 0 <= b (the oracle's reading). The library
     never builds such a row itself. ``None`` when the constructor refuses
     it, which also keeps the promise."""
-    dcs = DifferenceConstraintSystem(2)
-    dcs.add_constraint(1, 0, 1.0)
-    dcs.add_constraint(0, 1, 1.0)
+    dcs = DifferenceConstraintSystem(1)
+    dcs.add_constraint(0, None, 1.0)
+    dcs.add_constraint(None, 0, 1.0)
     try:
-        dcs.add_constraint(1, 1, b)
+        dcs.add_constraint(0, 0, b)
     except ValueError:
         return None
-    return Hexatope(np.array([0.0]), np.array([[0.0, 2.0]]), dcs)
-
-
-_ONE_VARIABLE_ROW = known_bug(
-    9, "DifferenceConstraintSystem.to_matrix_form writes a row with i == j "
-       "as -x_i <= b (the +1 is overwritten by -1) while the constraint graph "
-       "reads it as 0 <= b; the LP ranges, contains and to_star of such a "
-       "Hexatope drop members (row (1, 1, 1/2) on t in [-1, 1], generator 2: "
-       "get_ranges('lp') = [-1, 2] for the set [-2, 2])")
+    return Hexatope(np.array([0.0]), np.array([[2.0]]), dcs)
 
 
 @pytest.mark.parametrize("consumer", [
-    "get_ranges-mcf", "is_empty_set",
-    pytest.param("get_ranges-lp", marks=_ONE_VARIABLE_ROW),
-    pytest.param("contains", marks=_ONE_VARIABLE_ROW),
-    pytest.param("to_star", marks=_ONE_VARIABLE_ROW)])
+    "get_ranges-mcf", "is_empty_set", "get_ranges-lp", "contains", "to_star"])
 def test_a_one_variable_difference_row_keeps_every_member(consumer):
-    """The set [-2, 2] carrying the vacuous row (1, 1, 1/2): every consumer
-    of the stored rows must keep the members -2, -3/2, 0 and 2. The
-    min-cost-flow ranges and ``is_empty_set`` read the row as the constraint
-    graph does and pass."""
+    """The set [-2, 2] built with the vacuous row (0, 0, 1/2), which reads
+    0 <= 1/2: every consumer of the stored rows keeps the members -2, -3/2,
+    0 and 2. Catches a row with both places on one variable written as
+    -x_0 <= b in the matrix form (the +1 overwritten by the -1), which makes
+    the LP range [-1, 2] and drops members from ``contains`` and
+    ``to_star`` (registry HEXOCT-13)."""
     s = _one_variable_row_set(0.5)
     if s is None:
         return
     members = [-2.0, -1.5, 0.0, 2.0]
-    what = f"Hexatope with the row (1, 1, 1/2): {consumer}"
+    what = f"Hexatope with the row (0, 0, 1/2): {consumer}"
     if consumer.startswith("get_ranges"):
-        solver = consumer.split("-")[1]
-        lo, hi = s.get_ranges(solver=solver)
-        _assert_range(lo, hi, [Fraction(-2)], [Fraction(2)],
-                      LP_TOL if solver == "lp" else 0.0, what)
+        lo, hi = s.get_ranges(solver=consumer.split("-")[1])
+        _assert_range(lo, hi, [Fraction(-2)], [Fraction(2)], 0, what)
     elif consumer == "is_empty_set":
         assert s.is_empty_set() is False, f"{what}: a non-empty set is empty"
     elif consumer == "contains":
@@ -1169,26 +1168,20 @@ def test_a_one_variable_difference_row_keeps_every_member(consumer):
         assert not missed, f"{what}: members {missed} are not in to_star()"
 
 
-_EMPTY_BUT_CONTAINS = known_bug(
-    9, "a Hexatope whose hand-built row (1, 1, -1) reads 0 <= -1 is empty "
-       "(is_empty_set says so), yet contains([2.0]) is True, because "
-       "to_matrix_form reads the row as -x_1 <= -1")
-
-
-@pytest.mark.parametrize("consumer", [
-    "is_empty_set", pytest.param("contains", marks=_EMPTY_BUT_CONTAINS)])
+@pytest.mark.parametrize("consumer", ["is_empty_set", "contains"])
 def test_an_infeasible_one_variable_difference_row_empties_the_set(consumer):
-    """Rows t in [-5, 5] and (1, 1, -1): the oracle reads the last as
+    """Rows t in [-5, 5] and (0, 0, -1): the oracle reads the last as
     0 <= -1, so the set is empty. ``is_empty_set`` must say True and
-    ``contains`` must reject every point; the two answers agree."""
-    dcs = DifferenceConstraintSystem(2)
-    dcs.add_constraint(1, 0, 5.0)
-    dcs.add_constraint(0, 1, 5.0)
+    ``contains`` must reject every point; the two answers agree. Catches a
+    reader that takes the row for -x_0 <= -1 and accepts the point 2."""
+    dcs = DifferenceConstraintSystem(1)
+    dcs.add_constraint(0, None, 5.0)
+    dcs.add_constraint(None, 0, 5.0)
     try:
-        dcs.add_constraint(1, 1, -1.0)
+        dcs.add_constraint(0, 0, -1.0)
     except ValueError:
         return
-    s = Hexatope(np.array([0.0]), np.array([[0.0, 1.0]]), dcs)
+    s = Hexatope(np.array([0.0]), np.array([[1.0]]), dcs)
     if distance(s, [2.0]) != float("inf"):
         pytest.fail("test setup: the oracle does not read the set as empty")
     if consumer == "is_empty_set":
@@ -1200,7 +1193,7 @@ def test_an_infeasible_one_variable_difference_row_empties_the_set(consumer):
 
 
 # --------------------------------------------------------------------------- #
-# intersect_half_space, each branch of the bounding box                         #
+# intersect_half_space, each kind of row                                      #
 # --------------------------------------------------------------------------- #
 def _cut_reference(s, H, g):
     """Vertices of the exact intersection of ``s`` with ``H y <= g``: the
@@ -1237,28 +1230,21 @@ _CUTS = {
     # row read with the first row's bound drops members.
     "two-rows-reversed": ([[0.5, 0.0, 4.0], [1.0, -1.0, 0.0]], [1.0, 0.25]),
 }
-# Exact branches: the row is added as it is, no solver.
-_EXACT_CUT = {
-    "Hexatope": {"difference", "scaled-difference", "difference-half-scale",
-                 "difference-double-scale-negative"},
-    "Octatope": {"difference", "scaled-difference", "difference-half-scale",
-                 "difference-double-scale-negative", "one-variable-scaled",
-                 "sum-scaled"},
-}
 
 
 @pytest.mark.parametrize("cut", list(_CUTS))
 @pytest.mark.parametrize("kind", KINDS)
 def test_intersect_half_space_holds_the_exact_intersection(kind, cut):
     """``intersect_half_space`` of a box with one or two half-spaces: every
-    vertex of the exact intersection is a member of the result. Exactly for a
-    row the bounding box adds as it is (a difference row, scaled or not;
-    for an Octatope also a scaled one-variable row and a scaled sum); by the
-    LP oracle for a general row (its bounds come from OSQP). Catches a
+    vertex of the exact intersection is a member of the result, exactly: a
+    row the system holds as it is (a difference row, scaled or not;
+    for an Octatope also a scaled one-variable row and a scaled sum) is
+    added with no solver, and a general row gives bounds of the LP layer, on
+    the outward side. Catches a
     difference row added with its variables exchanged (the piece keeps the
     wrong side), a scaled row not divided by its scale (seen where the
     division loosens nothing: scale 1/2 with a positive bound, scale 2 with
-    a negative one), H c added instead of subtracted, a bounding-box LP that
+    a negative one), H c added instead of subtracted, an LP of the cut that
     minimises when asked to maximise, a two-variable bound stored on the
     exchanged pair or with its two signs exchanged, a half-space imposed as
     >=, and a later row cut with the bound of the first (``two-rows-reversed``:
@@ -1268,65 +1254,37 @@ def test_intersect_half_space_holds_the_exact_intersection(kind, cut):
     s = flat_set(kind, _LO_CUT, _HI_CUT)
     out = s.intersect_half_space(np.array(H), np.array(g).reshape(-1, 1))
     verts = _cut_reference(s, H, g)
-    exact = cut in _EXACT_CUT[kind]
-    if exact:
-        member = R.Membership(R.star(out))
-        missed = [v for v in verts if not member(v)]
-    else:
-        missed = [v for v in verts if distance(out, [float(x) for x in v])
-                  > LP_TOL * max(1.0, max(abs(float(x)) for x in v))]
+    member = R.Membership(R.star(out))
+    missed = [v for v in verts if not member(v)]
     assert not missed, (
         f"{kind}.intersect_half_space({cut}): {len(missed)} of {len(verts)} "
         f"vertices of the exact intersection are not in the result; first "
         f"{[float(x) for x in missed[0]]}")
 
 
-_NEARLY_EQUAL = known_bug(
-    9, "Hexatope._dcs_bounding_box and Octatope._utvpi_bounding_box take a "
-       "half-space whose two generator coefficients have magnitudes equal "
-       "only up to np.isclose / np.allclose (relative 1e-5) for an exact "
-       "difference or UTVPI row and divide by one of them, which drops part "
-       "of the intersection (y1 - (1 + 8e-6) y2 <= 0 on [-8, 8]^2: the member "
-       "(8, 8 / (1 + 8e-6)) is 3.2e-5 away)")
-
-
-_NEARLY_ONE_FLOW = known_bug(
-    9, "Hexatope._optimize_with_constraint and Octatope._optimize_with_constraint "
-       "take a cut row whose two generator coefficients are -1 and 1 only up to "
-       "np.allclose / np.isclose (relative 1e-5) for the exact row and solve "
-       "the bounding box of another set by min-cost flow; this branch is "
-       "reached when the direct branch of the bounding box refuses the row "
-       "(coefficients 1 - 8e-6 and -(1 + 8e-6) on [-8, 8]^2: the member "
-       "vertex near (8, 8) is 6.4e-5 away), and the fix proposed for "
-       "HEXOCT-14 sends more rows here")
-
-
 @pytest.mark.parametrize("row", [
     pytest.param([1.0, -1.0], id="equal"),
-    pytest.param([1.0, -(1.0 + 8e-6)], id="relative-8e-6",
-                 marks=_NEARLY_EQUAL),
+    pytest.param([1.0, -(1.0 + 8e-6)], id="relative-8e-6"),
     pytest.param([(1.0 - 8e-6) / 8, -(1.0 + 8e-6) / 8],
-                 id="both-8e-6-off-one", marks=_NEARLY_ONE_FLOW)])
+                 id="both-8e-6-off-one")])
 @pytest.mark.parametrize("kind", KINDS)
 def test_intersect_half_space_with_nearly_equal_coefficients(kind, row):
     """The square [-8, 8]^2 (half-width 8) cut by ``row y <= 0``: every vertex
-    of the exact intersection (rationals) is in the result, by the LP oracle.
-    ``equal`` is a difference row and the cut is exact. ``relative-8e-6``
-    reaches the direct branch of the bounding box (HEXOCT-14).
-    ``both-8e-6-off-one`` has generator-space coefficients 1 - 8e-6 and
-    -(1 + 8e-6): the direct branch refuses it (their ratio is 1.6e-5 from 1)
-    and the general branch hands it to ``_optimize_with_constraint``, whose
-    min-cost-flow branch takes it for x_i - x_j. The cut runs in a child
-    process with a time limit of 6 s: a min-cost flow with a negative edge
-    can hang (HEXOCT-10), and a case must fail rather than block the run."""
+    of the exact intersection (rationals) is in the result, exactly.
+    ``equal`` is a difference row. ``relative-8e-6``
+    has two generator coefficients whose sizes differ by a relative 8e-6;
+    ``both-8e-6-off-one`` has the coefficients 1 - 8e-6 and -(1 + 8e-6).
+    Neither is a difference row. Catches a cut that takes coefficients
+    equal up to a tolerance (``np.isclose``, relative 1e-5) for a difference
+    row and divides by one of them, which drops part of the intersection:
+    the member (8, 8 / (1 + 8e-6)) is 3.2e-5 away, the vertex near (8, 8)
+    6.4e-5 (registry HEXOCT-14)."""
     s = flat_set(kind, np.full(2, -8.0), np.full(2, 8.0))
     H, g = [row], [0.0]
-    out = _in_child(lambda: s.intersect_half_space(np.array(H),
-                                                   np.array([[0.0]])),
-                    _MCF_RELU_LIMIT)
+    out = s.intersect_half_space(np.array(H), np.array([[0.0]]))
     verts = _cut_reference(s, H, g)
-    missed = [v for v in verts if distance(out, [float(x) for x in v])
-              > LP_TOL * max(1.0, max(abs(float(x)) for x in v))]
+    member = R.Membership(R.star(out))
+    missed = [v for v in verts if not member(v)]
     assert not missed, (
         f"{kind}: {len(missed)} vertices of the square cut by "
         f"{row} y <= 0 are not in the result; first "
@@ -1340,8 +1298,7 @@ _NEARLY_DIFFERENCE = {"equal": (1.0, 1.0), "relative-8e-6": (1.0, 1.0 + 8e-6),
 
 
 @pytest.mark.parametrize("coefficients", [
-    "equal", pytest.param("relative-8e-6", marks=_NEARLY_EQUAL),
-    pytest.param("both-8e-6-off-one", marks=_NEARLY_ONE_FLOW)])
+    "equal", "relative-8e-6", "both-8e-6-off-one"])
 def test_relu_of_a_nearly_difference_neuron_keeps_every_model_output(
         coefficients):
     """Linear (y0 = a x0 - b x1, y1 = x0 + 2, float32 weights) then ReLU on
@@ -1349,20 +1306,16 @@ def test_relu_of_a_nearly_difference_neuron_keeps_every_model_output(
     member points, and three points just on the active side of y0 = 0 where
     x0 - x1 < 0 (x1 = -3/4, -1/2, -1/4 and x0 halfway between b x1 / a and
     x1), replayed on torch in float64, are covered. With ``equal`` the cut
-    is exact. With the others the split takes the cut for x0 - x1 >= 0
-    (HEXOCT-14 in the direct branch of the bounding box; the min-cost-flow
-    branch of ``_optimize_with_constraint`` for ``both-8e-6-off-one``) and
-    the outputs of those points, which pin the input, are lost by about 2e-6
-    and 4e-6: the consequence on the model entry of the two set-level cells
-    above. The reach runs in a child process with a time limit of 6 s (the
-    min-cost-flow branch can hang, HEXOCT-10)."""
+    is exact. Catches a split that takes the neuron of the other two cases
+    for x0 - x1 >= 0: the outputs of those points, which pin the input, are
+    then lost by about 2e-6 and 4e-6 (registry HEXOCT-14), the consequence
+    on the model entry of the set-level cell above."""
     a, b = (float(np.float32(v)) for v in _NEARLY_DIFFERENCE[coefficients])
     W1, b1 = [[a, -b], [1.0, 0.0]], [0.0, 2.0]
     model = nn.Sequential(_linear(W1, b1), nn.ReLU())
     lo, hi = np.full(2, -1.0), np.full(2, 1.0)
     what = f"Linear-ReLU of a nearly-difference neuron ({coefficients})"
-    out = _in_child(lambda: reach_model(
-        model, Hexatope.from_bounds(lo, hi), "approx", what), _MCF_RELU_LIMIT)
+    out = reach_model(model, Hexatope.from_bounds(lo, hi), "approx", what)
     edge = [np.array([(b * x1 / a + x1) / 2, x1]) for x1 in (-0.75, -0.5, -0.25)]
     assert_covered(out, replay_torch(model, samples(lo, hi) + edge, (2,)), what)
 
@@ -1417,7 +1370,7 @@ def test_relu_split_by_difference_rows_holds_the_exact_image(entry):
         out = reach_model(model, s, "approx", what)
         pieces = _relu_reference(lo, hi, _DIFF_W1, _DIFF_B1, _DIFF_W2,
                                  _DIFF_B2)
-    _assert_image_held(pieces, out, what, exact=True)
+    _assert_image_held(pieces, out, what)
     assert_covered(out, replay_torch(model, samples(lo, hi, n=48), (3,)), what)
 
 
@@ -1456,14 +1409,13 @@ def test_relu_split_by_a_scaled_difference_row_keeps_every_pinned_output(
         out = reach_one_layer(model[1], mid, "approx", what)
     else:
         out = reach_model(model, s, "approx", what)
-    _assert_image_held(_relu_reference(lo, hi, _PIN_W1, _PIN_B1), out, what,
-                       exact=True)
+    _assert_image_held(_relu_reference(lo, hi, _PIN_W1, _PIN_B1), out, what)
     assert_covered(out, replay_torch(model, samples(lo, hi), (3,)), what)
 
 
 # Input [-1, 1] x [-1/2, 3/2] x [1/4, 3/4]. Neurons 0 = x0 + x1/2 + 1/4 and
 # 1 = x0/2 - x1 cross zero with generator rows of two entries of different
-# size (the general bounding box, OSQP); the second split reads the first
+# size (a general row, cut with LPs); the second split reads the first
 # split's two-variable rows. Neuron 2 = x2 is stably active; neuron 3 =
 # -x0/2 + 2 x2 - 5/4 crosses with a scaled UTVPI row.
 _GEN_LO, _GEN_HI = np.array([-1.0, -0.5, 0.25]), np.array([1.0, 1.5, 0.75])
@@ -1480,8 +1432,8 @@ def test_relu_split_by_general_rows_holds_the_exact_image(kind, entry):
     """Linear then ReLU (``reach_layer``) and Linear, ReLU, Linear (model
     entry) with two crossing neurons that mix two inputs with different
     weights and one that is a scaled UTVPI row: every piece of the exact
-    image is in one returned set (LP oracle, ``LP_TOL``), and member points
-    replayed on torch in float64 are covered. Catches a bounding-box LP that
+    image is in one returned set, exactly, and member points
+    replayed on torch in float64 are covered. Catches an LP of the cut that
     minimises when asked to maximise (pieces far too small), the two-variable
     bounds stored on the exchanged pair of variables, the matrix row of a
     two-variable constraint written into the wrong column (the second split
@@ -1500,7 +1452,7 @@ def test_relu_split_by_general_rows_holds_the_exact_image(kind, entry):
                               _linear(_GEN_W2, _GEN_B2))
         out = reach_model(model, s, "approx", what)
         pieces = _relu_reference(lo, hi, _GEN_W1, _GEN_B1, _GEN_W2, _GEN_B2)
-    _assert_image_held(pieces, out, what, exact=False)
+    _assert_image_held(pieces, out, what)
     assert_covered(out, replay_torch(model, samples(lo, hi, n=48), (3,)), what)
 
 
@@ -1508,9 +1460,9 @@ def test_relu_split_by_general_rows_holds_the_exact_image(kind, entry):
 def test_relu_with_lp_phases_holds_the_image(kind):
     """Linear then ReLU of the cell above through ``reach_layer``, the ReLU
     with ``solver='lp'``: each neuron's phase then comes from
-    ``get_ranges(solver='lp')`` (padded, in ``_kernel_phase_ranges``) and
-    not from the [-1, 1] estimate. Every piece of the exact image is in one
-    returned set (LP oracle, ``LP_TOL``) and 128 member points replayed on
+    ``get_ranges(solver='lp')`` (in ``_kernel_phase_ranges``) and
+    not from the interval estimate. Every piece of the exact image is in one
+    returned set, exactly, and 128 member points replayed on
     torch in float64 are covered. Catches an 'lp' range that is too narrow
     on the public route that uses it: a crossing neuron taken for a stable
     one loses the outputs on its other side."""
@@ -1520,8 +1472,7 @@ def test_relu_with_lp_phases_holds_the_image(kind):
     mid = reach_one_layer(_linear(_GEN_W1, _GEN_B1), [s], "approx", what)
     out = reach_one_layer(nn.ReLU(), mid, "approx", what, solver="lp")
     model = nn.Sequential(_linear(_GEN_W1, _GEN_B1), nn.ReLU())
-    _assert_image_held(_relu_reference(lo, hi, _GEN_W1, _GEN_B1), out, what,
-                       exact=False)
+    _assert_image_held(_relu_reference(lo, hi, _GEN_W1, _GEN_B1), out, what)
     assert_covered(out, replay_torch(model, samples(lo, hi), (3,)), what)
 
 
@@ -1536,9 +1487,8 @@ def test_contains_agrees_with_the_rows(kind):
     centroid that the exact oracle puts outside by at least 1/16. Catches a
     membership test that ignores a cut row (a bounding-box test) or reads a
     row with the wrong sign (the matrix form of a difference or UTVPI row
-    written into the wrong columns). A membership test that leaves the
-    Hexatope anchor free accepts none of these points;
-    ``test_hexatope_contains_rejects_a_point_off_the_anchor`` catches it."""
+    written into the wrong columns), and one that drops the rows on one
+    variable (x2 <= 1/2 and x0 >= -3/4 of the Hexatope kernel)."""
     s = _kernel_set(kind)
     verts = _vertices(s)
     member = R.Membership(R.star(s))
@@ -1567,49 +1517,21 @@ def test_contains_agrees_with_the_rows(kind):
                           f"at least 1/16 outside the set; first {accepted[0]}")
 
 
-def test_hexatope_contains_rejects_a_point_off_the_anchor():
-    """``Hexatope.contains`` on the cut kernel set at the points
-    c + G (a + t 1), for every vertex a of the kernel polytope (anchor 0) and
-    t = 1/4 and -1/4: the kernel point moved by t in every variable, the
-    anchor included, still satisfies every difference row, so only the
-    anchor x_0 = 0 puts it outside. Each such point that the exact oracle
-    puts at least 1/16 outside must be rejected. Catches a membership LP
-    that leaves the anchor free."""
-    s = _kernel_set("Hexatope")
-    c, G, A, b = _polytope(s)
-    outside = []
-    for a in R.vertices(A, b):
-        for t in (Fraction(1, 4), Fraction(-1, 4)):
-            y = [float(ci + R.dot(row, [v + t for v in a]))
-                 for ci, row in zip(c, G)]
-            if distance(s, y) >= 1 / 16:
-                outside.append(y)
-    if len(outside) < 3:
-        pytest.fail("test setup: too few moved points outside the set")
-    accepted = [y for y in outside if s.contains(np.array(y))]
-    assert not accepted, (
-        f"Hexatope.contains accepts {len(accepted)} of {len(outside)} points "
-        f"that only the anchor puts outside; first {accepted[0]}")
-
-
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("kind", KINDS)
 def test_is_empty_set_agrees_with_the_rows(kind, empty):
     """``is_empty_set`` on the cut kernel set, and on the same set with one
-    more row that contradicts the others (Hexatope x1 - x0 <= -7/8 against
-    x1 >= -3/4; Octatope -x0 - x1 <= -2 against the box): the exact
+    more row that contradicts the others (Hexatope x0 <= -7/8 against
+    x0 >= -3/4; Octatope -x0 - x1 <= -2 against the box): the exact
     feasibility of the rows decides. Catches a test that never finds a
     negative cycle or always finds one, and the row -x_i - x_j <= b converted
     to the constraint graph as x_i + x_j <= b (the Octatope's contradiction
-    then disappears). A contradiction that no edge from node 0 reaches, and a
-    cycle of cost 0, are in
+    then disappears). A contradiction among variables with no upper bound,
+    and a cycle of cost 0, are in
     ``test_is_empty_set_away_from_variable_zero_and_on_a_flat_set``."""
-    s = _kernel_set(kind)
-    if empty:
-        if kind == "Hexatope":
-            s.dcs.add_constraint(1, 0, -0.875)
-        else:
-            s.utvpi.add_constraint(0, 1, -1, -1, -2.0)
+    contradiction = {"Hexatope": (0, None, -0.875),
+                     "Octatope": (0, 1, -1, -1, -2.0)}[kind]
+    s = _kernel_set(kind, [contradiction] if empty else [])
     _, _, A, b = _polytope(s)
     truth = R.feasible((), (), A, b) is None
     if truth != empty:
@@ -1620,14 +1542,15 @@ def test_is_empty_set_agrees_with_the_rows(kind, empty):
 
 
 def _empty_away_from_variable_zero(kind):
-    """An empty set whose contradicting rows involve only variables that no
-    edge of the constraint graph leaves node 0 for. Hexatope: x1 >= -1 and
-    x2 >= -1 against the anchor (edges into node 0 only), x1 - x2 <= -1 and
-    x2 - x1 <= 0. Octatope: x0 in [-1, 1], x1 <= -1 and -x1 <= 0."""
+    """An empty set whose contradicting rows involve only variables that a
+    search of the constraint graph from one start node does not reach.
+    Hexatope: x0 >= -1 and x1 >= -1 (no upper bound: edges into the node of
+    the constant only), x0 - x1 <= -1 and x1 - x0 <= 0. Octatope: x0 in
+    [-1, 1], x1 <= -1 and -x1 <= 0."""
     if kind == "Hexatope":
-        return _hexatope([0.0, 0.0], [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-                         [(0, 1, 1.0), (0, 2, 1.0), (1, 2, -1.0),
-                          (2, 1, 0.0)])
+        return _hexatope([0.0, 0.0], [[1.0, 0.0], [0.0, 1.0]],
+                         [(None, 0, 1.0), (None, 1, 1.0), (0, 1, -1.0),
+                          (1, 0, 0.0)])
     return _octatope([0.0, 0.0], np.eye(2),
                      [(0, 0, 1, 0, 1.0), (0, 0, -1, 0, 1.0),
                       (1, 1, 1, 0, -1.0), (1, 1, -1, 0, 0.0)])
@@ -1649,9 +1572,9 @@ def test_is_empty_set_away_from_variable_zero_and_on_a_flat_set(kind, case):
     """``is_empty_set`` (``DifferenceConstraintSystem.is_feasible``, for an
     Octatope through ``UTVPIConstraintSystem.is_feasible`` and ``to_dcs``)
     against the exact feasibility of the rows: an empty set whose
-    contradiction no edge from node 0 reaches, and a
+    contradiction a search from one start node does not reach, and a
     set flattened onto a line by two cuts, whose rows form a cycle of cost
-    0. Catches a negative-cycle search from node 0 only (an empty set called
+    0. Catches a negative-cycle search from one node only (an empty set called
     non-empty), and one that counts a cycle of cost 0 as negative (a set
     that is not empty called empty: the soundness direction)."""
     empty = case == "contradiction-away-from-variable-0"
@@ -1665,32 +1588,21 @@ def test_is_empty_set_away_from_variable_zero_and_on_a_flat_set(kind, case):
         f"{'empty' if truth else 'not empty'} ({case})")
 
 
-_INFINITE_NEGATIVE_CYCLE = known_bug(
-    9, "DifferenceConstraintSystem.is_feasible asks networkx.negative_edge_cycle, "
-       "which does not report a cycle through an edge of cost -inf, so a "
-       "Hexatope or an Octatope cut by a row of bound -inf (the box [-1, 1]^2 "
-       "cut by y0 - y1 <= -inf, stored as x_i - x_j <= -inf, which no point "
-       "satisfies) is called non-empty")
-
-
 @pytest.mark.parametrize("bound", [
     pytest.param(np.inf, id="plus-infinity"),
-    pytest.param(-np.inf, id="minus-infinity", marks=_INFINITE_NEGATIVE_CYCLE)])
+    pytest.param(-np.inf, id="minus-infinity")])
 @pytest.mark.parametrize("kind", KINDS)
 def test_is_empty_set_of_a_cut_with_an_infinite_bound(kind, bound):
     """``is_empty_set`` after ``intersect_half_space`` of the box [-1, 1]^2
-    with y0 - y1 <= ``bound``, which the direct branch stores as the row
-    x_i - x_j <= ``bound``. The truth is read off the row by hand (the
+    with y0 - y1 <= ``bound``. The truth is read off the row by hand (the
     rational oracle reads no infinite bound): with +inf it binds nothing and
-    the set is the box, not empty (the passing neighbour); with -inf no point
+    the set is the box, not empty; with -inf no point
     satisfies it and the set is empty. Catches an emptiness test that drops
     or misreads a row of infinite bound (the input regime of a missing or
-    infinite bound)."""
+    infinite bound): a search for a negative cycle does not report one
+    through an edge of cost -inf."""
     s = flat_set(kind, np.full(2, -1.0), np.full(2, 1.0))
     s = s.intersect_half_space(np.array([[1.0, -1.0]]), np.array([[bound]]))
-    rows = s.dcs.constraints if kind == "Hexatope" else s.utvpi.constraints
-    if rows[-1].b != bound:
-        pytest.fail("test setup: the cut is not stored as one row of that bound")
     empty = bound < 0
     assert s.is_empty_set() is empty, (
         f"{kind} cut by y0 - y1 <= {bound}: is_empty_set() is "
@@ -1699,11 +1611,11 @@ def test_is_empty_set_of_a_cut_with_an_infinite_bound(kind, bound):
 
 def test_octatope_sample_returns_members():
     """``Octatope.sample`` on the cut kernel set (two-variable rows of every
-    sign pattern): every sample is a member by the LP oracle (``LP_TOL``; the
-    sampler's own rejection test admits 1e-10 in the variables). Catches a
-    rejection test that ignores two-variable rows or reads them with the
-    wrong sign. The Hexatope sampler is marked in
-    ``contracts/test_set_protocol.py`` (registry HEXOCT-2)."""
+    sign pattern): every sample is a member by the LP oracle (``LP_TOL``: a
+    sample is a float64 sum). Catches a
+    sampler that ignores two-variable rows or reads them with the
+    wrong sign. The samplers of both types on other families are in
+    ``test_soundness_hexoct_operations.py``."""
     s = _kernel_set("Octatope")
     points = s.sample(64)
     if len(points) == 0:

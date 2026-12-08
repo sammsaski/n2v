@@ -799,7 +799,7 @@ def _zono_row_bounds(s: Any) -> Tuple[np.ndarray, np.ndarray]:
     the outward-rounded range of ``c + V alpha`` over ``[-1, 1]^m``, which
     encloses it exactly as stored; any other set (not produced by the
     zonotope reach today) gives its own ``estimate_ranges``."""
-    if isinstance(s, Zono):
+    if isinstance(s, (Zono, ImageZono)):
         m = s.V.shape[1]
         return outward_interval_bounds(np.asarray(s.c).reshape(-1), s.V,
                                        -np.ones(m), np.ones(m))
@@ -893,7 +893,7 @@ def _zono_error_step(
         return None
     if all(o is i for o, i in zip(sets_out, sets_in)):
         return err
-    if not all(isinstance(s, Zono) and s.c.dtype == np.float64
+    if not all(isinstance(s, (Zono, ImageZono)) and s.c.dtype == np.float64
                and s.V.dtype == np.float64
                for s in list(sets_in) + list(sets_out)):
         return None

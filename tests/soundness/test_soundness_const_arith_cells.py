@@ -967,11 +967,12 @@ def test_opset6_broadcast_axis_is_followed(tmp_path, op, axis, k_shape):
 # --------------------------------------------------------------------------- #
 _ZERO_DIVISOR = known_bug(
     7, "Div of a Star, Zono, ImageStar or ImageZono by a constant with a zero "
-       "entry is answered with a non-finite basis (1 / 0, and 0 times "
-       "infinity) instead of refused as the Box path does: the zero check of "
+       "entry computes a non-finite basis (1 / 0, and 0 times infinity), "
+       "which the set's constructor refuses with ValueError, instead of the "
+       "NotImplementedError of the Box path: the zero check of "
        "_div_sets_by_constant comes after the early return for a list "
        "without a Box (GRAPH-13)",
-    raises=DID_NOT_RAISE)
+    raises=ValueError)
 
 
 @pytest.mark.parametrize("kind", [

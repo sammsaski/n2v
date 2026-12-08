@@ -2,10 +2,9 @@
 rely on.
 
 Covered: the constructor through its zonotope form (centre and generators,
-with a zero-width coordinate in front of a perturbed one, with infinite
-bounds, and the column-by-column fallback after a ``MemoryError``), its
-refusals of bounds that are no box, and its independence from the caller's
-arrays; ``to_zono`` and ``to_star`` (``Star.from_bounds`` is
+with a zero-width coordinate in front of a perturbed one), its refusals of
+bounds that are no box, the refusal of a zonotope form for infinite bounds,
+and its independence from the caller's arrays; ``to_zono`` and ``to_star`` (``Star.from_bounds`` is
 ``Box.to_star``); the range queries ``get_range``, ``get_ranges`` and
 ``estimate_ranges``; ``affine_map`` with a non-square matrix and with a 1-D
 weight row, with and without a bias, on a box with infinite ends (directly
@@ -192,54 +191,6 @@ def test_box_zonotope_form_is_the_box(name):
     _assert_zonotope_form(box, lo, hi, name != "inexact", name)
 
 
-def _box_without_diag(monkeypatch, lo, hi):
-    """``Box(lo, hi)`` built while ``np.diag`` raises ``MemoryError``, so the
-    constructor takes its column-by-column fallback (box.py, ``__init__``)."""
-    def no_memory(*args, **kwargs):
-        raise MemoryError("injected")
-    with monkeypatch.context() as patch:
-        patch.setattr(np, "diag", no_memory)
-        return Box(np.array(lo), np.array(hi))
-
-
-# The fallback assigns a one-element array to an array element, which numpy
-# 2.3 accepts with a DeprecationWarning (an error in this suite and in a
-# future numpy); the value cell lets that warning through so that it checks
-# the set, and the next cell marks the warning itself.
-@pytest.mark.filterwarnings(
-    "ignore:Conversion of an array with ndim > 0 to a scalar:"
-    "DeprecationWarning")
-def test_box_zonotope_form_after_a_memory_error_is_the_box(monkeypatch):
-    """When building the diagonal generator matrix raises ``MemoryError``,
-    the constructor builds the generators column by column; the result must
-    be the same box: every corner a member, nothing beyond it, one generator
-    per coordinate of positive width. The bounds have zero-width coordinates
-    in front of and behind perturbed ones. Catches a fallback that puts a
-    half-width in the wrong row or column, or keeps a zero column."""
-    lo, hi = _ZONO_BOXES["zero-width-first"]
-    box = _box_without_diag(monkeypatch, lo, hi)
-    assert box.generators.shape == (4, 2)
-    _assert_zonotope_form(box, lo, hi, True, "MemoryError fallback")
-
-
-@known_bug(8, "Box.__init__, on its fallback after a MemoryError, assigns "
-              "vec[idx] (a one-element array) to one array element, which "
-              "numpy deprecates; under this suite's warnings-as-errors policy "
-              "(and in a future numpy) the constructor raises ValueError "
-              "instead of building the box", raises=ValueError)
-@pytest.mark.filterwarnings("error::DeprecationWarning")
-def test_box_constructor_fallback_raises_no_deprecation(monkeypatch):
-    """The column-by-column fallback of the constructor builds the box without
-    relying on behaviour numpy deprecates: with the suite's warnings as
-    errors it must not raise. The passing neighbour is
-    :func:`test_box_zonotope_form_after_a_memory_error_is_the_box`, the same
-    construction with that one warning let through."""
-    lo, hi = _ZONO_BOXES["zero-width-first"]
-    box = _box_without_diag(monkeypatch, lo, hi)
-    if box.generators.shape != (4, 2):
-        pytest.fail(f"generators of shape {box.generators.shape}")
-
-
 # Bounds that are no interval of the documented shape, (n,) or (n, 1). The
 # first three are refused today; the marked two are built as a Box.
 _UNREADABLE_BOUNDS = {
@@ -254,15 +205,8 @@ _UNREADABLE_BOUNDS = {
 
 @pytest.mark.parametrize("name", [
     "lower above upper", "different lengths", "two columns",
-    pytest.param("NaN bound", marks=known_bug(
-        8, "Box.__init__ refuses lb > ub only, which is false for a NaN "
-           "bound, so a box with a NaN bound is built; it holds no point",
-        raises=DID_NOT_RAISE)),
-    pytest.param("three axes", marks=known_bug(
-        8, "Box.__init__ checks that axis 1 of its bounds has length 1 and "
-           "not that they have at most two axes, so bounds of shape "
-           "(2, 1, 3) are built into a Box of dimension 2 holding six "
-           "numbers per bound", raises=DID_NOT_RAISE)),
+    "NaN bound",
+    "three axes",
 ])
 def test_box_refuses_bounds_it_cannot_read(name):
     """``Box(lb, ub)`` refuses with ``ValueError`` bounds that are no box:
@@ -276,10 +220,6 @@ def test_box_refuses_bounds_it_cannot_read(name):
         Box(np.array(lo, dtype=np.float64), np.array(hi, dtype=np.float64))
 
 
-@known_bug(23, "Box.__init__ reads axis 1 of its bounds without checking "
-               "their rank, so scalar bounds (Box(-0.75, 2.5)) raise "
-               "IndexError instead of a ValueError or the box [-0.75, 2.5]",
-           raises=IndexError)
 def test_box_of_scalar_bounds_is_the_interval_or_refused():
     """``Box(-0.75, 2.5)`` with two floats either refuses with ``ValueError``
     or is the one-dimensional box ``[-0.75, 2.5]``: its range queries give
@@ -297,11 +237,7 @@ def test_box_of_scalar_bounds_is_the_interval_or_refused():
 
 
 @pytest.mark.parametrize("dtype", [
-    pytest.param("float64", marks=known_bug(
-        8, "Box.__init__ keeps float64 bound arrays without a copy "
-           "(np.asarray), so a later change of the caller's arrays changes "
-           "the box's lb and ub but not its centre and generators: the range "
-           "queries and the zonotope form then describe different sets")),
+    "float64",
     "float32",
 ])
 def test_box_does_not_change_when_the_callers_arrays_change(dtype):
@@ -343,56 +279,22 @@ def _row_interval(c, G):
     return out
 
 
-def test_box_zonotope_form_of_infinite_bounds_holds_the_box():
-    """A Box may have infinite bounds (the constructor gives such a coordinate
-    centre 0 and an infinite half-width). ``to_zono``, ``to_star`` and
-    ``Star.from_bounds`` must still hold every point of the box: per
-    coordinate, the interval of ``c + G alpha`` over the predicate box holds
-    the box's interval (an infinite end needs an infinite half-width), and on
-    the finite dyadic coordinate it is exactly that interval. The coordinates
-    have an infinite lower end, an infinite upper end, both, and none; the
-    star's predicate polytope must hold the whole cube ``[-1, 1]^m`` and the
-    star carries the user's infinite bounds for witness code. Catches
-    infinite bounds replaced by a finite number before the centre and
-    half-width are computed, and an infinite half-width that leaks into the
-    row of a finite coordinate."""
+def test_box_with_infinite_bounds_has_no_zonotope_form_and_no_star():
+    """A Box may have infinite bounds; a zonotope and a star have no infinite
+    generator. So to_zono, to_star and Star.from_bounds of a box with an
+    infinite lower end, an infinite upper end and both refuse with
+    ValueError, and the box itself keeps its bounds. Catches an infinite
+    half-width stored as a generator: 0 times infinity has no value, so such
+    a set holds no point after a map with a zero weight."""
     lo = [-np.inf, -2.5, -np.inf, 0.25]
     hi = [1.5, np.inf, np.inf, 3.0]
     box = Box(np.array(lo), np.array(hi))
-    built = {"to_zono": box.to_zono(), "to_star": box.to_star(),
-             "Star.from_bounds": Star.from_bounds(
-                 np.array(lo).reshape(-1, 1), np.array(hi).reshape(-1, 1))}
-    for name, s in built.items():
-        if name == "to_zono":
-            c, G = s.c, s.V
-        else:
-            c, G = s.V[:, :1], s.V[:, 1:]
-            m = G.shape[1]
-            p_lo = (np.full(m, -1.0) if s.predicate_lb is None
-                    else np.asarray(s.predicate_lb, dtype=np.float64).ravel())
-            p_hi = (np.full(m, 1.0) if s.predicate_ub is None
-                    else np.asarray(s.predicate_ub, dtype=np.float64).ravel())
-            assert (p_lo <= -1.0).all() and (p_hi >= 1.0).all(), (
-                f"{name}: predicate bounds {p_lo}, {p_hi} cut the cube")
-            C = [fr(row) for row in np.atleast_2d(s.C)]
-            d = fr(s.d)
-            for v in itertools.product((-1, 1), repeat=m):
-                assert all(sum(a * x for a, x in zip(row, v)) <= di
-                           for row, di in zip(C, d)), (
-                    f"{name}: the predicate rows cut the cube at {v}")
-            assert np.array_equal(s._raw_lb, lo) \
-                and np.array_equal(s._raw_ub, hi), (
-                f"{name}: raw bounds {s._raw_lb}, {s._raw_ub}")
-        rows = _row_interval(c, G)
-        assert len(rows) == len(lo), f"{name}: {len(rows)} rows"
-        for k, ((r_lo, r_hi), l, h) in enumerate(zip(rows, lo, hi)):
-            lq = Fraction(l) if np.isfinite(l) else l
-            hq = Fraction(h) if np.isfinite(h) else h
-            assert r_lo <= lq and r_hi >= hq, (
-                f"{name}: coordinate {k} is [{float(r_lo)}, {float(r_hi)}], "
-                f"which does not hold the box's [{l}, {h}]")
-        assert rows[3] == (Fraction(0.25), Fraction(3.0)), (
-            f"{name}: the finite coordinate is {rows[3]}, not [0.25, 3]")
+    assert np.array_equal(box.lb.ravel(), lo) and np.array_equal(box.ub.ravel(), hi)
+    for build in (box.to_zono, box.to_star,
+                  lambda: Star.from_bounds(np.array(lo).reshape(-1, 1),
+                                           np.array(hi).reshape(-1, 1))):
+        with pytest.raises(ValueError):
+            build()
 
 
 # --------------------------------------------------------------------------- #
@@ -615,29 +517,16 @@ def test_box_hull_is_the_bounding_box_of_all(count):
         Box.box_hull([])
 
 
-_A_ZONO_MARK = ("Box.{} reads lb and ub of its operand without checking its "
-                "type, so a Zono operand raises AttributeError where the "
-                "unsupported combination must be refused")
-
-
 @pytest.mark.parametrize("method, operand, refusal", [
     ("minkowski_sum", "box of dimension 1", ValueError),
     ("convex_hull", "box of dimension 1", ValueError),
     ("union", "box of dimension 1", ValueError),
     ("intersect", "box of dimension 1", ValueError),
     ("box_hull", "box of dimension 1", ValueError),
-    pytest.param("minkowski_sum", "zonotope", NotImplementedError,
-                 marks=known_bug(23, _A_ZONO_MARK.format("minkowski_sum"),
-                                 raises=AttributeError)),
-    pytest.param("convex_hull", "zonotope", NotImplementedError,
-                 marks=known_bug(23, _A_ZONO_MARK.format("convex_hull"),
-                                 raises=AttributeError)),
-    pytest.param("intersect", "zonotope", NotImplementedError,
-                 marks=known_bug(23, _A_ZONO_MARK.format("intersect"),
-                                 raises=AttributeError)),
-    pytest.param("box_hull", "zonotope", NotImplementedError,
-                 marks=known_bug(23, _A_ZONO_MARK.format("box_hull"),
-                                 raises=AttributeError)),
+    ("minkowski_sum", "zonotope", NotImplementedError),
+    ("convex_hull", "zonotope", NotImplementedError),
+    ("intersect", "zonotope", NotImplementedError),
+    ("box_hull", "zonotope", NotImplementedError),
 ])
 def test_set_operations_refuse_an_operand_they_cannot_combine(
         method, operand, refusal):
@@ -841,11 +730,7 @@ _EXTREME_COORDINATES = {
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
 @pytest.mark.parametrize("name", [
     "overflowing width", "infinite upper end",
-    pytest.param("infinite lower end", marks=known_bug(
-        8, "Box.single_partition of a coordinate whose lower bound is -inf "
-           "computes the cut points as -inf + k * inf, which is NaN, so the "
-           "pieces have NaN bounds, hold no point, and the box is in no "
-           "piece")),
+    "infinite lower end",
 ])
 def test_single_partition_of_a_huge_or_unbounded_coordinate_covers_it(name):
     """``single_partition(1, 3)`` of a coordinate whose width ``hi - lo``
@@ -924,23 +809,31 @@ def test_contains_answers_by_the_bounds(data):
 
 @pytest.mark.parametrize("data", list(PAIRS))
 def test_sample_returns_points_of_the_box(data):
-    """``Box.sample(N)`` returns a (dim, N) array of points inside the box,
+    """``Box.sample(n)`` returns n points inside the box as rows, (n, dim),
     decided in exact arithmetic (a zero-width coordinate is its value)."""
     lo, hi = PAIRS[data][0]
     pts = box_of((lo, hi)).sample(64)
-    assert pts.shape == (len(lo), 64)
+    assert pts.shape == (64, len(lo))
     lo_q, hi_q = fr(lo), fr(hi)
     bad = [j for j in range(64)
            if any(not (l <= Fraction(float(v)) <= h)
-                  for v, l, h in zip(pts[:, j], lo_q, hi_q))]
+                  for v, l, h in zip(pts[j], lo_q, hi_q))]
     assert not bad, f"{data}: samples {bad[:5]} are outside the box"
 
 
+def test_sample_of_a_box_whose_width_overflows_returns_its_points():
+    """A box whose width ub - lb is beyond the largest float (and a second
+    entry of zero width): every sampled point is finite and inside the
+    bounds, and the points are not all one end. Catches a draw computed as
+    lb + r * (ub - lb), which is infinite here."""
+    lo, hi = np.array([-1.5e308, 0.25]), np.array([1.5e308, 0.25])
+    pts = Box(lo, hi).sample(32, seed=0)
+    assert pts.shape == (32, 2) and np.isfinite(pts).all()
+    assert ((pts >= lo) & (pts <= hi)).all()
+    assert len(set(pts[:, 0].tolist())) == 32
+
+
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-@known_bug(8, "Box.sample of a box with an infinite bound computes "
-              "(ub - lb) * r + lb, which is NaN or infinite, and returns "
-              "those as sample points instead of refusing: none of them is a "
-              "point of the box")
 def test_sample_of_a_box_with_an_infinite_bound_refuses_or_gives_its_points():
     """``Box.sample(N)`` of a box with an infinite lower bound either refuses
     with ``ValueError`` (no uniform sample exists) or returns ``N`` points of
@@ -952,12 +845,12 @@ def test_sample_of_a_box_with_an_infinite_bound_refuses_or_gives_its_points():
         pts = box.sample(16)
     except ValueError:
         return
-    if pts.shape != (2, 16):
+    if pts.shape != (16, 2):
         pytest.fail(f"samples of shape {pts.shape}")
-    ok = (np.isfinite(pts).all(axis=0) & (pts[0] <= 0.5)
-          & (pts[1] >= 0.25) & (pts[1] <= 0.75))
+    ok = (np.isfinite(pts).all(axis=1) & (pts[:, 0] <= 0.5)
+          & (pts[:, 1] >= 0.25) & (pts[:, 1] <= 0.75))
     assert ok.all(), (f"{int((~ok).sum())} of 16 samples are no points of "
-                      f"the box, e.g. {pts[:, ~ok][:, 0]}")
+                      f"the box, e.g. {pts[~ok][0]}")
 
 
 @pytest.mark.parametrize("data", list(PAIRS))
@@ -979,10 +872,6 @@ def test_repr_names_the_dimension_and_bound_ranges():
         and "ub_range=[-0.250, 3.000]" in text, text
 
 
-@known_bug(8, "Box.__repr__ takes the minimum and maximum of the bound "
-              "arrays, which numpy refuses for a box of dimension 0 "
-              "(zero-size array to reduction operation), so printing or "
-              "logging such a box raises ValueError", raises=ValueError)
 def test_repr_of_a_box_of_dimension_zero_names_it():
     """The constructor builds a box of dimension 0 from empty bounds; its
     ``repr`` states that dimension. The passing neighbour is

@@ -1678,7 +1678,7 @@ def _solve_lp_no_presolve(f, A, b, lb, ub, minimize: bool = True):
 def _solve_lp_careful(f, A, b, lb, ub, minimize: bool = True):
     """``_solve_lp_no_presolve``, with scipy's HiGHS (presolve off, scaled
     rows) standing in when highspy is absent. For LP optima used as bounds
-    without a certificate (``ensure_finite_predicate_box``): the default
+    without a certificate (``Star.with_finite_predicate_box``): the default
     presolve was measured to move such optima far inside the true range on
     tiny-coefficient systems. The input is checked as in ``solve_lp``."""
     f = _checked_objective(f)

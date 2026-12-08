@@ -442,8 +442,8 @@ def test_unconfirmed_empty_input_is_unknown(driver, arm, monkeypatch):
     ``Star.is_empty_set`` confirms it (UNSAT at no cost); otherwise the run is
     UNKNOWN, never a vacuous UNSAT. The input set here is feasible, so the
     unconfirmed report is exactly the false-empty case."""
-    monkeypatch.setattr("n2v.refine.bab.ensure_finite_predicate_box",
-                        lambda star, lp_solver=None: (star, True))
+    monkeypatch.setattr(Star, "with_finite_predicate_box",
+                        lambda self, *, lp_solver=None: (self, True))
     if arm == "confirmed":
         monkeypatch.setattr(Star, "is_empty_set",
                             lambda self, lp_solver=None: True)
@@ -1110,9 +1110,14 @@ def test_lp_solver_reaches_every_lp_of_the_search(monkeypatch):
             return real(*args, **kwargs)
         monkeypatch.setattr(bab, name, wrapped)
 
-    for name in ("ensure_finite_predicate_box", "violation_lp", "split",
-                 "violation_witness_wave", "split_wave"):
+    for name in ("violation_lp", "split", "violation_witness_wave", "split_wave"):
         spy(name)
+    finite_box = Star.with_finite_predicate_box
+
+    def finite_box_spy(self, *, lp_solver="missing"):
+        seen.setdefault("with_finite_predicate_box", []).append(lp_solver)
+        return finite_box(self, lp_solver=lp_solver)
+    monkeypatch.setattr(Star, "with_finite_predicate_box", finite_box_spy)
     net, lb, ub, S_in, spec, truth = _tau_instance(0, "near")
     res = verify_refine(S_in, net, spec, FaithfulSelector(), lp_solver="highs-ds",
                         **CPU_CONFIG)
@@ -1121,7 +1126,7 @@ def test_lp_solver_reaches_every_lp_of_the_search(monkeypatch):
                         lp_solver="highs-ds", contract_inputs=True,
                         gpu_iters=50, **GPU_CONFIG)
     assert res.status is truth, res
-    for name in ("ensure_finite_predicate_box", "violation_lp", "split",
+    for name in ("with_finite_predicate_box", "violation_lp", "split",
                  "violation_witness_wave", "split_wave"):
         assert seen.get(name), f"test setup: {name} was not reached"
         assert set(seen[name]) == {"highs-ds"}, (name, seen[name])

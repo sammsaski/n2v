@@ -1,4 +1,4 @@
-"""Tests for Star.contains single/batch + LP/algebraic parity."""
+"""Tests for Star.contains on one point and on a batch of points."""
 
 from fractions import Fraction
 
@@ -15,7 +15,7 @@ def _identity_star(dim, lb=-1.0, ub=1.0, C=None, d=None):
     V[:, 1:] = np.eye(dim)
     plb = np.full(dim, lb)
     pub = np.full(dim, ub)
-    return Star(V=V, C=C, d=d, pred_lb=plb, pred_ub=pub)
+    return Star(V=V, C=C, d=d, predicate_lb=plb, predicate_ub=pub)
 
 
 class TestSinglePoint:
@@ -100,19 +100,12 @@ class TestBatch:
         with pytest.raises(ValueError):
             s.contains(np.zeros((1, 2, 1)))
 
-    def test_unknown_method_raises(self):
-        """A containment method other than 'lp' and 'algebraic' is refused
-        with ``ValueError`` (a misspelt method must not fall back to one of
-        them silently)."""
-        s = _identity_star(2)
-        with pytest.raises(ValueError):
-            s.contains(np.zeros(2), method="exact")
-
-
-class TestAlgebraicParity:
-    def test_algebraic_matches_lp_random_full_rank(self):
-        """Generate full-rank Stars (square basis), random C/d, random points;
-        LP and algebraic must agree everywhere."""
+class TestAgainstExactMembership:
+    def test_contains_matches_exact_membership_on_random_square_stars(self):
+        """Stars with a random square basis of full rank, random rows and a
+        random box: `contains` agrees with exact membership in rationals of
+        the same arrays (no n2v code) on random points, which are never
+        within rounding of the boundary."""
         rng = np.random.default_rng(42)
         dim = 3
         for trial in range(10):
@@ -132,48 +125,59 @@ class TestAlgebraicParity:
                 d = np.abs(rng.normal(size=nC)) + 0.5  # keep alpha=0 feasible
             else:
                 C = None; d = None
-            s = Star(V=V, C=C, d=d, pred_lb=plb, pred_ub=pub)
+            s = Star(V=V, C=C, d=d, predicate_lb=plb, predicate_ub=pub)
             X = rng.uniform(-3.0, 3.0, size=(50, dim))
-            r_lp = s.contains(X, method='lp')
-            r_alg = s.contains(X, method='algebraic')
-            np.testing.assert_array_equal(
-                r_lp, r_alg,
-                err_msg=f'trial={trial}: LP {r_lp.sum()} vs alg {r_alg.sum()}',
-            )
-            # Independent truth: exact membership in rationals of the same
-            # arrays (no n2v code), so a defect both paths share is seen.
             member = rational.Membership(rational.star(s))
             truth = np.array([member(x) for x in X])
             np.testing.assert_array_equal(
-                r_lp, truth, err_msg=f'trial={trial}: LP vs exact')
+                s.contains(X), truth, err_msg=f'trial={trial}')
 
-    def test_algebraic_raises_on_wide_basis(self):
-        """Wide basis (more predicate vars than output dim) -> algebraic not
-        applicable, must raise ValueError."""
-        dim, nVar = 2, 3
-        V = np.zeros((dim, nVar + 1))
-        V[:, 1:] = np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5]])  # 2x3 wide
-        plb = np.full(nVar, -1.0)
-        pub = np.full(nVar,  1.0)
-        s = Star(V=V, C=None, d=None, pred_lb=plb, pred_ub=pub)
-        with pytest.raises(ValueError):
-            s.contains(np.array([0.0, 0.0]), method='algebraic')
+    def test_wide_basis_is_answered(self):
+        """More predicate variables than entries (three generators in the
+        plane): the center and the corner (1.5, 1.5) are members; (1.5, -1.5)
+        is a corner of the bounding box and no member, and (1.5625, 0.5)
+        lies 1/16 beyond the side x <= 1.5, which is no side of the image of
+        the predicate box under the pseudoinverse."""
+        V = np.zeros((2, 4))
+        V[:, 1:] = np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5]])
+        s = Star(V=V, C=None, d=None, predicate_lb=-np.ones(3), predicate_ub=np.ones(3))
+        X = np.array([[0.0, 0.0], [1.5, 1.5], [1.5, -1.5], [1.5625, 0.5]])
+        np.testing.assert_array_equal(s.contains(X), [True, True, False, False])
 
-    def test_algebraic_raises_on_rank_deficient_basis(self):
-        """A basis whose columns are dependent has no unique predicate point
-        for a point, so the algebraic path must refuse with ``ValueError``
-        (tall: 3 entries, 2 parallel generators; square: 2 by 2 of rank 1),
-        and never answer from an arbitrary least-squares solution."""
+    def test_dependent_generators_are_answered(self):
+        """Two parallel generators (a segment in space, and a segment in the
+        plane): a point of the segment is a member; a point beside it and a
+        point beyond its end are not."""
         V = np.zeros((3, 3))
         V[:, 1] = [1.0, 2.0, 0.5]
         V[:, 2] = [2.0, 4.0, 1.0]
-        tall = Star(V=V, C=None, d=None, pred_lb=-np.ones(2), pred_ub=np.ones(2))
-        with pytest.raises(ValueError):
-            tall.contains(np.array([3.0, 6.0, 1.5]), method='algebraic')
+        tall = Star(V=V, C=None, d=None, predicate_lb=-np.ones(2), predicate_ub=np.ones(2))
+        np.testing.assert_array_equal(
+            tall.contains(np.array([[3.0, 6.0, 1.5], [3.0, 6.0, 1.75], [3.5, 7.0, 1.75]])),
+            [True, False, False])
         W = np.array([[0.0, 1.0, 2.0], [0.0, 0.5, 1.0]])
-        square = Star(V=W, C=None, d=None, pred_lb=-np.ones(2), pred_ub=np.ones(2))
-        with pytest.raises(ValueError):
-            square.contains(np.array([1.0, 0.5]), method='algebraic')
+        square = Star(V=W, C=None, d=None, predicate_lb=-np.ones(2), predicate_ub=np.ones(2))
+        np.testing.assert_array_equal(
+            square.contains(np.array([[1.0, 0.5], [1.0, 0.75], [4.0, 2.0]])),
+            [True, False, False])
+
+
+class TestTolerance:
+    def test_tol_accepts_a_point_no_farther_outside_than_tol(self):
+        """The box [-1, 3] x [2, 5]: (3.1, 3) is 0.1 outside above, and
+        (-1.1, 3) is 0.1 outside below. Each is rejected with the default
+        tolerance 0 and with 0.05, and accepted with 0.2."""
+        s = Star.from_bounds(np.array([-1.0, 2.0]), np.array([3.0, 5.0]))
+        for p in (np.array([3.1, 3.0]), np.array([-1.1, 3.0])):
+            assert s.contains(p) is False
+            assert s.contains(p, tol=0.05) is False
+            assert s.contains(p, tol=0.2) is True
+
+    @pytest.mark.parametrize("tol", [-1e-9, np.inf, np.nan])
+    def test_tol_that_is_no_distance_is_refused(self, tol):
+        s = _identity_star(2)
+        with pytest.raises(ValueError, match="tol"):
+            s.contains(np.zeros(2), tol=tol)
 
 
 class TestEmptyStar:
@@ -185,7 +189,7 @@ class TestEmptyStar:
         # infeasible: lb above ub
         plb = np.array([1.0, 1.0])
         pub = np.array([-1.0, -1.0])
-        s = Star(V=V, C=None, d=None, pred_lb=plb, pred_ub=pub)
+        s = Star(V=V, C=None, d=None, predicate_lb=plb, predicate_ub=pub)
         X = np.array([[0.0, 0.0], [0.5, 0.5]])
         r = s.contains(X)
         assert not r.any()

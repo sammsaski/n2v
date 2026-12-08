@@ -127,8 +127,6 @@ ALLOWLIST = [
     # --- private names across packages -------------------------------------
     ("private", "n2v.nn.neural_network", "n2v.nn.reach", "eager",
      "_function_node_to_module (models -> reachability) needs a home at L2 or below", "step 24"),
-    ("private", "n2v.utils.verify_specification", "n2v.nn.layer_ops.flatten_reach", "lazy",
-     "_flatten_imagezono_chw: the ImageZono reorder needs a home at L1 or below before the sound branch moves to sets/_disjoint.py", "step 12"),
     ("private", "n2v.refine.reach_relaxed", "n2v.nn.layer_ops.avgpool2d_reach", "lazy",
      "_check_ceil_mode_divisor shared with the AvgPool kernel; becomes a public helper of the layer registry", "step 23"),
     ("private", "n2v.utils.verify_nonlinear", "n2v.utils.vnnlib2", "eager",
@@ -151,14 +149,14 @@ ALLOWED_CYCLES = [
 # and frozen: a new one must be a conscious decision recorded here.
 LAZY_CYCLE_CLOSERS = {
     "reachability": 3,   # bounds_precomputation -> nn.reach x3 (closes nn.reach -> bounds_precomputation)
-    "sets": 12,          # star/box/zono/image_star/predicate_box converting into each other
+    "sets": 5,           # star -> box (2) and image_star; zono -> box and image_zono
 }
 
 # Edges that must be found for the scanner to be trusted on the real tree.
 SENTINEL_EDGES = [
     ("n2v.utils.lpsolver", "n2v.config", "eager"),
     ("n2v.nn.reach", "n2v.utils.bounds_precomputation", "eager"),
-    ("n2v.utils.verify_specification", "n2v.nn.layer_ops.flatten_reach", "lazy"),
+    ("n2v.utils.verify_specification", "n2v.probabilistic.flow.amls", "lazy"),
 ]
 
 

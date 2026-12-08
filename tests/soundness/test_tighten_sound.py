@@ -95,7 +95,7 @@ def test_lp_reach_is_sound_and_tighter_than_box(seed):
     X = rng.uniform(lb, ub, size=(400, 3))
     with torch.no_grad():
         Y = net(torch.as_tensor(X, dtype=torch.float64)).numpy()
-    assert np.all(S_lp.contains(Y, method="lp")), "LP-tightened reach is unsound"
+    assert np.all(S_lp.contains(Y)), "LP-tightened reach is unsound"
 
     # tighter: the LP reach's output bounding box is within the box reach's
     lo_box, hi_box = S_box.get_ranges()

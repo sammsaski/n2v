@@ -21,20 +21,17 @@ from n2v.probabilistic.flow.star_viz import (
 from n2v.sets.star import Star
 
 
-class _FakeStar:
-    def __init__(self, V, predicate_lb, predicate_ub):
-        self.V = V
-        self.predicate_lb = predicate_lb
-        self.predicate_ub = predicate_ub
-        self.C = None
-        self.d = None
+def _star(V, predicate_lb, predicate_ub):
+    """The star of V over the box of the two lists, with no row."""
+    return Star(V, None, None, np.array(predicate_lb, dtype=float),
+                np.array(predicate_ub, dtype=float))
 
 
 class TestStarViz:
     def test_single_unit_box(self, tmp_path):
         # Identity star: y = alpha, alpha in [-1, 1]^3
         V = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
-        star = _FakeStar(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        star = _star(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         samples = np.random.default_rng(0).uniform(-1, 1, size=(200, 3))
         out = tmp_path / 'unit_box.html'
         fig = render_star_union_3d([star], forward_samples=samples, out_html=out)
@@ -44,7 +41,7 @@ class TestStarViz:
 
     def test_non_3x3_basis_skipped(self, tmp_path):
         V = np.zeros((3, 3))  # 2 basis columns (rank-deficient)
-        star = _FakeStar(V, predicate_lb=[0, 0], predicate_ub=[1, 1])
+        star = _star(V, predicate_lb=[0, 0], predicate_ub=[1, 1])
         out = tmp_path / 'skipped.html'
         fig = render_star_union_3d([star], out_html=out)
         assert out.exists()
@@ -56,7 +53,7 @@ class TestStarConvexHull:
     def test_unit_cube_hull_volume(self, tmp_path):
         """Hull of a single unit cube should have volume 8 (= 2^3)."""
         V = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
-        star = _FakeStar(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        star = _star(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         out = tmp_path / 'hull.html'
         fig, vol = render_star_convex_hull_3d([star], out_html=out)
         assert out.exists()
@@ -72,16 +69,16 @@ class TestStarConvexHull:
         which is the 'over-approximation' property.
         """
         V1 = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
-        s1 = _FakeStar(V1, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        s1 = _star(V1, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         V2 = np.concatenate([np.array([[4.0], [4.0], [4.0]]), np.eye(3)], axis=1)
-        s2 = _FakeStar(V2, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        s2 = _star(V2, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         _, vol = render_star_convex_hull_3d([s1, s2], out_html=tmp_path / 'h.html')
         # Hull strictly exceeds sum of components' volumes (16).
         assert vol > 16.0, f"expected overapprox hull > 16, got {vol}"
 
     def test_samples_trace_added(self, tmp_path):
         V = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
-        star = _FakeStar(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        star = _star(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         samples = np.random.default_rng(0).uniform(-1, 1, size=(50, 3))
         fig, _ = render_star_convex_hull_3d(
             [star], forward_samples=samples, out_html=tmp_path / 'h.html',
@@ -94,7 +91,7 @@ class TestStarIsosurface:
     def test_unit_cube_isosurface_trace(self, tmp_path):
         pytest.importorskip("skimage")
         V = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
-        star = _FakeStar(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        star = _star(V, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         out = tmp_path / 'iso.html'
         fig = render_star_union_isosurface_3d(
             [star], out_html=out, resolution=32,
@@ -111,9 +108,9 @@ class TestStarIsosurface:
         produce a mesh whose vertex range covers both, with a gap."""
         pytest.importorskip("skimage")
         V1 = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
-        s1 = _FakeStar(V1, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        s1 = _star(V1, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         V2 = np.concatenate([np.array([[6.0], [0.0], [0.0]]), np.eye(3)], axis=1)
-        s2 = _FakeStar(V2, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
+        s2 = _star(V2, predicate_lb=[-1, -1, -1], predicate_ub=[1, 1, 1])
         fig = render_star_union_isosurface_3d(
             [s1, s2], out_html=tmp_path / 'iso.html', resolution=48,
         )
@@ -136,11 +133,40 @@ class TestStarMembershipMatchesStarContains:
         d = np.array([0.5])
         s = Star(
             V=V, C=C, d=d,
-            pred_lb=-np.ones(dim), pred_ub=np.ones(dim),
+            predicate_lb=-np.ones(dim), predicate_ub=np.ones(dim),
         )
         points = rng.uniform(-1.5, 1.5, size=(200, dim))
 
         viz_mask = _star_membership(points, [s])
-        contains_mask = s.contains(points, method='lp')
+        # Independent truth: the box [-1, 1]^3 with x0 + x1 <= 1/2 (the random
+        # points are never within rounding of the boundary).
+        truth = (np.all(np.abs(points) <= 1, axis=1)
+                 & (points[:, 0] + points[:, 1] <= 0.5))
 
-        np.testing.assert_array_equal(viz_mask, contains_mask)
+        np.testing.assert_array_equal(viz_mask, truth)
+        np.testing.assert_array_equal(viz_mask, s.contains(points))
+
+    def test_a_star_given_by_its_rows_alone_is_answered(self):
+        """The cube [-1, 1]^3 as six rows with no predicate box: its center,
+        an inner point and a corner are in; a point beside it and a point
+        1e-7 below it are not."""
+        V = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
+        cube = Star(V, np.vstack([np.eye(3), -np.eye(3)]), np.ones((6, 1)))
+        points = np.array([[0.0, 0.0, 0.0], [0.5, -0.5, 0.875], [1.0, 1.0, 1.0],
+                           [1.5, 0.0, 0.0], [0.0, 0.0, -1.0000001]])
+        np.testing.assert_array_equal(
+            _star_membership(points, [cube]), [True, True, True, False, False])
+
+    def test_a_point_of_the_second_star_only_is_in_the_union(self):
+        """Two cubes of side 2, around the origin and around (4, 0, 0): the
+        origin and a corner of the first, the center and a corner of the
+        second are in the union; the point between the cubes is not. The
+        points of the second cube stand after points of the first, so an
+        answer written to the wrong place is seen."""
+        V1 = np.concatenate([np.zeros((3, 1)), np.eye(3)], axis=1)
+        V2 = np.concatenate([np.array([[4.0], [0.0], [0.0]]), np.eye(3)], axis=1)
+        cubes = [_star(V, [-1, -1, -1], [1, 1, 1]) for V in (V1, V2)]
+        points = np.array([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [1.0, 1.0, 1.0],
+                           [2.5, 0.0, 0.0], [5.0, 1.0, 1.0]])
+        np.testing.assert_array_equal(
+            _star_membership(points, cubes), [True, True, True, False, True])

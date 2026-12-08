@@ -70,7 +70,6 @@ from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import LPFailure
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
-from tests._oracles.membership import LP_TOL, distance
 from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_set, hwc_index,
                                 image_set, pixel_box, reach_model,
@@ -105,8 +104,8 @@ def _predicate_rows(computed):
 def _read(computed_set):
     """``(c, G, A, b)``: the set ``{c + G a : A a <= b}`` read from its stored
     arrays by ``rational.star``, in the fewest variables and rows that describe
-    it exactly. A pinned predicate variable (``lb == ub``, such as the anchor
-    of a Hexatope) is replaced by its value; a variable that neither a
+    it exactly. A pinned predicate variable (``lb == ub``) is replaced by
+    its value; a variable that neither a
     generator nor a row mentions (a zonotope's zero generator for a pixel of
     zero width) is dropped; of rows with the same coefficients only the
     tightest is kept (a Star from ``from_bounds`` states its box both as rows
@@ -247,40 +246,6 @@ def _assert_no_extra_point(pieces, sets, what):
             f"{[float(v) for v in extra[0][1]]}")
 
 
-def _assert_holds_image_lp(pieces, sets, what):
-    """All vertices of each exact piece lie in one returned set, by the LP
-    oracle with the slack ``LP_TOL`` relative to the size of the vertex. For
-    the Hexatope and Octatope cells (here the Clip cell, the others in
-    ``test_soundness_hexoct_relu.py``): their ReLU split pieces carry bounds
-    that a solver computed with no outward pad, which the exact check would
-    report at the scale of 1e-8 (registry HEXOCT-4, marked by
-    ``test_soundness_range_rounding.py::test_hexoct_relu_pieces_hold_the_exact_image``).
-    For each piece the sets are tried in turn and a set is left at its first
-    vertex outside, so a passing check solves few LPs; a failing one then
-    names a vertex in no set, or the piece whose vertices are spread."""
-    pieces, images = _maximal(pieces)
-
-    def inside(s, y):
-        return distance(s, y) <= LP_TOL * max(1.0, float(np.max(np.abs(y))))
-    escaped, spread = [], []
-    for i, image in enumerate(images):
-        points = [np.array([float(v) for v in y]) for y in image]
-        if any(all(inside(s, y) for y in points) for s in sets):
-            continue
-        outside = [y for y in points if not any(inside(s, y) for s in sets)]
-        if outside:
-            escaped.append((i, outside[0].tolist()))
-        else:
-            spread.append(i)
-    assert not escaped, (
-        f"{what}: {len(escaped)} of {len(images)} pieces of the exact image "
-        f"have a vertex in none of the {len(sets)} returned sets; first: "
-        f"piece {escaped[0][0]}, vertex {escaped[0][1]}")
-    assert not spread, (
-        f"{what}: pieces {spread} of the exact image have their vertices "
-        f"spread over several returned sets and in no single one")
-
-
 def _relu_points(points):
     return replay_torch(nn.ReLU(), points, (points[0].size,))
 
@@ -364,8 +329,7 @@ def _stack(*parts):
             np.vstack([p[1] for p in parts]))
 
 
-def _star(c, G, rows=None, a_lo=None, a_hi=None, predicate_box=True,
-          outer_zono=None):
+def _star(c, G, rows=None, a_lo=None, a_hi=None, predicate_box=True):
     """``{c + G a : -1 <= a <= 1 (rows), rows}`` as a Star whose ``C`` holds
     the box rows ``+-I``; ``a_lo``/``a_hi`` narrow the predicate bounds."""
     k = G.shape[1]
@@ -379,8 +343,7 @@ def _star(c, G, rows=None, a_lo=None, a_hi=None, predicate_box=True,
         return Star(V, C, d)
     a_lo = -np.ones(k) if a_lo is None else np.asarray(a_lo, float)
     a_hi = np.ones(k) if a_hi is None else np.asarray(a_hi, float)
-    return Star(V, C, d, a_lo.reshape(-1, 1), a_hi.reshape(-1, 1),
-                outer_zono=outer_zono)
+    return Star(V, C, d, a_lo.reshape(-1, 1), a_hi.reshape(-1, 1))
 
 
 def _zono(c, G, a_lo=None, a_hi=None):
@@ -466,11 +429,15 @@ def _family(name, kind):
 def test_exact_reader_describes_the_same_set():
     """The reader :func:`_read` (pinned variables substituted, unused
     variables and repeated rows dropped) describes the same set as the
-    oracle's own reading: same vertices, on a Star with a binding row and on
-    a Hexatope (pinned anchor). A reader that lost a row or a variable would
+    oracle's own reading: same vertices, on a Star with a binding row, on a
+    Star with a pinned variable and on a Hexatope. A reader that lost a row
+    or a variable would
     make every exact reference here wrong; this is its planted-bug guard."""
     from n2v.sets import Hexatope
-    for s in (_star(*_MIXED_ROW, rows=_ROW),
+    pinned = Star(np.array([[0.5, 1.0, 1.0], [0.0, 1.0, -1.0]]),
+                  np.zeros((0, 2)), np.zeros((0, 1)),
+                  np.array([[-1.0], [0.25]]), np.array([[0.5], [0.25]]))
+    for s in (_star(*_MIXED_ROW, rows=_ROW), pinned,
               Hexatope.from_bounds(np.array([-1.0, 0.25]),
                                    np.array([0.5, 0.75])).affine_map(
                   np.array([[1.0, 1.0], [1.0, -1.0], [0.0, 2.0]]),
@@ -771,75 +738,6 @@ def test_relu_star_keeps_a_star_whose_lps_fail(request, fault, method, opts,
     what = f"ReLU {method} {opts} with {fault} on the family {name!r}"
     out = reach_one_layer(nn.ReLU(), sets, method, what, **opts)
     _assert_holds_image(pieces, out, what)
-
-
-_SLIVER_NEURON = (np.array([0.5 - _TINY]), np.array([[0.5, 0.0, 0.0]]))
-
-
-@pytest.mark.parametrize("method,opts", [
-    pytest.param(m, o, id=_option_id(m, o)) for m, o in _STAR_OPTIONS
-    if o.get("relax_factor", 0.5) == 0.5])
-def test_relu_star_with_an_outer_zonotope(method, opts):
-    """A Star that carries an outer zonotope, with a neuron whose LP minimum
-    lies within the LP pad (kept in one star with a sliver variable): the
-    star part of the result holds the exact image (the branches that update
-    the outer zonotope run beside the star's own update and must not change
-    it)."""
-    tiny = _stack(_MIXED, _SLIVER_NEURON)
-    star = _star(*tiny, outer_zono=Zono(tiny[0].reshape(-1, 1), tiny[1]))
-    pieces = R.relu(_pieces(star))
-    what = f"ReLU {method} {opts} on a Star with an outer zonotope"
-    out = reach_one_layer(nn.ReLU(), [star], method, what, **opts)
-    _assert_holds_image(pieces, out, what)
-
-
-_OUTER_ZONO_ROUNDED = known_bug(
-    "7b", "the exact ReLU keeps a neuron whose LP minimum lies within the LP "
-          "pad in one star with a sliver variable t in [0, T]; the outer "
-          "zonotope's centre c + T/2 is rounded to nearest, so the star's own "
-          "vertex lies 1e-17 outside its outer zonotope (nothing in n2v reads "
-          "the outer zonotope today)")
-# variant: (centre, generators, extra rows); "resolved" has neurons that only
-# the LP decides (one proven inactive, one proven active), so the rows of the
-# first are reset in the star and its zonotope by ``_reset_star_rows``.
-_Z_VARIANTS = {"split": (*_MIXED, None), "stable": (*_STABLE, None),
-               "resolved": (*_RESOLVED_ONLY, _ROW),
-               "sliver": (*_stack(_MIXED, _SLIVER_NEURON), None)}
-
-
-@pytest.mark.parametrize("variant,method,opts", [
-    pytest.param("split", "exact", {}, id="split-exact"),
-    pytest.param("stable", "exact", {}, id="stable-exact"),
-    *[pytest.param("stable", m, o, id=f"stable-{_option_id(m, o)}")
-      for m, o in _STAR_OPTIONS
-      if m == "approx" and o.get("relax_factor", 0.5) == 0.5],
-    pytest.param("resolved", "exact", {}, id="resolved-exact"),
-    *[pytest.param("resolved", m, o, id=f"resolved-{_option_id(m, o)}")
-      for m, o in _STAR_OPTIONS if o.get("relax_factor") == 0.25],
-    pytest.param("sliver", "exact", {}, id="sliver-exact",
-                 marks=_OUTER_ZONO_ROUNDED)])
-def test_relu_keeps_each_star_inside_its_outer_zonotope(variant, method, opts):
-    """The outer zonotope a Star carries covers the star (its documented
-    meaning). ReLU updates it beside the star: a row zeroed in the star and
-    not in the zonotope, a split piece given the other piece's zonotope, or a
-    sliver variable without its generator leaves star points outside. Every
-    vertex of every returned star that carries a zonotope must be a member
-    of that zonotope, exactly. The split and stable variants pass; the sliver
-    variant is the defect named in its marker."""
-    c, G, rows = _Z_VARIANTS[variant]
-    star = _star(c, G, rows=rows, outer_zono=Zono(c.reshape(-1, 1), G))
-    what = f"ReLU {method} {opts} on the {variant} Star with an outer zonotope"
-    out = reach_one_layer(nn.ReLU(), [star], method, what, **opts)
-    carrying = [(k, s) for k, s in enumerate(out) if s.Z is not None]
-    if not carrying:
-        pytest.fail(f"{what}: no returned star carries an outer zonotope, so "
-                    f"the cell checks nothing")
-    for k, s in carrying:
-        zono = R.Membership(R.star(s.Z))
-        outside = [v for v in _vertices(s, what) if not zono(v)]
-        assert not outside, (
-            f"{what}: returned star {k} has {len(outside)} vertices outside "
-            f"its own outer zonotope; first {[float(x) for x in outside[0]]}")
 
 
 @pytest.mark.parametrize("method", ["range", "area", "bound"])
@@ -1232,9 +1130,8 @@ def test_onnx_clip_with_min_zero_through_the_model_entry(tmp_path, kind,
     times the chain's; for ``exact`` the chain's, which splits into fewer
     pieces), a flat Box (``_CLIP_BOX_LO``, ``_CLIP_BOX_HI``, on which every
     neuron is stable, so that a Box result can tell the identity from the
-    ReLU), a flat Hexatope and Octatope on the chain's box (their split
-    pieces carry solver bounds, so the exact image is checked by the LP
-    oracle, ``LP_TOL``; the identity misses all 128 onnxruntime outputs on
+    ReLU), a flat Hexatope and Octatope on the chain's box (the identity
+    misses all 128 onnxruntime outputs on
     that box) and a (2, 3, 5) ImageStar and ImageZono.
     Catches a load path that makes another module of such a Clip
     (the identity, or a Clip that ignores its min): the result must hold the
@@ -1261,10 +1158,7 @@ def test_onnx_clip_with_min_zero_through_the_model_entry(tmp_path, kind,
         pieces = _gemm_pieces()
         shape = [1, _C, _H, _W]
     out = reach_model(model, input_set, method, what)
-    if kind in ("Hexatope", "Octatope"):
-        _assert_holds_image_lp(pieces, out, what)
-    else:
-        _assert_holds_image(pieces, out, what)
+    _assert_holds_image(pieces, out, what)
     if method == "exact":
         _assert_no_extra_point(pieces, out, what)
     assert_covered(out, replay_onnx(path, samples(lo, hi), shape), what)
@@ -1571,15 +1465,15 @@ _MIXED_LIST_CRASH = known_bug(
         "a Box after a Star) crashes with AttributeError in the kernel of "
         "the first set's family (_relu_single_zono reads get_bounds, "
         "relu_box reads lb, _relu_single_star_approx and "
-        "_relu_single_star_exact read V and Z) where a refusal is due",
+        "_relu_single_star_exact read V and C) where a refusal is due",
     raises=AttributeError)
 
 
 _HEXOCT_LIST_CRASH = (
     "reach_layer with a ReLU on a list led by {} whose second set is of "
     "another family and has a neuron that crosses zero: the {} kernel "
-    "splits that set with its own call {}.intersect_half_space(H, g, "
-    "solver=...), which {}, where a refusal is due (registry REACH-6)")
+    "splits that set with its own call {}.intersect_half_space(H, g), "
+    "which {}, where a refusal is due (registry REACH-6)")
 
 
 @pytest.mark.parametrize("first,second,method", [
@@ -1595,16 +1489,12 @@ _HEXOCT_LIST_CRASH = (
                  id="star-then-box-exact"),
     pytest.param("Hexatope", "Octatope", "approx",
                  id="hexatope-then-octatope"),
-    pytest.param("Hexatope", "Star", "approx", marks=known_bug(
-        23, _HEXOCT_LIST_CRASH.format(
-            "a Hexatope", "Hexatope", "s",
-            "a Star does not take (TypeError; a Zono or ImageZono the same)"),
-        raises=TypeError), id="hexatope-then-star"),
+    pytest.param("Hexatope", "Star", "approx", id="hexatope-then-star"),
     pytest.param("Octatope", "Box", "approx", marks=known_bug(
         23, _HEXOCT_LIST_CRASH.format(
             "an Octatope", "Octatope", "s",
-            "a Box does not have (AttributeError; a Star, ImageStar, Zono or "
-            "ImageZono raises TypeError)"),
+            "a Box does not have (AttributeError; a Zono or ImageZono the "
+            "same)"),
         raises=AttributeError), id="octatope-then-box")])
 def test_relu_on_a_list_mixing_set_families_refuses_or_holds_every_output(
         first, second, method):
@@ -1626,9 +1516,10 @@ def test_relu_on_a_list_mixing_set_families_refuses_or_holds_every_output(
     crossing neuron, which every family survives, so a list led by one of
     them gets a second box that crosses zero (the first moved by (1/2, -1,
     2, 0)): the kernel then splits the second set by calling its
-    ``intersect_half_space`` with the keyword ``solver``. A Hexatope then an
-    Octatope is answered (the passing neighbour); a Hexatope then a Star and
-    an Octatope then a Box crash, one marked order per kernel (REACH-6). The
+    ``intersect_half_space``. A Hexatope then an Octatope and a Hexatope
+    then a Star are answered (the passing neighbours: both second sets have
+    every method the kernel calls); an Octatope then a Box crashes
+    (REACH-6). The
     method is not read by these kernels, so ``exact`` runs the same code.
     The orders with a Hexatope or Octatope second crash in the Star, Zono
     and Box kernels already marked here."""
@@ -1704,22 +1595,11 @@ _ZONO_RELU_ROUNDED_TO_NEAREST = known_bug(
           "2.8e-16 (ROUND-10)")
 
 
-_FLOAT32_ZONO_RELU_IN_FLOAT32 = known_bug(
-    7, "approx ReLU on a Zono whose arrays are float32 (the Zono constructor "
-       "keeps a float type) writes the new centre and the scaled row into "
-       "float32 copies of the input's arrays, so they are rounded to "
-       "float32: on numbers for which the kernel's float64 arithmetic is "
-       "exact the true image of an end point lies outside the returned "
-       "zonotope by up to 1.5e-7, against 0 for the same numbers stored as "
-       "float64")
-
-
 @pytest.mark.parametrize("data", [
     pytest.param("float", marks=_ZONO_RELU_ROUNDED_TO_NEAREST),
     pytest.param("dyadic"),
     pytest.param("float32 numbers"),
-    pytest.param("float32 numbers, float32",
-                 marks=_FLOAT32_ZONO_RELU_IN_FLOAT32)])
+    pytest.param("float32 numbers, float32")])
 def test_relu_zono_holds_the_end_points_in_exact_arithmetic(data):
     """One-dimensional zonotopes ``c + r a`` that cross zero. The true outputs
     of ``a = -1`` and ``a = 1`` must be members of the returned zonotope in
@@ -1728,10 +1608,9 @@ def test_relu_zono_holds_the_end_points_in_exact_arithmetic(data):
     exact slopes and passes with the same reference. "float32 numbers" are
     centres with a full float32 mantissa and ``|c|`` between ``r / 2`` and
     ``r``, with ``r`` 1, 2 or 4: every product the kernel forms is a float64
-    number, so the item passes when the arrays are float64; stored as float32
-    arrays (a Zono keeps the float type it is given) the same numbers show
-    the kernel writing its result into float32 copies (strict expected
-    failure)."""
+    number, so the item passes; the same numbers given as float32 arrays
+    (a Zono stores float64) catch a kernel that writes its result in the
+    float type of the caller's arrays."""
     rng = np.random.default_rng(12)
     dtype = np.float32 if data.endswith(", float32") else np.float64
     cases = []

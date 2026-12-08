@@ -168,8 +168,8 @@ def test_zono_order_reduction_hull_encloses_removed_generators(dtype):
     for t in range(300):
         V = rng.standard_normal((2, 12)) * 10.0 ** rng.integers(-3, 4, (2, 12))
         Z = Zono(rng.standard_normal((2, 1)).astype(dtype), V.astype(dtype))
-        R = Z.order_reduction_box(3)
-        assert R.V.dtype == dtype
+        R = Z.order_reduction_box(3 + Z.dim)      # the three largest stay
+        assert R.V.dtype == np.float64
         order = np.argsort(-np.linalg.norm(Z.V, axis=0))
         np.testing.assert_array_equal(R.V[:, :3], Z.V[:, order[:3]])
         removed = order[3:]

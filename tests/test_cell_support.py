@@ -753,7 +753,7 @@ def test_reach_one_layer_fails_on_an_empty_result_and_lets_a_refusal_through(
 
 def _change_first_array(s):
     """Double the first defining array of ``s`` in place."""
-    for name in ("V", "generators", "lb"):
+    for name in ("V", "lb", "generators"):
         if isinstance(getattr(s, name, None), np.ndarray):
             getattr(s, name)[...] *= 2.0
             return
@@ -815,6 +815,9 @@ def test_a_change_inside_a_nested_part_of_a_set_is_seen(monkeypatch):
                 return list(sets)
             if isinstance(value, list) and value:
                 value.pop()
+                return list(sets)
+            if isinstance(value, dict) and value:
+                value.pop(next(iter(value)))
                 return list(sets)
         raise AssertionError(f"nothing to change in {vars(system)}")
 

@@ -18,8 +18,8 @@ The three oracles:
 ``membership``
     Point replay: is a float point a member of a computed set, by one LP on
     the set's own rows. It reads every set type n2v returns:
-    Star, ImageStar, Zono, ImageZono, Box, Hexatope (difference rows, anchor
-    pinned to 0) and Octatope (UTVPI rows), and stays reliable on predicate
+    Star, ImageStar, Zono, ImageZono, Box, Hexatope (difference rows) and
+    Octatope (UTVPI rows), and stays reliable on predicate
     boxes as narrow as the solver tolerance by solving in scaled variables
     and checking the solver's point itself.
 

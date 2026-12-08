@@ -991,21 +991,18 @@ def test_outward_center_radius_contains_the_interval():
 def test_box_to_zono_contains_the_box():
     """Public route of ``outward_center_radius``: ``Box.to_zono()`` and
     ``Zono.from_bounds`` hold every corner of the box in rationals (centre
-    minus and plus the sum of generator magnitudes per coordinate), and a box
-    with an infinite bound gets a finite centre."""
+    minus and plus the sum of generator magnitudes per coordinate), also for
+    a coordinate whose width overflows."""
     from n2v.sets import Box, Zono
-    lb = np.array([1.9662155629226508, 0.1, -7.3, -1e308, 0.0])
-    ub = np.array([3.1938129720301345, 0.7, -7.3, 1.7e308, np.inf])
+    lb = np.array([1.9662155629226508, 0.1, -7.3, -1e308])
+    ub = np.array([3.1938129720301345, 0.7, -7.3, 1.7e308])
     for Z in (Box(lb.reshape(-1, 1), ub.reshape(-1, 1)).to_zono(),
               Zono.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1))):
         c = np.ravel(Z.c)
         V = np.asarray(Z.V)
         assert np.all(np.isfinite(c)), c
         for i in range(lb.size):
-            rad = sum(abs(q(v)) for v in V[i] if math.isfinite(v))
-            if math.isinf(ub[i]):
-                assert np.any(np.isinf(V[i])), V[i]
-                continue
+            rad = sum(abs(q(v)) for v in V[i])
             assert q(c[i]) - rad <= q(lb[i]) and q(c[i]) + rad >= q(ub[i]), (i, c[i], V[i])
 
 

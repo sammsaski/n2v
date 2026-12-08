@@ -10,8 +10,7 @@ class TestHexatope:
     def test_creation(self, simple_hexatope):
         """Test Hexatope creation."""
         assert simple_hexatope.dim == 3
-        # V1 soundness fix: Hexatopes include anchor variable, so nVar = dim + 1
-        assert simple_hexatope.nVar == 4  # 1 anchor + 3 dimensions
+        assert simple_hexatope.nVar == 3  # one variable per dimension
         pytest.assert_hexatope_valid(simple_hexatope)
 
     def test_from_bounds(self):
@@ -21,15 +20,13 @@ class TestHexatope:
         hexatope = Hexatope.from_bounds(lb, ub)
 
         assert hexatope.dim == 3
-        # V1 soundness fix: nVar = dim + 1 (includes anchor variable)
-        assert hexatope.nVar == 4
+        assert hexatope.nVar == 3
         pytest.assert_hexatope_valid(hexatope)
 
         # Check bounds are preserved
-        assert hexatope.state_lb is not None
-        assert hexatope.state_ub is not None
-        np.testing.assert_allclose(hexatope.state_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(hexatope.state_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = hexatope.get_ranges(solver='lp')
+        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
 
     def test_affine_map(self, simple_hexatope):
         """Test affine transformation."""
@@ -50,10 +47,6 @@ class TestHexatope:
         assert lb.shape == (simple_hexatope.dim, 1)
         assert ub.shape == (simple_hexatope.dim, 1)
         assert np.all(lb <= ub)
-
-        # Check that state bounds are updated
-        assert simple_hexatope.state_lb is not None
-        assert simple_hexatope.state_ub is not None
 
     def test_get_bounds(self, simple_hexatope):
         """Test bounds computation."""
@@ -150,7 +143,7 @@ class TestHexatope:
 
     def test_hexatope_to_box_conversion(self, simple_hexatope):
         """Test conversion to Box."""
-        box = simple_hexatope.get_box(solver='lp')
+        box = simple_hexatope.get_box()
 
         assert box.dim == simple_hexatope.dim
         assert np.all(box.lb <= box.ub)
@@ -381,8 +374,7 @@ class TestHexatope:
         hexatope = Hexatope.from_bounds(lb, ub)
 
         assert hexatope.dim == 1
-        # V1 soundness fix: nVar = dim + 1 (includes anchor)
-        assert hexatope.nVar == 2  # 1 anchor + 1 dimension
+        assert hexatope.nVar == 1
 
         computed_lb, computed_ub = hexatope.get_bounds(solver='lp')
         np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
@@ -505,11 +497,11 @@ class TestHexatope:
         np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
 
     # ========================================================================
-    # Anchor Variable Tests (from test_hexatope_anchor.py)
+    # The stored form of a set built from bounds
     # ========================================================================
 
-    def test_from_bounds_anchor_structure(self):
-        """Test that from_bounds creates proper anchor variable structure"""
+    def test_from_bounds_stores_one_variable_per_entry(self):
+        """from_bounds stores the center, one generator per entry and two rows per variable"""
         lb = np.array([0.0, 1.0])
         ub = np.array([2.0, 3.0])
 
@@ -517,31 +509,26 @@ class TestHexatope:
 
         # Check dimensions
         assert H.dim == 2, f"Expected dim=2, got {H.dim}"
-        assert H.nVar == 3, f"Expected nVar=3 (anchor + 2 vars), got {H.nVar}"
+        assert H.nVar == 2, f"Expected nVar=2, got {H.nVar}"
 
-        # Check generator structure
-        # Column 0 should be zero (anchor)
-        assert np.allclose(H.generators[:, 0], 0), "Anchor column should be zero"
-
-        # Columns 1-2 should be diagonal half-widths
+        # The generators are the diagonal of half-widths
         expected_gen = np.array([[1.0, 0.0],
                                  [0.0, 1.0]])
-        assert np.allclose(H.generators[:, 1:], expected_gen), \
-            f"Expected generators:\n{expected_gen}\nGot:\n{H.generators[:, 1:]}"
+        assert np.allclose(H.generators, expected_gen), \
+            f"Expected generators:\n{expected_gen}\nGot:\n{H.generators}"
 
         # Check center
         expected_center = np.array([1.0, 2.0])
         assert np.allclose(H.center, expected_center), \
             f"Expected center {expected_center}, got {H.center}"
 
-        # Check DCS has anchor bounds
-        # Should have constraints like: x_1 - x_0 <= 1, x_0 - x_1 <= 1, etc.
-        assert H.dcs.num_vars == 3, f"DCS should have 3 vars, got {H.dcs.num_vars}"
-        assert len(H.dcs.constraints) == 4, \
-            f"DCS should have 4 constraints (2 per var), got {len(H.dcs.constraints)}"
+        # The rows are x_i <= 1 and -x_i <= 1 for each variable
+        assert H.dcs.num_vars == 2, f"DCS should have 2 vars, got {H.dcs.num_vars}"
+        rows = {(row.i, row.j): row.b for row in H.dcs.constraints}
+        assert rows == {(0, None): 1.0, (None, 0): 1.0, (1, None): 1.0, (None, 1): 1.0}
 
-    def test_affine_map_preserves_anchor(self):
-        """Test that affine maps preserve anchor structure"""
+    def test_affine_map_keeps_the_variables(self):
+        """An affine map changes the center and the generators, not the variables"""
         lb = np.array([0.0, 0.0])
         ub = np.array([1.0, 1.0])
 
@@ -555,19 +542,15 @@ class TestHexatope:
 
         # Check dimensions preserved
         assert H2.dim == 2
-        assert H2.nVar == 3, "Affine map should preserve nVar (including anchor)"
-
-        # Check anchor column still zero
-        assert np.allclose(H2.generators[:, 0], 0), \
-            "Affine map should preserve zero anchor column"
+        assert H2.nVar == 2, "Affine map should preserve nVar"
 
         # Check transformed generators
         # Original: diag([0.5, 0.5])
         # After W: diag([1.0, 1.0])
         expected_gen = np.array([[1.0, 0.0],
                                  [0.0, 1.0]])
-        assert np.allclose(H2.generators[:, 1:], expected_gen), \
-            f"Expected generators:\n{expected_gen}\nGot:\n{H2.generators[:, 1:]}"
+        assert np.allclose(H2.generators, expected_gen), \
+            f"Expected generators:\n{expected_gen}\nGot:\n{H2.generators}"
 
         # Check transformed center
         # Original center: [0.5, 0.5]
@@ -710,8 +693,9 @@ class TestHexatope:
         loose_tol = 1e-3
         point = np.array([1.0 + 0.5e-3, 0.5])  # Slightly outside
 
-        # With default tight tolerance, should fail
-        assert not hex_box.contains(point, tolerance=1e-7)
+        # With a tight tolerance, should fail
+        assert not hex_box.contains(point, tol=1e-7)
+        assert hex_box.contains(point, tol=loose_tol)
 
     def test_hexatope_contains_degenerate_case(self):
         """Test contains on very small/degenerate hexatope"""
@@ -817,34 +801,31 @@ class TestHexatope:
         assert ub_multi[0] < 2.0 or np.isclose(ub_multi[0], 2.0, atol=0.1)
         assert ub_seq[0] < 2.0 or np.isclose(ub_seq[0], 2.0, atol=0.1)
 
-    def test_hexatope_mcf_fastpath_activation(self):
+    def test_hexatope_cut_by_a_difference_row(self):
         """
-        Test that MCF fast-path is activated for DCS-expressible constraints
+        A cut by a row that is a difference of two variables is stored as it is
 
-        This tests the MCF optimization added in the soundness fixes.
-        A constraint like x1 - x2 ≤ 0.5 should trigger MCF fast-path.
+        The box [0, 1]^2 has equal half-widths, so y1 - y2 <= 0.3 is a
+        difference row of the two variables.
         """
         lb = np.array([0.0, 0.0])
         ub = np.array([1.0, 1.0])
         hex_box = Hexatope.from_bounds(lb, ub)
 
-        # DCS-expressible constraint: x1 - x2 ≤ 0.3
-        # This has exactly two nonzeros: +1 and -1
-        H = np.array([[1.0, -1.0]])  # x1 - x2 ≤ 0.3
+        H = np.array([[1.0, -1.0]])  # y1 - y2 <= 0.3
         g = np.array([[0.3]])
 
         result = hex_box.intersect_half_space(H, g)
 
-        # The constraint x1 - x2 ≤ 0.3 should be enforced
-        # Test point (0.5, 0.5) has x1 - x2 = 0, should be inside
+        # One more row, on the pair of variables
+        assert len(result.dcs.constraints) == len(hex_box.dcs.constraints) + 1
+        assert (result.dcs.constraints[-1].i, result.dcs.constraints[-1].j) == (0, 1)
+
+        # Test point (0.5, 0.5) has y1 - y2 = 0, should be inside
         assert result.contains(np.array([0.5, 0.5]))
 
-        # Test point (0.8, 0.4) has x1 - x2 = 0.4 > 0.3
-        # Due to over-approximation this might still be inside, but optimization should respect it
-
-        lb_result, ub_result = result.get_ranges(solver='lp')
-
-        # The fact that we get a result without errors indicates the MCF path worked
+        # Test point (0.8, 0.4) has y1 - y2 = 0.4 > 0.3, should be outside
+        assert not result.contains(np.array([0.8, 0.4]))
 
 
 class TestHexatopeSample:
@@ -924,7 +905,6 @@ class TestMCFDemandBalancing:
 # non-finite point of contains, and the shape of sample                         #
 # --------------------------------------------------------------------------- #
 from n2v.sets.hexatope import DifferenceConstraintSystem
-from tests.known_bugs import known_bug
 
 
 def test_constructor_keeps_its_data_and_refuses_inconsistent_shapes():
@@ -932,73 +912,64 @@ def test_constructor_keeps_its_data_and_refuses_inconsistent_shapes():
     as float64 (a centre entry 1 + 2^-40, which float32 cannot hold, given as
     a Python list; float32 generators of dyadic values), reads a 1-D
     generator array as one column, and refuses with ``ValueError`` a centre
-    of the wrong length, a constraint system over another number of variables
-    and state bounds of the wrong length. Catches the data stored in float32,
+    of the wrong length and a constraint system over another number of
+    variables. Catches the data stored in float32,
     a 1-D generator array read as a row, and a missing shape check."""
     dcs = DifferenceConstraintSystem(3)
     dcs.add_constraint(1, 0, 1.0)
     h = Hexatope([1.0 + 2.0 ** -40, -2.5],
                  np.array([[0.0, 0.5, -1.25], [0.0, 2.0, 0.75]], dtype=np.float32),
-                 dcs, state_lb=[-1.0, -2.0], state_ub=[[3.0], [4.0]])
+                 dcs)
     assert h.center.dtype == np.float64 and h.generators.dtype == np.float64
     assert h.center.tolist() == [1.0 + 2.0 ** -40, -2.5]
     assert h.generators.tolist() == [[0.0, 0.5, -1.25], [0.0, 2.0, 0.75]]
     assert (h.dim, h.nVar) == (2, 3)
-    assert h.state_lb.tolist() == [[-1.0], [-2.0]] and h.state_ub.tolist() == [[3.0], [4.0]]
     column = Hexatope(np.zeros(3), np.array([0.0, 1.0, -2.0]), DifferenceConstraintSystem(1))
     assert column.generators.tolist() == [[0.0], [1.0], [-2.0]]
     with pytest.raises(ValueError):
         Hexatope(np.zeros(3), np.zeros((2, 3)), DifferenceConstraintSystem(3))
     with pytest.raises(ValueError):
         Hexatope(np.zeros(2), np.zeros((2, 3)), DifferenceConstraintSystem(4))
-    with pytest.raises(ValueError):
-        Hexatope(np.zeros(2), np.zeros((2, 3)), DifferenceConstraintSystem(3),
-                 state_lb=np.zeros(3))
-    with pytest.raises(ValueError):
-        Hexatope(np.zeros(2), np.zeros((2, 3)), DifferenceConstraintSystem(3),
-                 state_ub=np.zeros(1))
 
 
 def test_repr_names_its_entries_variables_and_rows():
-    """``repr`` names the number of entries, of kernel variables (the anchor
-    included) and of rows, each its own number. Catches two of them swapped
-    or the anchor left out of the count."""
+    """``repr`` names the number of entries, of kernel variables and of rows,
+    each its own number (after a map to two entries the three differ).
+    Catches two of them swapped."""
     h = Hexatope.from_bounds(np.array([-1.0, 0.0, 2.0]), np.array([1.0, 4.0, 2.5]))
-    assert repr(h) == "Hexatope(dim=3, nVar=4, nConstraints=6)"
-    assert repr(h.affine_map(np.ones((2, 3)))) == "Hexatope(dim=2, nVar=4, nConstraints=6)"
+    assert repr(h) == "Hexatope(dim=3, nVar=3, nConstraints=6)"
+    assert repr(h.affine_map(np.ones((2, 3)))) == "Hexatope(dim=2, nVar=3, nConstraints=6)"
 
 
 def test_contains_reads_its_tolerance():
-    """``tolerance`` is the slack of the membership test. On the box
-    [-3, 5] x [0.5, 4.5] (half-widths 4 and 2) the point 2^-12 beyond the
-    face y0 = 5 breaks its kernel row by 2^-14: accepted at tolerance 2^-10,
-    rejected at the default 1e-7 and at 0. The point 2^-28 beyond that face
-    (2^-30 in the kernel) is accepted at the default and rejected at 0; a
-    point on the face is accepted at 0. Catches the option ignored (a fixed
-    1e-7) and a tolerance of 0 read as 'use the default'."""
+    """``tol`` is how far outside a point may lie and still be accepted; it
+    is 0 unless given. On the box [-3, 5] x [0.5, 4.5] the point 2^-12
+    beyond the face y0 = 5 is accepted at tol 2^-10 and rejected at the
+    default and at 0. The point 2^-28 beyond that face is rejected at the
+    default and accepted at tol 2^-20; a point on the face is accepted at 0.
+    A negative or NaN tol is refused. Catches the option ignored, a default
+    other than 0, and a tolerance of 0 read as 'use another default'."""
     h = Hexatope.from_bounds(np.array([-3.0, 0.5]), np.array([5.0, 4.5]))
     near = np.array([5.0 + 2.0 ** -12, 2.5])
     nearer = np.array([5.0 + 2.0 ** -28, 2.5])
-    assert h.contains(near, tolerance=2.0 ** -10)
+    assert h.contains(near, tol=2.0 ** -10)
     assert not h.contains(near)
-    assert not h.contains(near, tolerance=0.0)
-    assert h.contains(nearer)
-    assert not h.contains(nearer, tolerance=0.0)
-    assert h.contains(np.array([5.0, 2.5]), tolerance=0.0)
+    assert not h.contains(near, tol=0.0)
+    assert not h.contains(nearer)
+    assert h.contains(nearer, tol=2.0 ** -20)
+    assert h.contains(np.array([5.0, 2.5]), tol=0.0)
+    for refused in (-1.0, np.nan):
+        with pytest.raises(ValueError):
+            h.contains(near, tol=refused)
 
 
-_NON_FINITE = known_bug(
-    9, "Hexatope.contains and Octatope.contains answer True for a point with a "
-       "NaN or an infinite entry: each of their checks compares a NaN residual "
-       "or row value with the tolerance, which is False, so none rejects it")
-
-
-@pytest.mark.parametrize("point", ["finite-far", pytest.param("non-finite", marks=_NON_FINITE)])
+@pytest.mark.parametrize("point", ["finite-far", "non-finite"])
 def test_contains_says_false_for_a_point_far_outside_or_not_finite(point):
     """A point far outside the box, and points with a NaN or an infinite
     entry, are not members of a bounded set: ``contains`` answers False (or
-    refuses a non-finite point with ``ValueError``). The finite point is the
-    passing neighbour. Catches a membership test that a NaN passes."""
+    refuses a non-finite point with ``ValueError``). Catches a membership
+    test that a NaN passes: a comparison of a NaN with a tolerance is False,
+    so a check written as 'reject when the residual is larger' accepts it."""
     h = Hexatope.from_bounds(np.array([-3.0, 0.5]), np.array([5.0, 4.5]))
     points = ([[100.0, 2.5]] if point == "finite-far"
               else [[np.nan, 2.5], [np.inf, 2.5], [-np.inf, -np.inf]])
@@ -1010,15 +981,10 @@ def test_contains_says_false_for_a_point_far_outside_or_not_finite(point):
         assert not answer, f"Hexatope.contains({p}) is True"
 
 
-_SAMPLE_OF_NONE = known_bug(
-    9, "Hexatope.sample(0) and Octatope.sample(0) return an array of shape "
-       "(0,), not the (0, dim) their docstring states")
-
-
-@pytest.mark.parametrize("n", [3, pytest.param(0, marks=_SAMPLE_OF_NONE)])
+@pytest.mark.parametrize("n", [3, 0])
 def test_sample_has_shape_n_by_dim(n):
     """``sample(n)`` returns an (n, dim) array, also for n = 0 (a value Python
-    reads as false). Catches the count or the layout of the result wrong;
-    n = 3 is the passing neighbour."""
+    reads as false, for which an array of shape (0,) is the easy mistake).
+    Catches the count or the layout of the result wrong."""
     h = Hexatope.from_bounds(np.array([-3.0, 0.5, -2.0]), np.array([5.0, 4.5, -1.0]))
     assert h.sample(n).shape == (n, 3)

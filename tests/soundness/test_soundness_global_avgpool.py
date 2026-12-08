@@ -301,25 +301,16 @@ def test_global_avgpool_keeps_the_predicate_box_of_its_input(box):
     _gp_check_exact(out, pieces, what)
 
 
-_GP_FLOAT32 = known_bug(
-    7, "ROUND-12: an ImageZono whose arrays are float32 is pooled by numpy in "
-       "float32, so the mean of its centre and generators is rounded to "
-       "float32 and exact outputs of the stored set lie outside the result "
-       "by up to about 1e-7; the same numbers held as float64 are pooled "
-       "exactly")
-
-
-@pytest.mark.parametrize("dtype", [
-    "float64", pytest.param("float32", marks=_GP_FLOAT32)])
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
 def test_global_avgpool_holds_the_exact_image_of_the_stored_image_zono(dtype):
     """An ImageZono of a (2, 2, 4) image whose centre entries have a full
     float32 mantissa (1 + k / 2^23) and whose two generators are powers of
-    two, held as float64 and as float32 (an ImageZono keeps the float type
-    it is given; the numbers are the same). The mean of eight such numbers
+    two, given as float64 and as float32 arrays (the numbers are the same,
+    and an ImageZono stores them as float64). The mean of eight such numbers
     is exact in float64, so every vertex of the exact image of the stored
     set (rationals) must be in the result with zero slack. Catches a pooled
-    zonotope rounded to its input's float type, and a mean that is not the
-    mean of the stored numbers."""
+    zonotope rounded to the float type of the caller's arrays, and a mean
+    that is not the mean of the stored numbers."""
     chw = (2, 2, 4)
     C, H, W = chw
     rng = np.random.default_rng(0)
@@ -329,14 +320,12 @@ def test_global_avgpool_holds_the_exact_image_of_the_stored_image_zono(dtype):
     order = hwc_index(C, H, W)
     zono = ImageZono(centre[order].reshape(-1, 1).astype(dtype),
                      gen[order].astype(dtype), H, W, C)
-    if zono.c.dtype != np.dtype(dtype) or not np.array_equal(
-            zono.V.astype(np.float64), gen[order]):
-        pytest.fail("test setup: the ImageZono does not hold the numbers "
-                    f"as {dtype}")
+    if not np.array_equal(zono.V, gen[order]):
+        pytest.fail("test setup: the ImageZono does not hold the numbers")
     pieces = rational.affine(rational.polytope(_GP_SQUARE_A, _GP_SQUARE_B),
                              gen.tolist(), centre.tolist())
     pieces = rational.affine(pieces, _gp_mean_matrix(chw))
-    what = f"global average pool on a {dtype} ImageZono"
+    what = f"global average pool on an ImageZono built from {dtype} arrays"
     out = reach_one_layer(nn.AdaptiveAvgPool2d(1), [zono], "approx", what)
     bad = rational.escapes(pieces, *[rational.star(s) for s in out])
     assert not bad, (f"{what}: {len(bad)} of 4 vertices of the exact image "

@@ -26,6 +26,17 @@ def known_bug(step, defect, raises=AssertionError):
         reason=f"{defect} (PLAN step {step})")
 
 
+def flow_path_bug(defect, raises=AssertionError):
+    """A strict xfail for ``defect`` in an answer of the minimum-cost flow
+    option ('mcf') of the Hexatope and Octatope range queries. The option is
+    experimental and not certified, and no reach or proof reads it; its
+    defects stay open until the research on that path decides its future."""
+    return pytest.mark.xfail(
+        strict=True, raises=raises,
+        reason=f"{defect} (the minimum-cost flow option is experimental and "
+               f"not certified; open with the research on that path)")
+
+
 def deferred_bug(number, defect, raises=AssertionError):
     """A strict xfail for a bug the owner deferred (DEFERRED-BUGS.md)."""
     return pytest.mark.xfail(

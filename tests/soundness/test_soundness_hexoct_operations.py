@@ -11,28 +11,27 @@ or refuses; ``affine_map`` returns exactly the image of the set under the map
 (no image point outside, no returned point without a preimage); a refusal is
 a ``ValueError`` for an argument that cannot be read; ``is_empty_set`` says
 empty exactly when the stored rows have no solution; ``contains`` says True
-exactly for the points of the set (up to its tolerance); ``sample`` returns
-points of the set only, as many as asked for, as an (n, dim) array.
+for every point of the set and False for the points probed here, which lie
+well outside; ``sample`` returns points of the set only, at most as many as
+asked for (all of them on the sets here), as an (n, dim) array.
 
 Oracle. A set means what its stored arrays say, read by ``tests/_oracles``
 (``membership.rows`` through ``rational.star``) and never by a method of the
 set: a Hexatope is ``center + generators x`` for every ``x`` that keeps each
-stored difference row ``x_i - x_j <= b`` with the anchor ``x_0`` pinned to 0;
+stored difference row (``x_i - x_j <= b``, ``x_i <= b`` or ``-x_j <= b``);
 an Octatope is ``center + generators x`` for every ``x`` that keeps each
 stored UTVPI row. Vertices are enumerated exactly (``rational.vertices``),
 images are computed in Fractions (``rational.affine``), membership and
 emptiness are decided by the exact simplex of ``rational`` with zero slack.
 Every number is dyadic, and the long-mantissa coordinate (1 + 2^-30, a value
 float32 cannot hold) still leaves the library's float64 arithmetic exact, so
-no slack is needed anywhere except for ``sample``, whose own rejection test
-admits 1e-10 in the kernel variables (there ``membership.uncovered`` with
-``LP_TOL``).
+no slack is needed anywhere except for ``sample``, whose points are float64
+sums (there ``membership.uncovered`` with ``LP_TOL``).
 
 Inputs: five entries with bounds well beyond plus and minus 1 and intervals
 wider than 2, one straddling zero, one positive, one negative, one of zero
 width and one with a long mantissa; a kernel cut by a difference row of two
-kernel variables (never the Hexatope anchor, which is registry HEXOCT-1 and
-HEXOCT-2 in ``contracts/test_set_protocol.py``); kernels with extra rows
+kernel variables; kernels with extra rows
 built with the public constructors (the Octatope ones with sum rows and a
 row with a zero first coefficient); a set with more kernel variables than
 entries and one with more entries than kernel variables.
@@ -51,7 +50,6 @@ from n2v.sets.octatope import UTVPIConstraintSystem
 from tests._oracles import rational as R
 from tests._oracles.membership import LP_TOL, distance, uncovered
 from tests.cell_support import assert_covered, reach_model, reach_one_layer, replay_torch
-from tests.known_bugs import known_bug
 
 KINDS = ("Hexatope", "Octatope")
 CLASSES = {"Hexatope": Hexatope, "Octatope": Octatope}
@@ -91,8 +89,7 @@ _CUT_G = np.array([[-0.25]])
 def _kernel(s):
     """``(c, G, A, b)`` of ``{c + G a : A a <= b}`` in Fractions, read by
     ``rational.star`` from the stored arrays, with a pinned predicate variable
-    (the Hexatope anchor) replaced by its value and every other finite bound
-    written as a row."""
+    replaced by its value and every other finite bound written as a row."""
     c, G, C, d, lb, ub = R.star(s)
     n = len(lb)
     pinned = {j: lb[j] for j in range(n)
@@ -187,15 +184,15 @@ _ROWS_CENTER = [0.625, -1.5, 3.25]
 
 def _rows_set(kind):
     """A kernel built with the public constructor: the box rows and extra
-    rows that bind (Hexatope: difference rows of kernel variables, never the
-    anchor; Octatope: sum rows, a difference row and a one-variable row with
+    rows that bind (Hexatope: difference rows of two kernel variables;
+    Octatope: sum rows, a difference row and a one-variable row with
     a zero first coefficient). The kernel point 0 keeps every row."""
     if kind == "Hexatope":
-        box = [r for i in (1, 2, 3) for r in ((i, 0, 1.0), (0, i, 1.0))]
+        box = [r for i in range(3) for r in ((i, None, 1.0), (None, i, 1.0))]
         return _hexatope(_ROWS_CENTER,
-                         [[0.0, 2.0, -0.5, 1.5], [0.0, -1.0, 3.0, 0.25],
-                          [0.0, 0.75, 0.5, -2.0]],
-                         box + [(1, 2, 0.5), (3, 1, 0.25), (2, 3, 1.0)])
+                         [[2.0, -0.5, 1.5], [-1.0, 3.0, 0.25],
+                          [0.75, 0.5, -2.0]],
+                         box + [(0, 1, 0.5), (2, 0, 0.25), (1, 2, 1.0)])
     box = [r for i in range(3) for r in ((i, i, 1, 0, 1.0), (i, i, -1, 0, 1.0))]
     return _octatope(_ROWS_CENTER,
                      [[2.0, -0.5, 1.5], [-1.0, 3.0, 0.25], [0.75, 0.5, -2.0]],
@@ -235,11 +232,11 @@ def test_from_bounds_is_exactly_the_box(kind, layout):
     """``from_bounds`` on five dyadic coordinates (straddling, positive,
     negative, zero width, and one with a long mantissa) given as flat or as
     column vectors is the box itself: every corner is a member and every
-    vertex of the set lies in the box, exactly; the state bounds are the
-    given bounds. Catches a generator written into the anchor column (the
-    first coordinate loses its width), a centre computed as (ub - lb) / 2 or
-    as lb + ub / 2, a row bound other than 1, the data stored in float32 (the
-    long-mantissa coordinate moves), and state bounds swapped."""
+    vertex of the set lies in the box, exactly. Catches a generator written
+    into the column of another variable (a coordinate loses its width), a
+    centre computed as (ub - lb) / 2 or
+    as lb + ub / 2, a row bound other than 1, and the data stored in float32
+    (the long-mantissa coordinate moves)."""
     lo, hi = _LO, _HI
     if layout == "column":
         lo, hi = lo.reshape(-1, 1), hi.reshape(-1, 1)
@@ -255,8 +252,6 @@ def test_from_bounds_is_exactly_the_box(kind, layout):
                if not all(a <= x <= b for a, x, b in zip(low, v, high))]
     assert not outside, (f"{kind}.from_bounds: the set has the vertex "
                          f"{[float(x) for x in outside[0]]} outside its box")
-    assert np.array_equal(np.ravel(s.state_lb), _LO)
-    assert np.array_equal(np.ravel(s.state_ub), _HI)
 
 
 @pytest.mark.parametrize("lengths", [(2, 3), (3, 1)])
@@ -269,14 +264,7 @@ def test_from_bounds_refuses_bounds_of_different_lengths(kind, lengths):
         CLASSES[kind].from_bounds(np.zeros(lengths[0]), np.ones(lengths[1]))
 
 
-_INVERTED = known_bug(
-    9, "Hexatope.from_bounds and Octatope.from_bounds accept a lower bound "
-       "above the upper bound and build the box with the two ends exchanged, "
-       "a set with points, where Star.from_bounds and Box refuse with "
-       "ValueError")
-
-
-@pytest.mark.parametrize("order", ["ordered", pytest.param("inverted", marks=_INVERTED)])
+@pytest.mark.parametrize("order", ["ordered", "inverted"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_from_bounds_of_crossed_bounds_refuses_or_is_empty(kind, order):
     """A lower bound above the upper bound describes no box. ``from_bounds``
@@ -298,18 +286,11 @@ def test_from_bounds_of_crossed_bounds_refuses_or_is_empty(kind, order):
         assert sorted(_vertices(s)) == sorted(tuple(p) for p in _corners(lo, hi))
 
 
-_INFINITE_END = known_bug(
-    9, "Hexatope.from_bounds and Octatope.from_bounds take an infinite (or "
-       "NaN) bound into (lb + ub) / 2 and (ub - lb) / 2 and return a set whose "
-       "centre is infinite and whose generator is infinite or NaN: it holds "
-       "no finite point of the box and its ranges are NaN; no refusal")
-
-
-@pytest.mark.parametrize("end", ["finite", pytest.param("infinite", marks=_INFINITE_END)])
+@pytest.mark.parametrize("end", ["finite", "infinite"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_from_bounds_with_an_infinite_end_refuses_or_holds_the_box(kind, end):
-    """The box (-inf, 2] x [0.5, 1.5] has the finite points below. A Hexatope
-    or Octatope cannot hold a box with an infinite end in its [-1, 1] kernel,
+    """The box (-inf, 2] x [0.5, 1.5] has the finite points below. The kernel
+    [-1, 1] that ``from_bounds`` builds cannot hold a box with an infinite end,
     so ``from_bounds`` must refuse (``ValueError`` or ``NotImplementedError``)
     or return a finite set that holds those points; the finite box [-4, 2] x
     [0.5, 1.5] is the passing neighbour. Catches a NaN or infinite set
@@ -384,15 +365,7 @@ def test_affine_map_is_the_exact_image(kind, family, bias):
     _assert_exact_image(s, out, W, b, f"{kind}.affine_map of the {family!r} set, bias {bias}")
 
 
-_ONE_DIMENSIONAL_W = known_bug(
-    23, "Hexatope.affine_map and Octatope.affine_map read W.shape[1] before any "
-        "check, so a one-dimensional W raises IndexError ('tuple index out of "
-        "range') where a ValueError (or the map by the row W) is due",
-    raises=IndexError)
-
-
-@pytest.mark.parametrize("case", ["bias-of-the-wrong-length",
-                                  pytest.param("one-dimensional-W", marks=_ONE_DIMENSIONAL_W)])
+@pytest.mark.parametrize("case", ["bias-of-the-wrong-length", "one-dimensional-W"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_affine_map_refuses_what_it_cannot_read(kind, case):
     """A bias of two entries for three outputs cannot be read: ``ValueError``.
@@ -479,10 +452,10 @@ def test_linear_reach_holds_the_exact_image(kind, entry):
 # is_empty_set                                                                  #
 # --------------------------------------------------------------------------- #
 def _hexatope_kernel(extra):
-    """Two kernel variables x1, x2 in [-1, 1] against the anchor, generators
-    of half-width 4 and 2, and the extra difference rows."""
-    box = [r for i in (1, 2) for r in ((i, 0, 1.0), (0, i, 1.0))]
-    return _hexatope([1.0, -0.5], [[0.0, 4.0, 0.0], [0.0, 0.0, 2.0]], box + extra)
+    """Two kernel variables x0, x1 in [-1, 1], generators of half-width 4
+    and 2, and the extra difference rows."""
+    box = [r for i in (0, 1) for r in ((i, None, 1.0), (None, i, 1.0))]
+    return _hexatope([1.0, -0.5], [[4.0, 0.0], [0.0, 2.0]], box + extra)
 
 
 def _octatope_kernel(extra):
@@ -493,10 +466,10 @@ def _octatope_kernel(extra):
 _EMPTINESS = {
     # name: (Hexatope extra rows, Octatope extra rows, empty?)
     "box": ([], [], False),
-    "one-point": ([(1, 2, -2.0)], [(0, 1, 1, 1, -2.0)], False),
-    "cycle": ([(1, 2, -0.5), (2, 1, 0.25)], [(0, 1, 1, -1, -0.5), (1, 0, 1, -1, 0.25)], True),
-    "bound": ([(1, 0, -1.5)], [(0, 1, 1, 1, -2.5)], True),
-    "one-variable": ([(1, 1, -0.5)], [(0, 0, 1, 1, -3.0)], True),
+    "one-point": ([(0, 1, -2.0)], [(0, 1, 1, 1, -2.0)], False),
+    "cycle": ([(0, 1, -0.5), (1, 0, 0.25)], [(0, 1, 1, -1, -0.5), (1, 0, 1, -1, 0.25)], True),
+    "bound": ([(0, None, -1.5)], [(0, 1, 1, 1, -2.5)], True),
+    "one-variable": ([(0, 0, -0.5)], [(0, 0, 1, 1, -3.0)], True),
 }
 
 
@@ -504,12 +477,12 @@ _EMPTINESS = {
 @pytest.mark.parametrize("kind", KINDS)
 def test_is_empty_set_is_exact(kind, case):
     """``is_empty_set`` answers whether the stored rows have a solution, as an
-    exact simplex in Fractions decides it: a box; a set of one point (x1 - x2
+    exact simplex in Fractions decides it: a box; a set of one point (x0 - x1
     <= -2, or x0 + x1 <= -2, on the box: nearly empty); a cycle of two
-    difference rows of negative sum that does not touch the anchor; a row that
-    contradicts a box row (Hexatope: against the anchor; Octatope: a sum row
-    below -2); and a row on one variable (Hexatope: x1 - x1 <= -1/2, which
-    reads 0 <= -1/2; Octatope: 2 x0 <= -3). Catches an emptiness test that is
+    difference rows of negative sum; a row that
+    contradicts a box row (Hexatope: x0 <= -3/2; Octatope: a sum row
+    below -2); and a row with both places on one variable (Hexatope:
+    x0 - x0 <= -1/2, which reads 0 <= -1/2; Octatope: 2 x0 <= -3). Catches an emptiness test that is
     never run or always says non-empty, one that ignores the sum rows of an
     Octatope or a row on one variable, and one that calls a one-point set
     empty."""
@@ -546,28 +519,19 @@ def _probe_points(s, family):
     return points
 
 
-_CONTAINS_LP = known_bug(
-    9, "Hexatope.contains and Octatope.contains reject points of the set when "
-       "the least-squares preimage breaks a row and the feasibility LP decides: "
-       "CVXPY OSQP at 1e-7 returns a preimage whose residual is 1.1e-7, or stops "
-       "at its iteration limit, and the recheck at the same 1e-7 rejects it; on "
-       "a 5-entry box mapped to 2 entries, vertices and points 1/32 deep inside "
-       "are answered False")
-
-
-@pytest.mark.parametrize("family", ["box", "cut", "rows", "raised",
-                                    pytest.param("flat", marks=_CONTAINS_LP)])
+@pytest.mark.parametrize("family", ["box", "cut", "rows", "raised", "flat"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_contains_is_exact_membership(kind, family):
     """``contains`` agrees with exact membership on every vertex of the set,
     on points inside near each vertex, on points beyond each vertex and, for
     the set with more entries than kernel variables, on points off its affine
-    hull. The families take each path of ``contains``: least squares that
-    finds the preimage (box, cut, rows), a residual that rules a point out
-    (raised), and the LP for a set with more kernel variables than entries
-    (flat, marked). Catches a ``contains`` that always says True or False, one
-    that skips the rows after a cut, one that reads the anchor as a free
-    variable, and one that ignores the residual."""
+    hull. The families: as many kernel variables as entries (box, cut,
+    rows), more entries than kernel variables (raised: a point off the hull
+    has no preimage) and more kernel variables than entries (flat: an LP
+    decides; vertices and points 1/32 deep inside are members). Catches a
+    ``contains`` that always says True or False, one
+    that skips the rows after a cut, one that rejects a member the LP
+    places on the boundary, and one that accepts a point off the hull."""
     s = _family(kind, family)
     member = R.Membership(R.star(s))
     wrong = []
@@ -588,14 +552,14 @@ def test_contains_accepts_members_the_feasibility_lp_decides(kind):
     """The set ``{1/2 + 2 a + b : -1 <= a, b <= 1}`` = [-5/2, 7/2] has two
     kernel variables for one entry. For a point further than 5/2 from the
     centre the least-squares preimage has ``|a| > 1`` and breaks a row, so
-    the feasibility LP decides. The six points at distance 21/8, 11/4 and
-    23/8 from the centre are members at least 1/8 inside the set, which the
-    LP answers today (the vertices and the points near them are the marked
-    ``flat`` family above). Catches a ``contains`` that says False as soon
+    only an LP finds a preimage. The six points at distance 21/8, 11/4 and
+    23/8 from the centre are members at least 1/8 inside the set. Catches a
+    ``contains`` that says False as soon
     as the least-squares preimage breaks a row, without asking the LP."""
     if kind == "Hexatope":
-        s = _hexatope([0.5], [[0.0, 2.0, 1.0]],
-                      [r for i in (1, 2) for r in ((i, 0, 1.0), (0, i, 1.0))])
+        s = _hexatope([0.5], [[2.0, 1.0]],
+                      [r for i in (0, 1)
+                       for r in ((i, None, 1.0), (None, i, 1.0))])
     else:
         s = _octatope([0.5], [[2.0, 1.0]],
                       [r for i in range(2)
@@ -627,10 +591,7 @@ def test_contains_refuses_a_point_of_the_wrong_length(kind):
 def test_sample_returns_points_of_the_set(kind, family):
     """``sample(64)`` returns 64 points of the set as a (64, dim) array, each
     a member by the set's own rows (``membership.uncovered``, slack
-    ``LP_TOL``; the sampler admits 1e-10 in the kernel). The cut is a
-    difference row of two kernel variables, where today's sampler is right
-    for both types (a cut against the Hexatope anchor is registry HEXOCT-2).
-    Catches a rejection test that accepts every draw, skips a row or reads
+    ``LP_TOL``: a sample is a float64 sum). Catches a rejection test that accepts every draw, skips a row or reads
     the rows reversed, a point without its centre, and a wrong count or
     layout."""
     s = _family(kind, family)

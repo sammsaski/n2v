@@ -247,10 +247,6 @@ _LANE_KINDS = ("Star", "Zono", "Box", "Hexatope", "Octatope")
 # straddling again; widths above 2 and ends beyond plus and minus 1.
 _LO = np.array([-1.5, 0.25, -3.0, -0.75])
 _HI = np.array([1.25, 2.75, -0.5, 2.0])
-# The Hexatope ReLU splits a crossing coordinate with an LP whose optimum can
-# miss by its tolerance (registry HEXOCT-4); its box crosses zero nowhere.
-_BOXES = {"Hexatope": (np.array([0.25, 0.5, -3.0, -2.75]),
-                       np.array([2.75, 3.0, -0.5, -0.25]))}
 
 
 class _Doubling(nn.Module):
@@ -322,7 +318,7 @@ class TestDispatcherMethodName:
         lanes. Catches a dispatcher that maps an unknown name to a rule (a
         misspelled ``'exact'`` silently answered with an over-approximation)
         and a valid name that is no longer answered or answered wrongly."""
-        lo, hi = _BOXES.get(kind, (_LO, _HI))
+        lo, hi = _LO, _HI
         star = flat_set(kind, lo, hi)
         if method in ("exact", "approx"):
             out = reach_layer(nn.ReLU(), [star], method)

@@ -3,24 +3,23 @@
 The two set types have one rule, ``method='approx'``: the kernels
 (``_relu_single_hexatope``, ``_relu_single_octatope``) zero the neurons that
 are stably inactive and split every crossing neuron into an active and an
-inactive piece, each cut by ``intersect_half_space`` (the bounding box of the
-difference or UTVPI system, a direct row where the cut is one), and decide
-the phases from the interval estimate on the kernel box (no solver) or from a
-solver's range (``solver='lp'`` or ``'mcf'``). The model entry refuses
+inactive piece, each cut by ``intersect_half_space`` (a row the difference or
+UTVPI system can hold is kept as it is, any other row is replaced by the
+tightest rows of the system that hold the cut), and decide
+the phases from the interval estimate over the box of the kernel variables
+(no solver) or from the certified ranges (``solver='lp'`` or ``'mcf'``; the
+phases never come from the minimum-cost flow). The model entry refuses
 ``exact`` for these set types; ``reach_layer`` does not read the method
 (marked below).
 
 Oracle: the exact image of the input set in rationals (the set read from its
-stored arrays by ``tests/_oracles/rational.star``, which pins the anchor of a
-Hexatope to 0), cut into pieces by the activation pattern; all vertices of
-each piece must lie in one returned set. Membership of a vertex is decided by
-the LP oracle (``membership.distance``) with the slack ``LP_TOL``: the split
-pieces carry bounds that a solver computed with no outward pad (registry
-HEXOCT-4, marked by
-``test_soundness_range_rounding.py::test_hexoct_relu_pieces_hold_the_exact_image``).
-Member points of the input set are also replayed on torch in float64. The
-cells of a crossing point that is not a float return sets with no row a
-solver computed and are decided in rationals with zero slack.
+stored arrays by ``tests/_oracles/rational.star``), cut into pieces by the
+activation pattern; all vertices of
+each piece must lie in one returned set. Membership of a vertex is decided
+exactly, in rationals with zero slack (the cells of
+``test_soundness_range_rounding.py::test_hexoct_relu_pieces_hold_the_exact_image``
+make the same claim on data whose crossing point is not a float).
+Member points of the input set are also replayed on torch in float64.
 
 Inputs: every number is dyadic and every regime is decided by a wide margin,
 apart from bounds that are exactly 0 by construction. The families are a box
@@ -60,7 +59,7 @@ from tests.cell_support import (assert_covered, flat_box, flat_set,
                                 reach_model, reach_one_layer, replay_torch)
 from tests.known_bugs import DID_NOT_RAISE, known_bug
 from tests.soundness.test_soundness_relu_cells import (
-    _CUTS, _HI3, _LO3, _MIXED, _STABLE, _assert_holds_image_lp, _chain,
+    _CUTS, _HI3, _LO3, _MIXED, _STABLE, _assert_holds_image, _chain,
     _chain_pieces, _maximal, _pieces, _points, _relu_points)
 
 _SOLVERS = [None, "lp", "mcf"]
@@ -112,7 +111,7 @@ _DIFFERENCES = (np.array([0.25, -0.5, -0.75, 3.0, 3.0, 3.0]),
 def _cut_corner(kind):
     """A set built with the public constructor: the kernel box [-1, 1]^3 and
     one more row that cuts a corner of it, a0 - a1 <= 1/2 (a difference row
-    of a Hexatope, whose anchor is variable 0) or a0 + a1 <= 1/2 (a UTVPI
+    of a Hexatope) or a0 + a1 <= 1/2 (a UTVPI
     row of an Octatope). Neuron 0 = -1/2 + 2 a0 + a1 crosses zero under the
     row. Neurons 1 and 2, -3/4 + (a0 - a1) and 3/4 - (a0 - a1) (with a0 + a1
     for the Octatope), cross zero by the interval estimate on the kernel box
@@ -124,12 +123,12 @@ def _cut_corner(kind):
     G = np.array([[2.0, 1.0, 0.0], [1.0, sign, 0.0], [-1.0, -sign, 0.0],
                   [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
     if kind == "Hexatope":
-        dcs = DifferenceConstraintSystem(4)
-        for i in range(1, 4):
-            dcs.add_constraint(i, 0, 1.0)
-            dcs.add_constraint(0, i, 1.0)
-        dcs.add_constraint(1, 2, 0.5)
-        return Hexatope(c, np.hstack([np.zeros((6, 1)), G]), dcs)
+        dcs = DifferenceConstraintSystem(3)
+        for i in range(3):
+            dcs.add_constraint(i, None, 1.0)
+            dcs.add_constraint(None, i, 1.0)
+        dcs.add_constraint(0, 1, 0.5)
+        return Hexatope(c, G, dcs)
     utvpi = UTVPIConstraintSystem(3)
     for i in range(3):
         utvpi.add_constraint(i, i, 1, 0, 1.0)
@@ -184,7 +183,7 @@ def test_relu_hexoct_holds_the_exact_image(kind, name, solver):
     (regime); the solver's lower and upper ranges swapped, or clipped by the
     wrong interval bound (plumbing, range); a direct difference or UTVPI row
     stored with its variables exchanged, its signs wrong or its bound not
-    divided by the scale; general bounding-box bounds from the wrong
+    divided by the scale; the bounds of a cut by a general row from the wrong
     optimum or on the exchanged pair; a list of input sets of which one is
     dropped."""
     sets, pieces, points = _hexoct_reference(name, kind)
@@ -192,7 +191,7 @@ def test_relu_hexoct_holds_the_exact_image(kind, name, solver):
     what = f"ReLU approx on the {kind} family {name!r} with solver={solver}"
     out = reach_one_layer(_nn.ReLU(), [copy.deepcopy(s) for s in sets],
                           "approx", what, **kw)
-    _assert_holds_image_lp(pieces, out, what)
+    _assert_holds_image(pieces, out, what)
     assert_covered(out, _relu_points(points), what)
 
 
@@ -210,7 +209,7 @@ def test_relu_hexoct_chain_through_the_model_entry(kind, solver):
     kw = {} if solver is None else {"solver": solver}
     what = f"Linear-ReLU-Linear approx on a {kind} with solver={solver}"
     out = reach_model(_chain(), input_set, "approx", what, **kw)
-    _assert_holds_image_lp(_chain_pieces(input_set), out, what)
+    _assert_holds_image(_chain_pieces(input_set), out, what)
     points = _points(input_set, 64)
     assert_covered(out, replay_torch(_chain(), points, (3,)), what)
 
@@ -231,13 +230,13 @@ def test_relu_hexoct_two_relu_chain_through_neural_network(kind, solver):
     and bounding-box rows, not box rows), so its phase decision (the
     interval estimate, or the solver's range over those rows) and its own
     cuts run on such sets. Every vertex of the exact image must lie in one
-    returned set (LP oracle) and the torch float64 outputs of member points
+    returned set (exactly) and the torch float64 outputs of member points
     must be covered; the reach must answer and leave its input set as it
     was. Catches a second split that reads or rewrites the rows of the
     first wrongly, and a wrong piece of either ReLU that the last Linear
-    does not hide. The 'mcf' variant is left out: on such pieces the
-    min-cost flow does not terminate (HEXOCT-10, marked by
-    ``test_soundness_hexoct_sets.py::test_relu_with_min_cost_flow_phases_answers_and_holds_the_image``)."""
+    does not hide. The 'mcf' variant is left out: the kernel reads the same
+    ranges under both solver names, which
+    ``test_relu_hexoct_holds_the_exact_image`` covers."""
     input_set = flat_set(kind, _LO3, _HI3)
     kw = {} if solver is None else {"solver": solver}
     what = (f"Linear-ReLU-Linear-ReLU-Linear approx on a {kind} with "
@@ -249,7 +248,7 @@ def test_relu_hexoct_two_relu_chain_through_neural_network(kind, solver):
         pytest.fail(f"{what}: the reach changed its input set")
     if not out:
         raise AssertionError(f"{what}: reach returned no sets")
-    _assert_holds_image_lp(_chain_pieces(input_set, two_relus=True), out,
+    _assert_holds_image(_chain_pieces(input_set, two_relus=True), out,
                            what)
     assert_covered(out, replay_torch(model, _points(input_set, 64), (3,)),
                    what)
@@ -258,42 +257,32 @@ def test_relu_hexoct_two_relu_chain_through_neural_network(kind, solver):
 def _wide_kernel(kind, width):
     """The set ``relu`` is applied to in the cells below:
     ``(1.5 + t, 5 + t)`` for the kernel variable t in [-width, width],
-    built with the public constructors (for a Hexatope, the anchor x0 has a
-    zero generator and rows x1 - x0 <= width, x0 - x1 <= width; for an
-    Octatope, rows x0 <= width and -x0 <= width)."""
+    built with the public constructors (rows x0 <= width and
+    -x0 <= width)."""
     if kind == "Hexatope":
-        dcs = DifferenceConstraintSystem(2)
-        dcs.add_constraint(1, 0, width)
-        dcs.add_constraint(0, 1, width)
-        return Hexatope(np.array([1.5, 5.0]), np.array([[0.0, 1.0], [0.0, 1.0]]),
-                        dcs)
+        dcs = DifferenceConstraintSystem(1)
+        dcs.add_constraint(0, None, width)
+        dcs.add_constraint(None, 0, width)
+        return Hexatope(np.array([1.5, 5.0]), np.array([[1.0], [1.0]]), dcs)
     utvpi = UTVPIConstraintSystem(1)
     utvpi.add_constraint(0, 0, 1, 0, width)
     utvpi.add_constraint(0, 0, -1, 0, width)
     return Octatope(np.array([1.5, 5.0]), np.array([[1.0], [1.0]]), utvpi)
 
 
-_KERNEL_BOX_ASSUMED = known_bug(
-    9, "the Hexatope and Octatope ReLU decide phases from bounds that assume "
-       "every kernel variable lies in [-1, 1] (estimate_ranges, and the box "
-       "of _kernel_phase_ranges when a solver is given); for a set whose rows "
-       "allow a variable beyond 1 a crossing neuron is taken for stably "
-       "active and its outputs 0 are lost (by up to 0.75)")
-
-
 @pytest.mark.parametrize("solver", _SOLVERS, ids=lambda s: f"solver={s}")
 @pytest.mark.parametrize("width", [
-    pytest.param(3.0, marks=_KERNEL_BOX_ASSUMED, id="variable-in-[-3,3]"),
+    pytest.param(3.0, id="variable-in-[-3,3]"),
     pytest.param(1.0, id="variable-in-[-1,1]")])
 @pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
 def test_relu_hexoct_with_a_kernel_variable_beyond_one(kind, width, solver):
     """A legal set built with the public constructor whose kernel variable
     ranges over [-3, 3]: neuron 0 = 1.5 + t crosses zero. Every true output
-    ``relu(1.5 + t, 5 + t)`` must lie in a returned set. The neighbour with
-    the variable in [-1, 1] (neuron 0 stably active there) passes with the
-    same reference. 'lp' and 'mcf' share the line that intersects their
-    range with the [-1, 1] box but compute the range differently, so each
-    keeps its marked case."""
+    ``relu(1.5 + t, 5 + t)`` must lie in a returned set. Catches phases
+    decided from bounds that assume every kernel variable lies in [-1, 1]:
+    the crossing neuron is then taken for stably active and its outputs 0
+    are lost (by up to 0.75). The neighbour with the variable in [-1, 1]
+    (neuron 0 stably active there) has the same reference."""
     s = _wide_kernel(kind, width)
     kw = {} if solver is None else {"solver": solver}
     what = f"ReLU on a {kind} whose kernel variable is in [-{width}, {width}]"
@@ -303,7 +292,7 @@ def test_relu_hexoct_with_a_kernel_variable_beyond_one(kind, width, solver):
     if len(_maximal(pieces)[0]) != expected:
         pytest.fail(f"{what}: the reference has {len(_maximal(pieces)[0])} "
                     f"pieces, not {expected}")
-    _assert_holds_image_lp(pieces, out, what)
+    _assert_holds_image(pieces, out, what)
 
 
 def _row_cut_set(kind, slope):
@@ -325,34 +314,22 @@ def _row_cut_set(kind, slope):
                          Fraction(3)]
 
 
-_ROW_CUT_ROUNDED = known_bug(
-    9, "the ReLU split adds the cut of a neuron whose generator row is one "
-       "entry or two entries of equal magnitude (Octatope) or a difference "
-       "of two kernel variables (Hexatope) as a row whose bound is divided "
-       "by the entry in round to nearest; when the crossing point is not a "
-       "float and the quotient rounds into the active side, the member "
-       "points between the two have a positive neuron value, which the "
-       "active piece excludes and the inactive piece zeroes, so their true "
-       "outputs (neuron value up to about 5e-17) are in no returned set")
-
-
 @pytest.mark.parametrize("kind,slope", [
-    pytest.param("Octatope", 3.0, marks=_ROW_CUT_ROUNDED,
-                 id="Octatope-crossing-at-minus-1/3"),
+    pytest.param("Octatope", 3.0, id="Octatope-crossing-at-minus-1/3"),
     pytest.param("Octatope", 2.0, id="Octatope-crossing-at-minus-1/2"),
-    pytest.param("Hexatope", 3.0, marks=_ROW_CUT_ROUNDED,
-                 id="Hexatope-crossing-at-minus-1/3"),
+    pytest.param("Hexatope", 3.0, id="Hexatope-crossing-at-minus-1/3"),
     pytest.param("Hexatope", 2.0, id="Hexatope-crossing-at-minus-1/2")])
 def test_relu_split_by_a_row_holds_the_outputs_at_the_crossing(kind, slope):
-    """The cut of a crossing neuron that the bounding box adds as a row as
-    it is (no solver) must keep every true output at the crossing point:
+    """The cut of a crossing neuron that the system keeps as a row as it is
+    must keep every true output at the crossing point:
     the kernel points d = -1/slope + k 2^-60 for k in -16..16, at most
     1.4e-17 from the crossing point, have true outputs that must be members
-    of a returned set, decided in rationals with zero slack (the returned
-    sets carry no row a solver computed). With the crossing point -1/2 the
-    quotient is exact and the neighbour passes with the same reference;
-    with -1/3 the stored quotient lies about 1.9e-17 inside the active side
-    (ROUND-26, PLAN step 9). Catches as well a direct row that
+    of a returned set, decided in rationals with zero slack. With the
+    crossing point -1/2 the bound of the row, a quotient, is exact; with
+    -1/3 it is not a float: a quotient rounded to nearest lies about 1.9e-17
+    inside the active side, and the member points between the two have a
+    positive neuron value, which the active piece then excludes and the
+    inactive piece zeroes. Catches as well a direct row that
     leaves a gap between the two pieces, or a piece that is not cut."""
     s, true_output = _row_cut_set(kind, slope)
     what = (f"ReLU on {'an' if kind == 'Octatope' else 'a'} {kind} "

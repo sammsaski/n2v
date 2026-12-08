@@ -105,16 +105,7 @@ def _leakyrelu_single_star_exact(
     V = I.V.copy()
     V[inactive_map, :] = gamma * V[inactive_map, :]
 
-    if I.Z is not None:
-        c1 = I.Z.c.copy()
-        c1[inactive_map] = gamma * c1[inactive_map]
-        V1 = I.Z.V.copy()
-        V1[inactive_map, :] = gamma * V1[inactive_map, :]
-        new_Z = Zono(c1, V1)
-    else:
-        new_Z = None
-
-    current_stars = [Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)]
+    current_stars = [Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)]
 
     # Split on neurons crossing zero
     split_map = np.where((lb.flatten() < 0) & (ub.flatten() > 0))[0]
@@ -197,40 +188,22 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, lp_solver: Optional[str] 
         new_V1 = I.V.copy()
         new_V1[index, :] = gamma * new_V1[index, :]
 
-        if I.Z is not None:
-            c1 = I.Z.c.copy()
-            c1[index] = gamma * c1[index]
-            V1 = I.Z.V.copy()
-            V1[index, :] = gamma * V1[index, :]
-            new_Z1 = Zono(c1, V1)
-        else:
-            new_Z1 = None
-
-        S1 = Star(new_V1, new_C1, new_d1, I.predicate_lb, I.predicate_ub, outer_zono=new_Z1)
+        S1 = Star(new_V1, new_C1, new_d1, I.predicate_lb, I.predicate_ub)
 
         # Case 2: x[index] >= 0 (active) — add constraint -V*alpha <= c, keep V
         new_C2 = np.vstack([I.C, -V_row])
         new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
-        S2 = Star(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub, outer_zono=I.Z)
+        S2 = Star(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub)
 
         return [S1, S2]
 
 
 def _scale_star_row(I: Star, index: int, gamma: float) -> Star:
-    """``I`` with row ``index`` (and its outer zonotope row) scaled by gamma."""
+    """`I` with row `index` scaled by gamma."""
     new_V = I.V.copy()
     new_V[index, :] = gamma * new_V[index, :]
 
-    if I.Z is not None:
-        new_c = I.Z.c.copy()
-        new_c[index] = gamma * new_c[index]
-        new_V_z = I.Z.V.copy()
-        new_V_z[index, :] = gamma * new_V_z[index, :]
-        new_Z = Zono(new_c, new_V_z)
-    else:
-        new_Z = None
-
-    return Star(new_V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)
+    return Star(new_V, I.C, I.d, I.predicate_lb, I.predicate_ub)
 
 
 def leakyrelu_star_approx(
@@ -295,16 +268,7 @@ def _leakyrelu_single_star_approx(
     V = I.V.copy()
     V[inactive_map, :] = gamma * V[inactive_map, :]
 
-    if I.Z is not None:
-        c1 = I.Z.c.copy()
-        c1[inactive_map] = gamma * c1[inactive_map]
-        V1 = I.Z.V.copy()
-        V1[inactive_map, :] = gamma * V1[inactive_map, :]
-        new_Z = Zono(c1, V1)
-    else:
-        new_Z = None
-
-    current_star = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)
+    current_star = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)
 
     crossing_map_est = np.where((lb_est < 0) & (ub_est > 0))[0]
     if len(crossing_map_est) == 0:
@@ -323,17 +287,8 @@ def _leakyrelu_single_star_approx(
         inactive_indices = crossing_map_est[actually_inactive]
         V2 = current_star.V.copy()
         V2[inactive_indices, :] = gamma * V2[inactive_indices, :]
-        if current_star.Z is not None:
-            c2 = current_star.Z.c.copy()
-            c2[inactive_indices] = gamma * c2[inactive_indices]
-            V2_z = current_star.Z.V.copy()
-            V2_z[inactive_indices, :] = gamma * V2_z[inactive_indices, :]
-            new_Z2 = Zono(c2, V2_z)
-        else:
-            new_Z2 = None
         current_star = Star(V2, current_star.C, current_star.d,
-                           current_star.predicate_lb, current_star.predicate_ub,
-                           outer_zono=new_Z2)
+                           current_star.predicate_lb, current_star.predicate_ub)
 
     crossing_indices = crossing_map_est[still_positive]
     ub_for_crossing = ub_tight[still_positive]
@@ -453,7 +408,7 @@ def _apply_leakyrelu_approx_multi(
     new_pred_lb = np.vstack([I.predicate_lb, y_lb.reshape(-1, 1)]) if I.predicate_lb is not None else None
     new_pred_ub = np.vstack([I.predicate_ub, y_ub.reshape(-1, 1)]) if I.predicate_ub is not None else None
 
-    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub, outer_zono=None)
+    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
 
 
 def leakyrelu_zono_approx(input_zonos: List[Zono], gamma: float = 0.01) -> List[Zono]:

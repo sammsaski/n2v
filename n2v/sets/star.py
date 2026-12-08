@@ -8,29 +8,36 @@ Represents a star set: x = c + sum_{i=1}^n alpha_i * v_i
 Translated from MATLAB NNV Star.m
 """
 
+import copy
 import itertools
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import List, Optional, Tuple, Union, TYPE_CHECKING
 
 import numpy as np
 
-from scipy.linalg import block_diag
-
-# TYPE_CHECKING imports for type hints (avoid circular import at runtime)
+# n2v.sets.box and n2v.sets.image_star import this module, so it cannot
+# import them at the top. They are imported here for the type hints only,
+# and inside the three methods that build a Box or an ImageStar.
 if TYPE_CHECKING:
     from n2v.sets.box import Box
     from n2v.sets.image_star import ImageStar
 
-# NOTE: Runtime imports of n2v.sets.box and n2v.sets.image_star are kept inline
-# to avoid circular dependencies
+from n2v.sets._membership import independent_generators, points_as_rows, proven_outside
+from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows,
+                                     finite_predicate_box)
+from n2v.sets._rounding import (abs_times, radius_after_affine_map, radius_after_sum,
+                                sum_rounding_error, widened)
+from n2v.sets.base import ReachableSet, affine_operands, float64_copy, next_token
+from n2v.sets.volume import VolumeEstimate, star_volume
 
 # Import utility modules
-from n2v.utils.lpsolver import (solve_lp, check_feasibility, solve_lp_batch,
+from n2v.utils import lpsolver
+from n2v.utils.lpsolver import (LPBound, LPFailure, solve_lp, check_feasibility, solve_lp_batch,
                                  _bound_lp_solver, _outward_lp_ranges)
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
-from n2v.utils.ns_certificate import _add_dir
+from n2v.utils.ns_certificate import _add_dir, outward_spec_rows, rounded_sum_error
 
 from n2v.config import get_n_workers, resolve_lp_solver, should_use_parallel
 
@@ -38,6 +45,9 @@ from n2v.config import get_n_workers, resolve_lp_solver, should_use_parallel
 from n2v.profiling import region, count, is_enabled, OPERATION
 
 logger = logging.getLogger(__name__)
+
+# Star.sample draws 2 n predicate points per round, so 100 n at most.
+_SAMPLE_ROUNDS = 50
 
 # Counter behind the predicate tags (fresh_predicate_tag).
 _FRESH_TAGS = itertools.count()
@@ -57,7 +67,7 @@ def fresh_predicate_tag() -> float:
                   + next(_FRESH_TAGS) % (1 << 30)) * 2.0 ** -52
 
 
-class Star:
+class Star(ReachableSet):
     """
     Star set class.
 
@@ -71,11 +81,20 @@ class Star:
         d: Constraint vector (nConstr, 1)
         dim: Dimension of the star set
         nVar: Number of predicate variables
+        center: The center, a vector of dim entries (a view of column 0 of V)
+        generators: The generators, (dim, nVar) (a view of the other columns)
         predicate_lb: Lower bounds of predicate variables
         predicate_ub: Upper bounds of predicate variables
         state_lb: Lower bounds of state variables
         state_ub: Upper bounds of state variables
-        Z: Outer zonotope covering this star (optional)
+        rounding_radius: One number per entry: how far rounding in the
+            operations behind this star may have moved a point (0 for a star
+            built by the public constructor)
+        token: The provenance token, an integer that marks the predicate
+            system this star is written over. Two stars with the same token
+            have the same predicate variables, with the same rows and the
+            same box. An affine map and a change of shape keep the token;
+            a cut, a sum, a hull and every new star get a new one.
         relax_meta: Per-neuron triangle-relaxation metadata (optional; set by the
             refinement reach, ``None`` otherwise). Pure data, no geometric effect.
         fixed: Refinement-search provenance -- the fixed neuron phases that
@@ -89,133 +108,150 @@ class Star:
         V: Optional[np.ndarray] = None,
         C: Optional[np.ndarray] = None,
         d: Optional[np.ndarray] = None,
-        pred_lb: Optional[np.ndarray] = None,
-        pred_ub: Optional[np.ndarray] = None,
+        predicate_lb: Optional[np.ndarray] = None,
+        predicate_ub: Optional[np.ndarray] = None,
         state_lb: Optional[np.ndarray] = None,
         state_ub: Optional[np.ndarray] = None,
-        outer_zono: Optional['Zono'] = None,
         relax_meta: Optional[list] = None,
     ):
         """
-        Initialize a Star set.
+        Build a star from the caller's arrays.
+
+        The arrays are checked and stored as float64 copies, so the star does
+        not change when the caller changes an array afterwards. The star gets
+        a rounding radius of zero and a new provenance token.
 
         Args:
-            V: Basic matrix [c v1 v2 ... vn]
-            C: Constraint matrix
-            d: Constraint vector
-            pred_lb: Predicate variable lower bounds
-            pred_ub: Predicate variable upper bounds
+            V: Basic matrix [c v1 v2 ... vn], (dim, n + 1). Without it the
+                result is the star of dimension 0.
+            C: Constraint matrix, (rows, n); none means no rows
+            d: Constraint vector, one entry per row of C
+            predicate_lb: Predicate variable lower bounds, n entries
+            predicate_ub: Predicate variable upper bounds, n entries
             state_lb: State variable lower bounds
             state_ub: State variable upper bounds
-            outer_zono: Outer zonotope approximation
             relax_meta: Optional per-neuron relaxation metadata describing this
                 star's own triangle-relaxed predicate variables (a list of
                 ``n2v.refine.types.NeuronMeta``). Set by the refinement reach so
                 the refine set-operations (split/tighten) are self-describing;
                 ``None`` for ordinary geometric stars. Pure data — it never
                 affects the geometry or any geometric operation.
+
+        Raises:
+            TypeError: an array cannot be read as numbers.
+            ValueError: an array holds NaN, V or C holds an infinite entry,
+                or the shapes do not fit each other.
         """
         if V is None:
-            # Empty constructor
-            self.V = np.array([]).reshape(0, 0)
-            self.C = np.array([]).reshape(0, 0)
-            self.d = np.array([]).reshape(0, 1)
-            self.dim = 0
-            self.nVar = 0
-            self.predicate_lb = None
-            self.predicate_ub = None
-            self.state_lb = None
-            self.state_ub = None
-            self.Z = None
-            self.relax_meta = None
-            self.fixed = None
-            self.bound_mode = None
-            self.checkpoints = None
-            self.relu_bounds = None
-            self.relu_duals = None
+            self._store(np.zeros((0, 0)), np.zeros((0, 0)), np.zeros((0, 1)), None, None,
+                        rounding_radius=np.zeros(0), token=next_token())
             return
 
-        # Convert to numpy arrays
-        V = np.asarray(V, dtype=np.float64)
-        C = np.asarray(C, dtype=np.float64) if C is not None else np.array([]).reshape(0, 0)
-        d = np.asarray(d, dtype=np.float64) if d is not None else np.array([]).reshape(0, 1)
-        # No constraint rows (C omitted or empty): store a (0, nVar) matrix so
-        # rows can be stacked onto it (intersect_half_space, ReLU splits); a
-        # (0, 0) one breaks every such np.vstack. A point star's (k, 0) C
-        # with live rows in d is kept as given.
-        if C.size == 0 and (C.ndim != 2 or C.shape[0] == 0):
-            C = np.zeros((0, max(V.shape[1] - 1, 0)))
+        V = float64_copy("V", V, finite=True)
+        if V.ndim != 2 or V.shape[1] == 0:
+            raise ValueError(
+                f"V must be a matrix whose first column is the center, got shape {V.shape}")
+        n = V.shape[1] - 1
+        C = np.zeros((0, n)) if C is None else float64_copy("C", C, finite=True)
+        d = np.zeros((0, 1)) if d is None else float64_copy("d", d)
 
-        # Ensure d is column vector
-        if d.ndim == 1:
+        # No constraint rows (C omitted or empty): store a (0, n) matrix so
+        # rows can be stacked onto it (intersect_half_space, ReLU splits). A
+        # point star's (k, 0) C with live rows in d is kept as given.
+        if C.size == 0 and (C.ndim != 2 or C.shape[0] == 0):
+            C = np.zeros((0, n))
+        if d.size == 0:
+            d = np.zeros((0, 1))
+        elif d.ndim == 1:
             d = d.reshape(-1, 1)
 
-        # Validate dimensions
-        nV, mV = V.shape
-        nC, mC = C.shape if C.size > 0 else (0, mV - 1)
-        nd, md = d.shape if d.size > 0 else (0, 1)
-
-        if mV != mC + 1:
+        if C.ndim != 2 or C.shape[1] != n:
             raise ValueError(
-                f"Inconsistency between basic matrix (cols={mV}) "
-                f"and constraint matrix (cols={mC}). Expected mV = mC + 1"
+                f"Inconsistency between basic matrix (cols={V.shape[1]}) "
+                f"and constraint matrix (shape={C.shape}). Expected mV = mC + 1"
             )
-
-        if C.size > 0 and nC != nd:
-            raise ValueError(
-                f"Inconsistency between constraint matrix (rows={nC}) "
-                f"and constraint vector (rows={nd})"
-            )
-
-        if md != 1:
+        if d.ndim != 2 or d.shape[1] != 1:
             raise ValueError("Constraint vector should have one column")
+        if C.shape[0] != d.shape[0]:
+            raise ValueError(
+                f"Inconsistency between constraint matrix (rows={C.shape[0]}) "
+                f"and constraint vector (rows={d.shape[0]})"
+            )
 
-        # Set basic properties
+        if predicate_lb is not None:
+            predicate_lb = float64_copy("predicate_lb", predicate_lb).reshape(-1, 1)
+            if predicate_lb.shape[0] != n:
+                raise ValueError(f"Predicate lb size {predicate_lb.shape[0]} doesn't match nVar {n}")
+        if predicate_ub is not None:
+            predicate_ub = float64_copy("predicate_ub", predicate_ub).reshape(-1, 1)
+            if predicate_ub.shape[0] != n:
+                raise ValueError(f"Predicate ub size {predicate_ub.shape[0]} doesn't match nVar {n}")
+
+        # The state bounds are a cache of the range queries, not part of the set.
+        if state_lb is not None:
+            state_lb = np.asarray(state_lb, dtype=np.float64).reshape(-1, 1)
+            if state_lb.shape[0] != V.shape[0]:
+                raise ValueError(f"State lb size doesn't match dimension {V.shape[0]}")
+        if state_ub is not None:
+            state_ub = np.asarray(state_ub, dtype=np.float64).reshape(-1, 1)
+            if state_ub.shape[0] != V.shape[0]:
+                raise ValueError(f"State ub size doesn't match dimension {V.shape[0]}")
+
+        self._store(V, C, d, predicate_lb, predicate_ub,
+                    rounding_radius=np.zeros(V.shape[0]), token=next_token(),
+                    state_lb=state_lb, state_ub=state_ub, relax_meta=relax_meta)
+
+    @classmethod
+    def _trusted(cls, V: np.ndarray, C: np.ndarray, d: np.ndarray,
+                 predicate_lb: Optional[np.ndarray], predicate_ub: Optional[np.ndarray], *,
+                 rounding_radius: np.ndarray, token: int,
+                 state_lb: Optional[np.ndarray] = None, state_ub: Optional[np.ndarray] = None,
+                 relax_meta: Optional[list] = None) -> 'Star':
+        """A star over these very arrays: no check and no copy.
+
+        For library code whose arrays are its own, float64 and consistent:
+        V (dim, n + 1), C (rows, n), d (rows, 1), each predicate bound (n, 1)
+        or None. The rounding radius (dim entries) and the provenance token
+        are required, so that no caller drops them.
+        """
+        star = object.__new__(cls)
+        star._store(V, C, d, predicate_lb, predicate_ub,
+                    rounding_radius=rounding_radius, token=token,
+                    state_lb=state_lb, state_ub=state_ub, relax_meta=relax_meta)
+        return star
+
+    def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius, token,
+               state_lb=None, state_ub=None, relax_meta=None) -> None:
+        """Set every attribute of a star. Both constructors end here."""
         self.V = V
         self.C = C
         self.d = d
-        self.dim = nV
-        self.nVar = mC
-
-        # Handle predicate bounds
-        if pred_lb is not None:
-            pred_lb = np.asarray(pred_lb, dtype=np.float64).reshape(-1, 1)
-            if pred_lb.shape[0] != mC:
-                raise ValueError(f"Predicate lb size {pred_lb.shape[0]} doesn't match nVar {mC}")
-
-        if pred_ub is not None:
-            pred_ub = np.asarray(pred_ub, dtype=np.float64).reshape(-1, 1)
-            if pred_ub.shape[0] != mC:
-                raise ValueError(f"Predicate ub size {pred_ub.shape[0]} doesn't match nVar {mC}")
-
-        self.predicate_lb = pred_lb
-        self.predicate_ub = pred_ub
-
-        # Handle state bounds
-        if state_lb is not None:
-            state_lb = np.asarray(state_lb, dtype=np.float64).reshape(-1, 1)
-            if state_lb.shape[0] != nV:
-                raise ValueError(f"State lb size doesn't match dimension {nV}")
-
-        if state_ub is not None:
-            state_ub = np.asarray(state_ub, dtype=np.float64).reshape(-1, 1)
-            if state_ub.shape[0] != nV:
-                raise ValueError(f"State ub size doesn't match dimension {nV}")
-
+        self.dim = V.shape[0]
+        self.nVar = C.shape[1]
+        self.predicate_lb = predicate_lb
+        self.predicate_ub = predicate_ub
         self.state_lb = state_lb
         self.state_ub = state_ub
-
-        # Outer zonotope
-        self.Z = outer_zono
-
-        # Optional refinement metadata + search provenance (see Args). Pure data,
-        # no geometric effect; always present (None unless set by n2v.refine).
+        self.rounding_radius = rounding_radius
+        self.token = token
+        # What the refinement search keeps on a star. Data only: no geometric
+        # operation reads it, and all of it is None unless n2v.refine sets it.
         self.relax_meta = relax_meta
         self.fixed = None
         self.bound_mode = None
         self.checkpoints = None
         self.relu_bounds = None
         self.relu_duals = None
+
+    @property
+    def center(self) -> np.ndarray:
+        """The center, a vector of dim entries (a view of column 0 of V)."""
+        return self.V[:, 0]
+
+    @property
+    def generators(self) -> np.ndarray:
+        """The generators, (dim, nVar) (a view of the other columns of V)."""
+        return self.V[:, 1:]
 
     def __repr__(self) -> str:
         """Return string representation of the Star set."""
@@ -232,9 +268,14 @@ class Star:
 
         Returns:
             Star object
+
+        Raises:
+            ValueError: a bound holds NaN or is infinite, or a lower bound
+                lies above its upper bound (and the refusals of Box).
         """
-        from .box import Box
-        box = Box(lb, ub)
+        # Inside the method: n2v.sets.box imports this module.
+        from n2v.sets.box import Box
+        box = Box(float64_copy("lb", lb, finite=True), float64_copy("ub", ub, finite=True))
         return box.to_star()
 
     @classmethod
@@ -266,107 +307,163 @@ class Star:
 
     def affine_map(self, W: np.ndarray, b: Optional[np.ndarray] = None) -> 'Star':
         """
-        Apply affine transformation: W*x + b.
+        The image of the star under x -> W x + b.
+
+        The new center W c + b and the new generators W V are computed in
+        float64. The rounding of that computation is bounded and added to
+        the rounding radius (n2v.sets._rounding), so the result with its
+        radius holds the exact image. The predicate system is unchanged and
+        shared with this star, so the result keeps the provenance token.
+
+        The bound needs the largest size of each predicate variable. A star
+        with a finite predicate box has it at hand. A star without one pays
+        LP solves for it at every map; with_finite_predicate_box() once,
+        before the maps, avoids that.
 
         Args:
-            W: Mapping matrix (m, n)
-            b: Mapping vector (m,) or (m, 1), optional
+            W: Mapping matrix (m, dim), or one row of dim entries
+            b: Mapping vector with one entry per row of W, optional
 
         Returns:
-            New Star object
+            New Star of dimension m
+
+        Raises:
+            ValueError: W is not a matrix with dim columns, b does not have
+                one entry per row of W, W or b holds NaN or an infinite
+                entry, or an entry of the image overflows.
         """
-        W = np.asarray(W, dtype=np.float64)
-
-        if W.shape[1] != self.dim:
-            raise ValueError(f"Matrix W has {W.shape[1]} columns, expected {self.dim}")
-
-        # Transform V: new_V = W * V
-        with region("affine_map", OPERATION):
+        W, b = affine_operands(W, b, self.dim, finite=True)
+        with region("affine_map", OPERATION), np.errstate(over='ignore', invalid='ignore'):
             new_V = W @ self.V
             # FLOPs of the (m,n)@(n,p+1) matmul: 2 mul-adds per output element.
             # Guarded (like the conv sites) so the disabled path pays nothing.
             if is_enabled():
                 count("flops", 2 * W.shape[0] * W.shape[1] * self.V.shape[1])
+            if b is not None:
+                new_V[:, 0] += b
+        if not np.all(np.isfinite(new_V)):
+            raise ValueError("The image of the star under this map has an entry that overflows")
+        magnitude, weight = self._term_magnitude()
+        radius = radius_after_affine_map(W, b, magnitude, weight, self.rounding_radius)
+        return Star._trusted(new_V, self.C, self.d, self.predicate_lb, self.predicate_ub,
+                             rounding_radius=radius, token=self.token)
 
-        # Add bias to center if provided
-        if b is not None:
-            b = np.asarray(b, dtype=np.float64).reshape(-1, 1)
-            new_V[:, 0:1] = new_V[:, 0:1] + b
+    def _term_magnitude(self) -> Tuple[np.ndarray, float]:
+        """What the rounding of an operation on this star scales with, as
+        (T, weight): T_i is |c_i| + sum_j |V_ij| max|a_j| and weight is
+        1 + sum_j max|a_j|, over the predicate box that bounds() solves on.
 
-        # Constraints remain the same
-        new_pred_lb = self.predicate_lb
-        new_pred_ub = self.predicate_ub
-
-        return Star(new_V, self.C, self.d, new_pred_lb, new_pred_ub)
+        T_i is +inf where a predicate variable without a finite bound has a
+        generator in row i. Such a variable is left out of weight: a row it
+        does not enter loses nothing to it.
+        """
+        center = np.abs(self.V[:, 0])
+        if self.nVar == 0:
+            return center, 1.0
+        lb, ub, _, _ = self._box_for_bounds(resolve_lp_solver(None))
+        reach = np.maximum(np.abs(lb), np.abs(ub))
+        magnitude = abs_times(self.V[:, 1:], reach, plus=center)
+        return magnitude, 1.0 + float(np.sum(reach[np.isfinite(reach)]))
 
     # ======================== Set Operations ========================
 
     def minkowski_sum(self, other: 'Star') -> 'Star':
         """
-        Compute Minkowski sum with another Star.
+        The Minkowski sum with another star: every x + y with x in this star
+        and y in the other.
+
+        The predicate variables of the two stars stay apart: those of this
+        star come first, then those of the other, each with its own rows and
+        its own predicate box. A star without a predicate bound on one side
+        gets an infinite bound there for its own variables, and the other
+        star keeps its bounds. The two centers are added in float64; the
+        rounding of that addition and the radii of both stars make the
+        rounding radius of the result (n2v.sets._rounding).
 
         Args:
-            other: Another Star object
+            other: Another Star of the same dimension
 
         Returns:
-            New Star representing the Minkowski sum
+            New Star with nVar + other.nVar predicate variables
+
+        Raises:
+            TypeError: `other` is not a Star.
+            ValueError: the dimensions differ, or the sum of the centers
+                overflows.
         """
         if not isinstance(other, Star):
             raise TypeError("Can only compute Minkowski sum with another Star")
         if self.dim != other.dim:
             raise ValueError(f"Dimension mismatch: {self.dim} vs {other.dim}")
 
-        # Combine basis vectors: new_V = [c1+c2, V1, V2]
-        new_c = self.V[:, 0:1] + other.V[:, 0:1]
+        with np.errstate(over='ignore', invalid='ignore'):
+            new_c = self.V[:, 0:1] + other.V[:, 0:1]
+        if not np.all(np.isfinite(new_c)):
+            raise ValueError("The sum of the two centers overflows")
         new_V = np.hstack([new_c, self.V[:, 1:], other.V[:, 1:]])
 
-        # Combine constraints in block-diagonal form
-        new_C = block_diag(self.C, other.C)
+        # The rows of each star, over its own variables.
+        n1, rows1 = self.nVar, self.C.shape[0]
+        new_C = np.zeros((rows1 + other.C.shape[0], n1 + other.nVar))
+        new_C[:rows1, :n1] = self.C
+        new_C[rows1:, n1:] = other.C
         new_d = np.vstack([self.d, other.d])
 
-        # Combine predicate bounds
-        new_pred_lb = None
-        new_pred_ub = None
-        if self.predicate_lb is not None and other.predicate_lb is not None:
-            new_pred_lb = np.vstack([self.predicate_lb, other.predicate_lb])
-        if self.predicate_ub is not None and other.predicate_ub is not None:
-            new_pred_ub = np.vstack([self.predicate_ub, other.predicate_ub])
+        def side(name: str, missing: float) -> Optional[np.ndarray]:
+            """One side of the predicate box of the sum; None when neither star has it."""
+            parts = [getattr(star, name) for star in (self, other)]
+            if all(part is None for part in parts):
+                return None
+            return np.vstack([np.full((star.nVar, 1), missing) if part is None else part
+                              for star, part in zip((self, other), parts)])
 
-        return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
+        radius = radius_after_sum(self.V[:, 0], other.V[:, 0],
+                                  self.rounding_radius, other.rounding_radius)
+        return Star._trusted(new_V, new_C, new_d, side("predicate_lb", -np.inf),
+                             side("predicate_ub", np.inf),
+                             rounding_radius=radius, token=next_token())
 
     def intersect_half_space(self, H: np.ndarray, g: np.ndarray) -> 'Star':
         """
-        Intersect star with half-space: H*x <= g.
+        The star cut by the half-spaces H x <= g.
+
+        The rows are written over the predicate variables,
+        (H V) a <= g - H c, and rounded outward, so the result holds every
+        point of the star that satisfies them. A star with a rounding radius
+        r is cut by H x <= g + |H| r: a point of the exact set that satisfies
+        the rows can sit r away from its stored point (n2v.sets._rounding).
 
         Args:
-            H: Half-space matrix
-            g: Half-space vector
+            H: Half-space matrix, (rows, dim), or one row of dim entries
+            g: Half-space vector, one entry per row
 
         Returns:
-            New Star object
+            New Star with the rows added; the generators are shared with
+            this star.
+
+        Raises:
+            ValueError: H does not have dim columns, or g does not have one
+                entry per row of H.
         """
-        H = np.asarray(H, dtype=np.float64)
+        H = np.atleast_2d(np.asarray(H, dtype=np.float64))
         g = np.asarray(g, dtype=np.float64).reshape(-1, 1)
-
-        # Transform constraint to predicate space: H*(V*[1;alpha]) <= g
-        # H*V*[1;alpha] <= g
-        # H*V[:, 0] + H*V[:, 1:]*alpha <= g
-        # H*V[:, 1:]*alpha <= g - H*V[:, 0]
-
+        if H.ndim != 2 or H.shape[1] != self.dim:
+            raise ValueError(
+                f"H must be a matrix with {self.dim} columns, got an array of shape {H.shape}")
+        if H.shape[0] != g.shape[0]:
+            raise ValueError(f"H has {H.shape[0]} rows but g has {g.shape[0]} entries")
+        if np.any(self.rounding_radius):
+            g = _add_dir(g, abs_times(H, self.rounding_radius).reshape(-1, 1), 1.0)
         # SOUNDNESS: these rows are rounded products; the bound is inflated
         # outward so the intersection CONTAINS the true one -- a set touching
         # the halfspace at exact margin 0 must not round into "empty" (a
         # rigorous emptiness certificate would then prove the wrong system).
-        from n2v.utils.ns_certificate import outward_spec_rows
         H_alpha, g_alpha = outward_spec_rows(H, g, self.V,
                                              self.predicate_lb, self.predicate_ub)
-        g_alpha = g_alpha.reshape(-1, 1)  # New constraint bound (outward)
-
-        # Add new constraints
         new_C = np.vstack([self.C, H_alpha])
-        new_d = np.vstack([self.d, g_alpha])
-
-        return Star(self.V, new_C, new_d, self.predicate_lb, self.predicate_ub)
+        new_d = np.vstack([self.d, g_alpha.reshape(-1, 1)])
+        return Star._trusted(self.V, new_C, new_d, self.predicate_lb, self.predicate_ub,
+                             rounding_radius=self.rounding_radius, token=next_token())
 
     def convex_hull(self, other: 'Star') -> 'Star':
         """
@@ -386,7 +483,9 @@ class Star:
         error (``_add_dir``), so the containment holds exactly. The predicate
         variables are ``[b1, b2, lam, s]``. Constraint rows with a non-finite
         ``d`` are dropped, which only enlarges the set. When both operands
-        have a predicate box, the result has the box these rows imply.
+        have a predicate box, the result has the box these rows imply. The
+        rounding radius of the result is the larger one of the two operands,
+        entry by entry.
 
         Args:
             other: Another Star object
@@ -410,10 +509,7 @@ class Star:
             raise ValueError("convex_hull: the difference of the centers is "
                              "not finite")
         # Rigorous bound on |(c1 - c2) - diff| per coordinate.
-        err = np.maximum(
-            _add_dir(_add_dir(c1, -c2, 1.0), -diff, 1.0),
-            _add_dir(diff, -_add_dir(c1, -c2, -1.0), 1.0),
-        )
+        err = sum_rounding_error(c1, -c2)
         slack = np.flatnonzero(err > 0)
         E = np.zeros((self.dim, slack.size))
         E[slack, np.arange(slack.size)] = err[slack]
@@ -485,13 +581,168 @@ class Star:
                 np.maximum(other.predicate_ub.reshape(-1), 0.0),
                 [1.0], np.ones(k)]).reshape(-1, 1)
 
-        return Star(new_V, new_C, new_d, pred_lb, pred_ub)
+        radius = np.maximum(self.rounding_radius, other.rounding_radius)
+        return Star._trusted(new_V, new_C, new_d, pred_lb, pred_ub,
+                             rounding_radius=radius, token=next_token())
 
     # ======================== Bounds Computation ========================
 
+    def bounds(self, *, lp_solver: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        The lower and the upper bound of every entry, by LP.
+
+        Each bound is the optimum of the entry over the predicate system, as
+        the certified query of the LP layer returns it (lpsolver.lp_bounds):
+        moved outward to the value that the solver's multipliers prove, where
+        they prove one, and then by the safety margin 1e-7 (1 + |value|). So
+        every point of the star lies inside the bounds, and a bound lies
+        outside the exact range by about that margin. Where the interval
+        estimate (estimate_bounds) is tighter, it is returned. Both sides
+        are then moved outward by the rounding radius of the star, so the
+        bounds hold the exact set that the star was computed for.
+
+        A star without a finite predicate box gets one first: a row with a
+        single entry is a side of the box, and the sides that are still
+        infinite are computed and proven as with_finite_predicate_box does.
+        Where no finite box can be proven, only what is proven is returned.
+        An optimum counts only with its proof, and every other bound is the
+        interval estimate, which is infinite where the entry depends on an
+        unbounded variable. Without a finite box a solver can report an
+        optimum for an LP that has none, so its word is not enough there.
+
+        A side whose LP gives no optimum is the interval estimate.
+
+        For an empty star every pair of bounds is true. No error is raised,
+        and the bounds do not say that the star is empty: is_empty does.
+
+        Args:
+            lp_solver: The solver of the caller's choice; None is the one set
+                with n2v.set_lp_solver. The LPs run on HiGHS whatever it is,
+                since the proof needs the solver's multipliers.
+
+        Returns:
+            (lb, ub): two new vectors of dim entries.
+        """
+        center = self.V[:, 0]
+        if self.nVar == 0:
+            return widened(center.copy(), center.copy(), self.rounding_radius)
+        solver = resolve_lp_solver(lp_solver)
+
+        lb, ub, has_finite_box, empty = self._box_for_bounds(solver)
+        estimate_lb, estimate_ub = _outward_bounds(center, self.V[:, 1:], lb, ub)
+        estimate_lb = np.asarray(estimate_lb, dtype=np.float64).reshape(-1)
+        estimate_ub = np.asarray(estimate_ub, dtype=np.float64).reshape(-1)
+        if empty:
+            return widened(estimate_lb, estimate_ub, self.rounding_radius)
+
+        sides = self._lp_sides(lb, ub, solver)
+        lp_lb = np.full(self.dim, -np.inf)
+        lp_ub = np.full(self.dim, np.inf)
+        no_answer = 0
+        for k, side in enumerate(sides):
+            if side.status == 'optimal' and (has_finite_box or side.proven):
+                (lp_ub if k % 2 else lp_lb)[k // 2] = side.value
+            elif side.status in ('failed', 'error'):
+                no_answer += 1
+        if no_answer:
+            logger.warning(
+                "%d of the %d bound LPs of a star gave no answer; those bounds are the "
+                "interval estimate", no_answer, len(sides))
+
+        # Both are enclosures, so the tighter one of each side holds as well.
+        new_lb = np.maximum(lp_lb, estimate_lb)
+        new_ub = np.minimum(lp_ub, estimate_ub)
+        # Two enclosures of a set with a point cannot miss each other. Where
+        # they do, the star is empty or a solve went wrong, and the estimate
+        # stands alone.
+        crossed = new_lb > new_ub
+        return widened(np.where(crossed, estimate_lb, new_lb),
+                       np.where(crossed, estimate_ub, new_ub), self.rounding_radius)
+
+    def estimate_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        The lower and the upper bound of every entry by interval arithmetic
+        over the predicate box, with no LP.
+
+        The bounds are rounded outward and moved outward by the rounding
+        radius, so every point of the star lies inside them, and every
+        point of the exact set that the star was computed for. They ignore
+        the constraint rows and are wider than
+        bounds() wherever a row cuts the box. Without a finite predicate box
+        a bound is infinite where the entry depends on an unbounded variable.
+
+        Returns:
+            (lb, ub): two new vectors of dim entries.
+        """
+        n = self.nVar
+        lb = np.full(n, -np.inf) if self.predicate_lb is None else self.predicate_lb.reshape(-1)
+        ub = np.full(n, np.inf) if self.predicate_ub is None else self.predicate_ub.reshape(-1)
+        lo, hi = _outward_bounds(self.V[:, 0], self.V[:, 1:], lb, ub)
+        return widened(np.array(lo, dtype=np.float64).reshape(-1),
+                       np.array(hi, dtype=np.float64).reshape(-1), self.rounding_radius)
+
+    def _box_for_bounds(self, lp_solver: str) -> Tuple[np.ndarray, np.ndarray, bool, bool]:
+        """The predicate box that bounds() solves over, as
+        (lb, ub, has_finite_box, empty).
+
+        The star's own box where it is finite. Otherwise that box cut by the
+        rows with a single entry, which state sides of the box exactly. If
+        sides are still infinite, they are computed and proven
+        (_predicate_box.finite_predicate_box). Where no finite box can be
+        proven, the cut box is returned with its infinite sides, and
+        has_finite_box is False. empty is True when the star is proven
+        empty; the box is then the star's own.
+        """
+        n = self.nVar
+        lb = np.full(n, -np.inf) if self.predicate_lb is None else self.predicate_lb.reshape(-1)
+        ub = np.full(n, np.inf) if self.predicate_ub is None else self.predicate_ub.reshape(-1)
+        if self._has_finite_predicate_box():
+            return lb, ub, True, False
+        rhs = self.d.reshape(-1)
+        cut_lb, cut_ub = box_cut_by_single_entry_rows(self.C, rhs, lb, ub)
+        if np.any(cut_lb > cut_ub):
+            return lb, ub, False, True
+        try:
+            new_lb, new_ub, empty = finite_predicate_box(
+                self.C, rhs, cut_lb, cut_ub, lp_solver=_bound_lp_solver(lp_solver))
+        except (NoFiniteBox, LPFailure) as refusal:
+            logger.debug("bounds of a star without a finite predicate box: %s", refusal)
+            return cut_lb, cut_ub, False, False
+        if empty:
+            return lb, ub, False, True
+        return new_lb, new_ub, True, False
+
+    def _lp_sides(self, lb: np.ndarray, ub: np.ndarray, lp_solver: str) -> List[LPBound]:
+        """lpsolver.lp_bounds for the lower and then the upper side of every
+        entry, over the constraint rows and the box [lb, ub].
+
+        One call, or one call per group of entries on threads when the
+        settings of n2v.set_parallel say so: a solve releases the
+        interpreter lock, and each call builds its own model.
+        """
+        rows = self.C if self.C.shape[0] else None
+        rhs = self.d.reshape(-1) if self.C.shape[0] else None
+        center, generators = self.V[:, 0], self.V[:, 1:]
+
+        def solve(entries: np.ndarray) -> List[LPBound]:
+            objectives = [generators[i] for i in entries for _ in (0, 1)]
+            return lpsolver.lp_bounds(objectives, rows, rhs, lb, ub, [True, False] * len(entries),
+                                      lp_solver, np.repeat(center[entries], 2))
+
+        entries = np.arange(self.dim)
+        n_workers = get_n_workers(self.dim) if should_use_parallel(self.dim) else 1
+        n_workers = min(n_workers, self.dim)
+        if n_workers <= 1:
+            return solve(entries)
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            groups = list(pool.map(solve, np.array_split(entries, n_workers)))
+        return [side for group in groups for side in group]
+
     def get_box(self, lp_solver: Optional[str] = None) -> 'Box':
         """
-        Compute exact bounding box using LP.
+        The bounding box of the star, as a Box: the LP ranges of the stored
+        arrays (get_ranges), moved outward by the rounding radius, since a
+        box carries none.
 
         Args:
             lp_solver: LP solver to use ('highs', 'SCS', etc.), or None
@@ -500,10 +751,11 @@ class Star:
         Returns:
             Box object
         """
-        from .box import Box
+        # Inside the method: n2v.sets.box imports this module.
+        from n2v.sets.box import Box
         solver = resolve_lp_solver(lp_solver)
         lb, ub = self.get_ranges(lp_solver=solver)
-        return Box(lb, ub)
+        return Box(*widened(lb, ub, self.rounding_radius.reshape(lb.shape)))
 
     def get_range(self, index: int, lp_solver: Optional[str] = None) -> Tuple[float, float]:
         """
@@ -520,6 +772,8 @@ class Star:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
 
         if self.nVar == 0:
+            if self._is_cut_off_point():
+                return None, None
             return self.V[index, 0], self.V[index, 0]
 
         solver = resolve_lp_solver(lp_solver)
@@ -532,7 +786,10 @@ class Star:
         if xmin_val is None or xmax_val is None:
             return None, None
 
-        return xmin_val + self.V[index, 0], xmax_val + self.V[index, 0]
+        # SOUNDNESS: the sum with the center is rounded outward. Rounded to
+        # nearest it can land inside the exact range.
+        return (np.float64(_add_dir(xmin_val, self.V[index, 0], -1.0)),
+                np.float64(_add_dir(xmax_val, self.V[index, 0], 1.0)))
 
     def get_min(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
@@ -560,8 +817,8 @@ class Star:
         if xmin is None:
             return None
 
-        # Add constant term
-        return xmin + self.V[index, 0]
+        # Add the center, rounded outward (see get_range)
+        return np.float64(_add_dir(xmin, self.V[index, 0], -1.0))
 
     def get_max(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
@@ -589,8 +846,8 @@ class Star:
         if xmax is None:
             return None
 
-        # Add constant term
-        return xmax + self.V[index, 0]
+        # Add the center, rounded outward (see get_range)
+        return np.float64(_add_dir(xmax, self.V[index, 0], 1.0))
 
     def get_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
                    n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
@@ -722,8 +979,9 @@ class Star:
             if xmin_val is None or xmax_val is None:
                 failed.append(i)
             else:
-                lb[i] = xmin_val + self.V[i, 0]
-                ub[i] = xmax_val + self.V[i, 0]
+                # The center is added with outward rounding (see get_range)
+                lb[i] = _add_dir(xmin_val, self.V[i, 0], -1.0)
+                ub[i] = _add_dir(xmax_val, self.V[i, 0], 1.0)
 
         if failed:
             # LP failed for these dimensions, use estimates
@@ -805,7 +1063,7 @@ class Star:
         Callers of ``estimate_range(s)`` use the result as an enclosure.
 
         - The predicate box is first made finite
-          (``ensure_finite_predicate_box``). Over a finite box
+          (`with_finite_predicate_box`). Over a finite box
           ``solve_lp_batch`` certifies each optimum with the NS bound; a
           box-free optimum is only the solver's word, and HiGHS reports a
           finite optimum for an unbounded LP whose unbounded direction has a
@@ -827,9 +1085,6 @@ class Star:
         Returns:
             ``(lb, ub)``, 1-D float64 arrays of length ``len(rows)``.
         """
-        from n2v.sets.predicate_box import ensure_finite_predicate_box
-        from n2v.utils.lpsolver import LPFailure
-
         rows = np.asarray(rows, dtype=np.intp).reshape(-1)
         center = self.V[rows, 0]
         exact = ~np.any(self.V[rows, 1:] != 0, axis=1)
@@ -837,7 +1092,7 @@ class Star:
         hi = np.full(rows.size, np.inf)
         solver = _bound_lp_solver(None)
         try:
-            star, empty = ensure_finite_predicate_box(self, lp_solver=solver)
+            star, empty = self.with_finite_predicate_box(lp_solver=solver)
         except (ValueError, LPFailure) as exc:
             logger.debug("Star range bounds without a finite predicate box "
                          "are infinite: %s", exc)
@@ -880,6 +1135,8 @@ class Star:
             List of optimal objective values (None if infeasible)
         """
         if self.nVar == 0:
+            if self._is_cut_off_point():
+                return [None] * len(objectives)
             return [0.0] * len(objectives)
 
         A = self.C if self.C.size > 0 else None
@@ -910,7 +1167,7 @@ class Star:
             Optimal objective value, or None if infeasible
         """
         if self.nVar == 0:
-            return 0.0
+            return None if self._is_cut_off_point() else 0.0
 
         # Prepare constraints for solve_lp
         A = self.C if self.C.size > 0 else None
@@ -935,218 +1192,212 @@ class Star:
         else:
             return None
 
-    def is_empty_set(self, lp_solver: Optional[str] = None) -> bool:
-        """
-        Check if Star is empty (constraints are infeasible).
+    def is_empty(self, *, lp_solver: Optional[str] = None) -> bool:
+        """Whether the star is shown to have no point.
 
-        Returns:
-            True if empty, False otherwise
-        """
-        solver = resolve_lp_solver(lp_solver)
+        True is a proven answer. False means that emptiness is not shown: a
+        star that is empty by less than the proof can resolve answers False.
+        That is the safe side wherever an empty set is discarded.
 
-        # Point Star (no predicate variables): the set is the single point
-        # V[:, 0]. Any constraints have an empty coefficient matrix, so each
-        # row reduces to the constant ``0 <= d_i``. The set is empty iff some
-        # row demands ``0 <= d_i`` with ``d_i < 0``. This case can't go through
-        # check_feasibility: a zero-column C means a zero-variable LP, whose
-        # dimension the solver derives from C.shape[1] and so cannot form.
-        if self.nVar == 0:
-            d = np.asarray(self.d).flatten()
-            if d.size > 0:
-                return bool(np.any(d < -1e-9))
-            return False
-
-        # Use centralized feasibility checker
-        A = self.C if self.C.size > 0 else None
-        b = self.d if self.C.size > 0 else None
-        lb = self.predicate_lb if self.predicate_lb is not None else None
-        ub = self.predicate_ub if self.predicate_ub is not None else None
-
-        return not check_feasibility(A=A, b=b, lb=lb, ub=ub, lp_solver=solver)
-
-    def contains(
-        self,
-        X: np.ndarray,
-        method: str = 'lp',
-        lp_solver: Optional[str] = None,
-        _eps: float = 1e-9,
-    ):
-        """
-        Check point containment in the Star.
+        The proof needs a finite predicate box, which
+        `with_finite_predicate_box` computes where the star has none and a
+        solver calls it infeasible. Where no proof is found, the answer is
+        False.
 
         Args:
-            X: Shape (dim,) or (dim, 1) for a single point (returns bool).
-               Shape (N, dim) for a batch (returns (N,) bool ndarray).
-            method: 'lp' (authoritative, one feasibility LP per point) or
-                    'algebraic' (fast vectorized path, valid only when
-                    V[:, 1:] has full column rank).
-            lp_solver: Passed through to n2v.utils.lpsolver.check_feasibility.
-            _eps: Tolerance for inequality/residual checks in the algebraic
-                  path.
-
-        Returns:
-            bool for single-point input, (N,) bool ndarray for batch input.
+            lp_solver: The LP solver (None is the one set with
+                n2v.set_lp_solver).
 
         Raises:
-            ValueError: On wrong-shape input, or when method='algebraic' is
-                requested but V[:, 1:] does not have full column rank.
+            LPFailure: no solve decided the question.
         """
-        lp_solver = resolve_lp_solver(lp_solver)
-        X = np.asarray(X, dtype=np.float64)
-
-        # Dispatch on shape: (dim,) or (dim, 1) -> single; (N, dim) -> batch.
-        single_point = False
-        if X.ndim == 1:
-            # (dim,) single point
-            if X.shape[0] != self.dim:
-                raise ValueError(
-                    f"Point dimension {X.shape[0]} doesn't match Star dim {self.dim}"
-                )
-            X_batch = X.reshape(1, self.dim)
-            single_point = True
-        elif X.ndim == 2:
-            if X.shape == (self.dim, 1):
-                # Column-vector single point
-                X_batch = X.reshape(1, self.dim)
-                single_point = True
-            elif X.shape[1] == self.dim:
-                # (N, dim) batch
-                X_batch = X
-            else:
-                raise ValueError(
-                    f"Input shape {X.shape} not compatible with Star dim {self.dim}. "
-                    f"Expected (dim,), (dim, 1), or (N, dim)."
-                )
-        else:
-            raise ValueError(
-                f"Input must be 1D or 2D, got {X.ndim}D with shape {X.shape}"
-            )
-
-        if method == 'lp':
-            result = self._contains_lp(X_batch, lp_solver=lp_solver)
-        elif method == 'algebraic':
-            result = self._contains_algebraic(X_batch, _eps=_eps)
-        else:
-            raise ValueError(
-                f"Unknown method {method!r}; expected 'lp' or 'algebraic'."
-            )
-
-        if single_point:
-            return bool(result[0])
-        return result
-
-    def _contains_lp(
-        self, X_batch: np.ndarray, lp_solver: Optional[str] = None
-    ) -> np.ndarray:
-        """
-        LP-based containment check for a batch of points.
-
-        For each point y, solve a feasibility LP:
-            find alpha s.t. V[:, 1:] @ alpha = y - V[:, 0]
-                            C @ alpha <= d
-                            plb <= alpha <= pub
-        """
-        N = X_batch.shape[0]
-        Aeq = self.V[:, 1:]
-        center = self.V[:, 0]
-
+        if self.nVar == 0:
+            return self._is_cut_off_point()
+        solver = resolve_lp_solver(lp_solver)
         A = self.C if self.C.size > 0 else None
-        b = self.d.flatten() if self.C.size > 0 else None
-        lb = self.predicate_lb.flatten() if self.predicate_lb is not None else None
-        ub = self.predicate_ub.flatten() if self.predicate_ub is not None else None
-
-        result = np.zeros(N, dtype=bool)
-        for i in range(N):
-            beq = X_batch[i] - center
+        b = self.d if self.C.size > 0 else None
+        star = self
+        if not self._has_finite_predicate_box():
+            # Without a finite box "infeasible" is the solver's word. Where it
+            # is not even that, there is nothing to prove.
+            if check_feasibility(A=A, b=b, lb=self.predicate_lb, ub=self.predicate_ub,
+                                 lp_solver=solver):
+                return False
             try:
-                result[i] = check_feasibility(
-                    A=A, b=b, Aeq=Aeq, beq=beq, lb=lb, ub=ub, lp_solver=lp_solver
-                )
-            except Exception:
-                result[i] = False
-        return result
+                star, empty = self.with_finite_predicate_box(lp_solver=solver)
+            except NoFiniteBox:
+                return False
+            if empty:
+                return True
+        return not check_feasibility(A=A, b=b, lb=star.predicate_lb, ub=star.predicate_ub,
+                                     lp_solver=solver)
 
-    def _contains_algebraic(
-        self, X_batch: np.ndarray, _eps: float = 1e-9
-    ) -> np.ndarray:
+    def is_empty_set(self, lp_solver: Optional[str] = None) -> bool:
+        """The older name of `is_empty`."""
+        return self.is_empty(lp_solver=lp_solver)
+
+    def _is_cut_off_point(self) -> bool:
+        """Whether a star with no predicate variable is empty.
+
+        Such a star is the one point V[:, 0], and each of its rows reads
+        0 <= d_i. A row that fails by less than 1e-9 is not read as a proof.
         """
-        Fast algebraic containment check. Valid only when V[:, 1:] has full
-        column rank (nVar <= dim and rank == nVar). Raises ValueError
-        otherwise.
+        return bool(np.any(self.d < -1e-9))
+
+    def _has_finite_predicate_box(self) -> bool:
+        """Whether every predicate variable has a finite lower and upper bound."""
+        return (self.predicate_lb is not None and self.predicate_ub is not None
+                and bool(np.all(np.isfinite(self.predicate_lb)))
+                and bool(np.all(np.isfinite(self.predicate_ub))))
+
+    def with_finite_predicate_box(self, *, lp_solver: Optional[str] = None) -> Tuple['Star', bool]:
+        """This set over a finite predicate box, or the proof that it is empty.
+
+        Interval bounds are undefined where a predicate variable has an
+        infinite bound, so reach and the verifiers call this first. A star
+        whose predicate box is finite is returned as it is, with no LP.
+        Otherwise each infinite side is computed by LP over the rows and the
+        box, and the new box is proven to hold every predicate point before
+        it is returned (`n2v.sets._predicate_box`). The new star is the same
+        set: it shares the arrays of this one and keeps all its attributes.
+
+        Args:
+            lp_solver: The solver of the second solve of each side (None is
+                the one set with n2v.set_lp_solver). The first solve and the
+                proof run on HiGHS.
+
+        Returns:
+            `(star, empty)`. `empty` is True only with a proof that the set
+            has no point, and the star is then this one.
+
+        Raises:
+            ValueError: no proven finite box exists (a predicate variable is
+                unbounded, the LPs gave no answer, or they call the set
+                infeasible and emptiness is not proven), or the box or the
+                rows hold NaN.
         """
-        basis = self.V[:, 1:]  # (dim, nVar)
-        center = self.V[:, 0]  # (dim,)
-        dim, nVar = basis.shape
+        n = self.nVar
+        lb = np.full(n, -np.inf) if self.predicate_lb is None else self.predicate_lb.reshape(-1)
+        ub = np.full(n, np.inf) if self.predicate_ub is None else self.predicate_ub.reshape(-1)
+        new_lb, new_ub, empty = finite_predicate_box(self.C, self.d.reshape(-1), lb, ub,
+                                                     lp_solver=lp_solver)
+        if empty or (new_lb is lb and new_ub is ub):
+            return self, empty
+        star = copy.copy(self)
+        star.predicate_lb = new_lb.reshape(-1, 1)
+        star.predicate_ub = new_ub.reshape(-1, 1)
+        return star, False
 
-        if nVar > dim:
-            raise ValueError(
-                "Algebraic containment requires V[:, 1:] to have full column "
-                f"rank, but basis shape ({dim}, {nVar}) has more columns than "
-                "rows (wide basis)."
-            )
+    def contains(self, points: np.ndarray, *, tol: float = 0.0,
+                 lp_solver: Optional[str] = None) -> Union[bool, np.ndarray]:
+        """
+        Whether points lie in the star.
 
-        N = X_batch.shape[0]
-        # RHS for each point: (dim, N)
-        rhs = (X_batch - center).T
+        A point of the star is never rejected: False is answered only with a
+        proof that the point is outside. A point outside is accepted when it
+        is too close to the star for a proof: within rounding for a star
+        with independent generators, within the accuracy of the LP solver
+        for any other star. A point with a NaN or an infinite entry is not a
+        member.
 
-        if nVar == dim:
-            # Square full-rank case: direct solve.
-            # Check rank first to guarantee invertibility.
-            rank = np.linalg.matrix_rank(basis)
-            if rank != nVar:
-                raise ValueError(
-                    f"Algebraic containment requires V[:, 1:] to have full "
-                    f"column rank, but rank={rank} < nVar={nVar}."
-                )
-            alpha = np.linalg.solve(basis, rhs).T  # (N, nVar)
-            residual_ok = np.ones(N, dtype=bool)
+        With `tol` above zero the question is whether some point of the star
+        is within `tol` of the point in every entry. A star with a rounding
+        radius also accepts a point within that radius: such a point can
+        belong to the exact set that the star was computed for.
+
+        Args:
+            points: One point (dim entries, as a vector or a column), or
+                several points as rows, (N, dim)
+            tol: How far outside a point may lie and still be accepted;
+                0 by default
+            lp_solver: The LP solver (None is the one set with
+                n2v.set_lp_solver)
+
+        Returns:
+            A bool for one point; an array of N bools for N rows.
+
+        Raises:
+            ValueError: the points do not have dim entries each, or tol is
+                negative, infinite or NaN.
+            LPFailure: no solve decided a point.
+        """
+        if not 0 <= tol < np.inf:
+            raise ValueError(f"tol must be a finite number that is not negative, got {tol!r}")
+        rows, one_point = points_as_rows(points, self.dim, "star")
+        inside = np.zeros(rows.shape[0], dtype=bool)
+        finite = np.flatnonzero(np.all(np.isfinite(rows), axis=1))
+        if finite.size:
+            # What a point may be away from the stored set, per entry.
+            slack = _add_dir(self.rounding_radius, float(tol), 1.0)
+            inside[finite] = self._members(rows[finite], slack, resolve_lp_solver(lp_solver))
+        return bool(inside[0]) if one_point else inside
+
+    def _members(self, rows: np.ndarray, slack: np.ndarray, lp_solver: str) -> np.ndarray:
+        """`contains` for finite points given as rows; `slack` is how far a
+        point may be from the star in each entry."""
+        if self.nVar == 0:
+            if self._is_cut_off_point():
+                return np.zeros(rows.shape[0], dtype=bool)
+            center = self.V[:, 0]
+            # Rounded toward the center, so nothing farther out than the slack is accepted.
+            return np.all((rows >= _add_dir(center, -slack, 1.0))
+                          & (rows <= _add_dir(center, slack, -1.0)), axis=1)
+        star = self
+        undecided = np.ones(rows.shape[0], dtype=bool)
+        if not self._has_finite_predicate_box():
+            try:
+                star, empty = self.with_finite_predicate_box(lp_solver=lp_solver)
+            except NoFiniteBox:
+                star = None
+            else:
+                if empty:
+                    return np.zeros(rows.shape[0], dtype=bool)
+        if star is None:
+            star = self
         else:
-            # Tall case (nVar < dim): least squares + residual check.
-            alpha_ls, _, rank, _ = np.linalg.lstsq(basis, rhs, rcond=None)
-            if rank != nVar:
-                raise ValueError(
-                    f"Algebraic containment requires V[:, 1:] to have full "
-                    f"column rank, but rank={rank} < nVar={nVar}."
-                )
-            alpha = alpha_ls.T  # (N, nVar)
-            # Verify the candidate alpha actually reconstructs the point.
-            reconstructed = (basis @ alpha_ls).T  # (N, dim)
-            target = X_batch - center  # (N, dim)
-            residual_ok = np.all(
-                np.abs(reconstructed - target) <= _eps, axis=1
-            )
+            outside = proven_outside(star.V, star.C, star.d.reshape(-1),
+                                     star.predicate_lb.reshape(-1), star.predicate_ub.reshape(-1),
+                                     rows, slack)
+            if outside is not None:
+                undecided = ~outside
+                if not np.any(slack) and independent_generators(star.V[:, 1:]):
+                    return undecided
+        members = np.zeros(rows.shape[0], dtype=bool)
+        for i in np.flatnonzero(undecided):
+            members[i] = star._has_point_within(rows[i], slack, lp_solver)
+        return members
 
-        # Check predicate bounds (elementwise, with eps tolerance to match
-        # the LP solver's numerical slack).
-        if self.predicate_lb is not None:
-            plb = self.predicate_lb.flatten()
-            lb_ok = np.all(alpha >= plb - _eps, axis=1)
-        else:
-            lb_ok = np.ones(N, dtype=bool)
+    def _has_point_within(self, point: np.ndarray, slack: np.ndarray, lp_solver: str) -> bool:
+        """Whether the star may hold a point within the slack of `point` in
+        every entry. False is a proof that it holds none.
 
-        if self.predicate_ub is not None:
-            pub = self.predicate_ub.flatten()
-            ub_ok = np.all(alpha <= pub + _eps, axis=1)
-        else:
-            ub_ok = np.ones(N, dtype=bool)
-
-        # Check C @ alpha <= d.
-        if self.C is not None and self.C.size > 0:
-            C = self.C
-            d = self.d.flatten()
-            # (nConstr, N) = C @ alpha.T
-            lhs = C @ alpha.T
-            cd_ok = np.all(lhs <= d[:, None] + _eps, axis=0)
-        else:
-            cd_ok = np.ones(N, dtype=bool)
-
-        return residual_ok & lb_ok & ub_ok & cd_ok
+        The question is the emptiness of this star cut by the rows
+        point - slack <= c + G a <= point + slack. Their right-hand sides
+        are rounded outward, so the cut loses no predicate point. An entry
+        with an infinite slack asks nothing and has no row.
+        """
+        asked = np.isfinite(slack)
+        center, G = self.V[asked, 0], self.V[asked, 1:]
+        upper = _add_dir(_add_dir(point[asked], slack[asked], 1.0), -center, 1.0)
+        lower = _add_dir(_add_dir(-point[asked], slack[asked], 1.0), center, 1.0)
+        cut = Star._trusted(
+            self.V, np.vstack([self.C, G, -G]),
+            np.concatenate([self.d.reshape(-1), upper, lower]).reshape(-1, 1),
+            self.predicate_lb, self.predicate_ub,
+            rounding_radius=self.rounding_radius, token=next_token())
+        return not cut.is_empty(lp_solver=lp_solver)
 
     # ======================== Conversion Methods ========================
 
+    def to_star(self) -> 'Star':
+        """The star itself: every sound set type converts to a star."""
+        return self
+
     def to_image_star(self, height: int, width: int, num_channels: int) -> 'ImageStar':
         """
-        Convert Star to ImageStar format.
+        The same set as an image star: the entries are read in the order
+        (height, width, channel). The arrays are shared, and the rounding
+        radius and the provenance token are kept.
 
         Args:
             height: Image height
@@ -1156,184 +1407,118 @@ class Star:
         Returns:
             ImageStar object
         """
-        from .image_star import ImageStar
+        # Inside the method: n2v.sets.image_star imports this module.
+        from n2v.sets.image_star import ImageStar
         if height * width * num_channels != self.dim:
             raise ValueError(
                 f"Image dimensions {height}x{width}x{num_channels} = "
                 f"{height * width * num_channels} don't match Star dim {self.dim}"
             )
 
-        return ImageStar(self.V, self.C, self.d, self.predicate_lb, self.predicate_ub,
-                         height, width, num_channels)
+        shape = (height, width, num_channels)
+        return ImageStar._trusted(
+            self.V.reshape(shape + (self.nVar + 1,)), self.C, self.d,
+            self.predicate_lb, self.predicate_ub,
+            rounding_radius=self.rounding_radius.reshape(shape), token=self.token)
 
     # ======================== Utility Methods ========================
 
-    def sample(self, N: int) -> np.ndarray:
+    def volume(self, *, method: Optional[str] = None, n_samples: int = 100_000, seed: int = 0,
+               confidence: float = 0.99, lp_solver: Optional[str] = None) -> VolumeEstimate:
+        """The volume of the star in its own space.
+
+        The options and the result are those of every set type
+        (ReachableSet.volume); the algorithm is
+        n2v.sets.volume.star_volume.
         """
-        Sample points from the Star (using rejection sampling).
+        return star_volume(self, method, n_samples, seed, confidence, lp_solver=lp_solver)
+
+    def sample(self, n: int, *, seed: Optional[int] = None) -> np.ndarray:
+        """
+        Draw up to n points of the star.
+
+        Predicate points are drawn uniformly from a box and kept where they
+        satisfy every row of C a <= d, until n are kept or 100 n are drawn.
+        The box is the predicate box. When the first 2 n draws keep fewer
+        than n points, the rows leave little of that box, and the drawing
+        goes on in the bounding box of the predicate system, which costs two
+        LPs per predicate variable. A star whose predicate system is thin in
+        its own bounding box returns fewer than n points, or none (logged as
+        a warning).
+
+        The points are not uniform over the star. A kept predicate point
+        lies in the predicate box and satisfies the rows in exact
+        arithmetic; its point c + V a is computed in float64, so it can miss
+        the star by the rounding of that sum.
 
         Args:
-            N: Number of samples to attempt
+            n: Number of points at most
+            seed: Seed of the draw; the same seed gives the same points
 
         Returns:
-            Array of sampled points (dim, k) where k <= N
-        """
-        # Get bounding box
-        if self.state_lb is not None and self.state_ub is not None:
-            lb = self.state_lb
-            ub = self.state_ub
-        else:
-            lb, ub = self.estimate_ranges()
-
-        # Sample from box and check constraints
-        from .box import Box
-        samples = []
-        box = Box(lb, ub)
-
-        candidates = box.sample(2 * N)  # Over-sample
-
-        for i in range(candidates.shape[1]):
-            if self.contains(candidates[:, i:i+1]):
-                samples.append(candidates[:, i:i+1])
-                if len(samples) >= N:
-                    break
-
-        if samples:
-            return np.hstack(samples)
-        else:
-            return np.array([]).reshape(self.dim, 0)
-
-    def get_vertices(
-        self,
-        n_directions: int = 64,
-        projection: Optional[List[int]] = None
-    ) -> Optional[np.ndarray]:
-        """
-        Compute vertices of the Star polytope for visualization.
-
-        Uses LP-based vertex enumeration by optimizing in many directions.
-        Works for 2D and 3D Stars (or projections to 2D/3D).
-
-        Args:
-            n_directions: Number of directions to optimize over.
-                For 2D: angles around a circle.
-                For 3D: points on a sphere (Fibonacci lattice).
-            projection: List of dimension indices to project onto (e.g., [0, 1] for 2D).
-                If None, uses all dimensions (must be 2 or 3).
-
-        Returns:
-            Array of vertices (n_vertices, dim) ordered for polygon/polyhedron plotting,
-            or None if the Star is empty or has fewer than 3 vertices.
+            The points as rows, (k, dim) with k <= n.
 
         Raises:
-            ValueError: If the resulting dimension is not 2 or 3.
-
-        Example:
-            >>> star = Star.from_bounds(lb, ub)
-            >>> vertices = star.get_vertices()
-            >>> plt.fill(vertices[:, 0], vertices[:, 1], alpha=0.3)
+            ValueError: n is negative, or the star has no finite predicate
+                box and none can be proven (with_finite_predicate_box).
         """
-        from scipy.optimize import linprog
-        from scipy.spatial import ConvexHull
+        if n < 0:
+            raise ValueError(f"The number of points must not be negative, got {n}")
+        center, G = self.V[:, 0], self.V[:, 1:]
+        if self.nVar == 0:
+            return np.tile(center, (0 if self._is_cut_off_point() else n, 1))
+        if n == 0:
+            return np.zeros((0, self.dim))
+        star, empty = self.with_finite_predicate_box()
+        lb, ub = star.predicate_lb.reshape(-1), star.predicate_ub.reshape(-1)
+        if empty or np.any(lb > ub):
+            return np.zeros((0, self.dim))
+        rng = np.random.default_rng(seed)
+        kept = [self._drawn_predicate_points(lb, ub, 2 * n, rng)]
+        found = kept[0].shape[0]
+        if found < n:
+            lb, ub = self._predicate_bounding_box(lb, ub)
+        for _ in range(_SAMPLE_ROUNDS - 1):
+            if found >= n:
+                break
+            kept.append(self._drawn_predicate_points(lb, ub, 2 * n, rng))
+            found += kept[-1].shape[0]
+        if found == 0:
+            logger.warning("Star.sample: none of %d predicate points drawn satisfies the rows; "
+                           "no point is returned, and the star can still have points",
+                           2 * n * _SAMPLE_ROUNDS)
+        return center + np.vstack(kept)[:n] @ G.T
 
-        # Determine output dimension
-        if projection is not None:
-            out_dim = len(projection)
-            if out_dim not in [2, 3]:
-                raise ValueError(f"Projection must be to 2 or 3 dimensions, got {out_dim}")
-        else:
-            out_dim = self.dim
-            if out_dim not in [2, 3]:
-                raise ValueError(
-                    f"Star dimension is {out_dim}. Use projection=[i, j] or [i, j, k] "
-                    "to project to 2D or 3D for visualization."
-                )
-            projection = list(range(out_dim))
+    def _drawn_predicate_points(self, lb: np.ndarray, ub: np.ndarray, count: int,
+                                rng: np.random.Generator) -> np.ndarray:
+        """Those of `count` uniform draws from the box [lb, ub] that satisfy
+        every row of C a <= d, as rows."""
+        r = rng.random((count, self.nVar))
+        # A weighted mean of the two ends does not overflow where ub - lb
+        # would; the clip takes back the last rounding.
+        a = np.clip(lb * (1.0 - r) + ub * r, lb, ub)
+        if self.C.shape[0] == 0:
+            return a
+        # A row holds when its value, moved up by the rounding error of the
+        # computed sum, is at most d.
+        value = a @ self.C.T
+        error = rounded_sum_error(np.abs(a) @ np.abs(self.C).T, self.nVar, self.nVar)
+        return a[np.all(_add_dir(value, error, 1.0) <= self.d.reshape(-1), axis=1)]
 
-        # Extract Star components
-        center = self.V[:, 0]
-        generators = self.V[:, 1:]
-        n_alpha = generators.shape[1]
-
-        if n_alpha == 0:
-            # Degenerate case: single point
-            return center[projection].reshape(1, -1)
-
-        # Build bounds for alpha variables
-        pred_lb = self.predicate_lb.flatten() if self.predicate_lb is not None else -np.inf * np.ones(n_alpha)
-        pred_ub = self.predicate_ub.flatten() if self.predicate_ub is not None else np.inf * np.ones(n_alpha)
-        bounds = [(pred_lb[i], pred_ub[i]) for i in range(n_alpha)]
-
-        # Constraint matrix and RHS
-        C = self.C if self.C.size > 0 else None
-        d = self.d.flatten() if self.d.size > 0 else None
-
-        # Project generators to output dimension
-        proj_center = center[projection]
-        proj_generators = generators[projection, :]
-
-        # Generate directions based on dimension
-        if out_dim == 2:
-            # Circle: evenly spaced angles
-            angles = np.linspace(0, 2 * np.pi, n_directions, endpoint=False)
-            directions = np.column_stack([np.cos(angles), np.sin(angles)])
-        else:
-            # Sphere: Fibonacci lattice for uniform distribution
-            directions = self._fibonacci_sphere(n_directions)
-
-        # Find extreme points by optimizing in each direction
-        vertices = []
-        for direction in directions:
-            # Maximize direction @ x = direction @ (proj_center + proj_generators @ alpha)
-            # Equivalent to minimizing -(proj_generators.T @ direction) @ alpha
-            c_obj = -proj_generators.T @ direction
-
-            result = linprog(c_obj, A_ub=C, b_ub=d, bounds=bounds, method='highs')
-            if result.success:
-                alpha_opt = result.x
-                x_opt = proj_center + proj_generators @ alpha_opt
-                vertices.append(x_opt)
-
-        if len(vertices) < 3:
-            return np.array(vertices) if vertices else None
-
-        vertices = np.array(vertices)
-
-        # Get convex hull to get unique vertices in proper order
-        try:
-            hull = ConvexHull(vertices)
-            return vertices[hull.vertices]
-        except Exception:
-            # ConvexHull may fail for degenerate cases
-            return vertices
-
-    @staticmethod
-    def _fibonacci_sphere(n: int) -> np.ndarray:
-        """
-        Generate n approximately uniformly distributed points on a unit sphere.
-
-        Uses the Fibonacci lattice method.
-
-        Args:
-            n: Number of points
-
-        Returns:
-            Array of shape (n, 3) with unit vectors
-        """
-        points = []
-        phi = np.pi * (3.0 - np.sqrt(5.0))  # Golden angle
-
-        for i in range(n):
-            y = 1 - (i / (n - 1)) * 2  # y goes from 1 to -1
-            radius = np.sqrt(1 - y * y)
-            theta = phi * i
-
-            x = np.cos(theta) * radius
-            z = np.sin(theta) * radius
-
-            points.append([x, y, z])
-
-        return np.array(points)
+    def _predicate_bounding_box(self, lb: np.ndarray, ub: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The part of the box [lb, ub] that the rows C a <= d leave to each
+        variable alone: the bounds of the star whose points are its own
+        predicate points."""
+        if self.C.shape[0] == 0:
+            return lb, ub
+        identity = np.hstack([np.zeros((self.nVar, 1)), np.eye(self.nVar)])
+        predicate_points = Star._trusted(identity, self.C, self.d, lb.reshape(-1, 1), ub.reshape(-1, 1),
+                                         rounding_radius=np.zeros(self.nVar), token=next_token())
+        tight_lb, tight_ub = predicate_points.bounds()
+        tight_lb, tight_ub = np.maximum(lb, tight_lb), np.minimum(ub, tight_ub)
+        if np.any(tight_lb > tight_ub):
+            return lb, ub
+        return tight_lb, tight_ub
 
     # ======================== Reachability Analysis ========================
     # Note: Reachability analysis should be performed through NeuralNetwork.reach()

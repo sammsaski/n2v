@@ -15,10 +15,10 @@ empty set, a constraint row or a centre that is dropped.
 
 Hexatopes and octatopes are built from constraint lists written out in the
 test, and their exact counterparts from the meaning written out beside them
-(one row per constraint, the hexatope's anchor pinned to 0), never through
+(one row per constraint), never through
 ``membership.rows``. Their planted bugs: a binding two-variable row that is
-dropped or read the wrong way round, an anchor left free, an unbounded set
-read as bounded. A predicate box as narrow as the solver tolerance (where
+dropped or read the wrong way round, a row on one variable read against
+another variable, an unbounded set read as bounded. A predicate box as narrow as the solver tolerance (where
 the unscaled LP called 210 of 300 members non-members) checks the scaled
 LP, and planted solver points check that an
 answer is recomputed at the solver's point, never read from its objective.
@@ -511,7 +511,9 @@ def test_a_box_is_read_as_identity_generators_on_its_bounds():
 
 def _hexatope(c, G, constraints):
     """A Hexatope from its centre, generators and ``(i, j, b)`` rows
-    ``x_i - x_j <= b``; variable 0 is the anchor."""
+    ``x_i - x_j <= b``; ``None`` in the place of a variable is the constant
+    0, so ``(i, None, b)`` is ``x_i <= b`` and ``(None, j, b)`` is
+    ``-x_j <= b``."""
     G = np.array(G, dtype=float).reshape(len(c), -1)
     dcs = DifferenceConstraintSystem(G.shape[1])
     for i, j, b in constraints:
@@ -531,17 +533,18 @@ def _octatope(c, G, constraints):
 
 def _hexatope_lists(c, G, constraints):
     """The same hexatope as lists for :func:`_star` and :func:`_exact`: the
-    meaning written out, one row per constraint and the anchor pinned."""
+    meaning written out, one row per constraint."""
     p = len(G[0])
     C = []
     for i, j, _ in constraints:
         row = [0.0] * p
-        row[i] += 1.0
-        row[j] -= 1.0
+        if i is not None:
+            row[i] += 1.0
+        if j is not None:
+            row[j] -= 1.0
         C.append(row)
-    lb = [0.0] + [-np.inf] * (p - 1)
-    ub = [0.0] + [np.inf] * (p - 1)
-    return dict(c=c, G=G, C=C, d=[b for _, _, b in constraints], lb=lb, ub=ub)
+    return dict(c=c, G=G, C=C, d=[b for _, _, b in constraints],
+                lb=[-np.inf] * p, ub=[np.inf] * p)
 
 
 def _octatope_lists(c, G, constraints):
@@ -568,33 +571,33 @@ def _exact_open(c, G, C=(), d=(), lb=None, ub=None):
             R.vector(d), bound(open_(lb)), bound(open_(ub)))
 
 
-def test_a_hexatope_is_read_as_its_difference_rows_with_the_anchor_pinned():
-    """Every stored constraint is one row, read with its own two variables in
-    its own direction; the anchor is pinned whatever its generator column
-    holds, and no other variable gets a bound."""
-    h = _hexatope([1, 2], [[5, 1, 2, 0], [7, 3, 4, 1]],
-                  [(1, 0, 0.5), (0, 2, 0.25), (3, 1, -2), (2, 3, 4)])
+def test_a_hexatope_is_read_as_its_difference_rows():
+    """Every stored constraint is one row, read with its own variables in
+    its own direction: two variables, or one variable against the constant
+    0 on either side. No variable gets a bound outside the rows."""
+    h = _hexatope([1, 2], [[1, 2, 0], [3, 4, 1]],
+                  [(0, None, 0.5), (None, 1, 0.25), (2, 0, -2), (1, 2, 4)])
     c, G, C, d, lb, ub = M.rows(h)
     assert c.tolist() == [1, 2]
-    assert G.tolist() == [[5, 1, 2, 0], [7, 3, 4, 1]]
-    assert C.tolist() == [[-1, 1, 0, 0], [1, 0, -1, 0], [0, -1, 0, 1],
-                          [0, 0, 1, -1]]
+    assert G.tolist() == [[1, 2, 0], [3, 4, 1]]
+    assert C.tolist() == [[1, 0, 0], [0, -1, 0], [-1, 0, 1], [0, 1, -1]]
     assert d.tolist() == [0.5, 0.25, -2, 4]
-    assert lb.tolist() == [0, -np.inf, -np.inf, -np.inf]
-    assert ub.tolist() == [0, np.inf, np.inf, np.inf]
+    assert lb.tolist() == [-np.inf] * 3 and ub.tolist() == [np.inf] * 3
 
 
 def test_an_octatope_is_read_as_its_rows_with_both_coefficients():
-    """Two variables in either order and either sign; on one variable the two
-    coefficients add (``x_i <= b``, ``2 x_i <= b``, ``0 <= b``)."""
+    """Two variables in either order and either sign. A row given with both
+    coefficients on one variable is stored as the row it means and read as
+    stored: ``2 x_i <= b`` as ``x_i <= b / 2``, and ``0 <= b`` with b not
+    negative as no row."""
     o = _octatope([0, 1], [[1, 2, 3], [4, 5, 6]],
                   [(0, 2, 1, -1, 1.5), (2, 1, -1, -1, 2), (1, 1, 1, 0, 3),
                    (2, 2, 0, -1, 0.5), (0, 0, 1, 1, 1), (1, 1, 1, -1, 7)])
     c, G, C, d, lb, ub = M.rows(o)
     assert c.tolist() == [0, 1] and G.tolist() == [[1, 2, 3], [4, 5, 6]]
     assert C.tolist() == [[1, 0, -1], [0, -1, -1], [0, 1, 0], [0, 0, -1],
-                          [2, 0, 0], [0, 0, 0]]
-    assert d.tolist() == [1.5, 2, 3, 0.5, 1, 7]
+                          [1, 0, 0]]
+    assert d.tolist() == [1.5, 2, 3, 0.5, 0.5]
     assert lb.tolist() == [-np.inf] * 3 and ub.tolist() == [np.inf] * 3
 
 
@@ -617,10 +620,11 @@ def test_a_star_on_no_variable_keeps_its_rows():
 # --------------------------------------------------------------------------- #
 # Hexatope and octatope membership                                              #
 # --------------------------------------------------------------------------- #
-# x in [-1, 1]^2 with x1 - x2 <= 1/2, identity generators: the square with the
-# corner (1, -1) cut off along x1 - x2 = 1/2. Its bounding box is the square.
-HEX_CUT = [(1, 0, 1), (0, 1, 1), (2, 0, 1), (0, 2, 1), (1, 2, 0.5)]
-HEX_CUT_SET = dict(c=[0, 0], G=[[0, 1, 0], [0, 0, 1]], constraints=HEX_CUT)
+# x in [-1, 1]^2 with x0 - x1 <= 1/2, identity generators: the square with the
+# corner (1, -1) cut off along x0 - x1 = 1/2. Its bounding box is the square.
+HEX_CUT = [(0, None, 1), (None, 0, 1), (1, None, 1), (None, 1, 1),
+           (0, 1, 0.5)]
+HEX_CUT_SET = dict(c=[0, 0], G=[[1, 0], [0, 1]], constraints=HEX_CUT)
 # x in [-1, 1]^2 with x0 + x1 <= 1/2: the corner (1, 1) cut off.
 OCT_CUT = [(0, 0, 1, 0, 1), (0, 0, -1, 0, 1), (1, 1, 1, 0, 1),
            (1, 1, -1, 0, 1), (0, 1, 1, 1, 0.5)]
@@ -635,9 +639,9 @@ OCT_CUT_SET = dict(c=[0, 0], G=[[1, 0], [0, 1]], constraints=OCT_CUT)
 ])
 def test_a_difference_row_between_two_variables_cuts_the_hexatope(point,
                                                                   expected):
-    """The row x1 - x2 <= 1/2 binds: the box corner (1, -1) and the points
+    """The row x0 - x1 <= 1/2 binds: the box corner (1, -1) and the points
     near it are in the bounding box and not in the set. A reader that drops
-    the row, or reads it as x2 - x1, calls them members."""
+    the row, or reads it as x1 - x0, calls them members."""
     h = _hexatope(**HEX_CUT_SET)
     assert M.distance(h, point) == pytest.approx(expected, abs=NEAR)
     assert R.member(R.star(h), point) == (expected == 0)
@@ -657,21 +661,21 @@ def test_a_sum_row_cuts_the_octatope(point, expected):
     assert R.member(R.star(o), point) == (expected == 0)
 
 
-def test_the_anchor_of_a_hexatope_is_pinned_to_zero():
-    """The anchor stands for 0, whatever its generator column holds. A
-    reader that leaves it free (or bounds it to [-1, 1], as ``to_star``
-    does) takes points that need x0 != 0 as members."""
-    # y = x0 + x1 with -1 <= x1 - x0 <= 1: with x0 = 0 the segment [-1, 1];
-    # with x0 in [-1, 1] the segment [-3, 3]; with x0 free the whole line.
-    h = _hexatope([0], [[1, 1]], [(1, 0, 1), (0, 1, 1)])
-    for y, expected in [([0], 0), ([1], 0), ([-1], 0), ([2], 1), ([-3], 2),
-                        ([100], 99)]:
+def test_a_row_on_one_variable_of_a_hexatope_is_read_against_the_constant():
+    """``None`` in a row is the constant 0, on either side. A reader that
+    takes it for a variable reads ``x_i <= b`` as a difference of two
+    variables and takes points far outside as members."""
+    # y = x0 + x1 with -2 <= x0 <= 2 and -1 <= x1 <= 1: the segment [-3, 3].
+    # With None read as variable 0 the rows on x0 say 0 <= 2 and those on x1
+    # say -1 <= x1 - x0 <= 1: the whole line.
+    h = _hexatope([0], [[1, 1]], [(0, None, 2), (None, 0, 2), (1, None, 1),
+                                  (None, 1, 1)])
+    for y, expected in [([0], 0), ([3], 0), ([-3], 0), ([4], 1), ([-5], 2),
+                        ([100], 97)]:
         assert M.distance(h, y) == pytest.approx(expected, abs=NEAR), y
-    unpinned = _star([0], [[1, 1]], C=[[-1, 1], [1, -1]], d=[1, 1],
-                     lb=[-1, -1], ub=[1, 1])          # the to_star reading
-    assert M.distance(unpinned, [2]) == pytest.approx(0, abs=NEAR)
-    # After a split, x1 - x0 <= -1/2: pinned, x1 in [-1, -1/2].
-    split = _hexatope([0], [[0, 1]], [(1, 0, -0.5), (0, 1, 1)])
+    assert R.member(R.star(h), [3]) and not R.member(R.star(h), [4])
+    # After a split, x0 <= -1/2: x0 in [-1, -1/2].
+    split = _hexatope([0], [[1]], [(0, None, -0.5), (None, 0, 1)])
     assert M.distance(split, [-0.75]) == pytest.approx(0, abs=NEAR)
     assert M.distance(split, [0]) == pytest.approx(0.5, abs=NEAR)
     assert not R.member(R.star(split), [0])
@@ -679,10 +683,10 @@ def test_the_anchor_of_a_hexatope_is_pinned_to_zero():
 
 
 def test_an_unbounded_hexatope_and_octatope_are_read_as_unbounded():
-    """No row bounds x1 from below: every point below 1 is a member. The
+    """No row bounds x0 from below: every point below 1 is a member. The
     distance LP has an open direction and must still answer."""
-    h = _hexatope([0, 0], [[0, 1, 0], [0, 0, 1]], [(1, 0, 1), (2, 1, 0)])
-    # x1 <= 1 and x2 <= x1: the wedge below the diagonal and left of x = 1.
+    h = _hexatope([0, 0], [[1, 0], [0, 1]], [(0, None, 1), (1, 0, 0)])
+    # x0 <= 1 and x1 <= x0: the wedge below the diagonal and left of x = 1.
     for y, expected in [([-1e6, -2e6], 0), ([1, 1], 0), ([1, -5], 0),
                         ([3, 0], 2), ([0, 1], 0.5), ([-1e6, 0], 5e5)]:
         assert M.distance(h, y) == pytest.approx(expected, abs=1e-6), y
@@ -695,10 +699,15 @@ def test_an_unbounded_hexatope_and_octatope_are_read_as_unbounded():
 
 
 def test_an_infeasible_hexatope_or_octatope_is_empty():
-    """A negative cycle of differences, and ``0 <= -1`` on one variable."""
-    cycle = _hexatope([0], [[0, 1, 1]], [(1, 2, -1), (2, 1, -1), (1, 0, 5)])
+    """A negative cycle of differences, and ``0 <= -1`` on one variable,
+    which both systems keep as a mark and not as a row."""
+    cycle = _hexatope([0], [[1, 1]], [(0, 1, -1), (1, 0, -1), (0, None, 5)])
     assert M.distance(cycle, [0]) == float("inf")
     assert M.uncovered([cycle], [[0]]) == [(0, float("inf"))]
+    marked = _hexatope([0], [[1]], [(0, None, 1), (None, 0, 1), (0, 0, -1)])
+    assert marked.dcs.has_impossible_row
+    assert M.distance(marked, [0]) == float("inf")
+    assert not R.member(R.star(marked), [0])
     void = _octatope([0], [[1]], [(0, 0, 1, -1, -1), (0, 0, 1, 0, 1)])
     assert M.distance(void, [0]) == float("inf")
     assert not R.member(R.star(void), [0])
@@ -735,20 +744,20 @@ def test_from_bounds_holds_its_box_and_no_more(cls):
 
 
 def _random_hexatope(rng):
-    """Lists for a hand-built hexatope: an anchor with a generator column of
-    its own (which must not count), interval rows to the anchor on most
-    variables, and a few random difference rows."""
-    dim, p = int(rng.integers(1, 4)), int(rng.integers(3, 5))
+    """Lists for a hand-built hexatope: interval rows on most variables and
+    a few random difference rows, some of them against the constant 0."""
+    dim, p = int(rng.integers(1, 4)), int(rng.integers(2, 4))
     dyadic = lambda *shape: (rng.integers(-16, 17, shape) / 8).tolist()  # noqa: E731
     constraints = []
-    for i in range(1, p):
+    for i in range(p):
         if rng.random() < 0.85:
-            constraints.append((i, 0, float(rng.integers(0, 9) / 4)))
+            constraints.append((i, None, float(rng.integers(0, 9) / 4)))
         if rng.random() < 0.85:
-            constraints.append((0, i, float(rng.integers(0, 9) / 4)))
+            constraints.append((None, i, float(rng.integers(0, 9) / 4)))
     for _ in range(int(rng.integers(1, 4))):
-        i, j = rng.choice(p, size=2, replace=False)
-        constraints.append((int(i), int(j), float(rng.integers(-6, 9) / 8)))
+        i, j = (None if v == 0 else int(v) - 1
+                for v in rng.choice(p + 1, size=2, replace=False))
+        constraints.append((i, j, float(rng.integers(-6, 9) / 8)))
     return dict(c=dyadic(dim), G=dyadic(dim, p), constraints=constraints)
 
 
@@ -776,7 +785,6 @@ def _members_by_construction(rng, lists, count):
         if len(found) == count:
             break
         a = rng.integers(-16, 17, G.shape[1]) / 8
-        a = np.where(np.array(lists["lb"]) == 0, 0.0, a)       # the anchor
         if all(np.dot(row, a) <= rhs
                for row, rhs in zip(lists["C"], lists["d"])):
             found.append((c + G @ a).tolist())
@@ -785,8 +793,8 @@ def _members_by_construction(rng, lists, count):
 
 def _interval_rows_only(kind, spec):
     """The constraints of a random set without its random two-variable rows:
-    the rows to the anchor (hexatope) or on one variable (octatope)."""
-    keep = ((lambda con: 0 in con[:2]) if kind == "Hexatope"
+    the rows on one variable."""
+    keep = ((lambda con: None in con[:2]) if kind == "Hexatope"
             else (lambda con: con[0] == con[1]))
     return dict(spec, constraints=[con for con in spec["constraints"]
                                    if keep(con)])
@@ -1032,12 +1040,15 @@ def test_a_set_or_point_with_nan_is_an_error_not_an_answer():
         M.distance(s, [np.nan, 0])
     with pytest.raises(ValueError, match="NaN"):
         M.distance(Box(np.zeros(2), np.ones(2)), [0.5, np.nan])
-    broken = _star([0, 0], [[1, 0], [0, 1]], C=[[np.nan, 1]], d=[0],
+    # The public constructor refuses NaN, so each star is spoiled afterwards.
+    broken = _star([0, 0], [[1, 0], [0, 1]], C=[[0, 1]], d=[0],
                    lb=[-1, -1], ub=[1, 1])
+    broken.C[0, 0] = np.nan
     with pytest.raises(ValueError, match="NaN"):
         M.distance(broken, [0, 0])
-    no_rhs = _star([0, 0], [[1, 0], [0, 1]], C=[[1, 1]], d=[np.nan],
+    no_rhs = _star([0, 0], [[1, 0], [0, 1]], C=[[1, 1]], d=[0],
                    lb=[-1, -1], ub=[1, 1])
+    no_rhs.d[0, 0] = np.nan
     with pytest.raises(ValueError, match="NaN"):
         M.distance(no_rhs, [0, 0])
 

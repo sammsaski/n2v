@@ -83,14 +83,14 @@ def test_setrep_set_bytes_nonzero(fixture, request):
 
 @pytest.mark.parametrize("fixture", ["hexa_split_net", "octa_split_net"])
 def test_hexa_octa_mcf_solves_counted(fixture, request):
-    net, X = request.getfixturevalue(fixture)
-    # solver='mcf' forces the network-simplex path (both reps route through
-    # Hexatope._optimize_dcs_mcf, where n_mcf_solves is counted).
+    _, X = request.getfixturevalue(fixture)
+    # A range query with solver='mcf' runs the network simplex, which counts
+    # its solves: one per bound, two bounds for each of the two entries.
     with profile(level="layer") as p:
-        net.reach(X, method="approx", solver="mcf")
+        X.get_ranges(solver="mcf")
 
     total_mcf = p.subtree_counters(p.root).get("n_mcf_solves", 0)
-    assert total_mcf > 0
+    assert total_mcf == 4
 
 
 # --------------------------------------------------------------------------- #

@@ -1,96 +1,151 @@
 """
-Box (Hyper-rectangle) set representation.
-
-Represents an axis-aligned bounding box defined by lower and upper bounds.
-Translated from MATLAB NNV Box.m
+The box: an axis-aligned set given by a lower and an upper bound per entry.
 """
 
-import numpy as np
-from typing import Optional, Tuple, List, TYPE_CHECKING
+from typing import List, Optional, Tuple, Union
 
+import numpy as np
+
+from n2v.sets._membership import points_as_rows
+from n2v.sets.base import (ReachableSet, affine_operands, float64_copy,
+                           is_probabilistic, refuse_unordered_bounds)
+from n2v.sets.star import Star
+from n2v.sets.volume import VolumeEstimate, box_volume
+from n2v.sets.zono import Zono
 from n2v.utils.ns_certificate import (_add_dir, outward_center_radius,
                                      outward_interval_bounds)
 
-# TYPE_CHECKING imports for type hints (avoid circular import at runtime)
-if TYPE_CHECKING:
-    from n2v.sets.zono import Zono
 
-# NOTE: Runtime import of n2v.sets.zono kept inline to avoid circular dependencies
+def _refuse_operand(other, operation: str, takes: str = "a Box") -> None:
+    """Refuse an operand of Box.`operation` that is no Box.
 
-
-class Box:
+    Raises:
+        NotImplementedError: `other` is a sound set of another type.
+        TypeError: `other` is a probabilistic set, or no set.
     """
-    Hyper-rectangle class for representing bounded regions.
+    name = type(other).__name__
+    if isinstance(other, ReachableSet):
+        raise NotImplementedError(f"Box.{operation} takes {takes}, not a {name}")
+    if is_probabilistic(other):
+        raise TypeError(
+            f"Box.{operation} takes {takes}, got the probabilistic set {name}: the result of a "
+            f"Box operation is a sound set, and a probabilistic set may miss outputs")
+    raise TypeError(f"Box.{operation} takes {takes}, got {name}")
 
-    A Box is defined by lower and upper bound vectors:
-        B = {x | lb <= x <= ub}
+
+class Box(ReachableSet):
+    """
+    The box B = {x | lb <= x <= ub}.
+
+    A bound may be infinite: an entry may be unbounded on a side. A box
+    always holds at least one point, because the constructor refuses a lower
+    bound above its upper bound. Its arithmetic rounds the bounds outward,
+    so a box carries no rounding radius.
 
     Attributes:
-        lb: Lower-bound vector (n,) or (n, 1)
-        ub: Upper-bound vector (n,) or (n, 1)
-        dim: Dimensionality of the box
-        center: Center point of the box
-        generators: Generator matrix (zonotope representation)
+        lb: Lower bounds, a column (n, 1)
+        ub: Upper bounds, a column (n, 1)
+        dim: The number of entries n
+        shape: The shape of one point, (n,)
+        center: The center, a vector of n entries
+        generators: The generators of the box as a zonotope, one column per
+            entry whose two bounds differ
     """
 
     def __init__(self, lb: np.ndarray, ub: np.ndarray):
         """
-        Initialize a Box from lower and upper bounds.
+        Build a box from the caller's bounds.
+
+        The bounds are checked and stored as float64 copies, so the box does
+        not change when the caller changes an array afterwards.
 
         Args:
-            lb: Lower-bound vector (n,) or (n, 1)
-            ub: Upper-bound vector (n,) or (n, 1)
+            lb: Lower bounds: n entries as a vector or a column, or one number
+            ub: Upper bounds, in the same form
 
         Raises:
-            ValueError: If bounds have inconsistent dimensions
+            TypeError: a bound cannot be read as numbers.
+            ValueError: the bounds are not two vectors of one length, a bound
+                holds NaN, a lower bound lies above its upper bound, a lower
+                bound is +inf or an upper bound is -inf.
         """
-        # Convert to numpy arrays and ensure column vectors
-        lb = np.asarray(lb, dtype=np.float64)
-        ub = np.asarray(ub, dtype=np.float64)
-
-        # Ensure column vectors
-        if lb.ndim == 1:
-            lb = lb.reshape(-1, 1)
-        if ub.ndim == 1:
-            ub = ub.reshape(-1, 1)
-
-        # Validate dimensions
-        if lb.shape[1] != 1 or ub.shape[1] != 1:
-            raise ValueError("Lower and upper bounds must be column vectors")
+        lb = self._column("lb", lb)
+        ub = self._column("ub", ub)
         if lb.shape[0] != ub.shape[0]:
             raise ValueError("Lower and upper bounds must have same dimension")
+        refuse_unordered_bounds(lb, ub)
+        self._store(lb, ub)
 
-        # Validate bounds
-        if np.any(lb > ub):
-            raise ValueError("Lower bounds must be less than or equal to upper bounds")
+    @classmethod
+    def from_bounds(cls, lb: np.ndarray, ub: np.ndarray) -> 'Box':
+        """The box [lb, ub]: Box(lb, ub) under the name every set type has."""
+        return cls(lb, ub)
 
+    @staticmethod
+    def _column(name: str, bound) -> np.ndarray:
+        """`bound` as a float64 column of its own; one number is a box of dimension 1."""
+        bound = float64_copy(name, bound)
+        if bound.ndim <= 1:
+            return bound.reshape(-1, 1)
+        if bound.ndim != 2 or bound.shape[1] != 1:
+            raise ValueError("Lower and upper bounds must be column vectors")
+        return bound
+
+    @classmethod
+    def _trusted(cls, lb: np.ndarray, ub: np.ndarray) -> 'Box':
+        """A box over these very arrays: no check and no copy.
+
+        For library code whose bounds are its own float64 columns (n, 1)
+        with no NaN and no lower bound above its upper bound.
+        """
+        box = object.__new__(cls)
+        box._store(lb, ub)
+        return box
+
+    def _store(self, lb: np.ndarray, ub: np.ndarray) -> None:
+        """Set every attribute of a box. Both constructors end here."""
         self.lb = lb
         self.ub = ub
         self.dim = lb.shape[0]
 
-        # Zonotope representation c + G alpha, alpha in [-1, 1] (to_zono).
-        # The half-widths are rounded outward, so [c - r, c + r] contains
-        # [lb, ub] exactly; the round-to-nearest half-width missed an
-        # endpoint by an ulp in about half of all boxes. A coordinate with an
-        # infinite bound gets center 0 and an infinite half-width (see
-        # outward_center_radius).
-        self.center, vec = outward_center_radius(self.lb, self.ub)
+    @property
+    def shape(self) -> Tuple[int, ...]:
+        """The shape of one point of the box, (n,)."""
+        return (self.dim,)
 
-        # Generator matrix: diagonal with half-widths, zero columns removed
+    def _center_and_radius(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The center and the half-widths, two vectors of n entries.
 
-        try:
-            # Fast method: create diagonal matrix and remove zero columns
-            G = np.diag(vec.flatten())
-            non_zero_cols = np.any(G != 0, axis=0)
-            self.generators = G[:, non_zero_cols]
-        except MemoryError:
-            # Memory-efficient method for large sparse perturbations
-            non_zero_indices = np.where(vec.flatten() != 0)[0]
-            self.generators = np.zeros((self.dim, len(non_zero_indices)))
-            for i, idx in enumerate(non_zero_indices):
-                self.generators[idx, i] = vec[idx]
+        The half-widths are rounded outward, so [c - r, c + r] contains
+        [lb, ub] exactly. An entry with an infinite bound gets center 0 and
+        an infinite half-width (see outward_center_radius).
+        """
+        center, radius = outward_center_radius(self.lb, self.ub)
+        return center.reshape(-1), radius.reshape(-1)
+
+    @property
+    def center(self) -> np.ndarray:
+        """The center of the box, a vector of n entries (computed on each read)."""
+        return self._center_and_radius()[0]
+
+    @property
+    def generators(self) -> np.ndarray:
+        """The generators of the box as a zonotope, (n, k): one column per
+        entry whose half-width is not zero, holding that half-width (computed
+        on each read)."""
+        radius = self._center_and_radius()[1]
+        wide = np.flatnonzero(radius)
+        generators = np.zeros((self.dim, wide.size))
+        generators[wide, np.arange(wide.size)] = radius[wide]
+        return generators
+
+    def _is_bounded(self) -> bool:
+        """Whether every bound is finite."""
+        return bool(np.isfinite(self.lb).all() and np.isfinite(self.ub).all())
 
     def __repr__(self) -> str:
+        if self.dim == 0:
+            return "Box(dim=0)"
         return f"Box(dim={self.dim}, lb_range=[{self.lb.min():.3f}, {self.lb.max():.3f}], " \
                f"ub_range=[{self.ub.min():.3f}, {self.ub.max():.3f}])"
 
@@ -98,14 +153,19 @@ class Box:
 
     def single_partition(self, part_id: int, part_num: int) -> List['Box']:
         """
-        Partition a single dimension into smaller boxes.
+        Cut one entry of the box into parts of equal width.
 
         Args:
-            part_id: Index of dimension to partition (0-based)
-            part_num: Number of partitions
+            part_id: Index of the entry to cut (0-based)
+            part_num: Number of parts
 
         Returns:
-            List of Box objects
+            The parts, in order along the entry. Their union is the box and
+            neighbors share their cut point.
+
+        Raises:
+            ValueError: no such entry, fewer than one part, or more than one
+                part of an entry with an infinite bound.
         """
         if part_id < 0 or part_id >= self.dim:
             raise ValueError(f"Invalid partition index: {part_id}")
@@ -115,8 +175,12 @@ class Box:
         if part_num == 1:
             return [self]
 
-        boxes = []
         lo, hi = self.lb[part_id, 0], self.ub[part_id, 0]
+        if not (np.isfinite(lo) and np.isfinite(hi)):
+            raise ValueError(
+                f"Entry {part_id} of the box has an infinite bound, so it has "
+                f"no parts of equal width"
+            )
         interval = (hi - lo) / part_num
         # Cut points in round-to-nearest, shared by adjacent pieces so there
         # are no gaps; the outer ends are the box's own bounds, since
@@ -124,6 +188,7 @@ class Box:
         cuts = np.clip(lo + np.arange(part_num + 1) * interval, lo, hi)
         cuts[0], cuts[-1] = lo, hi
 
+        boxes = []
         for i in range(part_num):
             new_lb = self.lb.copy()
             new_ub = self.ub.copy()
@@ -135,19 +200,20 @@ class Box:
 
     def partition(self, part_indexes: List[int], part_numbers: List[int]) -> List['Box']:
         """
-        Partition multiple dimensions of the box.
+        Cut several entries of the box into parts of equal width.
 
         Args:
-            part_indexes: Indices of dimensions to partition
-            part_numbers: Number of partitions for each dimension
+            part_indexes: Indices of the entries to cut
+            part_numbers: Number of parts for each of them
 
         Returns:
-            List of Box objects (product of all partitions)
+            The boxes of the grid (one per combination of parts)
         """
         if len(part_indexes) != len(part_numbers):
             raise ValueError("part_indexes and part_numbers must have same length")
 
         boxes = [self]
+
         for idx, num in zip(part_indexes, part_numbers):
             new_boxes = []
             for box in boxes:
@@ -160,27 +226,26 @@ class Box:
 
     def affine_map(self, W: np.ndarray, b: Optional[np.ndarray] = None) -> 'Box':
         """
-        Apply affine transformation to the box: W*x + b.
+        The smallest box around the image of this box under x -> W x + b.
 
-        Each output bound is ``b_i + sum_j min/max(W_ij lb_j, W_ij ub_j)``,
-        rounded outward (``outward_interval_bounds``), so the result
-        contains the exact image of the box. The earlier center/radius form
-        rounded to nearest and could shrink the box by a few ulps, which the
-        rigorous Box check in ``verify_specification`` then turned into a
-        false UNSAT for a spec touching the true range.
+        Each output bound is b_i + sum_j min/max(W_ij lb_j, W_ij ub_j),
+        rounded outward (outward_interval_bounds), so the result contains the
+        exact image of the box. The image itself is a box only when W has one
+        nonzero entry per row.
 
         Args:
-            W: Mapping matrix (m, n)
+            W: Mapping matrix (m, n), or one row of n entries
             b: Mapping vector (m,) or (m, 1), optional
 
         Returns:
             New Box object
+
+        Raises:
+            ValueError: W is not a matrix with n columns, b does not have one
+                entry per row of W, or W or b holds NaN.
         """
-        W = np.asarray(W, dtype=np.float64)
-        if W.ndim == 1:
-            W = W.reshape(1, -1)
-        center = (np.zeros(W.shape[0]) if b is None
-                  else np.asarray(b, dtype=np.float64).reshape(-1))
+        W, b = affine_operands(W, b, self.dim)
+        center = np.zeros(W.shape[0]) if b is None else b
         new_lb, new_ub = outward_interval_bounds(
             center, W, self.lb.reshape(-1), self.ub.reshape(-1))
         return Box(new_lb.reshape(-1, 1), new_ub.reshape(-1, 1))
@@ -188,17 +253,23 @@ class Box:
     # ======================== Conversion Methods ========================
 
     def to_zono(self) -> 'Zono':
-        """Convert Box to Zonotope representation.
+        """The box as a zonotope: center + generators alpha, alpha in [-1, 1].
 
-        The zonotope ``center + generators alpha``, ``alpha in [-1, 1]``,
-        contains the box exactly: the half-widths are rounded outward (see
-        ``__init__``).
+        The half-widths are rounded outward, so the zonotope contains the
+        box, and is larger by at most one unit in the last place per side.
+
+        Raises:
+            ValueError: the box has an infinite bound (a zonotope has no
+                infinite generator).
         """
-        from .zono import Zono
+        if not self._is_bounded():
+            raise ValueError(
+                "A box with an infinite bound has no zonotope form: a zonotope "
+                "has no infinite generator")
         return Zono(self.center, self.generators)
 
     def to_star(self) -> 'Star':
-        """Convert Box to Star set representation.
+        """The box as a star over variables in [-1, 1].
 
         The star is in NORMALISED coordinates (``c + rad * alpha``,
         ``alpha in [-1, 1]``); reconstructing a corner from ``alpha = +-1``
@@ -206,55 +277,102 @@ class Box:
         bounds are attached so witness code can snap a point back into the
         user's box before it is emitted (a zero-tolerance replay rejects a
         witness 1 ulp outside the box).
+
+        Raises:
+            ValueError: the box has an infinite bound (the generator of that
+                entry would be infinite).
         """
+        if not self._is_bounded():
+            raise ValueError(
+                "A box with an infinite bound has no star over variables in "
+                "[-1, 1]: the generator of that entry would be infinite")
         S = self.to_zono().to_star()
         S._raw_lb = np.asarray(self.lb, dtype=np.float64).reshape(-1).copy()
         S._raw_ub = np.asarray(self.ub, dtype=np.float64).reshape(-1).copy()
         return S
 
+    def volume(self, *, method: Optional[str] = None, n_samples: int = 100_000, seed: int = 0,
+               confidence: float = 0.99, lp_solver: Optional[str] = None) -> VolumeEstimate:
+        """The volume of the box: the product of its widths, exact
+        (n2v.sets.volume.box_volume).
+
+        A box with an entry of width 0 has volume 0. Any other box with an
+        infinite bound has an infinite volume. method='mc' asks for the
+        sampled estimate that every set type offers (ReachableSet.volume);
+        the other options belong to it.
+        """
+        if method == 'mc':
+            return super().volume(method=method, n_samples=n_samples, seed=seed,
+                                  confidence=confidence, lp_solver=lp_solver)
+        if method not in (None, 'exact'):
+            raise ValueError(f"method must be 'exact', 'mc' or None, got {method!r}")
+        return box_volume(self.lb, self.ub)
+
     # ======================== Sampling Methods ========================
 
-    def sample(self, N: int) -> np.ndarray:
+    def sample(self, n: int, *, seed: Optional[int] = None) -> np.ndarray:
         """
-        Generate random samples within the box.
+        Draw points of the box, uniformly at random.
 
         Args:
-            N: Number of samples
+            n: Number of points
+            seed: Seed of the draw; the same seed gives the same points
 
         Returns:
-            Array of shape (dim, N) with sampled points
+            The points as rows, (n, dim). Every one lies in the box.
+
+        Raises:
+            ValueError: n is negative, or the box has an infinite bound (it
+                has no uniform distribution).
         """
-        samples = (self.ub - self.lb) * np.random.rand(self.dim, N) + self.lb
-        return samples
+        if n < 0:
+            raise ValueError(f"The number of points must not be negative, got {n}")
+        if not self._is_bounded():
+            raise ValueError(
+                "A box with an infinite bound has no uniform distribution to draw from")
+        lb, ub = self.lb.reshape(-1), self.ub.reshape(-1)
+        r = np.random.default_rng(seed).random((n, self.dim))
+        # A weighted mean of the two ends does not overflow where ub - lb
+        # would; the clip takes back the last rounding.
+        return np.clip(lb * (1.0 - r) + ub * r, lb, ub)
 
     # ======================== Getter Methods ========================
 
+    def bounds(self, *, lp_solver: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        The lower and the upper bound of every entry.
+
+        Args:
+            lp_solver: Not used. Every set type takes it; a box solves no LP.
+
+        Returns:
+            (lb, ub): two new vectors of n entries, exact for a box.
+        """
+        return self.lb.reshape(-1).copy(), self.ub.reshape(-1).copy()
+
+    def estimate_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The same as bounds(): the bounds of a box need no estimate."""
+        return self.bounds()
+
     def get_range(self) -> Tuple[np.ndarray, np.ndarray]:
-        """Get lower and upper bounds."""
-        return self.lb, self.ub
+        """The bounds as two new columns (n, 1). An older name of bounds()."""
+        return self.lb.copy(), self.ub.copy()
 
     def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Estimate lower and upper bounds for all dimensions.
-
-        For boxes, this is exact since the bounds are stored directly.
-
-        Returns:
-            Tuple of (lb, ub) arrays
-        """
-        return self.lb, self.ub
+        """The bounds as two new columns (n, 1). An older name of estimate_bounds()."""
+        return self.lb.copy(), self.ub.copy()
 
     def get_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Get exact lower and upper bounds for all dimensions.
+        """The bounds as two new columns (n, 1). An older name of bounds()."""
+        return self.lb.copy(), self.ub.copy()
 
-        For boxes, this is identical to estimate_ranges() since bounds are stored directly.
-        This method exists for API consistency with Star and other set types.
+    def is_empty(self, *, lp_solver: Optional[str] = None) -> bool:
+        """False: a box always holds a point (see the class docstring).
 
-        Returns:
-            Tuple of (lb, ub) arrays
+        Args:
+            lp_solver: Not used. Every set type takes it; a box solves no LP.
         """
-        return self.lb, self.ub
+        return False
 
     def get_vertices(self) -> np.ndarray:
         """
@@ -275,9 +393,26 @@ class Box:
 
         # Remove duplicate vertices
         vertices = np.unique(vertices, axis=1)
+
         return vertices
 
     # ======================== Set Operations ========================
+
+    def _checked_operand(self, other, operation: str) -> 'Box':
+        """`other`, once it is known to be a box of this dimension.
+
+        Raises:
+            NotImplementedError: `other` is a sound set of another type.
+            TypeError: `other` is a probabilistic set, or no set.
+            ValueError: `other` is a box of another dimension.
+        """
+        if not isinstance(other, Box):
+            _refuse_operand(other, operation)
+        if self.dim != other.dim:
+            raise ValueError(
+                f"Dimension mismatch: self has dim {self.dim}, other has dim {other.dim}"
+            )
+        return other
 
     def minkowski_sum(self, other: 'Box') -> 'Box':
         """
@@ -295,64 +430,67 @@ class Box:
 
         Raises:
             ValueError: If dimensions don't match
+            NotImplementedError: If other is a set of another type
         """
-        if self.dim != other.dim:
-            raise ValueError(
-                f"Dimension mismatch: self has dim {self.dim}, other has dim {other.dim}"
-            )
-
+        other = self._checked_operand(other, "minkowski_sum")
         # Rounded outward: the sum contains every x + y.
         new_lb = _add_dir(self.lb, other.lb, -1.0)
         new_ub = _add_dir(self.ub, other.ub, 1.0)
+
         return Box(new_lb, new_ub)
 
     def convex_hull(self, other: 'Box') -> 'Box':
         """
-        Compute the convex hull of two boxes.
+        Compute the smallest box that contains both boxes.
 
-        For axis-aligned boxes, the convex hull is the smallest box containing both.
+        It encloses their convex hull, which is a box only in special cases.
 
         Args:
             other: Another Box of the same dimension
 
         Returns:
-            New Box representing the convex hull
+            New Box containing both boxes
 
         Raises:
             ValueError: If dimensions don't match
+            NotImplementedError: If other is a set of another type
         """
-        if self.dim != other.dim:
-            raise ValueError(
-                f"Dimension mismatch: self has dim {self.dim}, other has dim {other.dim}"
-            )
-
+        other = self._checked_operand(other, "convex_hull")
         hull_lb = np.minimum(self.lb, other.lb)
         hull_ub = np.maximum(self.ub, other.ub)
+
         return Box(hull_lb, hull_ub)
 
-    def contains(self, point: np.ndarray) -> bool:
+    def contains(self, points: np.ndarray, *, tol: float = 0.0) -> Union[bool, np.ndarray]:
         """
-        Check if a point is contained in the box.
+        Whether points lie in the box.
+
+        A point of the box is never rejected. A point outside is accepted
+        only when no entry is farther than `tol` from the box. A point with
+        NaN is not a member.
 
         Args:
-            point: Point to check, shape (dim,) or (dim, 1)
+            points: One point (n entries, as a vector or a column), or
+                several points as rows, (N, n)
+            tol: How far outside a point may lie and still be accepted;
+                0 by default
 
         Returns:
-            True if point is inside the box (inclusive of boundaries)
+            A bool for one point; an array of N bools for N rows.
 
         Raises:
-            ValueError: If point dimension doesn't match box dimension
+            ValueError: the points do not have n entries each, or tol is
+                negative, infinite or NaN.
         """
-        point = np.asarray(point, dtype=np.float64)
-        if point.ndim == 1:
-            point = point.reshape(-1, 1)
-
-        if point.shape[0] != self.dim:
-            raise ValueError(
-                f"Point dimension {point.shape[0]} doesn't match box dimension {self.dim}"
-            )
-
-        return bool(np.all(point >= self.lb) and np.all(point <= self.ub))
+        if not 0 <= tol < np.inf:
+            raise ValueError(f"tol must be a finite number that is not negative, got {tol!r}")
+        rows, one_point = points_as_rows(points, self.dim, "box")
+        lb, ub = self.lb.reshape(-1), self.ub.reshape(-1)
+        if tol > 0:
+            # Rounded toward the box, so the accepted region is not wider than tol.
+            lb, ub = _add_dir(lb, -tol, 1.0), _add_dir(ub, tol, -1.0)
+        inside = np.all((rows >= lb) & (rows <= ub), axis=1)
+        return bool(inside[0]) if one_point else inside
 
     def intersect(self, other: 'Box') -> Optional['Box']:
         """
@@ -366,12 +504,9 @@ class Box:
 
         Raises:
             ValueError: If dimensions don't match
+            NotImplementedError: If other is a set of another type
         """
-        if self.dim != other.dim:
-            raise ValueError(
-                f"Dimension mismatch: self has dim {self.dim}, other has dim {other.dim}"
-            )
-
+        other = self._checked_operand(other, "intersect")
         new_lb = np.maximum(self.lb, other.lb)
         new_ub = np.minimum(self.ub, other.ub)
 
@@ -396,8 +531,9 @@ class Box:
 
         Raises:
             ValueError: If dimensions don't match
+            NotImplementedError: If other is a set of another type
         """
-        return self.convex_hull(other)
+        return self.convex_hull(self._checked_operand(other, "union"))
 
     # ======================== Static Methods ========================
 
@@ -407,13 +543,22 @@ class Box:
         Compute bounding box that contains all input boxes.
 
         Args:
-            boxes: List of Box objects
+            boxes: List of Box objects of one dimension
 
         Returns:
             Single Box containing all input boxes
+
+        Raises:
+            ValueError: If the list is empty or the dimensions differ
+            NotImplementedError: If a member is a sound set of another type
+            TypeError: If a member is a probabilistic set, or no set
         """
         if not boxes:
             raise ValueError("Cannot compute hull of empty box list")
+        if not isinstance(boxes[0], Box):
+            _refuse_operand(boxes[0], "box_hull", takes="boxes")
+        for box in boxes[1:]:
+            boxes[0]._checked_operand(box, "box_hull")
 
         all_lb = np.hstack([box.lb for box in boxes])
         all_ub = np.hstack([box.ub for box in boxes])
@@ -422,19 +567,3 @@ class Box:
         hull_ub = np.max(all_ub, axis=1, keepdims=True)
 
         return Box(hull_lb, hull_ub)
-
-    # ======================== Reachability Analysis ========================
-    # Note: Reachability analysis should be performed through NeuralNetwork.reach()
-    # instead of calling reach() on set objects directly. This maintains proper
-    # separation of concerns where sets represent geometric objects and reachability
-    # is a neural network operation.
-    #
-    # Example usage:
-    #     from n2v.nn import NeuralNetwork
-    #     from n2v.sets import Box
-    #     import torch.nn as nn
-    #
-    #     model = nn.Sequential(nn.Linear(2, 5), nn.ReLU(), nn.Linear(5, 1))
-    #     net = NeuralNetwork(model)
-    #     input_box = Box(lb, ub)
-    #     output_boxes = net.reach(input_box, method='approx')

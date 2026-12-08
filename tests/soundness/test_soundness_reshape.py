@@ -124,7 +124,7 @@ def test_image_reshape_alone_holds_every_output(tmp_path, target, kind, form):
     Catches a flattening in stored height, width, channel order (the
     one-entry branch and the branch of every other rank), a centre and
     generators reordered differently (ImageZono), an ImageZono taking the
-    plain Zono rule (it is a Zono subclass), a 3-D target stored without the
+    plain Zono rule, a 3-D target stored without the
     channel-first to channel-last conversion or transposed, an image
     labelled with the input's height, width and channels, a -1 inside the
     image target resolved at the wrong axis, and a rule that mishandles an

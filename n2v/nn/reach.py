@@ -45,7 +45,6 @@ from onnx2torch.node_converters.reduce import (
 from n2v.nn.layer_ops.batchnorm_reach import (
     _batchnorm_single_box, _bn_fold_mag, _get_bn_params,
 )
-from n2v.nn.layer_ops.flatten_reach import _flatten_imagezono_chw
 from n2v.nn.layer_ops.bilinear_matmul_reach import (
     bilinear_matmul_star,
     bilinear_matmul_zono,
@@ -334,9 +333,8 @@ def reach_pytorch_model(
         # bounds over the full polytope (a sound no-op for finite boxes); an
         # infeasible input set reaches nothing. Runs after the config is
         # unpacked so the caller's LP solver is used.
-        from n2v.sets.predicate_box import ensure_finite_predicate_box
-        input_set, _empty = ensure_finite_predicate_box(
-            input_set, lp_solver=kwargs.get('lp_solver'))
+        input_set, _empty = input_set.with_finite_predicate_box(
+            lp_solver=kwargs.get('lp_solver'))
         if _empty:
             return []
 
@@ -354,7 +352,7 @@ def reach_pytorch_model(
     elif isinstance(input_set, Star):
         if method not in ('exact', 'approx'):
             raise ValueError(f"Star supports 'exact' or 'approx', got '{method}'")
-    elif isinstance(input_set, Zono):
+    elif isinstance(input_set, (Zono, ImageZono)):
         if method != 'approx':
             raise ValueError(f"Zono only supports 'approx', got '{method}'")
     elif isinstance(input_set, Box):
@@ -1144,7 +1142,7 @@ def _with_tag_variable(s: Union[Star, ImageStar], tag: float):
     if isinstance(s, ImageStar):
         out = ImageStar(V, C, d, plb, pub)
     else:
-        out = Star(V, C, d, plb, pub, outer_zono=s.Z)
+        out = Star(V, C, d, plb, pub)
     out.state_lb, out.state_ub = s.state_lb, s.state_ub
     return out
 
@@ -1232,9 +1230,8 @@ def _handle_onnx_reduce_flat(
     if not (hasattr(first_arg, 'name') and first_arg.name in node_values):
         return None
     input_sets = node_values[first_arg.name]
-    # ImageZono is a Zono subclass, so it must be excluded by name: its rows
-    # are in HWC order, and the reduction matrix below assumes the tensor's
-    # row-major (CHW) order.
+    # An image set is excluded: its rows are in HWC order, and the reduction
+    # matrix below assumes the tensor's row-major (CHW) order.
     if (not input_sets
             or isinstance(input_sets[0], (ImageStar, ImageZono))
             or not isinstance(input_sets[0], (Star, Zono, Box))):
@@ -2101,7 +2098,7 @@ def _handle_bilinear_matmul(
     if isinstance(first, Star):
         return bilinear_matmul_star(
             left_sets, right_sets, left_shape, right_shape)
-    if isinstance(first, Zono):
+    if isinstance(first, (Zono, ImageZono)):
         return bilinear_matmul_zono(
             left_sets, right_sets, left_shape, right_shape)
     if isinstance(first, Box):
@@ -2294,10 +2291,10 @@ def _coerce_set_types(sa: Any, sb: Any) -> Tuple[Any, Any]:
 
     # ImageZono + Zono -> flatten ImageZono in CHW order, like
     # flatten_to_star above (its c/V are stored in HWC order)
-    if isinstance(sa, ImageZono) and isinstance(sb, Zono) and not isinstance(sb, ImageZono):
-        return _flatten_imagezono_chw(sa), sb
-    if isinstance(sb, ImageZono) and isinstance(sa, Zono) and not isinstance(sa, ImageZono):
-        return sa, _flatten_imagezono_chw(sb)
+    if isinstance(sa, ImageZono) and isinstance(sb, Zono):
+        return sa.flatten_to_zono(), sb
+    if isinstance(sb, ImageZono) and isinstance(sa, Zono):
+        return sa, sb.flatten_to_zono()
 
     return sa, sb
 
@@ -2760,7 +2757,7 @@ def _mul_sets(sets_a: List, sets_b: List,
 
         if isinstance(sa, Box) and isinstance(sb, Box):
             output_sets.append(_mul_boxes(sa, sb))
-        elif isinstance(sa, Zono) and isinstance(sb, Zono):
+        elif isinstance(sa, (Zono, ImageZono)) and isinstance(sb, (Zono, ImageZono)):
             output_sets.append(_mul_zonos(sa, sb))
         elif isinstance(sa, Star) and isinstance(sb, Star):
             output_sets.append(_mul_stars_mccormick(sa, sb, lp_solver))
@@ -3564,7 +3561,7 @@ def _const_set_like(template: Any, const_flat: np.ndarray) -> Any:
         V[:, 0] = const_flat
         return Star(V, template.C, template.d,
                     template.predicate_lb, template.predicate_ub)
-    if isinstance(template, Zono):
+    if isinstance(template, (Zono, ImageZono)):
         V = np.zeros((d, template.V.shape[1]))
         return Zono(const_flat.reshape(-1, 1), V)
     if isinstance(template, Box):
@@ -3710,8 +3707,7 @@ def _slice_set(s: Any, slices_by_axis: Dict[int, slice]) -> Any:
         )
 
     elif isinstance(s, ImageZono):
-        # Before the Zono branch (ImageZono is a Zono subclass): c and V
-        # are flat in HWC order, so view them as (H, W, C, ...) and slice
+        # c and V are flat in HWC order, so view them as (H, W, C, ...) and slice
         # the first three axes, as for ImageStar.
         h, w, c = s.height, s.width, s.num_channels
         n_gen = s.V.shape[1]

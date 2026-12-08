@@ -241,7 +241,7 @@ def _entries(s):
     chunk length produces)."""
     if isinstance(s, ImageStar):
         return int(np.prod(np.shape(s.V)[:3]))
-    if isinstance(s, Zono):                       # ImageZono included
+    if isinstance(s, (Zono, ImageZono)):
         return int(np.asarray(s.c).size)
     if isinstance(s, Star):
         return int(np.shape(s.V)[0])

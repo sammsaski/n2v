@@ -44,7 +44,7 @@ def test_relaxed_reach_is_sound_overapproximation(seed):
     # Sample inputs, forward exactly, assert containment in the over-approx star.
     X = rng.uniform(lb, ub, size=(400, 3))
     Y = _forward(net, X)
-    inside = S_out.contains(Y, method="lp")
+    inside = S_out.contains(Y)
     assert np.all(inside), f"{(~inside).sum()}/400 exact outputs outside the relaxed star"
 
 
@@ -256,7 +256,7 @@ def test_conv_layer_reach_is_sound_and_decides():
     S_in = Star.from_bounds(lb, ub)
     out, _ = relaxed_reach(S_in, layers)
     X = np.random.default_rng(0).uniform(lb, ub, size=(300, 3))
-    inside = out.contains(_forward(m, X), method="lp")
+    inside = out.contains(_forward(m, X))
     assert np.all(inside), f"{(~inside).sum()}/300 exact outputs outside"
 
     lo, hi = out.get_ranges()

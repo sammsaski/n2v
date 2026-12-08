@@ -1,5 +1,5 @@
 """Soundness cells for the operations of ``Star`` other than its range
-queries, and for ``n2v/sets/predicate_box.py``.
+queries, and for ``n2v/sets/_predicate_box.py``.
 
 Covered, each with the promise checked:
 
@@ -19,14 +19,14 @@ Covered, each with the promise checked:
 - ``Star.is_empty_set``: True exactly when the predicate polytope is empty
   (decided here in rationals), with the default and a named LP solver, and
   through ``verify_specification`` where a wrong True is a false UNSAT.
-- ``Star.contains`` (both the LP and the algebraic path): True exactly for
-  member points, one point or a batch.
+- `Star.contains`: True for every member point and False for every point
+  outside by a margin, one point or a batch.
 - ``Star.to_image_star``: the flat order read as height, width, channel
   (direct, and through ReLU then pooling on a tall two-channel image).
 - ``Star.sample``: member points only, also when the star stores wrong state
-  bounds; ``Star.get_vertices`` and ``Star._fibonacci_sphere``: points of
+  bounds; star_vertices of n2v.sets.plot: points of
   the star, and every vertex of a polygon or a box.
-- ``ensure_finite_predicate_box``: a finite box that holds every feasible
+- ``Star.with_finite_predicate_box``: a finite box that holds every feasible
   predicate point and the same set; empty reported only when empty; a
   refusal (``ValueError``) where no trustworthy box exists (direct, and
   through ``reach`` of a star without a predicate box, exact and approx).
@@ -59,10 +59,12 @@ import pytest
 import torch
 import torch.nn as nn
 from onnx import helper
+from scipy.optimize import linprog
 
+import n2v.sets.star as star_module
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets import HalfSpace, Star
-from n2v.sets.predicate_box import ensure_finite_predicate_box
+from n2v.sets.plot import star_vertices
 from n2v.sets.star import fresh_predicate_tag
 from n2v.utils.lpsolver import LPFailure
 from n2v.utils.model_loader import load_onnx
@@ -72,7 +74,6 @@ from tests._oracles.membership import distance
 from tests.cell_support import (assert_covered, image_set, pixel_box,
                                 reach_model, replay_torch, samples,
                                 save_onnx)
-from tests.known_bugs import known_bug
 
 INF = float("inf")
 
@@ -353,13 +354,7 @@ def test_fresh_from_bounds_is_the_box_over_one_new_unused_variable():
 
 @pytest.mark.parametrize("low", [
     -2.0 ** 20,
-    pytest.param(-INF, marks=known_bug(
-        8, "Star.from_bounds (Box.to_star) of a box with an infinite bound "
-           "returns a star whose generator for that entry is infinite and "
-           "whose centre is 0 (a NaN bound is read the same way), which is "
-           "not a set, where a refusal or an unbounded predicate variable is "
-           "due; Star.fresh_from_bounds does the same (the route of registry "
-           "ACT-7)")),
+    -INF,
 ], ids=["far-finite", "infinite"])
 def test_from_bounds_of_a_box_with_a_far_lower_bound(low):
     """``Star.from_bounds`` of the box [low, 1] x [0, 1] is refused with
@@ -739,9 +734,8 @@ def _probe(name):
     return exact, star, inside, outside
 
 
-@pytest.mark.parametrize("method", ["lp", "algebraic"])
 @pytest.mark.parametrize("name", ["rows", "tall", "offset-box", "no-box"])
-def test_contains_answers_by_the_rows_and_the_box(name, method):
+def test_contains_answers_by_the_rows_and_the_box(name):
     """``Star.contains`` accepts the vertices and midpoints of the set and
     rejects points beyond a vertex (inside the bounding box where a row cuts
     it), points outside the predicate box by 2^-16 while every row holds,
@@ -749,97 +743,80 @@ def test_contains_answers_by_the_rows_and_the_box(name, method):
     entries than variables, a point off the plane of its generators; as one
     point (both shapes) and as a batch. Catches the rows ignored, the
     predicate box padded, the point taken relative to the centre with the
-    wrong sign, and the residual test of the algebraic path dropped."""
+    wrong sign, and the test against the plane of the generators dropped."""
     exact, star, inside, outside = _probe(name)
     for y in outside:
         if distance(star, y) <= 1e-9:
             pytest.fail(f"test data: {y} is a non-member within 1e-9")
     for y in inside:
-        assert star.contains(y, method=method) is True, y
+        assert star.contains(y) is True, y
     for y in outside:
-        assert star.contains(y.reshape(-1, 1), method=method) is False, y
-    batch = star.contains(np.vstack(inside + outside), method=method)
+        assert star.contains(y.reshape(-1, 1)) is False, y
+    batch = star.contains(np.vstack(inside + outside))
     assert batch.tolist() == [True] * len(inside) + [False] * len(outside)
 
 
 _POINT = np.array([1.5, -2.0, 0.25])
 
 
-@pytest.mark.parametrize("method, rows", [
-    pytest.param("lp", None, marks=known_bug(
-        8, "Star.contains(method='lp') of a star with no predicate variable "
-           "hands the LP solver a problem with no variable, which raises, "
-           "and _contains_lp reads the exception as 'not a member': the "
-           "point star rejects its own point")),
-    ("algebraic", None),
-    ("lp", -0.25),
-    pytest.param("algebraic", -0.25, marks=known_bug(
-        8, "Star._contains_algebraic skips the rows of a star with no "
-           "predicate variable (its C has no column), so a point star "
-           "emptied by a row 0 <= d with d < 0 still contains its point")),
-], ids=["lp-point", "algebraic-point", "lp-empty-point",
-        "algebraic-empty-point"])
-def test_contains_of_a_point_star(method, rows):
+@pytest.mark.parametrize("rows", [None, -0.25], ids=["point", "empty-point"])
+def test_contains_of_a_point_star(rows):
     """A star with no predicate variable is its centre, or nothing when a row
     ``0 <= d`` has ``d < 0`` (the form a point cut off by a half-space
     takes): ``contains`` accepts the centre exactly when the set is not
-    empty, and never accepts another point."""
+    empty, and never accepts another point. `sample` returns the centre
+    for the one and no point for the other."""
     C = None if rows is None else np.zeros((1, 0))
     d = None if rows is None else np.array([[rows]])
     star = Star(_POINT.reshape(-1, 1), C, d)
     empty = rows is not None and rows < 0
-    assert star.contains(_POINT + np.array([0.0, 0.25, 0.0]),
-                         method=method) is False
-    assert star.contains(_POINT, method=method) is (not empty)
+    assert star.contains(_POINT + np.array([0.0, 0.25, 0.0])) is False
+    assert star.contains(_POINT) is (not empty)
+    assert star.sample(2).tolist() == ([] if empty else [_POINT.tolist()] * 2)
 
 
-@pytest.mark.parametrize("undecided", [
-    False,
-    pytest.param(True, marks=known_bug(
-        8, "Star._contains_lp catches every exception of the feasibility "
-           "LP (an LPFailure: no solve decided, a solver that is not "
-           "installed or whose licence expired) and reports 'not a member', "
-           "so a member is rejected where a refusal is due")),
-], ids=["decided", "undecided"])
+@pytest.mark.parametrize("undecided", [False, True],
+                         ids=["decided", "undecided"])
 def test_contains_never_reads_an_undecided_lp_as_not_a_member(undecided,
                                                               monkeypatch):
-    """When the feasibility LP of ``contains`` decides nothing
-    (``check_feasibility`` raises ``LPFailure``, injected here), a member
-    must not be reported as a non-member: the call raises or answers True.
-    The 'decided' case is the passing neighbour with the real solver."""
+    """When the feasibility LP of `contains` decides nothing
+    (`check_feasibility` raises `LPFailure`, injected here), a member must
+    not be reported as a non-member: the call raises or answers True. The
+    'decided' case is the passing neighbour with the real solver. The star
+    has three generators in the plane, so its membership is a question for
+    the LP; the test fails when the injected LP was never asked."""
     import n2v.sets.star as star_module
-    exact, star = make("rows")
-    y = np.array([float(x) for x in exact.vertices()[0]])
+    star = Star(np.array([[0.25, 1.0, 0.0, 0.5], [-0.5, 0.0, 1.0, 0.5]]),
+                None, None, -np.ones(3), np.ones(3))
+    y = np.array([0.75, -1.0])           # the predicate point (1/2, -1/2, 0)
+    asked = []
     if undecided:
         def undecided_lp(*args, **kwargs):
+            asked.append(1)
             raise LPFailure("feasibility LP did not decide (injected)")
         monkeypatch.setattr(star_module, "check_feasibility", undecided_lp)
     try:
-        answer = star.contains(y, method="lp")
+        answer = star.contains(y)
     except (LPFailure, ValueError, NotImplementedError):
-        return
+        answer = True                    # a refusal rejects no member
     assert answer is True
+    assert bool(asked) == undecided, "the injected LP was not asked"
 
 
-@pytest.mark.parametrize("scale", [
-    0,
-    pytest.param(30, marks=known_bug(
-        8, "Star._contains_algebraic checks the least-squares residual of a "
-           "star with more entries than variables against an absolute 1e-9, "
-           "so a member of a star whose entries are near 1e9 is rejected by "
-           "the float64 rounding of the residual alone")),
-], ids=["scale-1", "scale-2^30"])
-def test_contains_algebraic_keeps_the_members_of_a_large_tall_star(scale):
-    """The algebraic path on a star with more entries than variables, all
-    data dyadic and scaled by 2^scale (so the member is exact): the member
-    is accepted. The tolerance of the residual must scale with the data."""
+@pytest.mark.parametrize("scale", [0, 30], ids=["scale-1", "scale-2^30"])
+def test_contains_keeps_the_members_of_a_large_tall_star(scale):
+    """A star with more entries than variables, all data dyadic and scaled
+    by 2^scale (so the member is exact): the member is accepted, and the
+    point one part in 2^16 off the plane of the generators is not. The
+    slack of the test against the plane must scale with the data."""
     c, G = (np.array(v, dtype=np.float64) * 2.0 ** scale
             for v in (_SETS["tall"][0], _SETS["tall"][1]))
     star = Star(np.hstack([c[:, None], G]), None, None, -np.ones(2),
                 np.ones(2))
     y = c + G @ np.array([0.75, -0.5])
-    assert star.contains(y, method="lp") is True
-    assert star.contains(y, method="algebraic") is True
+    assert star.contains(y) is True
+    off = y + np.array([0.0, 0.0, 2.0 ** (scale - 16)])
+    assert star.contains(off) is False
 
 
 # --------------------------------------------------------------------------- #
@@ -886,13 +863,14 @@ def test_relu_then_pooling_on_a_tall_two_channel_image_star():
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("stored", ["none", "wider-and-shifted", "missing"])
 def test_sample_returns_member_points_only(stored):
-    """``Star.sample(N)`` returns at most N points as a (dim, k) array, each
-    a point of the set (exactly, up to the LP containment tolerance of
-    1e-9): without stored state bounds (it computes them), and with stored
-    state bounds that are wrong on purpose, wider than the set and shifted
-    (the sampler must still reject by the rows), or missing the set
-    altogether (no point at all). Catches a sampler that skips the
-    rejection and an empty result of the wrong shape."""
+    """`Star.sample(30)` returns 30 points as rows, each a point of the set
+    (exactly, or within the LP containment tolerance of 1e-9, since the
+    point of a kept predicate point is a rounded sum): without stored state
+    bounds, and with stored state bounds that are wrong on purpose, wider
+    than the set and shifted, or missing the set altogether. The points are
+    drawn in the predicate box, so stored bounds must change nothing.
+    Catches a sampler that skips the rejection by the rows, one that draws
+    from the stored bounds, and a result in another layout."""
     exact, star = make("rows")
     lo = np.array([float(min(v[i] for v in exact.vertices()))
                    for i in range(3)])
@@ -904,89 +882,77 @@ def test_sample_returns_member_points_only(stored):
     elif stored == "missing":
         star.state_lb = (hi + 1.0).reshape(-1, 1)
         star.state_ub = (hi + 2.0).reshape(-1, 1)
-    pts = star.sample(30)
-    assert pts.ndim == 2 and pts.shape[0] == 3 and pts.shape[1] <= 30
-    if stored == "missing":
-        assert pts.shape[1] == 0
-        return
-    assert pts.shape[1] >= 1
-    far = [k for k in range(pts.shape[1])
-           if not exact.holds(_vec(pts[:, k]))
-           and distance(star, pts[:, k]) > 1e-9]
-    assert not far, f"{len(far)} of {pts.shape[1]} samples are not in the set"
+    pts = star.sample(30, seed=0)
+    assert pts.shape == (30, 3)
+    far = [k for k in range(30)
+           if not exact.holds(_vec(pts[k]))
+           and distance(star, pts[k]) > 1e-9]
+    assert not far, f"{len(far)} of 30 samples are not in the set"
 
 
 # --------------------------------------------------------------------------- #
-# get_vertices and _fibonacci_sphere                                            #
+# star_vertices of n2v.sets.plot                                                #
 # --------------------------------------------------------------------------- #
 def _close_to(points, targets, tol=1e-9):
     return all(any(np.max(np.abs(p - t)) <= tol * (1 + np.max(np.abs(t)))
                    for t in targets) for p in points)
 
 
-def test_get_vertices_of_a_polygon_are_its_vertices():
-    """``get_vertices`` of a 2-D star with a cut corner and an off-origin
+def test_star_vertices_of_a_polygon_are_its_vertices():
+    """star_vertices of a 2-D star with a cut corner and an off-origin
     centre returns exactly its vertices (each has a normal cone wider than
     the spacing of the 64 directions). Catches the centre or the rows left
     out of the LPs and points outside the set."""
     exact = Exact.of([2.5, -1.25], [[1, 0.5], [0, 1.5]], [[1, 1]], [1],
                      [-1, -1], [1, 1])
-    got = exact.star().get_vertices()
+    got = star_vertices(exact.star())
     true = [np.array([float(x) for x in v]) for v in exact.vertices()]
     assert got is not None and got.shape[1] == 2
     assert _close_to(got, true), "a returned point is not a vertex"
     assert _close_to(true, got), "a vertex was not returned"
 
 
-def test_get_vertices_of_a_box_in_three_dimensions_and_a_projection():
-    """``get_vertices`` of a 3-D box star finds all 8 corners (the directions
-    of ``_fibonacci_sphere`` reach both hemispheres), and the projection of
+def test_star_vertices_of_a_box_in_three_dimensions_and_a_projection():
+    """star_vertices of a 3-D box star finds all 8 corners (the directions
+    on the sphere reach both hemispheres), and the projection of
     the 'rows' star onto coordinates (0, 2) returns points of the projected
     set only. Catches directions on one hemisphere and generators projected
     onto the wrong coordinates."""
     lo, hi = np.array([-3.0, 0.5, -0.25]), np.array([0.5, 1.5, 2.0])
     box = Star.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
-    got = box.get_vertices()
+    got = star_vertices(box)
     corners = [np.where(bits, hi, lo) for bits in np.ndindex(2, 2, 2)]
     assert got is not None and _close_to(got, corners)
     assert _close_to(corners, got), "a corner of the box was not returned"
     exact, star = make("rows")
-    proj = star.get_vertices(projection=[0, 2])
+    proj = star_vertices(star, projection=[0, 2])
     flat = [np.array([float(v[0]), float(v[2])]) for v in exact.vertices()]
     assert proj is not None and proj.shape[1] == 2
     assert _close_to(proj, flat), "a returned point is not a projected vertex"
 
 
-def test_get_vertices_degenerate_cases_and_refusals():
+def test_star_vertices_degenerate_cases_and_refusals():
     """A point star returns its centre, an empty star returns None, a star
     of dimension 4 without a projection and a projection onto one coordinate
     are refused with ``ValueError``."""
     c = np.array([1.5, -2.0])
-    got = Star(c.reshape(-1, 1)).get_vertices()
+    got = star_vertices(Star(c.reshape(-1, 1)))
     assert got.shape == (1, 2) and np.array_equal(got[0], c)
-    assert Exact.of(*_two_var([[1, 1]], [-2.25])).star().get_vertices() is None
+    assert star_vertices(Exact.of(*_two_var([[1, 1]], [-2.25])).star()) is None
     four = Star.from_bounds(np.zeros((4, 1)), np.ones((4, 1)))
     with pytest.raises(ValueError):
-        four.get_vertices()
+        star_vertices(four)
     with pytest.raises(ValueError):
-        four.get_vertices(projection=[1])
+        star_vertices(four, projection=[1])
 
 
-@pytest.mark.parametrize("dim", [
-    2,
-    pytest.param(3, marks=known_bug(
-        23, "Star.get_vertices(n_directions=1) of a 3-D star raises "
-            "ZeroDivisionError in _fibonacci_sphere (i / (n - 1) with n = 1) "
-            "where it must answer or refuse with ValueError",
-        raises=ZeroDivisionError)),
-])
-def test_get_vertices_with_one_direction_answers_or_refuses(dim):
+@pytest.mark.parametrize("dim", [2, 3])
+def test_star_vertices_with_one_direction_answers_or_refuses(dim):
     """``n_directions=1`` is a number of directions like any other: the call
-    returns points of the star (or None), or refuses with ``ValueError``.
-    The 2-D case is the passing neighbour."""
+    returns points of the star (or None), or refuses with ``ValueError``."""
     star = Star.from_bounds(np.zeros((dim, 1)), np.ones((dim, 1)))
     try:
-        got = star.get_vertices(n_directions=1)
+        got = star_vertices(star, n_directions=1)
     except ValueError:
         return
     if got is not None:
@@ -994,7 +960,7 @@ def test_get_vertices_with_one_direction_answers_or_refuses(dim):
 
 
 # --------------------------------------------------------------------------- #
-# ensure_finite_predicate_box                                                   #
+# Star.with_finite_predicate_box                                                   #
 # --------------------------------------------------------------------------- #
 _LOWER_MISSING = ([0.5, -0.25], [[1, 0.5], [0.25, -1]],
                   [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1]],
@@ -1015,7 +981,7 @@ def _finite_box_case(name):
 @pytest.mark.parametrize("name", ["no-box", "half-open", "lower-missing"])
 def test_ensure_finite_predicate_box_holds_every_feasible_predicate_point(
         name, solver):
-    """``ensure_finite_predicate_box`` of a star without a predicate box
+    """``Star.with_finite_predicate_box`` of a star without a predicate box
     (variables of different ranges, one reaching -3), of a half-open box
     (lower side finite, one upper entry infinite) and of a star with only
     upper bounds returns a fully finite box that holds the exact range of
@@ -1026,7 +992,7 @@ def test_ensure_finite_predicate_box_holds_every_feasible_predicate_point(
     is finite, finite upper entries replaced by lower ones, and the LP pad
     applied inward."""
     exact, star = _finite_box_case(name)
-    star2, empty = ensure_finite_predicate_box(star, lp_solver=solver)
+    star2, empty = star.with_finite_predicate_box(lp_solver=solver)
     assert empty is False
     lb = star2.predicate_lb.reshape(-1)
     ub = star2.predicate_ub.reshape(-1)
@@ -1051,17 +1017,17 @@ def test_ensure_finite_predicate_box_reports_empty_only_when_empty():
     (the same object, no LP), even when its rows empty it. A wrong 'empty'
     makes reach return nothing, a false UNSAT."""
     empty = Exact.of(*_EMPTINESS["empty-by-rows-no-box"]).star()
-    star2, is_empty = ensure_finite_predicate_box(empty)
+    star2, is_empty = empty.with_finite_predicate_box()
     assert is_empty is True and star2 is empty
     for width in (2.0 ** -17, 2.0 ** -43):
         sliver = Exact.of(*_two_var([[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1]],
                                     [1, 1, 1, 1, -2 + width], lb=None,
                                     ub=None))
-        star2, is_empty = ensure_finite_predicate_box(sliver.star())
+        star2, is_empty = sliver.star().with_finite_predicate_box()
         assert is_empty is False, width
         assert_holds(star2, sliver.vertices(), f"sliver {width} after finite box")
     finite = Exact.of(*_EMPTINESS["empty-by-rows"]).star()
-    star2, is_empty = ensure_finite_predicate_box(finite)
+    star2, is_empty = finite.with_finite_predicate_box()
     assert star2 is finite and is_empty is False
 
 
@@ -1070,15 +1036,19 @@ def test_ensure_finite_predicate_box_refuses_what_it_cannot_bound():
     NaN or an infinity in the rows are refused with ``ValueError``."""
     open_star = Star(np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0]]),
                      np.array([[1.0]]))
-    nan_box = Star(np.array([[0.0, 1.0]]), None, None, np.array([np.nan]),
-                   np.array([1.0]))
-    nan_rows = Star(np.array([[0.0, 1.0]]), np.array([[np.nan]]),
-                    np.array([[1.0]]), None, None)
+    # The public constructor refuses NaN, so the two stars with NaN are built
+    # the way library code builds a star.
+    unchecked = dict(rounding_radius=np.zeros(1), token=0)
+    nan_box = Star._trusted(np.array([[0.0, 1.0]]), np.zeros((0, 1)),
+                            np.zeros((0, 1)), np.array([[np.nan]]),
+                            np.array([[1.0]]), **unchecked)
+    nan_rows = Star._trusted(np.array([[0.0, 1.0]]), np.array([[np.nan]]),
+                             np.array([[1.0]]), None, None, **unchecked)
     inf_rows = Star(np.array([[0.0, 1.0]]), np.array([[1.0], [-1.0]]),
                     np.array([[1.0], [np.inf]]), None, None)
     for star in (open_star, nan_box, nan_rows, inf_rows):
         with pytest.raises(ValueError):
-            ensure_finite_predicate_box(star)
+            star.with_finite_predicate_box()
 
 
 def _stub(minimize_value, maximize_value, status="optimal"):
@@ -1106,7 +1076,7 @@ def test_ensure_finite_predicate_box_under_injected_bound_lps(injected,
         monkeypatch.setattr(lpsolver, "_solve_lp_careful", _stub(2.0, -2.0))
         monkeypatch.setattr(lpsolver, "solve_lp", _stub(2.0, -2.0))
         with pytest.raises(ValueError):
-            ensure_finite_predicate_box(make("no-box")[1])
+            make("no-box")[1].with_finite_predicate_box()
     elif injected == "one-inward":
         # Both solves return their optimum without a solution point (so the
         # widening by solution points cannot hide the choice); the careful
@@ -1126,7 +1096,7 @@ def test_ensure_finite_predicate_box_under_injected_bound_lps(injected,
         monkeypatch.setattr(lpsolver, "solve_lp", inward)
         monkeypatch.setattr(lpsolver, "_solve_lp_careful", pointless)
         exact, star = make("no-box")
-        star2, _ = ensure_finite_predicate_box(star)
+        star2, _ = star.with_finite_predicate_box()
         a_lo, a_hi = exact.predicate_ranges()
         for j in range(3):
             assert Fraction(float(star2.predicate_lb[j, 0])) <= a_lo[j]
@@ -1144,7 +1114,111 @@ def test_ensure_finite_predicate_box_under_injected_bound_lps(injected,
                          np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, -1.0]]),
                          np.array([[1.0], [1.0], [0.0]]))
         with pytest.raises(ValueError):
-            ensure_finite_predicate_box(open_star)
+            open_star.with_finite_predicate_box()
+
+def _scaled_star_with_members(seed, trial):
+    """The star ``x = a`` over ``C a <= d`` with no predicate box that draw
+    ``trial`` of a seeded search gives, and members of it near its vertices.
+
+    The rows are a well-conditioned polytope ``B b <= e`` inside the unit box,
+    with each variable scaled by a power of two (up to 2^25, exact) and each
+    row by 10^U(-4, 4). A member is a vertex of the unscaled polytope (found
+    by scipy, no n2v call), scaled, pulled toward the interior point 0 by a
+    factor ``1 - t``, and kept only when every stored row holds in fractions.
+
+    Returns ``(star, members)`` with one ``(j, minimize, a)`` per member: the
+    variable and the direction of the vertex it is near."""
+    rng = np.random.default_rng(seed)
+    for _ in range(trial):
+        n = int(rng.integers(2, 9))
+        m = int(rng.integers(n + 1, 3 * n + 3))
+        B = rng.normal(size=(m, n))
+        e = rng.uniform(0.2, 1.0, m)
+        B = np.vstack([B, np.eye(n), -np.eye(n)])
+        e = np.r_[e, np.ones(2 * n)]
+        scale = np.ldexp(1.0, rng.integers(-25, 26, n))
+        r = 10.0 ** rng.uniform(-4, 4, B.shape[0])
+    C, d = (B / scale) * r[:, None], e * r
+    rows = [[Fraction(float(v)) for v in row] for row in C]
+    members = []
+    for j in range(n):
+        for minimize in (True, False):
+            f = np.zeros(n)
+            f[j] = 1.0 if minimize else -1.0
+            vertex = linprog(f, A_ub=B, b_ub=e, bounds=[(-1, 1)] * n,
+                             method="highs")
+            if vertex.status != 0:
+                pytest.fail(f"setup: no vertex ({vertex.message})")
+            for t in (1e-12, 1e-10, 1e-8, 1e-6):
+                a = (1 - t) * vertex.x * scale
+                point = [Fraction(float(v)) for v in a]
+                if all(sum(c * x for c, x in zip(row, point))
+                       <= Fraction(float(rhs)) for row, rhs in zip(rows, d)):
+                    members.append((j, minimize, a))
+                    break
+    star = Star(np.hstack([np.zeros((n, 1)), np.eye(n)]), C, d.reshape(-1, 1))
+    return star, members
+
+
+@pytest.mark.parametrize("method", ["approx", "exact"])
+def test_finite_predicate_box_of_a_badly_scaled_star_holds_its_members(method):
+    """Soundness. The entries of this star's rows run from 3.4e-9 to 2.5e9,
+    all above the threshold below which HiGHS drops a coefficient. A box of
+    padded LP optima left out a member of it by 1.6e-7, more than the pad,
+    and reach with the specification check answered UNSAT for an unsafe
+    region that holds the member. The box of
+    ``Star.with_finite_predicate_box`` must hold every member, and the
+    verdict for the region on the far side of a member must not be UNSAT."""
+    star, members = _scaled_star_with_members(seed=2, trial=2231)
+    if len(members) < star.nVar:
+        pytest.fail(f"setup: only {len(members)} members were found")
+    boxed, empty = star.with_finite_predicate_box()
+    assert not empty
+    lb, ub = boxed.predicate_lb.ravel(), boxed.predicate_ub.ravel()
+    for j, minimize, a in members:
+        assert np.all(lb <= a) and np.all(a <= ub), (j, minimize, a, lb, ub)
+    identity = nn.Linear(star.dim, star.dim).double()
+    with torch.no_grad():
+        identity.weight.copy_(torch.eye(star.dim, dtype=torch.float64))
+        identity.bias.zero_()
+    sets = reach_pytorch_model(nn.Sequential(identity), star, method=method)
+    for j, minimize, a in members:
+        # unsafe: y_j <= a_j near a minimum, y_j >= a_j near a maximum
+        row = np.zeros((1, star.dim))
+        row[0, j] = 1.0 if minimize else -1.0
+        unsafe = HalfSpace(row, np.array([[row[0, j] * a[j]]]))
+        verdict = verify_specification(sets, unsafe).verdict
+        assert verdict != "UNSAT", (j, minimize, a[j])
+
+
+@pytest.mark.parametrize("rows", ["bounded", "unbounded"])
+def test_is_empty_does_not_believe_an_infeasible_without_a_proof(rows,
+                                                                monkeypatch):
+    """Soundness. A star without a predicate box that has points, and a
+    feasibility check that calls every system without a finite box
+    infeasible. Without a finite box such a report is the solver's word, so
+    ``is_empty`` has to look for a proof. The bounded star gets a proven box
+    and is then found feasible; the unbounded one has no box, so there is no
+    proof. Both must answer False: a wrong "empty" discards a set that has
+    points."""
+    real = star_module.check_feasibility
+
+    def without_a_finite_box_infeasible(A=None, b=None, lb=None, ub=None,
+                                        **kwargs):
+        if (lb is None or ub is None or not np.all(np.isfinite(lb))
+                or not np.all(np.isfinite(ub))):
+            return False
+        return real(A=A, b=b, lb=lb, ub=ub, **kwargs)
+
+    monkeypatch.setattr(star_module, "check_feasibility",
+                        without_a_finite_box_infeasible)
+    C = [[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]]
+    d = [[1.0], [1.0], [1.0]]
+    if rows == "unbounded":
+        C, d = C[:2], d[:2]
+    star = Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), np.array(C),
+                np.array(d))
+    assert star.is_empty() is False
 
 
 def _relu_net(seed):
@@ -1156,7 +1230,7 @@ def _relu_net(seed):
 def test_reach_of_a_star_without_a_predicate_box_holds_the_exact_image(
         method):
     """``reach`` of a flat Star with no predicate box finitizes the box first
-    (``ensure_finite_predicate_box``). Through Linear, ReLU, Linear, every
+    (``Star.with_finite_predicate_box``). Through Linear, ReLU, Linear, every
     vertex of every piece of the exact image (rationals, the input polytope
     mapped piece by piece) is in a returned set, and 128 member points
     replayed in torch float64 are covered. The input's variables have

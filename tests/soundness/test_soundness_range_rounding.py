@@ -25,8 +25,8 @@ The sections, each with the registry rows it marks (``DEFECTS.md``):
    (POOL-5); a false UNSAT behind a Linear layer with weight 2**60.
 3. Softmax followed by an affine layer whose terms cancel: the unrounded
    Softmax bound gives a false UNSAT on every entry point (ROUND-6).
-4. Hexatope and Octatope ReLU pieces whose bounds come from OSQP at 1e-7 with
-   no pad (HEXOCT-4).
+4. Hexatope and Octatope ReLU pieces whose new rows come from LP solves: a
+   bound stored as the solver returns it leaves true outputs out.
 5. A Star without a finite predicate box: HiGHS drops the constraint
    coefficients at or below 1e-12 and nothing certifies the answer (SET-7), a
    range query hands the LP to the caller's solver with no certificate and no
@@ -38,9 +38,9 @@ The sections, each with the registry rows it marks (``DEFECTS.md``):
 7. The range queries of a Box, a Zono, an ImageZono, a Hexatope and an
    Octatope, on data where a sum computed to nearest lands inside the exact
    range: the Box returns its stored bounds, the Zono family rounds outward
-   (the neighbours), the Hexatope and Octatope 'lp' queries take an OSQP
-   optimum with no pad (HEXOCT-4) and their 'mcf' queries add the centre
-   term to the flow cost to nearest.
+   (the neighbours), the Hexatope and Octatope queries answer from the
+   certified LP layer (neighbours as well) and their 'mcf' queries add the
+   centre term to the flow cost to nearest (marked).
 8. The set arithmetic of a Zono and a Box other than the affine map: the
    Zono built from a box, the Zono order reduction and the Box sum round
    outward (``Zono.minkowski_sum`` is a site of the step-7b radius).
@@ -76,7 +76,7 @@ from n2v.utils.model_loader import load_onnx
 from n2v.utils.verify_specification import verify_specification
 from tests._oracles import interval_proof as proof
 from tests._oracles import rational
-from tests.known_bugs import known_bug
+from tests.known_bugs import flow_path_bug, known_bug
 
 F = Fraction
 TINY = 2.0 ** -60
@@ -283,6 +283,7 @@ _STAR_QUERIES = {
     "get_min_get_max": lambda s: ([s.get_min(i) for i in range(s.dim)],
                                   [s.get_max(i) for i in range(s.dim)]),
     "get_box": _box_query,
+    "bounds": lambda s: s.bounds(),
     "estimate_ranges": lambda s: s.estimate_ranges(),
     "estimate_range": lambda s: tuple(zip(*[s.estimate_range(i)
                                             for i in range(s.dim)])),
@@ -303,30 +304,24 @@ _IMAGE_QUERIES = {
     "get_range": _image_get_range,
     "get_range_flat": lambda s: tuple(zip(*[s.get_range_flat(i)
                                             for i in range(s.dim)])),
+    "bounds": lambda s: tuple(v.reshape(-1) for v in s.bounds()),
     "estimate_ranges": lambda s: s.estimate_ranges(),
     "estimate_range": lambda s: tuple(zip(*[s.estimate_range(i)
                                             for i in range(s.dim)])),
 }
 
-_CENTRE_ADDED_TO_NEAREST = known_bug(
-    8, "the LP range queries of a Star and an ImageStar (get_ranges, "
-       "get_range, get_min, get_max, get_box, get_range_flat) add the centre "
-       "to the LP optimum by round-to-nearest with no outward step, so a "
-       "returned bound can lie inside the exact range: centre 1 and "
-       "generator 2**-60 give [1.0, 1.0]")
-
-
-# The marked cells: one per line of library arithmetic that adds the centre
-# to nearest, on the family where it shows on every IEEE machine (centre 1,
-# generator 2**-60): Star._get_ranges_batch (get_ranges, and through it
-# get_box and parallel=False), Star.get_range (and _get_ranges_parallel, which
-# calls it), Star.get_min and Star.get_max, ImageStar._get_ranges_batch (a
-# set of fewer entries than the setting parallel_threshold takes it by
-# default) and ImageStar.get_range (and get_range_flat and
-# _get_ranges_parallel, which call it). The random families keep their
-# interval queries only; their LP queries ran the same lines.
-_MARKED_LP_CELLS = {"one_ulp": ("get_ranges", "get_range", "get_min_get_max"),
-                    "image_one_ulp": ("get_ranges", "get_range")}
+# The LP cells of the one-ulp families: one per line of library arithmetic
+# that adds the centre, on the family where a sum rounded to nearest shows
+# on every IEEE machine (centre 1, generator 2**-60): bounds(), which adds
+# the centre inside the LP layer, Star._get_ranges_batch (get_ranges, and
+# through it get_box and parallel=False), Star.get_range (and
+# _get_ranges_parallel, which calls it), Star.get_min and Star.get_max. The
+# queries of an ImageStar are answered by its flat star and reach the same
+# lines. The random families keep their interval queries only; their LP
+# queries ran the same lines.
+_ONE_ULP_LP_CELLS = {
+    "one_ulp": ("bounds", "get_ranges", "get_range", "get_min_get_max"),
+    "image_one_ulp": ("bounds", "get_ranges", "get_range")}
 
 
 def _range_cells():
@@ -335,14 +330,14 @@ def _range_cells():
                               (_IMAGE_FAMILIES, _IMAGE_QUERIES)):
         for family in families:
             for query in queries:
-                sound = (query.startswith("estimate") or "centre_zero" in family
-                         or "dyadic" in family or "point" in family)
-                if not sound and query not in _MARKED_LP_CELLS.get(family, ()):
+                every_query = (query.startswith("estimate")
+                               or "centre_zero" in family
+                               or "dyadic" in family or "point" in family)
+                if (not every_query
+                        and query not in _ONE_ULP_LP_CELLS.get(family, ())):
                     continue
-                cells.append(pytest.param(
-                    family, query,
-                    marks=() if sound else _CENTRE_ADDED_TO_NEAREST,
-                    id=f"{family}-{query}"))
+                cells.append(pytest.param(family, query,
+                                          id=f"{family}-{query}"))
     return cells
 
 
@@ -357,9 +352,9 @@ def test_a_range_query_holds_the_exact_range(family, query):
     where the sum is exact and the LP optimum is certified on the finite
     predicate box; and every query on the dyadic family, whose centres are
     not 0 and whose sums are exact; and every query on a set with no
-    predicate variable, which must return each entry's own centre. The
-    marked cells are the one-ulp family on each line that adds the centre
-    (``_MARKED_LP_CELLS``)."""
+    predicate variable, which must return each entry's own centre. The LP
+    cells of the one-ulp family, one per line that adds the centre, are
+    listed in `_ONE_ULP_LP_CELLS`."""
     families = {**_STAR_FAMILIES, **_IMAGE_FAMILIES}
     queries = _STAR_QUERIES if family in _STAR_FAMILIES else _IMAGE_QUERIES
     found = []
@@ -581,26 +576,12 @@ _CACHE_LAYERS = {
 # Predicate points: the quarter grid of [-1, 1]^2, corners included.
 _GRID = [(F(i, 2), F(j, 2)) for i in range(-2, 3) for j in range(-2, 3)]
 
-_MAXPOOL_READS_THE_CACHE = known_bug(
-    7, "MaxPool2d reads the ranges ImageStar.get_ranges() cached in state_lb "
-       "and state_ub, which are not rounded outward (the centre is added by "
-       "round-to-nearest), instead of computing outward ranges of its own: "
-       "after a get_ranges() call a window maximum one unit in the last place "
-       "above the cached bound is left out")
-
-
 def _cache_cells():
-    cells = []
-    for name in _CACHE_LAYERS:
-        for method in ("approx", "exact"):
-            for cached in (False, True):
-                marked = cached and name == "MaxPool2d"
-                cells.append(pytest.param(
-                    name, method, cached,
-                    marks=_MAXPOOL_READS_THE_CACHE if marked else (),
-                    id=f"{name}-{method}-{'after' if cached else 'without'}"
-                       f"-get_ranges"))
-    return cells
+    return [pytest.param(name, method, cached,
+                         id=f"{name}-{method}-{'after' if cached else 'without'}"
+                            f"-get_ranges")
+            for name in _CACHE_LAYERS for method in ("approx", "exact")
+            for cached in (False, True)]
 
 
 @pytest.mark.parametrize("name,method,cached", _cache_cells())
@@ -678,13 +659,12 @@ def _pool_then_gemm_onnx(tmp_path):
     return path, W, B
 
 
-# One marked cell per kernel that reads the cache (approx and exact
+# One cell after get_ranges() per kernel that reads the cache (approx and exact
 # MaxPool2d) on the model entry; NeuralNetwork.reach and an ONNX graph loaded
 # with load_onnx (which builds the same nn.MaxPool2d) reach the same kernel,
 # so they keep only the neighbour without the earlier get_ranges() call.
 @pytest.mark.parametrize("entry,method,cached", [
     pytest.param(entry, method, cached,
-                 marks=_MAXPOOL_READS_THE_CACHE if cached else (),
                  id=f"{entry}-{method}-{'after' if cached else 'without'}"
                     f"-get_ranges")
     for entry in ("reach_pytorch_model", "NeuralNetwork", "onnx")
@@ -881,26 +861,21 @@ def test_softmax_then_cancelling_linear_is_not_unsat(tmp_path, route, kind,
 
 
 # --------------------------------------------------------------------------- #
-# 4. Hexatope and Octatope ReLU pieces (HEXOCT-4)                               #
+# 4. Hexatope and Octatope ReLU pieces                                          #
 # --------------------------------------------------------------------------- #
 # Linear(3, 3) then ReLU on ``from_bounds`` of a box in three dimensions: a
 # random layer (seed 1), its weights and bias rounded to
 # multiples of 2**-10 so that the exact image in rationals is the network's
-# own. The ReLU splits each input into pieces whose new constraints come from
-# LPs solved by OSQP at 1e-7 and stored with no pad: a vertex of the exact
-# image lies outside every piece, by 2.4e-4 to 5.0e-4 at half-width 1e4 (3e-8
-# to 1.8e-7 on the unit box). One marked cell per set type, since each has its
-# own split (``Hexatope._dcs_bounding_box`` and ``_optimize_with_constraint``,
-# ``Octatope._utvpi_bounding_box``); the unit box, the option ``solver='lp'``
-# (``intersect_half_space`` ignores it) and ReLU alone on a Hexatope box whose
-# centre is not 0 run the same split and were removed as excess expected
-# failures. ReLU alone on ``from_bounds`` of a box is the
-# neighbour: on a symmetric box, and on an Octatope box whose centre is not 0;
-# the crossing points of the asymmetric boxes (-c / h per entry) are dyadic,
-# so the direct branch of the Octatope split divides exactly (a crossing
-# point that is not a float64 number is ROUND-26, marked in
-# ``test_soundness_hexoct_relu.py``). Membership is decided in rationals on
-# the rows that ``membership.rows`` reads from each piece.
+# own. The ReLU splits each input into pieces. A cut that is no row of the
+# system gets its new rows from LP solves; with an optimum stored as a
+# solver at 1e-7 returns it, a vertex of the exact image lies outside every
+# piece, by 2.4e-4 to 5.0e-4 at half-width 1e4 (3e-8 to 1.8e-7 on the unit
+# box). ReLU alone on ``from_bounds`` of a box cuts by rows on one variable,
+# which the system keeps as they are: on a symmetric box, and on a box whose
+# centre is not 0, where the crossing points (-c / h per entry) are dyadic,
+# so the quotient is exact (a crossing point that is not a float64 number is
+# in ``test_soundness_hexoct_relu.py``). Membership is decided in rationals
+# on the rows that ``membership.rows`` reads from each piece.
 _HEXOCT_SCALES = {"unit": (1.0, 0.3), "half_width_1e4": (1e4, 300.0)}
 # Boxes whose centre is not 0, for ReLU alone, with crossing points -1/4,
 # -1/2, 1/2 (unit) and 1/4, -1/4, 1/2 (half-width 1e4) in kernel units.
@@ -920,29 +895,11 @@ def _hexoct_net(scale, seed=1):
     return -np.full(3, half), np.full(3, half), W, b
 
 
-_HEXOCT_UNPADDED = known_bug(
-    9, "the Hexatope and Octatope ReLU split stores the optima of LPs solved "
-       "by CVXPY OSQP at a hard-coded 1e-7 (behind a bare except) as bounds "
-       "of the new constraints, with no pad: a vertex of the exact image of "
-       "Linear then ReLU is in no returned piece (2.4e-4 to 5.0e-4 out at "
-       "half-width 1e4, 3.1e-8 to 1.8e-7 on the unit box)")
-
-
 def _hexoct_cells():
-    cells = []
-    for cls in ("Hexatope", "Octatope"):
-        cells.append(pytest.param(
-            cls, "half_width_1e4", "linear_relu", "default",
-            marks=_HEXOCT_UNPADDED,
-            id=f"{cls}-half_width_1e4-linear_relu-default"))
-        for scale in _HEXOCT_SCALES:
-            if cls == "Octatope":
-                cells.append(pytest.param(
-                    cls, scale, "relu_asymmetric", "default",
-                    id=f"{cls}-{scale}-relu_asymmetric-default"))
-            cells.append(pytest.param(cls, scale, "relu", "default",
-                                      id=f"{cls}-{scale}-relu-default"))
-    return cells
+    return [pytest.param(cls, scale, case, id=f"{cls}-{scale}-{case}")
+            for cls in ("Hexatope", "Octatope")
+            for scale in _HEXOCT_SCALES
+            for case in ("linear_relu", "relu_asymmetric", "relu")]
 
 
 def _box_outside_the_union(holders, low, high, depth):
@@ -973,30 +930,26 @@ def _box_outside_the_union(holders, low, high, depth):
     return None
 
 
-@pytest.mark.parametrize("cls,scale,case,solver", _hexoct_cells())
-def test_hexoct_relu_pieces_hold_the_exact_image(cls, scale, case, solver):
+@pytest.mark.parametrize("cls,scale,case", _hexoct_cells())
+def test_hexoct_relu_pieces_hold_the_exact_image(cls, scale, case):
     """Catches a ReLU split piece of a Hexatope or an Octatope whose
-    constraint bound is a solver optimum not moved outward (registry
-    HEXOCT-4), a piece dropped, and a split on the wrong side or about the
+    constraint bound is a solver optimum not moved outward, a piece dropped,
+    and a split on the wrong side or about the
     wrong point. Linear then ReLU: every vertex of the exact image
     (rationals, so the points on each neuron's zero crossing are among them)
-    must be a member of some returned piece, with no slack. ReLU alone: the
+    must be a member of some returned piece, with no slack. ReLU alone, on a
+    symmetric box and on a box whose centre is not 0: the
     image of each exact piece is a box, and each must lie inside the union of
     the returned pieces, decided piece by piece in rationals: a box whose
     corners are all in one returned piece is inside it, and a box that
     straddles two is cut in two until each part is (a split threshold moved
     off the crossing point by any amount leaves a part with a corner in no
-    piece); on a Hexatope, whose split leaves a sliver of 1e-26 out today
-    (HEXOCT-4, marked by the linear_relu cell), the corners, the middle and
-    the points at 2**-10 of each range from the crossing point. Neighbours
-    that pass today: ReLU alone on a symmetric box, and on an Octatope box
-    whose centre is not 0."""
+    piece)."""
     lb, ub, W, b = _hexoct_net(scale)
     if case == "relu_asymmetric":
         lb, ub = map(np.array, _HEXOCT_ASYMMETRIC[scale])
     input_set = {"Hexatope": Hexatope, "Octatope": Octatope}[cls].from_bounds(
         lb.reshape(-1, 1), ub.reshape(-1, 1))
-    options = {} if solver == "default" else {"solver": solver}
     if case == "linear_relu":
         linear = nn.Linear(3, 3).double()
         with torch.no_grad():
@@ -1007,7 +960,7 @@ def test_hexoct_relu_pieces_hold_the_exact_image(cls, scale, case, solver):
     else:
         sets = [input_set]
         pieces = rational.relu(rational.box(lb, ub))
-    sets = reach_layer(nn.ReLU(), sets, "approx", **options)
+    sets = reach_layer(nn.ReLU(), sets, "approx")
     if not sets:
         pytest.fail(f"{cls} {case}: no pieces returned")
     holders = holders_of(sets)
@@ -1015,7 +968,7 @@ def test_hexoct_relu_pieces_hold_the_exact_image(cls, scale, case, solver):
         outputs = sorted({y for piece in pieces for y in piece.image()})
         missed = next((y for y in outputs if not held(holders, y)), None)
         assert missed is None, (
-            f"{cls} {scale} {case} solver={solver}: the true output "
+            f"{cls} {scale} {case}: the true output "
             f"{[float(v) for v in missed]} is in none of the {len(sets)} "
             f"pieces (the search stops at the first of {len(outputs)})")
         return
@@ -1023,19 +976,7 @@ def test_hexoct_relu_pieces_hold_the_exact_image(cls, scale, case, solver):
         image = piece.image()
         low = [min(y[i] for y in image) for i in range(3)]
         high = [max(y[i] for y in image) for i in range(3)]
-        if cls == "Octatope":
-            missed = _box_outside_the_union(holders, low, high, depth=12)
-        else:
-            # The Hexatope split leaves out a sliver next to each crossing
-            # point today (the OSQP bound of HEXOCT-4: y2 >= 1.0e-26 in the
-            # active piece of the box of half-width 1e4, marked by the
-            # linear_relu cell), so the neighbour checks the points at
-            # 2**-10 of the range from each crossing point and the middle:
-            # a split threshold off by more than that leaves one out.
-            axes = [sorted({lo, hi, lo + (hi - lo) / 1024, (lo + hi) / 2})
-                    for lo, hi in zip(low, high)]
-            missed = next((y for y in itertools.product(*axes)
-                           if not held(holders, y)), None)
+        missed = _box_outside_the_union(holders, low, high, depth=12)
         assert missed is None, (
             f"{cls} {scale} {case}: the exact image "
             f"{[float(v) for v in low]}..{[float(v) for v in high]} of one "
@@ -1095,7 +1036,7 @@ def _tiny_row_cell(variant, query):
     ``get_ranges`` (which ``get_range`` and ``get_box`` reach as well, so
     their cells keep only the neighbours) and the single LPs of ``get_min``
     and ``get_max``; and the interval query, which on a Star with no box
-    takes its LP box from ``ensure_finite_predicate_box`` (an infinite box
+    takes its LP box from ``Star.with_finite_predicate_box`` (an infinite box
     gives infinite interval bounds, which hold the range)."""
     return (variant not in ("none", "infinite")
             or query in ("get_ranges", "get_min_get_max", "estimate_ranges"))
@@ -1148,7 +1089,7 @@ _TINY_ROW_LAYERS = {
 # ranges from such an LP, and Linear (approx or exact, the same affine map)
 # and the exact ReLU and LeakyReLU hold the true output and leave the false
 # UNSAT to the disjointness LP of verify_specification, so Linear stands for
-# all three; through the model entry ``ensure_finite_predicate_box`` makes
+# all three; through the model entry ``Star.with_finite_predicate_box`` makes
 # the box too narrow before any layer runs, so one layer stands for all.
 # NeuralNetwork.reach calls reach_pytorch_model with the same arguments; its
 # cells were removed as duplicates of the reach_pytorch_model
@@ -1183,7 +1124,7 @@ def test_a_star_with_a_tiny_coefficient_is_not_unsat(entry, layer, method,
     gives 4, in the unsafe region y >= 3: it must be in a returned set
     (rationals) and the verdict must not be UNSAT. A refusal keeps the
     promise. Through ``reach_layer`` and the model entry point, where
-    ``ensure_finite_predicate_box`` first gives the Star a box. Neighbours:
+    ``Star.with_finite_predicate_box`` first gives the Star a box. Neighbours:
     a finite predicate box, and the row rescaled by 2**20."""
     s = _tiny_row_star(variant)
     a = _TINY_ROW_POINT
@@ -1707,8 +1648,7 @@ def test_a_range_query_of_a_box_or_a_zonotope_holds_the_exact_range(
 
 # The Hexatope and Octatope queries: the cut
 # kernels of ``test_soundness_hexoct_sets.py`` (dyadic, rebuilt here), with
-# every query and both solvers; an Octatope kernel with one cut, where the
-# 'lp' queries hold the range today; and the one-ulp data (centres 1, -3 and
+# every query and both solvers; and the one-ulp data (centres 1, -3 and
 # 0.1, generators 2**-60 and dyadic ones, the box of the kernel), where a
 # centre term added to nearest lands inside.
 def _hexatope(center, generators, rows):
@@ -1729,47 +1669,45 @@ def _octatope(center, generators, rows):
     return Octatope(np.asarray(center, dtype=np.float64), generators, utvpi)
 
 
-_HEX_BOX_ROWS = [r for i in (1, 2, 3) for r in ((i, 0, 1.0), (0, i, 1.0))]
+_HEX_BOX_ROWS = [r for i in range(3) for r in ((i, None, 1.0),
+                                               (None, i, 1.0))]
 _OCT_BOX_ROWS = [r for i in range(3) for r in ((i, i, 1, 0, 1.0),
                                                (i, i, -1, 0, 1.0))]
 _KERNEL_CENTRE = [-0.375, 0.5, -1.25]
 _HEXOCT_FAMILIES = {
     ("Hexatope", "kernel"): lambda: _hexatope(
-        _KERNEL_CENTRE, [[0.0, 0.5, -0.25, 0.75], [0.0, -1.0, 0.5, 0.25],
-                         [0.0, 0.25, 0.25, -0.5]],
-        _HEX_BOX_ROWS + [(1, 2, 0.25), (3, 0, 0.5), (0, 1, 0.75), (2, 3, 0.5)]),
+        _KERNEL_CENTRE, [[0.5, -0.25, 0.75], [-1.0, 0.5, 0.25],
+                         [0.25, 0.25, -0.5]],
+        _HEX_BOX_ROWS + [(0, 1, 0.25), (2, None, 0.5), (None, 0, 0.75),
+                         (1, 2, 0.5)]),
     ("Octatope", "kernel"): lambda: _octatope(
         _KERNEL_CENTRE, [[0.5, -0.25, 0.75], [-1.0, 0.5, 0.25],
                          [0.25, 0.25, -0.5]],
         _OCT_BOX_ROWS + [(0, 1, -1, -1, 0.5), (1, 2, 1, 1, 0.75),
                          (0, 2, 1, -1, 0.25), (2, 1, -1, 1, 1.0),
                          (0, 2, 0, -1, 0.75), (1, 0, 0, 1, 0.5)]),
-    ("Octatope", "one_cut"): lambda: _octatope(
-        _KERNEL_CENTRE, [[0.5, -0.25, 0.75], [-1.0, 0.5, 0.25],
-                         [0.25, 0.25, -0.5]],
-        _OCT_BOX_ROWS + [(0, 1, 1, 1, 0.5)]),
     ("Hexatope", "one_ulp"): lambda: _hexatope(
-        [1.0, -3.0, 0.1], [[0.0, TINY, 0.0, 0.0], [0.0, 0.0, TINY, 0.0],
-                           [0.0, 0.25, 0.5, 0.75]], _HEX_BOX_ROWS),
+        [1.0, -3.0, 0.1], [[TINY, 0.0, 0.0], [0.0, TINY, 0.0],
+                           [0.25, 0.5, 0.75]], _HEX_BOX_ROWS),
     ("Octatope", "one_ulp"): lambda: _octatope(
         [1.0, -3.0, 0.1], [[TINY, 0.0, 0.0], [0.0, TINY, 0.0],
                            [0.25, 0.5, 0.75]], _OCT_BOX_ROWS),
     # A generator row whose entries (1/3, 0.1) do not sum exactly: the node
     # demands of the min-cost flow then miss 0 by a rounding.
     ("Hexatope", "inexact"): lambda: _hexatope(
-        [0.0, 1e6 + 0.1, -3.0], [[0.0, 0.5, 0.0, 0.0], [0.0, 1 / 3, 0.1, 0.0],
-                                 [0.0, 0.0, 0.0, 0.7]], _HEX_BOX_ROWS),
+        [0.0, 1e6 + 0.1, -3.0], [[0.5, 0.0, 0.0], [1 / 3, 0.1, 0.0],
+                                 [0.0, 0.0, 0.7]], _HEX_BOX_ROWS),
 }
 
 _HEXOCT_QUERIES = {
     "get_ranges": lambda s, solver: s.get_ranges(solver),
-    "get_ranges_parallel": lambda s, solver: s.get_ranges(
-        solver, parallel=True, n_workers=2),
     "get_range": lambda s, solver: tuple(zip(*[s.get_range(i, solver)
                                                for i in range(s.dim)])),
-    "get_box": lambda s, solver: _box_query_with(s, solver),
     "get_bounds": lambda s, solver: s.get_bounds(solver),
+    "get_box": lambda s, solver: _box_query(s),
+    "bounds": lambda s, solver: s.bounds(),
     "estimate_ranges": lambda s, solver: s.estimate_ranges(),
+    "estimate_bounds": lambda s, solver: s.estimate_bounds(),
 }
 
 
@@ -1778,76 +1716,55 @@ _HEXOCT_QUERIES = {
 _HEXOCT_EXACT = {}
 
 
-def _box_query_with(s, solver):
-    box = s.get_box(solver)
+def _box_query(s):
+    box = s.get_box()
     return box.lb, box.ub
 
 
-_HEXOCT_LP_RANGE_UNPADDED = known_bug(
-    9, "the 'lp' range queries of a Hexatope and an Octatope return the "
-       "optimum of a CVXPY OSQP solve at a hard-coded 1e-7 (behind a bare "
-       "except), the centre term included, with no pad: on the cut kernel "
-       "of the Octatope the lower bounds of entries 0 and 1 lie 4.4e-8 and "
-       "6.5e-8 inside the exact range, and the entry 1 + 2**-60 a of a "
-       "Hexatope gets the range [1.0, 1.0]")
-_MCF_NO_ANSWER = known_bug(
-    9, "Hexatope.get_range(i, 'mcf') returns (None, None) for a bounded "
-       "nonempty set when the objective's node demands do not sum to exactly "
-       "0 in float64 (entry 1e6 + 0.1 + x1/3 + x2/10): _optimize_dcs_mcf "
-       "accepts them by np.isclose, networkx's network_simplex raises "
-       "NetworkXUnfeasible for a nonzero total, and the exception is turned "
-       "into None, so the query gives no range where one is due")
-_MCF_CENTRE_TO_NEAREST = known_bug(
-    9, "the 'mcf' range queries of a Hexatope and an Octatope add the centre "
-       "term f.c to the value of the min-cost flow by round-to-nearest with "
-       "no outward step, so the entry 1 + 2**-60 a gets the range [1.0, 1.0] "
-       "and the lower bound of the entry 0.1 + x1/4 + x2/2 + 3 x3/4 over the "
-       "box lies 8.3e-17 inside the exact 0.1 - 3/2")
+_MCF_NO_ANSWER = flow_path_bug(
+    "Hexatope.get_range(i, 'mcf') returns (None, None) for a bounded "
+    "nonempty set when the objective's node demands do not sum to exactly "
+    "0 in float64 (entry 1e6 + 0.1 + x1/3 + x2/10): the minimum-cost flow "
+    "accepts them by np.isclose, networkx's network_simplex raises "
+    "NetworkXUnfeasible for a nonzero total, and the exception is turned "
+    "into None, so the query gives no range where one is due")
+_MCF_CENTRE_TO_NEAREST = flow_path_bug(
+    "the 'mcf' range queries of a Hexatope and an Octatope add the centre "
+    "term f.c to the value of the min-cost flow by round-to-nearest with "
+    "no outward step, so the entry 1 + 2**-60 a gets the range [1.0, 1.0] "
+    "and the lower bound of the entry 0.1 + x1/4 + x2/2 + 3 x3/4 over the "
+    "box lies 8.3e-17 inside the exact 0.1 - 3/2")
 
 
 def _hexoct_range_cells():
-    """The neighbours: every query on the Hexatope kernel with both solvers,
-    on the one-cut Octatope with 'lp' and on the Octatope kernel with 'mcf',
-    and the interval query on both kernels. The marked cells, one per line
-    that adds the centre term or takes the unpadded optimum: 'lp' on the
-    Octatope kernel (``_optimize_utvpi_lp``) and on the one-ulp Hexatope
-    (``_optimize_dcs_lp``), 'mcf' on the one-ulp data of both types
-    (``_optimize_dcs_mcf``, which the Octatope reaches through
-    ``_optimize_utvpi_mcf``). Every query calls ``get_range``, so one query
-    stands for the others in a marked cell. And ``get_range`` with 'mcf' on
-    a generator row whose node demands do not sum exactly, which answers
-    None; on the same set ``get_ranges`` falls back to 'lp' for that entry
-    and the parallel ``get_ranges`` to ``estimate_range``, and both of these
-    fallbacks are neighbours that hold the range today."""
-    lp_queries = ("get_ranges", "get_ranges_parallel", "get_range", "get_box",
-                  "get_bounds")
-    mcf_queries = ("get_ranges", "get_ranges_parallel", "get_range")
+    """The neighbours: every query on the kernel of each type, those with a
+    solver argument under both solvers, and 'lp' on the one-ulp data, where
+    a centre term added to nearest lands inside. The marked cells are the
+    flow's own answers: 'mcf' on the one-ulp data of both types (the centre
+    term is added to nearest), and ``get_range`` with 'mcf' on a generator
+    row whose node demands do not sum exactly, which answers None; on the
+    same set ``get_ranges`` takes the certified LP for that entry, a
+    neighbour that holds the range."""
+    solver_queries = ("get_ranges", "get_range", "get_bounds")
+    other_queries = ("get_box", "bounds", "estimate_ranges", "estimate_bounds")
     cells = []
     for cls in ("Hexatope", "Octatope"):
-        lp_family = "kernel" if cls == "Hexatope" else "one_cut"
-        cells += [pytest.param(cls, lp_family, "lp", q,
-                               id=f"{cls}-{lp_family}-lp-{q}")
-                  for q in lp_queries]
-        cells += [pytest.param(cls, "kernel", "mcf", q,
-                               id=f"{cls}-kernel-mcf-{q}")
-                  for q in mcf_queries]
-        cells.append(pytest.param(cls, "kernel", "none", "estimate_ranges",
-                                  id=f"{cls}-kernel-estimate_ranges"))
+        cells += [pytest.param(cls, "kernel", solver, q,
+                               id=f"{cls}-kernel-{solver}-{q}")
+                  for solver in ("lp", "mcf") for q in solver_queries]
+        cells += [pytest.param(cls, "kernel", "none", q,
+                               id=f"{cls}-kernel-{q}")
+                  for q in other_queries]
+        cells.append(pytest.param(cls, "one_ulp", "lp", "get_ranges",
+                                  id=f"{cls}-one_ulp-lp-get_ranges"))
         cells.append(pytest.param(cls, "one_ulp", "mcf", "get_ranges",
                                   marks=_MCF_CENTRE_TO_NEAREST,
                                   id=f"{cls}-one_ulp-mcf-get_ranges"))
-    cells.append(pytest.param("Hexatope", "one_ulp", "lp", "get_ranges",
-                              marks=_HEXOCT_LP_RANGE_UNPADDED,
-                              id="Hexatope-one_ulp-lp-get_ranges"))
     cells.append(pytest.param("Hexatope", "inexact", "mcf", "get_range",
                               marks=_MCF_NO_ANSWER,
                               id="Hexatope-inexact-mcf-get_range"))
-    cells += [pytest.param("Hexatope", "inexact", "mcf", q,
-                           id=f"Hexatope-inexact-mcf-{q}")
-              for q in ("get_ranges", "get_ranges_parallel")]
-    cells.append(pytest.param("Octatope", "kernel", "lp", "get_ranges",
-                              marks=_HEXOCT_LP_RANGE_UNPADDED,
-                              id="Octatope-kernel-lp-get_ranges"))
+    cells.append(pytest.param("Hexatope", "inexact", "mcf", "get_ranges",
+                              id="Hexatope-inexact-mcf-get_ranges"))
     return cells
 
 
@@ -1855,14 +1772,13 @@ def _hexoct_range_cells():
 def test_a_hexatope_or_octatope_range_query_holds_the_exact_range(
         cls, family, solver, query):
     """Catches a Hexatope or Octatope range query whose bound lies inside
-    the exact range of its entry: the 'lp' optimum of OSQP taken with no pad
-    (registry HEXOCT-4), the centre term added to nearest by the 'mcf'
+    the exact range of its entry: an LP optimum taken with no outward step,
+    the centre term added to nearest by the 'mcf'
     queries, a minimum and a maximum swapped, a centre term with the wrong
-    sign, the parallel path or a fallback that reads another entry, and a
-    ``get_box`` or ``get_bounds`` that changes the ranges. The exact range is
+    sign, a fallback that reads another entry, and a ``get_box``,
+    ``bounds`` or ``get_bounds`` that changes the ranges. The exact range is
     the least and greatest value over the vertices of the set's own kernel
-    polytope (anchor pinned to 0 for a Hexatope), in rationals, zero
-    slack."""
+    polytope, in rationals, zero slack."""
     s = _HEXOCT_FAMILIES[(cls, family)]()
     if (cls, family) not in _HEXOCT_EXACT:
         _HEXOCT_EXACT[(cls, family)] = exact_ranges(s)
@@ -1936,10 +1852,10 @@ def test_zono_and_box_arithmetic_holds_the_exact_result(op, family):
         z = Zono(np.array([[0.1], [1e3 / 3]]), rng.uniform(-1, 1, (2, 6)) / 3)
         if family == "float32":
             z = Zono(z.c.astype(np.float32), z.V.astype(np.float32))
-        result = z.order_reduction_box(3)
+        result = z.order_reduction_box(3 + z.dim)     # the three largest stay
         if result.V.shape[1] > 3 + z.dim:
-            pytest.fail(f"order_reduction_box(3) kept {result.V.shape[1]} "
-                        f"generators")
+            pytest.fail(f"order_reduction_box({3 + z.dim}) returned "
+                        f"{result.V.shape[1]} generators")
         points = _zono_vertices(z)
     holder = rational.Membership(rational.star(result))
     missed = [p for p in points if not holder(list(p))]

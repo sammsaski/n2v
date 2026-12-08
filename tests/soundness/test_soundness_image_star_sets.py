@@ -56,7 +56,6 @@ import torch.nn as nn
 
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
-from n2v.utils.lpsolver import LPFailure
 from tests._oracles import rational as Q
 from tests._oracles.membership import LP_TOL, distance
 from tests.cell_support import (assert_covered, hwc_index, image_set,
@@ -64,7 +63,7 @@ from tests.cell_support import (assert_covered, hwc_index, image_set,
                                 replay_torch, samples)
 from tests.known_bugs import DID_NOT_RAISE, known_bug
 from tests.soundness.test_soundness_star_sets import (
-    LP_REL, TIGHT_REL, Exact, _cut_slack, assert_encloses, assert_holds_exact,
+    LP_REL, MARGIN_REL, TIGHT_REL, Exact, _cut_slack, assert_encloses, assert_holds_exact,
     assert_inside_cut, assert_no_extra, assert_replay, exact_sum, membership,
     support, sum_vertices)
 
@@ -314,12 +313,6 @@ def test_from_bounds_holds_every_corner_of_an_inexact_box():
     assert not missed, f"corners {missed} of the box are not in the image star"
 
 
-@known_bug(8, "ImageStar.from_bounds of a box with an infinite end puts an "
-              "infinite generator into the basis (centre 0, half-width "
-              "infinite), so c + G a is NaN at a = 0 and no finite point of "
-              "the box is a member of the returned set by its rows; a later "
-              "affine map with a zero weight on that pixel puts NaN into the "
-              "basis")
 def test_from_bounds_of_a_box_with_an_infinite_end_holds_its_points():
     """``from_bounds`` of a (2, 3, 2) box whose one pixel has an infinite
     upper end either refuses with ValueError or returns a set with a finite
@@ -367,21 +360,16 @@ def test_to_star_and_flatten_to_star_are_the_set_in_their_orders(
 
 @pytest.mark.parametrize("method", [
     "to_star",
-    pytest.param("flatten_to_star", marks=known_bug(
-        8, "ImageStar.flatten_to_star reorders the basis to channel, height, "
-           "width order but passes state_lb and state_ub on in height, "
-           "width, channel order, so the flat star's stored state bounds "
-           "belong to other entries and leave out their true ranges "
-           "(registry SET-9)")),
+    "flatten_to_star",
 ])
 def test_conversion_passes_state_bounds_in_its_own_order(method):
     """After ``estimate_ranges`` an ImageStar of (2, 3, 5) with its own
     interval per pixel stores state bounds; a cached bound that the flat star
     of ``to_star`` (height, width, channel) or of ``flatten_to_star``
     (channel, height, width) carries must contain the true range of its own
-    entry. Handing no cached bound on keeps that promise (both fixes that
-    registry SET-9 allows, reordering and dropping, turn the marked case
-    green). Catches cached bounds handed on in another order or swapped."""
+    entry. Handing no cached bound on keeps that promise, and
+    ``flatten_to_star`` hands none on. Catches cached bounds handed on in
+    another order or swapped."""
     lo, hi, image = box_image("wide", zero_pixel=False)
     image.estimate_ranges()
     if image.state_lb is None or image.state_ub is None:
@@ -455,6 +443,21 @@ def test_lp_range_query_is_the_exact_range_of_each_pixel(name, query):
                     tight=TIGHT_REL)
 
 
+@pytest.mark.parametrize("name", RANGE_CASES)
+def test_bounds_hold_the_exact_range_of_each_pixel_within_the_margin(name):
+    """Soundness. `ImageStar.bounds()` returns two arrays in image shape
+    that hold the exact range of every pixel with no slack, and lie outside
+    it by no more than the safety margin of an LP bound (`MARGIN_REL`).
+    Catches an image read in another order than it is stored, a centre left
+    out and a maximum solved as a minimum."""
+    e_lo, e_hi, image = range_case(name)
+    lo, hi = image.bounds()
+    assert lo.shape == hi.shape == (image.height, image.width,
+                                    image.num_channels)
+    assert_encloses(lo.reshape(-1), hi.reshape(-1), e_lo, e_hi,
+                    f"{name}: bounds()", rel=0.0, tight=MARGIN_REL)
+
+
 @pytest.mark.parametrize("name, query", [
     (name, query) for name in ESTIMATE_CASES
     for query in ("estimate_ranges", "estimate_range", "stored state bounds")
@@ -512,22 +515,22 @@ def _poisoning(real, poison, mode):
 def test_get_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
         name, path, mode, monkeypatch):
     """When the LP of some pixels returns no optimum on the batch path
-    (image_star.py, the fallback of ``_get_ranges_batch``), or raises in a
-    worker of the parallel path (the ``except`` of
-    ``_get_ranges_parallel``), ``get_ranges`` must still contain the exact
+    (the fallback of `Star._get_ranges_batch`, which answers for the
+    image star), or raises in a worker of the parallel path (the `except`
+    of `Star._get_ranges_parallel`), `get_ranges` must still contain the exact
     range of those pixels (the fallback to ``estimate_range``), and keep the
     others exact. The failure is injected for flat indices 4 and 17 only.
     Catches a fallback that returns the lower bound twice, writes to the
     wrong pixel, or leaves the pixel at [0, 0]. An LP without an optimum on
     the parallel path is the defect marked in
     :func:`test_get_ranges_of_an_unbounded_image_star_is_no_finite_bound`."""
-    import n2v.sets.image_star as image_module
+    import n2v.sets.star as star_module
     kind, shape_name = name.rsplit("-", 1)
     exact, image = low_rank(kind, shape_name)
     V2 = image.V.reshape(image.dim, -1)
     poison = [np.asarray(V2[i, 1:], dtype=np.float64) for i in (4, 17)]
-    monkeypatch.setattr(image_module, "solve_lp_batch", _poisoning(
-        image_module.solve_lp_batch, poison, mode))
+    monkeypatch.setattr(star_module, "solve_lp_batch", _poisoning(
+        star_module.solve_lp_batch, poison, mode))
     if path == "parallel=False":
         lo, hi = image.get_ranges(parallel=False)
     else:
@@ -552,15 +555,7 @@ def _unbounded_image():
     return ImageStar(V, rows, np.ones((3, 1)), None, None, H, W, C)
 
 
-@pytest.mark.parametrize("parallel", [
-    False,
-    pytest.param(True, marks=known_bug(
-        8, "ImageStar.get_ranges on the parallel path (the default from 10 "
-           "pixels) writes NaN bounds for every pixel whose LP returns no "
-           "optimum (here an image star unbounded below), where the batch "
-           "path and Star.get_ranges fall back to an enclosure; NaN is no "
-           "bound and is cached in state_lb and state_ub")),
-])
+@pytest.mark.parametrize("parallel", [False, True])
 def test_get_ranges_of_an_unbounded_image_star_is_no_finite_bound(parallel):
     """Every pixel of this image star is unbounded below and bounded above
     (rows ``a0 <= 1``, ``-1 <= a1 <= 1``, no predicate box): ``get_ranges``
@@ -673,14 +668,7 @@ IMAGE_EMPTINESS = {
 }
 
 
-@pytest.mark.parametrize("case", [
-    c if c != "point-image" else pytest.param(c, marks=known_bug(
-        8, "ImageStar.is_empty_set on an image star with no predicate "
-           "variable (a point image, from_bounds with lo == hi) hands a model "
-           "with no variable to the solver and raises LPFailure instead of "
-           "answering 'not empty' as Star.is_empty_set does",
-        raises=LPFailure))
-    for c in IMAGE_EMPTINESS])
+@pytest.mark.parametrize("case", list(IMAGE_EMPTINESS))
 def test_image_star_is_empty_set_answers_as_the_exact_feasibility(case):
     """``ImageStar.is_empty_set`` is True exactly when the predicate polytope
     is empty: a sliver of width about 2e-6, a row that only removes the
@@ -760,13 +748,7 @@ def test_image_affine_map_refuses_a_weight_that_changes_the_size():
         image.affine_map(np.eye(image.dim), np.ones(image.dim - 1))
 
 
-@pytest.mark.parametrize("weight", [
-    pytest.param(w, marks=known_bug(
-        7, "ImageStar.affine_map checks only the number of entries of its "
-           "bias: a (C, H, W) array is read as (H, W, C), so each pixel gets "
-           "another pixel's bias, where a shape that does not fit is to be "
-           "refused", raises=DID_NOT_RAISE))
-    for w in ("diagonal", "full")])
+@pytest.mark.parametrize("weight", ["diagonal", "full"])
 def test_image_affine_map_refuses_a_channels_first_bias(weight):
     """The bias of ``affine_map`` is documented as flat or (H, W, C); a bias
     of the right size in (C, H, W) layout (an image with two channels and
@@ -803,11 +785,6 @@ def test_image_minkowski_sum_is_the_exact_sum(shape_name):
         a.minkowski_sum(a.to_star())
 
 
-@known_bug(8, "ImageStar.minkowski_sum delegates to Star.minkowski_sum, which "
-              "keeps the operands' predicate bounds only when both have "
-              "them: the sum of an image star with a predicate box and one "
-              "given by its rows alone has no predicate box and is unbounded "
-              "where the sum is bounded (registry SET-10)")
 def test_image_minkowski_sum_keeps_each_operands_predicate_box():
     """The sum of an image star whose predicate box excludes 0 and one given
     by its rows alone (no predicate box) is the exact sum: every true vertex
@@ -934,25 +911,30 @@ def test_evaluate_is_the_basis_at_the_predicate_point(shape_name):
 
 
 def test_image_contains_answers_by_the_rows():
-    """``ImageStar.contains`` accepts vertices of the set (as (H, W, C)
-    images and as flat vectors in stored order) and rejects points pushed out
-    of the set from a vertex. It also rejects images c + G a whose predicate
+    """`ImageStar.contains` accepts vertices of the set, one (H, W, C) image
+    at a time and as a batch (N, H, W, C), and rejects points pushed out of
+    the set from a vertex. It also rejects images c + G a whose predicate
     point a lies inside the predicate box but breaks a row: the box image
-    holds them, so a contains that drops the
-    rows accepts them. On an image star given by its rows alone (no predicate
-    box) it accepts the vertices. An array of another size is refused."""
+    holds them, so a contains that drops the rows accepts them. On an image
+    star given by its rows alone (no predicate box) it accepts the vertices.
+    A flat vector is refused, of the set's size or of another."""
     exact, image = low_rank("rows", "tall")
     V = exact.vertices()
     centre = [sum(v[i] for v in V) / len(V) for i in range(exact.dim)]
     shape = (image.height, image.width, image.num_channels)
+    members, pushed = [], []
     for v in V[:4]:
         y = np.array([float(x) for x in v])
-        assert image.contains(y.reshape(shape)) and image.contains(y)
+        assert image.contains(y.reshape(shape)) is True
+        members.append(y.reshape(shape))
         out = np.array([float(x + (x - m) / 4) for x, m in zip(v, centre)])
         if exact.holds(Q.vector(out)):
             pytest.fail("test data: pushed point is still in the set")
         assert distance(image, out) > 1e-6
-        assert not image.contains(out.reshape(shape))
+        assert image.contains(out.reshape(shape)) is False
+        pushed.append(out.reshape(shape))
+    batch = image.contains(np.stack(members + pushed))
+    assert batch.tolist() == [True] * len(members) + [False] * len(pushed)
     c, G = exact.arrays[0], exact.arrays[1]
     _, _, lb, ub = _SYSTEMS["rows"]
     for a in ([1.0, 1.0, 0.5], [-1.0, 1.0, 0.0]):
@@ -963,25 +945,20 @@ def test_image_contains_answers_by_the_rows():
             pytest.fail("test data: the image breaks no row")
         assert distance(image, y) > 1e-6
         assert not image.contains(y.reshape(shape))
-        assert not image.contains(y)
     rows_only, no_box = low_rank("no-box", "tall")
     for v in rows_only.vertices()[:4]:
         y = np.array([float(x) for x in v])
-        assert no_box.contains(y.reshape(shape)) and no_box.contains(y)
-    with pytest.raises(ValueError):
-        image.contains(np.zeros(image.dim + 1))
+        assert no_box.contains(y.reshape(shape))
+    for flat in (np.zeros(image.dim), np.zeros(image.dim + 1)):
+        with pytest.raises(ValueError):
+            image.contains(flat)
 
 
-@known_bug(15, "ImageStar.contains checks only the number of entries of an "
-               "array that is not (H, W, C): a (C, H, W) array is read in "
-               "stored order and answered for another point, where a shape "
-               "that does not fit is to be refused", raises=DID_NOT_RAISE)
 def test_image_contains_refuses_a_channels_first_array():
-    """``contains`` takes an (H, W, C) image or a flat vector in stored
-    order; a (C, H, W) array of the same size (two channels, height
-    different from width, so the layouts differ) does not fit and must be
-    refused with ValueError. The refusal of an array of another size in
-    :func:`test_image_contains_answers_by_the_rows` is the passing
+    """`contains` takes (H, W, C) images; a (C, H, W) array of the same
+    size (two channels, height different from width, so the layouts differ)
+    does not fit and must be refused with ValueError. The refusal of a flat
+    vector in test_image_contains_answers_by_the_rows is the passing
     neighbour."""
     exact, image = low_rank("rows", "tall")
     y = np.array([float(x) for x in exact.vertices()[0]])
@@ -1019,27 +996,13 @@ def test_image_sample_returns_points_of_the_set(system):
         np.array_equal(p.reshape(-1), stored(lo, (2, 3, 5))) for p in copies)
 
 
-@pytest.mark.parametrize("case, n", [
-    pytest.param("no predicate box", 4, marks=known_bug(
-        15, "ImageStar.sample reads the predicate box without checking that "
-            "it exists: an image star given by its rows alone raises "
-            "AttributeError where N members are due", raises=AttributeError)),
-    pytest.param("sliver", 4, marks=known_bug(
-        15, "ImageStar.sample draws predicate points from the box and keeps "
-            "those that satisfy the rows; when none of its 100 N draws does "
-            "(a non-empty sliver, or a predicate box with an infinite bound, "
-            "whose draws are not finite) it raises numpy's ValueError "
-            "('high <= 0') where N members are due", raises=ValueError)),
-    pytest.param("box", 0, marks=known_bug(
-        15, "ImageStar.sample(0) on an image star with predicate variables "
-            "raises numpy's ValueError ('need at least one array to "
-            "concatenate') where an empty list is due", raises=ValueError)),
-])
+@pytest.mark.parametrize("case, n", [("no predicate box", 4), ("sliver", 4),
+                                     ("box", 0)])
 def test_image_sample_answers_for_every_non_empty_image_star(case, n):
-    """``sample(N)`` returns N members of every non-empty image star: one
-    given by its rows alone (no predicate box), a sliver of the predicate
-    box (a0 + a1 + a2 <= -3 + 2^-20, which the corner a = (-1, -1, -1)
-    satisfies), and N = 0 (an empty list). Membership by the LP oracle;
+    """`sample(N)` returns N members of each of these image stars: one given
+    by its rows alone (no predicate box), a sliver of the predicate box
+    (a0 + a1 + a2 <= -3 + 2^-20, which the corner a = (-1, -1, -1)
+    satisfies), and N = 0 (no image). Membership by the LP oracle;
     :func:`test_image_sample_returns_points_of_the_set` is the passing
     neighbour with the same check."""
     _, image = low_rank("no-box" if case == "no predicate box" else "rows",

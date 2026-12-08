@@ -908,8 +908,7 @@ def test_hexoct_relu_does_not_split_exact_zero_bounds(relu, cls):
     assert len(out) == 2
     # the crossing neuron keeps both phases: the corners of the exact image
     # [0, 0] x [0, 0] x [0, 1] x [0, 2] are in the result, by one LP on the
-    # rows (the split pieces carry solver optima with no pad, HEXOCT-4, about
-    # 1e-8 here, within the oracle's slack)
+    # rows
     corners = [np.array([0.0, 0.0, a, b]) for a in (0.0, 1.0) for b in (0.0, 2.0)]
     assert_covered(out, corners, f"ReLU on a {cls.__name__} with exact zero bounds")
 
@@ -1088,9 +1087,9 @@ def test_nan_precomputed_bound_is_ignored(consumer):
 #
 # Box cells store the tiny end of entry 0 as a bound (c +- |g| would round it
 # away). ReLU on a Box makes no phase decision (``np.maximum`` of the
-# bounds) and has no cell; Hexatope and Octatope ReLU split pieces lose up to
-# 1e-7 whatever the margin (HEXOCT-4, marked in
-# test_soundness_range_rounding.py), so their tiny crossing is that defect.
+# bounds) and has no cell; the crossing of a Hexatope and an Octatope ReLU at
+# every scale is in test_soundness_range_rounding.py
+# (test_hexoct_relu_pieces_hold_the_exact_image).
 
 _RTN = 0.7999999999999999      # 0.1 + 0.7 rounded to nearest
 

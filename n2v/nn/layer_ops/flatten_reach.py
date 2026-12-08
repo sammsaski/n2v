@@ -6,7 +6,6 @@ Note: This is different from ImageStar.to_star() which uses HWC ordering.
 """
 
 import torch.nn as nn
-import numpy as np
 from typing import List
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope
 
@@ -59,41 +58,13 @@ def flatten_zono(layer: nn.Flatten, input_zonos: List[Zono]) -> List[Zono]:
     for zono in input_zonos:
         if isinstance(zono, ImageZono):
             # Convert to regular Zono with CHW ordering
-            output_zono = _flatten_imagezono_chw(zono)
+            output_zono = zono.flatten_to_zono()
         else:
             output_zono = zono
 
         output_zonos.append(output_zono)
 
     return output_zonos
-
-
-def _flatten_imagezono_chw(zono: ImageZono) -> Zono:
-    """
-    Flatten ImageZono with CHW ordering for PyTorch compatibility.
-
-    Args:
-        zono: Input ImageZono
-
-    Returns:
-        Regular Zono with CHW-ordered flattening
-    """
-    h, w, c = zono.height, zono.width, zono.num_channels
-    n_gen = zono.V.shape[1]
-
-    # Reshape center and generators to image format
-    c_img = zono.c.reshape(h, w, c)  # (H, W, C)
-    V_img = zono.V.reshape(h, w, c, n_gen)  # (H, W, C, n_gen)
-
-    # Transpose to CHW ordering
-    c_chw = np.transpose(c_img, (2, 0, 1))  # (C, H, W)
-    V_chw = np.transpose(V_img, (2, 0, 1, 3))  # (C, H, W, n_gen)
-
-    # Flatten
-    c_flat = c_chw.reshape(-1, 1)
-    V_flat = V_chw.reshape(-1, n_gen)
-
-    return Zono(c_flat, V_flat)
 
 
 def flatten_box(layer: nn.Flatten, input_boxes: List[Box]) -> List[Box]:

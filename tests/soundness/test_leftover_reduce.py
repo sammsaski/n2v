@@ -93,7 +93,7 @@ def _at(S, p):
 
 
 def _predicate_points(S, n=12):
-    if isinstance(S, Zono):
+    if isinstance(S, (Zono, ImageZono)):
         return [_rng.uniform(-1.0, 1.0, S.V.shape[1]) for _ in range(n)]
     lo, hi = S.predicate_lb.ravel(), S.predicate_ub.ravel()
     return [lo, hi] + [_rng.uniform(lo, hi) for _ in range(n)]
@@ -311,9 +311,8 @@ def test_non_identity_reduce_over_size_one_axes_is_refused(op):
 
 def test_image_zono_reduce_does_not_copy_generators():
     """The center and the generators are reduced separately: the output
-    keeps the generators' dtype and is contiguous, and no copy of the input
-    generator matrix is made (joining [c | V] copied it, widened to the
-    center's float64)."""
+    is float64 and contiguous, and no copy of the input generator matrix is
+    made (joining [c | V] copied it)."""
     import tracemalloc
     h, w, c, n_gen = 8, 8, 4, 1024
     Z = ImageZono(_rng.normal(size=(h * w * c, 1)),
@@ -328,7 +327,7 @@ def test_image_zono_reduce_does_not_copy_generators():
         finally:
             tracemalloc.stop()
         assert peak < Z.V.nbytes / 2, (peak, Z.V.nbytes)
-        assert out.V.dtype == np.float32 and out.V.flags['C_CONTIGUOUS']
+        assert out.V.dtype == np.float64 and out.V.flags['C_CONTIGUOUS']
         np.testing.assert_allclose(
             out.V, Z.V.reshape(h, w, c, n_gen).mean(axis=(0, 1)),
             rtol=1e-6, atol=1e-6)

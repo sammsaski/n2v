@@ -1174,9 +1174,9 @@ def test_every_form_of_a_property_is_read_as_its_unsafe_region(kind, form):
 
 
 def test_a_probabilistic_box_that_meets_the_region_is_never_unsat():
-    """A ``ProbabilisticBox`` is a ``Box`` and goes down the Box path. Where
-    it touches or enters the unsafe region, nothing is proved, so the verdict
-    is UNKNOWN, as for the plain Box. (Whether a disjoint probabilistic box
+    """A ``ProbabilisticBox`` is checked by the interval test of a Box.
+    Where it touches or enters the unsafe region, nothing is proved, so the
+    verdict is UNKNOWN, as for the plain Box. (Whether a disjoint probabilistic box
     may say UNSAT without naming its guarantee is registry PROB-5, marked in
     ``tests/contracts/test_probabilistic_contract.py``.) Catches a dispatch
     that answers a probabilistic box as disjoint without checking it."""

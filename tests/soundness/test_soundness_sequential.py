@@ -179,8 +179,9 @@ def test_sequential_as_one_layer_holds_the_exact_image(kind, method, shape):
     so the Flatten branch of every router sees four sets), and one that does
     not pass the method on (the exact ReLU in "narrowing" on a Star must give
     no point outside the image). The ReLU is used where its relaxation is
-    exact or padded (Star, Box); the Zono, Hexatope and Octatope ReLU kernels
-    round (registry ROUND-10, HEXOCT-4), so they get an Identity there."""
+    exact or padded (Star, Box); the Zono ReLU kernel rounds (registry
+    ROUND-10) and the Hexatope and Octatope ReLU has its cells in
+    ``test_soundness_hexoct_relu.py``, so they get an Identity there."""
     model = _sequential(shape, relu=kind in ("Star", "Box")).eval()
     sets, pieces, points = _flat_inputs(kind)
     what = f"Sequential '{shape}' on {len(sets)} x {kind} ({method})"

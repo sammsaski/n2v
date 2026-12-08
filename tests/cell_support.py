@@ -548,7 +548,7 @@ def _walk_contents(value, path, out, depth):
 def _set_contents(s):
     """Everything ``s`` holds, by attribute path: arrays by shape, type and a
     digest of their bytes, lists, dicts and nested objects (a Hexatope's
-    constraint system, a Star's outer zonotope) entry by entry. The cached
+    constraint system) entry by entry. The cached
     ranges ``state_lb`` and ``state_ub`` are left out."""
     out = {}
     _walk_contents(s, type(s).__name__, out, 0)

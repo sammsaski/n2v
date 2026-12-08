@@ -488,8 +488,7 @@ def star(computed):
     """``(c, G, C, d, lb, ub)`` of a computed set as Fractions, each the exact
     value of the stored float, read by ``membership.rows``: a Star, ImageStar,
     Zono, ImageZono, Box, Hexatope or Octatope. An infinite predicate bound
-    becomes None; a pinned variable (the anchor of a Hexatope) has
-    ``lb == ub``."""
+    becomes None; a pinned variable has ``lb == ub``."""
     from tests._oracles.membership import rows
     c, G, C, d, lb, ub = rows(computed)
     finite = lambda v: None if math.isinf(v) else frac(v)       # noqa: E731

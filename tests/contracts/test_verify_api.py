@@ -35,7 +35,7 @@ from n2v.nn.bab import verify_bab
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import reach_pytorch_model
 from n2v.probabilistic import ConformalReachConfig
-from n2v.sets import Box, HalfSpace, Star, predicate_box
+from n2v.sets import Box, HalfSpace, Star
 from n2v.utils import lpsolver
 from n2v.utils.falsify import falsify
 from n2v.utils.load_vnnlib import load_vnnlib
@@ -131,21 +131,15 @@ def test_reach_never_returns_nothing_for_a_feasible_input(monkeypatch, method):
     refuse. ``test_reach_returns_no_sets_only_after_the_confirmation`` is the
     test at the level of the sentence.
 
-    The finitizer is replaced where it is defined and, when ``n2v.nn.reach``
-    has the name (an import at the top of the module), there too, so the
-    test reaches reach wherever the import sits; a replacement that is never
-    called stops the test as broken, outside the marker."""
+    The method of the star is replaced; a replacement that is never called
+    stops the test as broken, outside the marker."""
     calls = []
 
-    def reports_empty(star, lp_solver=None):
+    def reports_empty(star, *, lp_solver=None):
         calls.append(star)
         return star, True
 
-    monkeypatch.setattr(predicate_box, "ensure_finite_predicate_box",
-                        reports_empty)
-    if hasattr(reach_module, "ensure_finite_predicate_box"):
-        monkeypatch.setattr(reach_module, "ensure_finite_predicate_box",
-                            reports_empty)
+    monkeypatch.setattr(Star, "with_finite_predicate_box", reports_empty)
     net = NeuralNetwork(nn.Sequential(_affine([[1.0, -1.0], [0.5, 1.0]]),
                                       nn.ReLU()))
     star = Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1)))

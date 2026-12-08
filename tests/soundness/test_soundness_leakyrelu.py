@@ -1200,9 +1200,9 @@ def _pinned_zonos(path, data):
       slope, the band's slope, centre and error generator are floats; with
       "other", seeded floats with |c| < v.
 
-    Data "powers of two, float32": the same numbers stored as float32 arrays
-    (a Zono keeps the float type it is given; the numbers are exact in
-    float32)."""
+    Data "powers of two, float32": the same numbers handed to the
+    constructor as float32 arrays (they are exact in float32; a Zono stores
+    float64)."""
     rng = np.random.default_rng(29 if path == "inactive" else 31)
     dtype = np.float32 if data.endswith("float32") else np.float64
     zonos = []
@@ -1223,21 +1223,10 @@ def _pinned_zonos(path, data):
     return zonos
 
 
-_FLOAT32_ZONO_COMPUTED_IN_FLOAT32 = known_bug(
-    7, "approx LeakyReLU on a Zono whose arrays are float32 (the Zono "
-       "constructor keeps a float type) writes the new centre and generator "
-       "rows into float32 copies of the input's arrays, so they are rounded "
-       "to float32: with slope 0.1 on data exact in float32 the exact output "
-       "lies outside the returned zonotope by up to 1.49e-07 (LP distance, "
-       "32 of 60 exact outputs), against 0 for the same numbers stored as "
-       "float64")
-
-
 @pytest.mark.parametrize("path,data,slope", [
     pytest.param("inactive", "powers of two", 0.1,
                  id="inactive-powers of two-0.1"),
     pytest.param("inactive", "powers of two, float32", 0.1,
-                 marks=_FLOAT32_ZONO_COMPUTED_IN_FLOAT32,
                  id="inactive-powers of two, float32-0.1"),
     pytest.param("inactive", "other", 0.1, marks=_ZONO_ARITHMETIC_TO_NEAREST,
                  id="inactive-other-0.1"),
@@ -1258,8 +1247,8 @@ def test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data(path, data,
     wrong phase; the data "other" show the round-to-nearest arithmetic of the
     kernel (strict expected failures, one per path: the slope product of a
     negative entry, and the band of a crossing one), and the same powers of
-    two stored as float32 show the kernel computing in the input's float32
-    (strict expected failure; its neighbour is the float64 item)."""
+    two given as float32 arrays catch a kernel that computes in the float
+    type of the caller's arrays (its neighbour is the float64 item)."""
     zonos = _pinned_zonos(path, data)
     layer = nn.LeakyReLU(negative_slope=slope)
     what = f"LeakyReLU({slope}) on eight {path} Zonos ({data})"
@@ -1285,9 +1274,10 @@ def test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data(path, data,
 
 _ZERO_SLOPE_TIMES_INFINITY = known_bug(
     7, "LeakyReLU of slope 0 on a Box with an infinite lower bound multiplies "
-       "the bound by the slope: 0 * -inf is NaN, and the returned box has NaN "
-       "bounds, which hold no point, where the true outputs of a coordinate "
-       "[-inf, u] fill [0, max(u, 0)] (ReLU on the same box answers it)")
+       "the bound by the slope: 0 * -inf is NaN, and the Box constructor "
+       "refuses the NaN bounds (ValueError), where the true outputs of a "
+       "coordinate [-inf, u] fill [0, max(u, 0)] (ReLU on the same box "
+       "answers it)", raises=ValueError)
 
 
 @pytest.mark.parametrize("slope", [

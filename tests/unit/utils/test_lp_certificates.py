@@ -1,5 +1,5 @@
 """Regressions for the LP emptiness certificates and LP-derived bounds in
-``n2v.utils.lpsolver`` and ``n2v.sets.predicate_box``.
+``n2v.utils.lpsolver`` and ``n2v.sets._predicate_box``.
 
   * The predicate-box finitizer must not report a feasible polytope empty,
     nor return a box that cuts off feasible points, on tiny-coefficient rows
@@ -28,7 +28,6 @@ from scipy.optimize import linprog
 import n2v.utils.lpsolver as lpmod
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets.halfspace import HalfSpace
-from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.sets.star import Star
 from n2v.utils.lpsolver import (_HAS_HIGHSPY, _drops_an_entry, _row_scaled,
                                 _scaled_system, _scipy_status,
@@ -81,7 +80,7 @@ def test_finitizer_keeps_known_feasible_tiny_coefficient_polytopes(scale, box):
             lb = np.full((n, 1), -np.inf)
             lb[0, 0] = -3.0
             S = _identity_star(A, b, lb, np.full((n, 1), np.inf))
-        S2, empty = ensure_finite_predicate_box(S)
+        S2, empty = S.with_finite_predicate_box()
         assert not empty
         assert np.all(S2.predicate_lb.ravel() <= x0)
         assert np.all(x0 <= S2.predicate_ub.ravel())
@@ -114,7 +113,7 @@ def test_unconfirmed_infeasible_bound_lp_is_not_emptiness(monkeypatch):
     C = np.vstack([np.eye(2), -np.eye(2)])
     S = _identity_star(C, np.ones(4))                         # [-1, 1]^2
     with pytest.raises(ValueError, match="could not be confirmed"):
-        ensure_finite_predicate_box(S)
+        S.with_finite_predicate_box()
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +366,7 @@ def test_finitized_box_of_a_column_scaled_sliver_contains_the_known_point():
     n = _SLIVER_X0.size
     S = _identity_star(_SLIVER_A, _SLIVER_B, np.full((n, 1), -np.inf),
                        np.full((n, 1), np.inf))
-    S2, empty = ensure_finite_predicate_box(S)
+    S2, empty = S.with_finite_predicate_box()
     assert not empty
     assert np.all(S2.predicate_lb.ravel() <= _SLIVER_X0)
     assert np.all(_SLIVER_X0 <= S2.predicate_ub.ravel())
@@ -411,8 +410,7 @@ def test_finitizer_keeps_the_more_outward_of_its_two_solves(monkeypatch):
 
     _fake_solves(monkeypatch, careful=inside, default=exact)
     C = np.vstack([np.eye(2), -np.eye(2)])
-    S2, empty = ensure_finite_predicate_box(
-        _identity_star(C, np.array([1.0, 1.0, 0.0, 0.0])))
+    S2, empty = _identity_star(C, np.array([1.0, 1.0, 0.0, 0.0])).with_finite_predicate_box()
     assert not empty
     assert np.all(S2.predicate_lb.ravel() <= 0.0)
     assert np.all(S2.predicate_ub.ravel() >= 1.0)
@@ -428,9 +426,28 @@ def test_finitizer_box_contains_every_lp_solution_point(monkeypatch):
 
     _fake_solves(monkeypatch, careful=solve, default=solve)
     C = np.vstack([np.eye(2), -np.eye(2)])
-    S2, _ = ensure_finite_predicate_box(
-        _identity_star(C, np.array([1.0, 1.0, 0.0, 0.0])))
+    S2, _ = _identity_star(C, np.array([1.0, 1.0, 0.0, 0.0])).with_finite_predicate_box()
     assert S2.predicate_lb[0, 0] <= 0.0 and S2.predicate_ub[0, 0] >= 1.0
+
+
+def test_finitizer_box_holds_the_set_when_both_solves_stop_inside(monkeypatch):
+    """Soundness. Both bound solves stop inside the true range [0, 1] of each
+    variable, at [0.4, 0.6], and the points they return do not show it. The
+    box is proven before it is returned, so it holds the unit square all the
+    same, or it is refused."""
+    def inside(mn, d):
+        return ([0.5, 0.5], 0.4) if mn else ([0.5, 0.5], 0.6)
+
+    _fake_solves(monkeypatch, careful=inside, default=inside)
+    C = np.vstack([np.eye(2), -np.eye(2)])
+    try:
+        S2, empty = _identity_star(
+            C, np.array([1.0, 1.0, 0.0, 0.0])).with_finite_predicate_box()
+    except ValueError:
+        return
+    assert not empty
+    assert np.all(S2.predicate_lb.ravel() <= 0.0)
+    assert np.all(S2.predicate_ub.ravel() >= 1.0)
 
 
 def test_finitizer_raises_when_its_bound_lps_contradict(monkeypatch):
@@ -441,8 +458,7 @@ def test_finitizer_raises_when_its_bound_lps_contradict(monkeypatch):
     _fake_solves(monkeypatch, careful=solve, default=solve)
     C = np.vstack([np.eye(2), -np.eye(2)])
     with pytest.raises(ValueError, match="contradict"):
-        ensure_finite_predicate_box(
-            _identity_star(C, np.array([1.0, 1.0, 0.0, 0.0])))
+        _identity_star(C, np.array([1.0, 1.0, 0.0, 0.0])).with_finite_predicate_box()
 
 
 def test_row_scaling_keeps_small_entries_of_wide_range_rows():

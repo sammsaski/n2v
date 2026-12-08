@@ -147,6 +147,6 @@ def test_prefix_bound_mismatch_falls_back_to_disjoint_model():
     p = _spec(1, "(>= Y[0] 10.0)")
     iset = Star.from_bounds(np.array([0.0]), np.array([1.0]))
     out = Star(V=np.array([[1.0, 1.0]]), C=None, d=None,  # y in [1, 2]
-               pred_lb=np.array([0.0]), pred_ub=np.array([1.0]))
+               predicate_lb=np.array([0.0]), predicate_ub=np.array([1.0]))
     assert verify_nonlinear_reach(
         [out], iset, p, input_predicates_shared=True) == "UNSAT"

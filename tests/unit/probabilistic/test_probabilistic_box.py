@@ -11,9 +11,9 @@ import pytest
 import numpy as np
 from scipy.stats import beta
 
+from n2v.errors import UnsupportedError
 from n2v.sets.probabilistic_box import ProbabilisticBox
 from n2v.sets.box import Box
-from tests._oracles.membership import LP_TOL, distance
 from tests.known_bugs import known_bug
 
 
@@ -92,6 +92,21 @@ class TestProbabilisticBoxConstruction:
         with pytest.raises(ValueError, match="epsilon must be in"):
             ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=1.5)
 
+    @pytest.mark.parametrize("m, ell", [
+        (2.5, 2), (100, 9.5), (100.0, 99), (True, 1), (100, True),
+        ("100", 99), (None, 99),
+    ])
+    def test_a_calibration_that_is_no_pair_of_integers_is_refused(self, m, ell):
+        """A sample size or a rank that is no integer has no confidence: the
+        constructor refuses it and states none. A boolean is no integer
+        here. A numpy integer is one."""
+        with pytest.raises(TypeError, match="must be an integer"):
+            ProbabilisticBox(np.array([0.0]), np.array([1.0]), m=m, ell=ell,
+                             epsilon=0.05)
+        pbox = ProbabilisticBox(np.array([0.0]), np.array([1.0]),
+                                m=np.int64(100), ell=np.int32(99), epsilon=0.05)
+        assert (pbox.m, pbox.ell) == (100, 99)
+
 
 class TestConfidenceComputation:
     """Tests for confidence computation matching scipy.stats.beta."""
@@ -141,39 +156,32 @@ class TestConfidenceComputation:
             assert pbox.coverage == 1 - epsilon
 
 
-class TestBoxInheritance:
-    """Tests for Box inheritance - all Box methods should work."""
+class TestQueries:
+    """The dimension, the bounds and the membership of a probabilistic box."""
 
     def test_dim_attribute(self):
-        """Test dim attribute from Box."""
+        """Test the dim attribute."""
         lb = np.array([0.0, 0.0, 0.0, 0.0, 0.0])
         ub = np.array([1.0, 1.0, 1.0, 1.0, 1.0])
         pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
 
         assert pbox.dim == 5
 
-    def test_center_attribute(self):
-        """Test center attribute from Box."""
-        lb = np.array([0.0, 2.0])
-        ub = np.array([2.0, 4.0])
+    def test_bounds(self):
+        """bounds() gives the two ends as new vectors: a write into one does
+        not change the box."""
+        lb = np.array([1.0, 2.0])
+        ub = np.array([3.0, 4.0])
         pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
 
-        expected_center = np.array([[1.0], [3.0]])
-        np.testing.assert_array_equal(pbox.center, expected_center)
-
-    def test_sample_method(self):
-        """Test sample() method from Box."""
-        lb = np.array([0.0, 0.0])
-        ub = np.array([1.0, 1.0])
-        pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
-
-        samples = pbox.sample(100)
-        assert samples.shape == (2, 100)
-        assert np.all(samples >= 0.0)
-        assert np.all(samples <= 1.0)
+        lb_out, ub_out = pbox.bounds()
+        np.testing.assert_array_equal(lb_out, lb)
+        np.testing.assert_array_equal(ub_out, ub)
+        lb_out[0] = -100.0
+        np.testing.assert_array_equal(pbox.bounds()[0], lb)
 
     def test_get_range_method(self):
-        """Test get_range() method from Box."""
+        """Test the get_range() method."""
         lb = np.array([1.0, 2.0])
         ub = np.array([3.0, 4.0])
         pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
@@ -183,7 +191,7 @@ class TestBoxInheritance:
         np.testing.assert_array_equal(ub_out.flatten(), ub)
 
     def test_contains_method(self):
-        """Test contains() method from Box."""
+        """Test the contains() method."""
         lb = np.array([0.0, 0.0])
         ub = np.array([1.0, 1.0])
         pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
@@ -194,15 +202,14 @@ class TestBoxInheritance:
         assert not pbox.contains(np.array([1.5, 0.5]))
         assert not pbox.contains(np.array([-0.1, 0.5]))
 
-    def test_to_zono_method(self):
-        """Test to_zono() method from Box."""
-        lb = np.array([0.0, 0.0])
-        ub = np.array([2.0, 2.0])
-        pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
-
-        zono = pbox.to_zono()
-        # Zono uses 'c' for center, not 'center'
-        np.testing.assert_array_equal(zono.c.flatten(), np.array([1.0, 1.0]))
+    def test_contains_with_a_named_tolerance(self):
+        """The default tolerance is 0: a point 0.5 outside is no member. With
+        tol=0.5 it is one, and a point 0.6 outside is none."""
+        pbox = ProbabilisticBox(np.array([0.0, 0.0]), np.array([1.0, 1.0]),
+                                m=100, ell=99, epsilon=0.01)
+        assert not pbox.contains(np.array([1.5, 0.5]))
+        assert pbox.contains(np.array([1.5, 0.5]), tol=0.5)
+        assert not pbox.contains(np.array([1.6, 0.5]), tol=0.5)
 
 
 class TestMinkowskiSum:
@@ -232,12 +239,47 @@ class TestMinkowskiSum:
         np.testing.assert_array_almost_equal(result.lb.flatten(), np.array([0.5, 0.5]))
         np.testing.assert_array_almost_equal(result.ub.flatten(), np.array([2.5, 2.5]))
 
-    # The sum of two probabilistic boxes was covered here by a test that
-    # asserted epsilon == max(epsilon1, epsilon2). The miss probabilities add
-    # (union bound); the contract is tests/contracts/
-    # test_probabilistic_contract.py
-    # (``test_sum_of_two_probabilistic_boxes_adds_the_miss_probabilities`` and
-    # the two tests after it).
+    def test_sum_of_two_probabilistic_boxes_has_no_calibration_of_its_own(self):
+        """The statement of the sum comes from two calibrations: epsilon and
+        confidence are stated, m and ell are None, and the box still prints.
+        What the sum may state is tests/contracts/
+        test_probabilistic_contract.py
+        (``test_sum_of_two_probabilistic_boxes_adds_the_miss_probabilities``
+        and the two tests after it)."""
+        a = ProbabilisticBox(np.array([0.0]), np.array([1.0]), m=1000, ell=999,
+                             epsilon=0.01)
+        b = ProbabilisticBox(np.array([2.0]), np.array([4.0]), m=500, ell=490,
+                             epsilon=0.02)
+        total = a.minkowski_sum(b)
+        assert isinstance(total, ProbabilisticBox)
+        assert (total.m, total.ell) == (None, None)
+        assert total.coverage == 1 - total.epsilon
+        assert total.get_guarantee() == (total.coverage, total.confidence)
+        np.testing.assert_array_equal(total.lb.ravel(), [2.0])
+        np.testing.assert_array_equal(total.ub.ravel(), [5.0])
+        assert "m=None" in repr(total) and "% confidence" in total.get_guarantee_string()
+
+    def test_a_sum_that_supports_no_statement_is_refused(self):
+        """Epsilons 0.6 and 0.5 add to 1.1: the sum would promise nothing.
+        The same for two confidences that add to less than 1 (m = 5, rank 3,
+        epsilon 0.45: confidence 0.41 each)."""
+        lb, ub = np.array([0.0]), np.array([1.0])
+        a = ProbabilisticBox(lb, ub, m=1000, ell=999, epsilon=0.6)
+        b = ProbabilisticBox(lb, ub, m=1000, ell=999, epsilon=0.5)
+        with pytest.raises(ValueError, match="supports no statement"):
+            a.minkowski_sum(b)
+        c = ProbabilisticBox(lb, ub, m=5, ell=3, epsilon=0.45)
+        if not c.confidence < 0.5:
+            pytest.fail("the operand's confidence should be below one half")
+        with pytest.raises(ValueError, match="supports no statement"):
+            c.minkowski_sum(c)
+
+    def test_sum_with_something_that_is_no_box_is_refused(self):
+        """An array is neither a Box nor a ProbabilisticBox."""
+        pbox = ProbabilisticBox(np.array([0.0]), np.array([1.0]), m=100, ell=99,
+                                epsilon=0.01)
+        with pytest.raises(TypeError, match="takes a Box or a ProbabilisticBox"):
+            pbox.minkowski_sum(np.array([1.0]))
 
 
 class TestAffineMap:
@@ -279,20 +321,18 @@ class TestAffineMap:
         np.testing.assert_array_almost_equal(result.ub.flatten(), np.array([2.0, 2.0]))
 
 
-class TestToStar:
-    """Tests for to_star() conversion warning."""
+class TestNoSoundForm:
+    """A probabilistic box does not become a sound set."""
 
-    def test_to_star_issues_warning(self):
-        """Test that to_star() issues a warning about losing metadata."""
-        lb = np.array([0.0, 0.0])
-        ub = np.array([1.0, 1.0])
-        pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
-
-        with pytest.warns(UserWarning, match="loses guarantee metadata"):
-            star = pbox.to_star()
-
-        # Star should still be created successfully
-        assert star is not None
+    @pytest.mark.parametrize("conversion", ["to_star", "to_zono"])
+    def test_a_conversion_to_a_sound_set_is_refused(self, conversion):
+        """A Star or a Zono holds every output; the box may miss a fraction
+        epsilon of them. The refusal names the function that takes the box
+        as it is."""
+        pbox = ProbabilisticBox(np.array([0.0, 0.0]), np.array([1.0, 1.0]),
+                                m=100, ell=99, epsilon=0.01)
+        with pytest.raises(UnsupportedError, match="verify_specification"):
+            getattr(pbox, conversion)()
 
 
 class TestGuaranteeUtilities:
@@ -456,6 +496,23 @@ class TestGuaranteeFromTheCalibration:
             100 * float(_binomial_confidence(100, 99, 0.05)), abs=0.005)
         assert float(stated_coverage[1]) == pytest.approx(95.0, abs=0.005)
 
+    def test_the_display_never_states_more_than_the_box(self):
+        """m = 2000, rank 1999, epsilon 0.000001 is a coverage of 0.999999;
+        m = 1000, rank 999, epsilon 0.02 is a confidence of 0.99999996. To
+        two decimals of a percent both round to 100.00, and to four decimals
+        both round to 1.0000: a statement the box does not make. The sentence
+        and the repr cut the digits off instead."""
+        high_coverage = ProbabilisticBox(np.array([0.0]), np.array([1.0]),
+                                         m=2000, ell=1999, epsilon=0.000001)
+        high_confidence = ProbabilisticBox(np.array([0.0]), np.array([1.0]),
+                                           m=1000, ell=999, epsilon=0.02)
+        if not 0.99995 < high_confidence.confidence < 1:
+            pytest.fail("the confidence should round to 1.0000")
+        assert "at least 99.99% of outputs" in high_coverage.get_guarantee_string()
+        assert "coverage=0.9999," in repr(high_coverage)
+        assert "With 99.99% confidence" in high_confidence.get_guarantee_string()
+        assert "confidence=0.9999," in repr(high_confidence)
+
     def test_repr_states_the_coverage_and_confidence_of_the_calibration(self):
         """The repr is what ``conformal_reach`` logs: coverage 0.9500 and
         confidence 0.9629 for m = 100, rank 99, epsilon 0.05."""
@@ -521,9 +578,9 @@ class TestOperationsKeepTheImageAndTheGuarantee:
     def test_sum_of_two_probabilistic_boxes_states_no_more_coverage_than_either(self):
         """Coverages 0.99 and 0.98: the sum needs both statements, so it may
         state at most 0.98 (the full promise, the union bound, is
-        ``tests/contracts/test_probabilistic_contract.py::test_sum_of_two_probabilistic_boxes_adds_the_miss_probabilities``,
-        marked PROB-1). The bounds hold every sum of corners. Catches a sum
-        that keeps the smaller epsilon."""
+        ``tests/contracts/test_probabilistic_contract.py::test_sum_of_two_probabilistic_boxes_adds_the_miss_probabilities``).
+        The bounds hold every sum of corners. Catches a sum that keeps the
+        smaller epsilon."""
         a = ProbabilisticBox(np.array([0.0, 0.0]), np.array([1.0, 1.0]),
                              m=1000, ell=999, epsilon=0.01)
         b = ProbabilisticBox(np.array([0.0, -1.0]), np.array([2.0, 0.0]),
@@ -538,8 +595,8 @@ class TestOperationsKeepTheImageAndTheGuarantee:
         """Same m and epsilon, ranks 1999 and 1990: confidences about
         0.99999996 and 0.98. The sum may state at most the smaller (the full
         promise, a.confidence + b.confidence - 1, is
-        ``tests/contracts/test_probabilistic_contract.py::test_confidence_of_a_sum_is_at_most_the_union_bound_of_its_operands``,
-        marked PROB-3). Catches a sum that keeps the larger rank."""
+        ``tests/contracts/test_probabilistic_contract.py::test_confidence_of_a_sum_is_at_most_the_union_bound_of_its_operands``).
+        Catches a sum that keeps the larger rank."""
         a = ProbabilisticBox(np.array([0.0]), np.array([1.0]), m=2000,
                              ell=1999, epsilon=0.01)
         b = ProbabilisticBox(np.array([0.0]), np.array([1.0]), m=2000,
@@ -549,15 +606,3 @@ class TestOperationsKeepTheImageAndTheGuarantee:
         total = a.minkowski_sum(b)
         assert total.confidence <= min(a.confidence, b.confidence), (
             total.confidence, a.confidence, b.confidence)
-
-    def test_to_star_holds_the_box(self):
-        """The Star keeps every corner of [-3, 1] x [2, 5] and not the point
-        (1.5, 3), by LP membership on the Star's own rows; the conversion
-        warns that the guarantee is lost."""
-        pbox = ProbabilisticBox(np.array([-3.0, 2.0]), np.array([1.0, 5.0]),
-                                m=100, ell=99, epsilon=0.01)
-        with pytest.warns(UserWarning, match="loses guarantee metadata"):
-            star = pbox.to_star()
-        for corner in product([-3.0, 1.0], [2.0, 5.0]):
-            assert distance(star, corner) <= LP_TOL, corner
-        assert distance(star, [1.5, 3.0]) >= 0.5 - LP_TOL

@@ -3,7 +3,7 @@ Regression tests for the refine drivers' input finitization and AvgPool2d
 handling.
 
 - ``_finite_input_star`` let a ``ValueError`` from
-  ``ensure_finite_predicate_box`` escape, so both drivers (``verify_refine``
+  ``Star.with_finite_predicate_box`` escape, so both drivers (``verify_refine``
   and ``verify_refine_input_crown``) crashed on an input star with no
   trustworthy finite predicate box (an unbounded predicate variable, an
   'infeasible' report that emptiness confirmation does not back, bound LPs
@@ -90,10 +90,10 @@ def test_unconfirmed_empty_input_star_is_not_a_crash(driver):
 @pytest.mark.parametrize("driver", _DRIVERS)
 def test_contradicting_bound_lps_give_unknown(driver, monkeypatch):
     """Whatever the finitizer's reason for raising, the run is UNKNOWN."""
-    def _raise(star, lp_solver=None):
+    def _raise(self, *, lp_solver=None):
         raise ValueError("the bound LPs contradict each other")
 
-    monkeypatch.setattr("n2v.refine.bab.ensure_finite_predicate_box", _raise)
+    monkeypatch.setattr(Star, "with_finite_predicate_box", _raise)
     res = _run(driver, Star.from_bounds(np.array([-1.0, -1.0]),
                                         np.array([1.0, 1.0])),
                _net(), LinearSpec([[1.0, 0.0]], [1e9]))

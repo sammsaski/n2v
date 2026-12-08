@@ -213,13 +213,13 @@ class TestHexatopeSoundness:
     """``Hexatope.from_bounds``, ``Hexatope.affine_map`` and
     ``Hexatope.estimate_ranges`` against exact references in rationals.
 
-    The box is dyadic (``from_bounds`` rounds its centre and half-widths to
-    nearest, registry HEXOCT-8, which dyadic bounds avoid) and has an entry
+    The box is dyadic (``from_bounds`` then computes its centre and
+    half-widths exactly) and has an entry
     above zero, one below, one across zero with ends beyond 1 and width
     above 2, and one of zero width; the map is a non-square dyadic W (4
     entries to 5, both signs, magnitudes above and below 1) with a bias. A
-    set is read from its stored arrays (``rational.star``: the anchor
-    variable pinned to 0), never through one of its methods. Checks are
+    set is read from its stored arrays (``rational.star``), never through
+    one of its methods. Checks are
     one-sided with no slack, except that the affine map, documented as
     exact, is also checked in the other direction."""
 
@@ -253,26 +253,24 @@ class TestHexatopeSoundness:
 
     @staticmethod
     def check_estimate(s, points, what):
-        """``estimate_ranges`` of ``s``, returned and stored, holds the range
-        of the rational points (no slack)."""
+        """``estimate_ranges`` of ``s`` holds the range of the rational
+        points (no slack)."""
         from fractions import Fraction
         lo, hi = s.estimate_ranges()
-        for kind, (l, h) in (("returned", (lo, hi)),
-                             ("stored", (s.state_lb, s.state_ub))):
-            l = np.asarray(l, dtype=np.float64).reshape(-1)
-            h = np.asarray(h, dtype=np.float64).reshape(-1)
-            if l.size != len(points[0]):
-                pytest.fail(f"{what}: {l.size} {kind} bounds for "
-                            f"{len(points[0])} entries")
-            for i in range(l.size):
-                e_lo = min(p[i] for p in points)
-                e_hi = max(p[i] for p in points)
-                assert (np.isfinite(l[i]) and np.isfinite(h[i])
-                        and Fraction(l[i]) <= e_lo
-                        and Fraction(h[i]) >= e_hi), (
-                    f"{what}: estimate_ranges ({kind}) of entry {i} is "
-                    f"[{l[i]!r}, {h[i]!r}], exact range "
-                    f"[{float(e_lo)!r}, {float(e_hi)!r}]")
+        l = np.asarray(lo, dtype=np.float64).reshape(-1)
+        h = np.asarray(hi, dtype=np.float64).reshape(-1)
+        if l.size != len(points[0]):
+            pytest.fail(f"{what}: {l.size} bounds for "
+                        f"{len(points[0])} entries")
+        for i in range(l.size):
+            e_lo = min(p[i] for p in points)
+            e_hi = max(p[i] for p in points)
+            assert (np.isfinite(l[i]) and np.isfinite(h[i])
+                    and Fraction(l[i]) <= e_lo
+                    and Fraction(h[i]) >= e_hi), (
+                f"{what}: estimate_ranges of entry {i} is "
+                f"[{l[i]!r}, {h[i]!r}], exact range "
+                f"[{float(e_lo)!r}, {float(e_hi)!r}]")
 
     @staticmethod
     def set_vertices(s):
@@ -339,7 +337,7 @@ class TestHexatopeSoundness:
     def test_hexatope_bounds_computation(self):
         """``Hexatope.from_bounds`` of the dyadic box holds every corner of
         the box (exact membership by its stored rows), and
-        ``estimate_ranges`` (returned and stored) holds the box with no
+        ``estimate_ranges`` holds the box with no
         slack. Catches a centre computed from the wrong combination of the
         bounds, a half-width that loses its factor, and an estimate that
         reads the wrong generators or returns one bound for both."""
@@ -364,7 +362,7 @@ class TestOctatopeSoundness:
 
     def test_octatope_bounds_computation(self):
         """``Octatope.from_bounds`` of the dyadic box holds every corner of
-        the box, and ``estimate_ranges`` (returned and stored) holds the box
+        the box, and ``estimate_ranges`` holds the box
         with no slack. Catches a centre computed as (ub - lb) / 2 (the box
         shifted wherever lb is not 0), a half-width that loses its factor,
         and an estimate that reads the wrong generators."""

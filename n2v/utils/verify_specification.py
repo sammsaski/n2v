@@ -28,7 +28,7 @@ import numpy as np
 from scipy.optimize import linprog
 
 from n2v.probabilistic.flow.sets import ProbabilisticSet
-from n2v.sets import Star, Box, HalfSpace, ImageZono
+from n2v.sets import Star, Box, HalfSpace, ImageZono, ProbabilisticBox
 from n2v.utils.lpsolver import LPFailure, confirm_infeasible
 from n2v.utils.ns_certificate import (
     _ETA, _SAFETY, _gamma_rows, outward_interval_bounds, outward_spec_rows,
@@ -783,15 +783,11 @@ def _is_disjoint(S: Union[Star, Box], halfspace: HalfSpace) -> bool:
         # ``flatten_to_star()`` produces the CHW ordering the spec expects.
         return _verify_specification_star(S.flatten_to_star(), halfspace)
     if isinstance(S, ImageZono):
-        # ImageZono rows are HWC-ordered as well (it subclasses Zono, so the
-        # generic ``to_star()`` branch below would keep that order and check
-        # CHW spec columns against the wrong pixel/channel). Reorder to CHW
-        # exactly as the Flatten layer does. Imported here: n2v.nn imports
-        # this module.
-        from n2v.nn.layer_ops.flatten_reach import _flatten_imagezono_chw
-        return _verify_specification_star(_flatten_imagezono_chw(S).to_star(),
+        # ImageZono rows are HWC-ordered as well, while specs index outputs
+        # in CHW. Reorder to CHW exactly as the Flatten layer does.
+        return _verify_specification_star(S.flatten_to_zono().to_star(),
                                           halfspace)
-    if isinstance(S, Box):
+    if isinstance(S, (Box, ProbabilisticBox)):
         return _verify_specification_box(S, halfspace)
     elif isinstance(S, Star):
         return _verify_specification_star(S, halfspace)

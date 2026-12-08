@@ -169,7 +169,7 @@ def test_appended_predicates_padding_and_coupling():
     iset = Star.from_bounds(np.array([[1.0]]), np.array([[2.0]]))  # x = 1.5 + 0.5 a0
     # y = 0.5 + 0.5 a0 + 1.0 a1, a0 in [-1,1], a1 in [0,1]  ->  y - x = -1 + a1
     out = Star(V=np.array([[0.5, 0.5, 1.0]]), C=None, d=None,
-               pred_lb=np.array([-1.0, 0.0]), pred_ub=np.array([1.0, 1.0]))
+               predicate_lb=np.array([-1.0, 0.0]), predicate_ub=np.array([1.0, 1.0]))
     assert out.nVar == 2 and iset.nVar == 1  # genuinely an appended predicate
     assert verify_nonlinear_reach([out], iset, p,
                                   input_predicates_shared=True) == "UNSAT"
@@ -200,9 +200,9 @@ def test_multi_star_requires_every_star_safe():
     p = _spec("(assert (>= Y[0,0] 5.0))\n" + _DUMMY_NL)  # unsafe: y >= 5
     iset = Star.from_bounds(np.array([[1.0]]), np.array([[2.0]]))
     safe = Star(V=np.array([[1.5, 0.5]]), C=None, d=None,   # y in [1, 2]
-                pred_lb=np.array([-1.0]), pred_ub=np.array([1.0]))
+                predicate_lb=np.array([-1.0]), predicate_ub=np.array([1.0]))
     maybe = Star(V=np.array([[5.0, 1.0]]), C=None, d=None,  # y in [4, 6], straddles 5
-                 pred_lb=np.array([-1.0]), pred_ub=np.array([1.0]))
+                 predicate_lb=np.array([-1.0]), predicate_ub=np.array([1.0]))
     assert verify_nonlinear_reach([safe, safe], iset, p) == "UNSAT"
     assert verify_nonlinear_reach([safe, maybe], iset, p) == "UNKNOWN"
 
@@ -289,7 +289,7 @@ def _two_output_star():
     """Y0 = 0.5 + 0.5 a0, Y1 = 0.5 - 0.5 a0 (so Y0 + Y1 = 1), Y2 = a1, with
     a0, a1 in [-1, 1]."""
     return Star(V=np.array([[0.5, 0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.0, 1.0]]),
-                C=None, d=None, pred_lb=-np.ones(2), pred_ub=np.ones(2))
+                C=None, d=None, predicate_lb=-np.ones(2), predicate_ub=np.ones(2))
 
 
 @pytest.mark.parametrize("assertions", [

@@ -154,16 +154,30 @@ class TestImageStar:
         outside_image = np.ones((4, 4, 1)) * 2  # Above upper bound
         assert not img_star.contains(outside_image)
 
-    def test_contains_flattened_input(self):
-        """Test contains with flattened image input."""
+    def test_contains_refuses_a_flat_vector(self):
+        """An image star takes images of its own shape: a flat vector of the
+        same size is refused."""
         lb = np.zeros((4, 4, 1))
         ub = np.ones((4, 4, 1))
         img_star = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=1)
 
-        center = img_star.evaluate(np.zeros(img_star.nVar))
-        center_flat = center.flatten()
+        with pytest.raises(ValueError, match="shape"):
+            img_star.contains(np.full(16, 0.5))
 
-        assert img_star.contains(center_flat)
+    def test_contains_and_sample_take_and_give_batches_of_images(self):
+        """`contains` answers one bool per image of a batch (N, H, W, C), with
+        the tolerance it is given, and `sample` returns such a batch, selected
+        by its seed."""
+        lb = np.zeros((4, 2, 3))
+        ub = np.ones((4, 2, 3))
+        img_star = ImageStar.from_bounds(lb, ub, height=4, width=2, num_channels=3)
+        batch = np.stack([np.full((4, 2, 3), 0.5), np.full((4, 2, 3), 1.5), ub])
+        np.testing.assert_array_equal(img_star.contains(batch), [True, False, True])
+        np.testing.assert_array_equal(img_star.contains(batch, tol=0.75), [True, True, True])
+        points = img_star.sample(6, seed=2)
+        assert points.shape == (6, 4, 2, 3)
+        assert np.all(img_star.contains(points))
+        np.testing.assert_array_equal(points, img_star.sample(6, seed=2))
 
     def test_contains_wrong_shape(self):
         """Test that contains raises error for wrong image shape."""
@@ -254,6 +268,73 @@ class TestImageZono:
         with pytest.raises(ValueError):
             ImageZono(c, V, height=4, width=4, num_channels=1)
 
+    # API unit tests: an image zonotope is a type of its own, read through its flat view.
+
+    @staticmethod
+    def _image_zono():
+        rng = np.random.default_rng(5)
+        return ImageZono(rng.normal(size=24), rng.normal(size=(24, 3)), height=2, width=3, num_channels=4)
+
+    def test_an_image_zono_is_no_zono_and_its_flat_view_shares_the_arrays(self):
+        iz = self._image_zono()
+        assert not isinstance(iz, Zono)
+        flat = iz.to_zono()
+        assert type(flat) is Zono
+        assert flat.c is iz.c and flat.V is iz.V
+        back = flat.to_image_zono(2, 3, 4)
+        assert type(back) is ImageZono and back.c is iz.c and back.V is iz.V
+        with pytest.raises(ValueError):
+            flat.to_image_zono(3, 2, 5)
+
+    def test_bounds_have_the_image_shape(self):
+        iz = self._image_zono()
+        lb, ub = iz.bounds()
+        assert iz.shape == lb.shape == ub.shape == (2, 3, 4)
+        flat_lb, flat_ub = iz.to_zono().bounds()
+        np.testing.assert_array_equal(lb.reshape(-1), flat_lb)
+        np.testing.assert_array_equal(ub.reshape(-1), flat_ub)
+        np.testing.assert_array_equal(iz.estimate_bounds()[0], lb)
+        np.testing.assert_array_equal(iz.get_bounds()[1], flat_ub.reshape(-1, 1))
+        assert iz.is_empty() is False
+
+    def test_sample_gives_images_inside_the_bounds(self):
+        iz = self._image_zono()
+        points = iz.sample(7, seed=1)
+        assert points.shape == (7, 2, 3, 4)
+        lb, ub = iz.bounds()
+        assert np.all(points >= lb) and np.all(points <= ub)
+        np.testing.assert_array_equal(points, iz.sample(7, seed=1))
+
+    def test_contains_answers_per_image_and_refuses_a_flat_vector(self):
+        """The center is a member, and so is the center moved by half of the
+        first generator; the center moved by twice the sum of all generators
+        is not, and is accepted with a tolerance as large as its distance. A
+        batch gives one bool per image; a flat vector is refused."""
+        iz = self._image_zono()
+        center, generators = iz.center, iz.generators
+        inner = center + 0.5 * generators[..., 0]
+        outer = center + 2.0 * generators.sum(axis=-1)
+        assert iz.contains(center) is True
+        np.testing.assert_array_equal(iz.contains(np.stack([inner, outer, center])), [True, False, True])
+        reach = float(np.abs(generators.sum(axis=-1)).max())
+        assert iz.contains(outer, tol=reach) is True
+        with pytest.raises(ValueError, match="shape"):
+            iz.contains(center.reshape(-1))
+
+    def test_flatten_to_zono_puts_the_channels_first(self):
+        iz = self._image_zono()
+        flat = iz.flatten_to_zono()
+        assert type(flat) is Zono
+        np.testing.assert_array_equal(flat.c[:, 0], iz.center.transpose(2, 0, 1).reshape(-1))
+        np.testing.assert_array_equal(flat.V, iz.generators.transpose(2, 0, 1, 3).reshape(24, 3))
+        # entry (row 1, column 2, channel 3) of the image is entry 3 * 6 + 1 * 3 + 2 of the flat set
+        assert flat.c[3 * 6 + 1 * 3 + 2, 0] == iz.center[1, 2, 3]
+
+    def test_an_affine_map_of_an_image_zono_is_a_flat_zono(self):
+        iz = self._image_zono()
+        out = iz.affine_map(np.ones((2, 24)))
+        assert type(out) is Zono and out.dim == 2
+
 
 class TestImageSetOperations:
     """Test operations specific to image sets."""
@@ -300,3 +381,41 @@ class TestImageSetOperations:
 
         np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
         np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+
+
+class TestImageStarSharedMethods:
+    """API unit tests: the range queries and the emptiness test of an image
+    star, which its flat star answers."""
+
+    @staticmethod
+    def _image():
+        lb = np.arange(12.0).reshape(2, 2, 3) / 8
+        return lb, ImageStar.from_bounds(lb, lb + 0.5, 2, 2, 3)
+
+    def test_bounds_come_in_image_shape_and_nothing_is_written_on_the_set(self):
+        lb, image = self._image()
+        for query in (image.bounds, image.estimate_bounds):
+            low, high = query()
+            assert image.shape == low.shape == high.shape == (2, 2, 3)
+            np.testing.assert_allclose(low, lb, atol=1e-12)
+            np.testing.assert_allclose(high, lb + 0.5, atol=1e-12)
+            assert np.all(low <= lb) and np.all(high >= lb + 0.5)
+        assert image.state_lb is None and image.state_ub is None
+
+    def test_the_flat_star_shares_the_arrays_and_keeps_the_token(self):
+        _, image = self._image()
+        flat = image.to_star()
+        assert isinstance(flat, Star) and flat.V.shape == (12, 13)
+        assert np.shares_memory(flat.V, image.V)
+        assert flat.C is image.C and flat.d is image.d
+        assert flat.token == image.token
+        np.testing.assert_array_equal(flat.V[:, 0], image.V[..., 0].reshape(-1))
+
+    def test_is_empty_answers_as_the_flat_star(self):
+        _, image = self._image()
+        assert image.is_empty() is False and image.is_empty_set() is False
+        point = ImageStar.from_bounds(np.ones(12), np.ones(12), 2, 2, 3)
+        assert point.is_empty() is False
+        # every pixel is at least 0, so their sum cannot be -100
+        cut = image.intersect_half_space(np.ones((1, 12)), np.array([-100.0]))
+        assert cut.is_empty() is True and cut.to_star().is_empty() is True

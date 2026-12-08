@@ -695,13 +695,13 @@ def test_one_ulp_in_a_stored_array_is_reported():
 # A box, a hexatope and an octatope                                             #
 # --------------------------------------------------------------------------- #
 def _cut_hexatope(b):
-    """x in [-1, 1]^2 (rows to the anchor x0) with x1 - x2 <= b."""
-    dcs = DifferenceConstraintSystem(3)
-    for i in (1, 2):
-        dcs.add_constraint(i, 0, 1.0)
-        dcs.add_constraint(0, i, 1.0)
-    dcs.add_constraint(1, 2, b)
-    return Hexatope(np.zeros(2), np.array([[0.0, 1, 0], [0, 0, 1]]), dcs)
+    """x in [-1, 1]^2 (rows on one variable) with x0 - x1 <= b."""
+    dcs = DifferenceConstraintSystem(2)
+    for i in (0, 1):
+        dcs.add_constraint(i, None, 1.0)
+        dcs.add_constraint(None, i, 1.0)
+    dcs.add_constraint(0, 1, b)
+    return Hexatope(np.zeros(2), np.eye(2), dcs)
 
 
 def _cut_octatope(b):
@@ -716,17 +716,16 @@ def _cut_octatope(b):
 
 def test_a_box_a_hexatope_and_an_octatope_are_read_as_the_sets_they_are():
     """``star`` reads them through ``membership.rows``: a box is the identity
-    on its bounds, a hexatope pins its anchor (``lb == ub == 0``) and bounds
-    nothing else, an octatope bounds nothing. The vertex lists are exact: the
-    box's own corners, and the square with one corner cut off."""
+    on its bounds, a hexatope and an octatope bound nothing (their rows hold
+    every bound). The vertex lists are exact: the box's own corners, and the
+    square with one corner cut off."""
     box = R.star(Box(np.array([-1.0, 0.5]), np.array([0.25, 2.0])))
     assert R.set_vertices(box) == [(F(-1), F(1, 2)), (F(-1), F(2)),
                                    (F(1, 4), F(1, 2)), (F(1, 4), F(2))]
     assert R.member(box, [F(1, 4), 2]) and not R.member(box, [F(1, 4) + ULP, 2])
     from_bounds = R.star(Hexatope.from_bounds(np.array([-1.0, 0.5]),
                                               np.array([0.25, 2.0])))
-    assert from_bounds[4][0] == from_bounds[5][0] == 0
-    assert from_bounds[4][1:] == [None, None] == from_bounds[5][1:]
+    assert from_bounds[4] == [None, None] == from_bounds[5]
     assert R.set_vertices(from_bounds) == R.set_vertices(box)
     corner_cut = sorted([(F(-1), F(-1)), (F(-1), F(1)), (F(1), F(1)),
                          (F(1), F(1, 2)), (F(-1, 2), F(-1))])
@@ -756,10 +755,10 @@ def test_an_unbounded_or_point_set_has_its_own_vertex_answer():
     """No vertex list exists for an unbounded predicate polytope, including
     one with no row at all; a set on no predicate variable is its centre, or
     nothing when a row on no variable fails."""
-    open_dcs = DifferenceConstraintSystem(2)
-    open_dcs.add_constraint(1, 0, 1.0)                 # x1 <= 1 only
+    open_dcs = DifferenceConstraintSystem(1)
+    open_dcs.add_constraint(0, None, 1.0)              # x0 <= 1 only
     with pytest.raises(ValueError, match="unbounded"):
-        R.set_vertices(R.star(Hexatope(np.zeros(1), np.array([[0.0, 1]]),
+        R.set_vertices(R.star(Hexatope(np.zeros(1), np.array([[1.0]]),
                                        open_dcs)))
     with pytest.raises(ValueError, match="unbounded"):
         R.set_vertices(R.star(Octatope(np.zeros(2), np.eye(2),

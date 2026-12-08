@@ -40,8 +40,8 @@ on alone is left out for that layer, because the defect is registered and
 marked in the layer's own file: a flat Star or Zono for the pooling layers
 and Pad (POOL-6, CONV-2), an ImageZono for Sign and Round (ACT-3). A Hexatope
 or Octatope in the first position gets a box with no coordinate that crosses
-zero, because its own ReLU split escapes at the scale of its LP tolerance
-(HEXOCT-4); the second set is given in a crossing and a non-crossing variant,
+zero, which keeps its own ReLU split out of the cell; the second set is given
+in a crossing and a non-crossing variant,
 since the Hexatope and Octatope ReLU kernels take another path for each.
 
 What is kept. The full grid (every layer, every ordered pair of two families,
@@ -200,8 +200,8 @@ def _box(shape, regime, seed):
 
 def _boxes(shape, first, crossing):
     """The boxes of the first and the second set. A Hexatope or Octatope in
-    the first position crosses zero nowhere (its own split escapes by its LP
-    tolerance, HEXOCT-4); the second set crosses zero in some coordinate
+    the first position crosses zero nowhere (its own split stays out of the
+    cell); the second set crosses zero in some coordinate
     when ``crossing``, and in none otherwise."""
     lead = (lambda i: 1 + i % 2) if first in ("Hexatope", "Octatope") \
         else (lambda i: i % 3)
@@ -300,12 +300,12 @@ _KEPT = [
     ("linear", "Octatope", "Star", "approx", True, None),
     # ReLU (the Sequential's ReLU child takes the same lines).
     ("relu", "ImageStar", "ImageZono", "exact", True, _crash(
-        _AE, "exact ReLU: _relu_single_star_exact reads the outer zonotope Z "
+        _AE, "exact ReLU: _relu_single_star_exact reads the constraints C "
              f"{_ZONO_SECOND} and raises AttributeError (8 orders of the "
              "grid, ReLU and Sequential)")),
     ("relu", "Star", "Zono", "approx", True, _crash(
-        _AE, "approx ReLU: _relu_single_star_approx reads the outer zonotope "
-             f"Z {_ZONO_SECOND} and raises AttributeError (8 orders)")),
+        _AE, "approx ReLU: _relu_single_star_approx reads the constraints C "
+             f"{_ZONO_SECOND} and raises AttributeError (8 orders)")),
     ("relu", "Star", "Box", "exact", True, _crash(
         _AE, "exact ReLU: _relu_single_star_exact reads the basis V "
              f"{_FLAT_SECOND} and raises AttributeError (12 orders)")),
@@ -323,26 +323,20 @@ _KEPT = [
     ("relu", "Box", "ImageZono", "approx", True, _crash(
         _AE, "ReLU led by a Box: relu_box reads lb of any set of another "
              "family that follows (AttributeError; 12 orders)")),
-    ("relu", "Hexatope", "Star", "approx", True, _crash(
-        _TE, "ReLU led by a Hexatope: _relu_single_hexatope splits a Star, "
-             "ImageStar, Zono or ImageZono that follows and has a coordinate "
-             "crossing zero by calling its intersect_half_space with the "
-             "keyword solver, which those sets do not take (TypeError; 8 "
-             "orders)")),
+    # A Star or ImageStar that follows a Hexatope or an Octatope has every
+    # method their kernels call, and is split as a Star.
+    ("relu", "Hexatope", "Star", "approx", True, None),
     ("relu", "Hexatope", "Box", "approx", True, _crash(
-        _AE, "ReLU led by a Hexatope: _relu_single_hexatope splits a Box "
-             "that follows and crosses zero by calling its "
-             "intersect_half_space, which a Box has not (AttributeError; 2 "
-             "orders)")),
-    ("relu", "Octatope", "ImageZono", "approx", True, _crash(
-        _TE, "ReLU led by an Octatope: _relu_single_octatope splits a Star, "
-             "ImageStar, Zono or ImageZono that follows and has a coordinate "
-             "crossing zero by calling its intersect_half_space with the "
-             "keyword solver (TypeError; 8 orders)")),
+        _AE, "ReLU led by a Hexatope: _relu_single_hexatope splits a Box, "
+             "Zono or ImageZono that follows and crosses zero by calling "
+             "its intersect_half_space, which those sets do not have "
+             "(AttributeError; 6 orders)")),
+    ("relu", "Octatope", "ImageStar", "approx", True, None),
     ("relu", "Octatope", "Box", "approx", True, _crash(
-        _AE, "ReLU led by an Octatope: _relu_single_octatope splits a Box "
-             "that follows by calling its intersect_half_space, which a Box "
-             "has not (AttributeError; 2 orders)")),
+        _AE, "ReLU led by an Octatope: _relu_single_octatope splits a Box, "
+             "Zono or ImageZono that follows by calling its "
+             "intersect_half_space, which those sets do not have "
+             "(AttributeError; 6 orders)")),
     ("relu", "Hexatope", "ImageZono", "approx", False, _wrong(
         "ReLU led by a Hexatope: an ImageZono that follows and crosses zero "
         "nowhere goes through the kernel's affine map, which zeroes its "
@@ -358,12 +352,12 @@ _KEPT = [
     ("relu", "Octatope", "ImageStar", "approx", False, None),
     # LeakyReLU.
     ("leakyrelu", "Star", "ImageZono", "exact", True, _crash(
-        _AE, "exact LeakyReLU: _leakyrelu_single_star_exact reads the outer "
-             f"zonotope Z {_ZONO_SECOND} and raises AttributeError (4 "
+        _AE, "exact LeakyReLU: _leakyrelu_single_star_exact reads the "
+             f"constraints C {_ZONO_SECOND} and raises AttributeError (4 "
              "orders)")),
     ("leakyrelu", "ImageStar", "Zono", "approx", True, _crash(
         _AE, "approx LeakyReLU: _leakyrelu_single_star_approx reads the "
-             f"outer zonotope Z {_ZONO_SECOND} and raises AttributeError (4 "
+             f"constraints C {_ZONO_SECOND} and raises AttributeError (4 "
              "orders)")),
     ("leakyrelu", "ImageStar", "Box", "exact", True, _crash(
         _AE, "exact LeakyReLU: _leakyrelu_single_star_exact reads the basis "

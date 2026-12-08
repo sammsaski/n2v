@@ -126,7 +126,7 @@ class TestBox:
         ub = np.array([[4.0], [6.0]])
         box = Box(lb, ub)
 
-        expected_center = np.array([[2.0], [4.0]])
+        expected_center = np.array([2.0, 4.0])
         np.testing.assert_array_equal(box.center, expected_center)
 
     def test_creation_generators_computed(self):
@@ -363,7 +363,7 @@ class TestBox:
         zono = box.to_zono()
 
         # Center should match
-        np.testing.assert_array_equal(zono.c, box.center)
+        np.testing.assert_array_equal(zono.center, box.center)
         # Generators should match
         np.testing.assert_array_equal(zono.V, box.generators)
 
@@ -390,12 +390,12 @@ class TestBox:
         ub = np.array([[1.0], [1.0]])
         box = Box(lb, ub)
 
-        samples = box.sample(N=100)
+        samples = box.sample(100)
 
-        assert samples.shape == (2, 100)
+        assert samples.shape == (100, 2)
         # All samples should be within bounds
-        assert np.all(samples >= lb)
-        assert np.all(samples <= ub)
+        assert np.all(samples >= lb.ravel())
+        assert np.all(samples <= ub.ravel())
 
     def test_sample_1d(self):
         """Test sampling from 1D box."""
@@ -403,19 +403,19 @@ class TestBox:
         ub = np.array([[5.0]])
         box = Box(lb, ub)
 
-        samples = box.sample(N=50)
+        samples = box.sample(50)
 
-        assert samples.shape == (1, 50)
+        assert samples.shape == (50, 1)
         assert np.all(samples >= 2.0)
         assert np.all(samples <= 5.0)
 
     def test_sample_single_point(self):
-        """Test sampling with N=1."""
+        """Test sampling one point."""
         box = Box(np.array([[0.0], [0.0]]), np.array([[1.0], [1.0]]))
 
-        sample = box.sample(N=1)
+        sample = box.sample(1)
 
-        assert sample.shape == (2, 1)
+        assert sample.shape == (1, 2)
 
     # ========================================================================
     # Getter Tests
@@ -538,3 +538,97 @@ class TestBox:
             Box.box_hull([])
 
 
+class TestBoxSharedMethods:
+    """Unit tests of the methods a Box shares with every set type."""
+
+    @pytest.fixture
+    def box(self):
+        return Box([-1.0, 0.5, 2.0], [1.0, 0.5, 4.0])
+
+    def test_from_bounds_is_the_constructor(self, box):
+        other = Box.from_bounds([-1.0, 0.5, 2.0], [1.0, 0.5, 4.0])
+        assert isinstance(other, Box)
+        assert np.array_equal(other.lb, box.lb) and np.array_equal(other.ub, box.ub)
+
+    def test_shape_is_the_shape_of_one_point(self, box):
+        assert box.shape == (3,) and box.dim == 3
+
+    def test_bounds_are_new_flat_vectors(self, box):
+        """bounds() and estimate_bounds() give flat vectors, the three older
+        names give columns, and writing onto any of them leaves the box as it
+        was."""
+        for query, shape in ((box.bounds, (3,)), (box.estimate_bounds, (3,)),
+                             (box.get_range, (3, 1)), (box.get_ranges, (3, 1)),
+                             (box.estimate_ranges, (3, 1))):
+            lb, ub = query()
+            assert lb.shape == shape and ub.shape == shape
+            assert lb.ravel().tolist() == [-1.0, 0.5, 2.0]
+            assert ub.ravel().tolist() == [1.0, 0.5, 4.0]
+            lb[...] = 9.0
+            ub[...] = 9.0
+        assert box.lb.ravel().tolist() == [-1.0, 0.5, 2.0]
+        assert box.ub.ravel().tolist() == [1.0, 0.5, 4.0]
+        assert box.bounds(lp_solver="highs")[0].tolist() == [-1.0, 0.5, 2.0]
+
+    def test_contains_answers_one_point_or_one_row_each(self, box):
+        inside, outside = [0.0, 0.5, 3.0], [0.0, 0.5, 4.5]
+        assert box.contains(inside) is True and box.contains(outside) is False
+        assert box.contains(np.array(inside).reshape(-1, 1)) is True
+        answers = box.contains(np.array([inside, outside, inside]))
+        assert answers.dtype == bool and answers.tolist() == [True, False, True]
+        assert box.contains(np.zeros((0, 3))).shape == (0,)
+        with pytest.raises(ValueError):
+            box.contains(np.zeros((2, 4)))
+
+    def test_contains_tolerance(self, box):
+        """A member is accepted at every tolerance; a point outside only
+        when it is no farther out than tol; NaN is no member; a tolerance
+        that is negative, infinite or NaN is refused."""
+        corner = [1.0, 0.5, 4.0]
+        near = [1.0, 0.5, 4.25]
+        for tol in (0.0, 1e-300, 0.25, 1.0):
+            assert box.contains(corner, tol=tol)
+        assert not box.contains(near)
+        assert not box.contains(near, tol=0.125)
+        assert box.contains(near, tol=0.25)
+        assert not box.contains([np.nan, 0.5, 3.0], tol=1.0)
+        for bad in (-1.0, np.inf, np.nan):
+            with pytest.raises(ValueError):
+                box.contains(corner, tol=bad)
+
+    def test_sample_gives_rows_and_repeats_with_a_seed(self, box):
+        first, again, other = box.sample(8, seed=3), box.sample(8, seed=3), box.sample(8, seed=4)
+        assert first.shape == (8, 3)
+        assert np.array_equal(first, again) and not np.array_equal(first, other)
+        assert box.contains(first).all()
+        assert box.sample(0).shape == (0, 3)
+        with pytest.raises(ValueError):
+            box.sample(-1)
+
+    def test_is_empty_is_false(self, box):
+        assert box.is_empty() is False and box.is_empty(lp_solver="highs") is False
+
+    def test_affine_map_refuses_what_is_no_matrix(self, box):
+        with pytest.raises(ValueError):
+            box.affine_map(np.ones((2, 3, 1)))
+        with pytest.raises(ValueError):
+            box.affine_map(np.array([[1.0, np.nan, 0.0]]))
+        with pytest.raises(ValueError):
+            box.affine_map(np.eye(3), np.array([0.0, np.nan, 0.0]))
+
+    def test_an_infinite_bound_is_refused_by_name(self):
+        """What has no answer for an unbounded box says so: the message
+        names the infinite bound."""
+        open_box = Box([-np.inf, 0.0], [1.0, 2.0])
+        for refused in (open_box.to_zono, open_box.to_star, lambda: open_box.sample(4),
+                        lambda: open_box.single_partition(0, 2)):
+            with pytest.raises(ValueError, match="infinite bound"):
+                refused()
+        assert len(open_box.single_partition(1, 2)) == 2
+
+    def test_set_operations_refuse_what_is_no_set(self, box):
+        for operation in (box.minkowski_sum, box.convex_hull, box.union, box.intersect):
+            with pytest.raises(TypeError):
+                operation(np.zeros(3))
+        with pytest.raises(TypeError):
+            Box.box_hull([np.zeros(3)])

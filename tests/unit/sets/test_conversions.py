@@ -205,11 +205,6 @@ class TestToStarConversion:
         # Check that Star is valid
         pytest.assert_star_valid(star)
 
-        # This test used to assert that every predicate variable, the anchor
-        # included, ranges over [-1, 1]. The anchor is the constant 0, and
-        # leaving it free lets a cut escape: see tests/contracts/
-        # test_set_protocol.py::test_to_star_after_a_cut_is_the_same_set.
-
     def test_octatope_to_star_basic(self):
         """Test basic Octatope to Star conversion."""
         lb = np.array([[0.0], [0.0]])
@@ -313,9 +308,8 @@ class TestToStarConversion:
 
         star = hexatope.to_star()
 
-        # This test used to assert that the star has exactly the DCS rows.
-        # Fixing the anchor at 0 may add rows or change bounds, so the row
-        # count is not part of the contract; the set is: see tests/contracts/
+        # The row count of the star is not part of the contract; the set is:
+        # see tests/contracts/
         # test_set_protocol.py::test_to_star_after_a_cut_is_the_same_set.
         hex_lb, hex_ub = hexatope.get_bounds(solver='lp')
         star_lb, star_ub = star.get_ranges()
@@ -383,7 +377,7 @@ class TestToStarConversion:
         np.testing.assert_allclose(star_ub, oct_ub, atol=1e-5)
 
     def test_hexatope_to_star_empty_dcs(self):
-        """Test conversion with empty DCS (only box constraints)."""
+        """Test conversion with empty DCS (no row: the variables are unbounded)."""
         from n2v.sets.hexatope import DifferenceConstraintSystem
 
         # Create hexatope with no DCS constraints
@@ -394,7 +388,7 @@ class TestToStarConversion:
         hexatope = Hexatope(center, generators, dcs)
         star = hexatope.to_star()
 
-        # Should still work - star will have only box constraints
+        # Should still work - the star has no row and no finite bound
         assert star.dim == 2
         assert star.nVar == 2
         pytest.assert_star_valid(star)
@@ -440,11 +434,6 @@ class TestToStarConversion:
 
         # Both should have same dimensions
         assert star_from_hex.dim == star_from_oct.dim
-
-        # V1 soundness: Hexatope uses anchor variable (nVar = dim + 1),
-        # Octatope doesn't (nVar = dim). They have different internal representations
-        # but should produce the same bounds
-        # assert star_from_hex.nVar == star_from_oct.nVar  # This is implementation-dependent
 
         # Both should give same bounds
         hex_star_lb, hex_star_ub = star_from_hex.get_ranges()

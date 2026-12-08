@@ -23,7 +23,7 @@ from n2v.config import (CVXPY_SOLVER_PACKAGES, HIGHS_SOLVERS, LP_SOLVERS,
                         set_parallel, should_use_parallel)
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops import relu_reach
-from n2v.sets import ImageStar, Star, image_star, star
+from n2v.sets import ImageStar, Star, star
 from n2v.utils.lpsolver import solve_lp
 
 
@@ -232,11 +232,11 @@ class _RecordingThreadPool(ThreadPoolExecutor):
 
 @pytest.fixture
 def thread_pools(monkeypatch):
-    """The worker counts of the thread pools that ``Star.get_ranges`` and
-    ``ImageStar.get_ranges`` build during the test."""
+    """The worker counts of the thread pools that the range queries of a
+    `Star` build during the test. An `ImageStar` is answered by its flat
+    star, so its pools are built there as well."""
     _RecordingThreadPool.built = []
     monkeypatch.setattr(star, "ThreadPoolExecutor", _RecordingThreadPool)
-    monkeypatch.setattr(image_star, "ThreadPoolExecutor", _RecordingThreadPool)
     return _RecordingThreadPool.built
 
 
@@ -259,13 +259,15 @@ def _box_image_star(dim):
     (20, 8, [8]),       # from 20 on: the configured count
     (12, 3, [3]),       # never more than configured
 ])
+@pytest.mark.parametrize("query", ["get_ranges", "bounds"])
 def test_get_ranges_follows_the_settings(make_set, dim, n_workers, pools,
-                                         thread_pools):
-    """``get_ranges()`` with ``parallel=None`` builds a thread pool exactly
-    when ``should_use_parallel(dim)`` is true, with ``get_n_workers(dim)``
-    workers, and the ranges are those of the box either way."""
+                                         query, thread_pools):
+    """`get_ranges()` with `parallel=None`, and `bounds()`, build a
+    thread pool exactly when `should_use_parallel(dim)` is true, with
+    `get_n_workers(dim)` workers, and the ranges are those of the box
+    either way."""
     with config_context(n_workers=n_workers):
-        lb, ub = make_set(dim).get_ranges()
+        lb, ub = getattr(make_set(dim), query)()
     assert thread_pools == pools
     np.testing.assert_allclose(np.ravel(lb), -1.0, atol=1e-6)
     np.testing.assert_allclose(np.ravel(ub), 1.0, atol=1e-6)

@@ -6,7 +6,7 @@ tensor method ``x.flatten`` all reach the kernels of
 ``n2v/nn/layer_ops/flatten_reach.py`` through the dispatcher. No kernel reads
 ``start_dim``, ``end_dim``, ``axis`` or the method: an ImageStar becomes the
 flat Star of ``ImageStar.flatten_to_star``, an ImageZono the flat Zono of
-``_flatten_imagezono_chw``, both in the network's (channel, height, width)
+``ImageZono.flatten_to_zono``, both in the network's (channel, height, width)
 order, and every flat set comes back as it is. Flatten only reorders
 entries, so the layout is everything: an image set stores (height, width,
 channel), the flattened tensor is (channel, height, width), and a result in
@@ -64,9 +64,7 @@ Defects of today's library marked here (strict expected failures):
   axis 1 of a flat set as every entry.
 
 Marked elsewhere: ``Flatten(start_dim=4)`` handed to an image set (registry
-AFFINE-5) in ``tests/contracts/test_layer_refusals.py``; the state bounds
-that ``flatten_to_star`` passes on in the stored order (registry SET-9,
-latent) in ``tests/soundness/test_soundness_image_star_sets.py``.
+AFFINE-5) in ``tests/contracts/test_layer_refusals.py``.
 """
 
 import copy

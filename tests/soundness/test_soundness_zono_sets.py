@@ -1,12 +1,10 @@
 """Soundness cells for the Zono and ImageZono set operations.
 
 What the file covers: the constructor and ``from_bounds``;
-``minkowski_sum``; ``convex_hull``; ``convex_hull_with_linear_transform``;
-``get_oriented_box``; ``order_reduction_box`` and ``reduce_order``;
-``change_vars_precision``; ``intersect_half_space``; ``contains``; the bound
+``minkowski_sum``; ``convex_hull``; ``order_reduction_box`` and
+``reduce_order``; ``contains``; the bound
 queries (``get_bounds``, ``get_ranges``, ``estimate_ranges``, ``get_range``,
-``get_box``, ``get_interval_hull``), also on float32 arrays and on a box with
-an infinite end; ``to_star``; ``to_image_zono`` and ``to_image_star``
+``get_box``, ``get_interval_hull``); ``to_star``; ``to_image_zono`` and ``to_image_star``
 followed by spatial layers; ``ImageZono.from_bounds``, ``to_zono``,
 ``get_bounds``; and the public route, a Zono and an ImageZono through
 ``reach_pytorch_model`` and ``verify_specification``. On a general (sheared)
@@ -36,7 +34,6 @@ order (height, width, channel), which is how ``to_image_zono`` and
 """
 
 import itertools
-import warnings
 from fractions import Fraction
 
 import numpy as np
@@ -53,7 +50,6 @@ from tests._oracles.membership import LP_TOL, distance, hwc
 from tests.cell_support import (assert_covered, image_set, pixel_box,
                                 reach_model, reach_one_layer, replay_torch,
                                 samples, split_cover)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 # --------------------------------------------------------------------------- #
@@ -79,6 +75,11 @@ def _exact_bounds(z):
     centre = [Fraction(float(v)) for v in c]
     return ([a - r for a, r in zip(centre, radius)],
             [a + r for a, r in zip(centre, radius)])
+
+
+def _image(L, points):
+    L = [[Fraction(float(v)) for v in row] for row in L]
+    return [tuple(R.dot(row, p) for row in L) for p in points]
 
 
 def _assert_holds(computed, points, what):
@@ -126,21 +127,12 @@ def test_constructor_reads_integer_arrays_and_a_single_generator():
     _assert_holds(z.affine_map(W, b), images, "affine_map of the segment")
 
 
-_ARRAY_OF_THREE_AXES = known_bug(
-    15, "the Zono constructor checks the height and the column count of its "
-        "arrays only, so a generator array or a centre with a third axis is "
-        "accepted (with V of shape (2, 2, 2) get_bounds returns four bounds "
-        "for a set of two entries)", raises=DID_NOT_RAISE)
-
-
 @pytest.mark.parametrize("c, V", [
     (np.zeros((3, 1)), np.zeros((2, 2))),
     (np.zeros((3, 2)), np.zeros((3, 2))),
     (np.zeros((3, 1)), None),
-    pytest.param(np.zeros((2, 1)), np.ones((2, 2, 2)), id="V-of-three-axes",
-                 marks=_ARRAY_OF_THREE_AXES),
-    pytest.param(np.zeros((2, 1, 3)), np.ones((2, 4)), id="c-of-three-axes",
-                 marks=_ARRAY_OF_THREE_AXES)])
+    pytest.param(np.zeros((2, 1)), np.ones((2, 2, 2)), id="V-of-three-axes"),
+    pytest.param(np.zeros((2, 1, 3)), np.ones((2, 4)), id="c-of-three-axes")])
 def test_constructor_refuses_inconsistent_arrays(c, V):
     """A centre and generators of different heights, a centre with two
     columns, only one of the two arrays, or an array with a third axis (the
@@ -205,23 +197,19 @@ def test_from_bounds_holds_every_corner_of_a_non_dyadic_box():
                   corners, "ImageZono.from_bounds of a non-dyadic box")
 
 
-@pytest.mark.parametrize("bounds", [
-    "shapes-differ",
-    pytest.param("lower-above-upper", marks=known_bug(
-        8, "Zono.from_bounds (and ImageZono.from_bounds through it) accepts "
-           "a lower bound above the upper bound, where Box and "
-           "Star.from_bounds raise ValueError: the box is empty and the "
-           "zonotope returned is not (for [1, 0] it is [0, 1], whose centre "
-           "lies outside the box)", raises=DID_NOT_RAISE))])
+@pytest.mark.parametrize("bounds", ["shapes-differ", "lower-above-upper",
+                                    "infinite-end"])
 def test_from_bounds_refuses_bounds_that_are_not_a_box(bounds):
-    """Bounds of different shapes, or a lower bound above the upper bound in
-    one entry (an empty box, which no zonotope is): ``ValueError``, as
-    ``Box`` and ``Star.from_bounds`` raise for the same bounds. The second is
-    accepted today and is the marked case; the first is its passing
-    neighbour."""
+    """Bounds of different shapes, a lower bound above the upper bound in one
+    entry (an empty box, which no zonotope is) and an infinite end (a
+    zonotope has no infinite generator): ValueError. Box and
+    Star.from_bounds refuse the first two as well; a Box may hold an
+    infinite end."""
     lo, hi = {"shapes-differ": (np.zeros(3), np.ones(2)),
               "lower-above-upper": (np.array([1.0, -2.0, 0.5]),
-                                    np.array([0.0, 2.0, 0.75]))}[bounds]
+                                    np.array([0.0, 2.0, 0.75])),
+              "infinite-end": (np.array([-np.inf, -1.5, 2.25]),
+                               np.array([0.5, np.inf, 6.0]))}[bounds]
     with pytest.raises(ValueError):
         Zono.from_bounds(lo, hi)
 
@@ -231,28 +219,17 @@ def test_from_bounds_refuses_bounds_that_are_not_a_box(bounds):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("W", [
     pytest.param(np.array([[0.5, -1.0]]), id="row-matrix"),
-    pytest.param(np.array([0.5, -1.0]), id="one-dimensional", marks=known_bug(
-        23, "Zono.affine_map reads W.shape[1] without checking that W has two "
-            "axes, so a one-dimensional weight raises IndexError ('tuple index "
-            "out of range') where a ValueError, or the answer as one row that "
-            "Box.affine_map gives, is due", raises=IndexError))])
+    pytest.param(np.array([0.5, -1.0]), id="one-dimensional")])
 def test_affine_map_by_a_single_row_holds_every_image(W):
     """``affine_map`` by a weight of one row, given as a (1, 2) matrix or as
-    a one-dimensional array (which ``Box.affine_map`` reads as that row):
-    the one-dimensional form may be refused with ``ValueError`` (the
-    docstring asks for an (m, n) matrix); otherwise the result holds the
-    image of every vertex of the zonotope, exactly. The one-dimensional form
-    raises ``IndexError`` today and is the marked case; the (1, 2) matrix is
-    its passing neighbour and catches the generators mapped by the absolute
-    value of W (the sign relation between generators lost)."""
+    a one-dimensional array (which every set type reads as that row): the
+    result holds the image of every vertex of the zonotope, exactly. Catches
+    the generators mapped by the absolute value of W (the sign relation
+    between generators lost) and a one-dimensional weight that is refused
+    or read another way."""
     z = Zono(np.array([[1.5], [-2.0]]),
              np.array([[0.5, 0.25, -1.0], [-1.0, 0.75, 0.5]]))
-    try:
-        out = z.affine_map(W)
-    except ValueError:
-        if W.ndim == 2:
-            raise
-        return
+    out = z.affine_map(W)
     _assert_holds(out, _image(np.atleast_2d(W), _vertices(z)),
                   f"affine_map by a weight of shape {W.shape}")
 
@@ -319,10 +296,6 @@ def test_convex_hull_holds_both_operands(seed):
     _assert_holds(h, _vertices(z1) + _vertices(z2), "convex_hull")
 
 
-@known_bug(8, "Zono.convex_hull computes the midpoint 0.5 (c1 + c2) and "
-              "the half-difference 0.5 (c1 - c2) by round to nearest, so "
-              "the hull can leave out an operand (centres -1 and 2^-60, no "
-              "generators: the hull is [-1, 0] and misses 2^-60)")
 def test_convex_hull_holds_an_operand_whose_centre_rounds_away():
     """The promise of ``convex_hull`` (an over-approximation of the hull)
     for any float operands: both operands are held, exactly. The neighbour
@@ -341,109 +314,6 @@ def test_convex_hull_refuses_a_wrong_operand():
         z.convex_hull(np.zeros((2, 1)))
     with pytest.raises(ValueError):
         z.convex_hull(Zono(np.zeros((3, 1)), np.eye(3)))
-
-
-# --------------------------------------------------------------------------- #
-# convex_hull_with_linear_transform                                             #
-# --------------------------------------------------------------------------- #
-_L = np.array([[0.5, -1.0, 0.25], [0.75, 0.0, -0.5], [-0.25, 1.25, 1.0]])
-
-
-def _hull_operands(centre):
-    rng = np.random.default_rng(5)
-    c = np.zeros((3, 1)) if centre == "origin" else _dyadic(rng, (3, 1))
-    return Zono(c, _dyadic(rng, (3, 3), 4))
-
-
-def _image(L, points):
-    L = [[Fraction(float(v)) for v in row] for row in L]
-    return [tuple(R.dot(row, p) for row in L) for p in points]
-
-
-@pytest.mark.parametrize("centre", ["away-from-origin", "origin"])
-def test_hull_with_linear_transform_holds_the_set_and_its_image(centre):
-    """``convex_hull_with_linear_transform`` with a square, non-symmetric
-    dyadic L that has negative entries: every vertex of Z and of L Z is a
-    member of the result, exactly. Catches a second mixing matrix I + L
-    instead of I - L (the result then holds neither Z nor L Z) and, for a
-    centre away from the origin, a missing generator (I - L) c."""
-    z = _hull_operands(centre)
-    verts = _vertices(z)
-    _assert_holds(z.convex_hull_with_linear_transform(_L),
-                  verts + _image(_L, verts),
-                  f"convex_hull_with_linear_transform, centre {centre}")
-
-
-@known_bug(8, "Zono.convex_hull_with_linear_transform computes I + L, "
-              "I - L, the products and the halves by round to nearest, so "
-              "on float64 data the result leaves out vertices of Z or of "
-              "L Z (47 of 50 random cases)")
-def test_hull_with_linear_transform_holds_the_set_on_float64_data():
-    """The same promise with a float64 zonotope and float64 L (five random
-    cases, seed 3): every vertex of Z and of L Z is held, exactly. The
-    dyadic neighbours above pass with the same membership code."""
-    rng = np.random.default_rng(3)
-    for k in range(5):
-        z = Zono(rng.uniform(-2, 2, (2, 1)), rng.uniform(-1, 1, (2, 2)))
-        L = rng.uniform(-1, 1, (2, 2))
-        verts = _vertices(z)
-        _assert_holds(z.convex_hull_with_linear_transform(L),
-                      verts + _image(L, verts),
-                      f"convex_hull_with_linear_transform, case {k}")
-
-
-@pytest.mark.parametrize("L", [np.ones((3, 2)), np.eye(2)])
-def test_hull_with_linear_transform_refuses_a_wrong_matrix(L):
-    """A non-square L, or a square L of the wrong size: ``ValueError``."""
-    with pytest.raises(ValueError):
-        _hull_operands("origin").convex_hull_with_linear_transform(L)
-
-
-# --------------------------------------------------------------------------- #
-# get_oriented_box                                                              #
-# --------------------------------------------------------------------------- #
-def test_oriented_box_holds_the_zonotope_when_the_frame_is_exact():
-    """A zonotope with five mixed-sign generators whose rows use disjoint
-    generators, so the principal directions are the axes and the SVD's Q is
-    exactly the identity: every vertex is a member of the oriented box,
-    exactly. Catches half-widths taken as the absolute value of the row sums
-    instead of the sums of absolute values (generators of opposite sign
-    cancel)."""
-    V = np.array([[2.0, -1.0, 0.0, 0.0, 0.0],
-                  [0.0, 0.0, -0.75, 0.5, 0.0],
-                  [0.0, 0.0, 0.0, 0.0, 0.25]])
-    z = Zono(np.array([[0.25], [-0.5], [1.0]]), V)
-    _assert_holds(z.get_oriented_box(), _vertices(z), "get_oriented_box")
-
-
-def test_oriented_box_holds_a_general_zonotope_by_the_lp_oracle():
-    """Three dimensions, five generators of mixed signs in general position
-    (dyadic): every vertex is in the oriented box by the LP oracle
-    (``LP_TOL``; the exact check is the marked cell below). Catches the
-    cancelling half-widths and a frame that is not the SVD's."""
-    rng = np.random.default_rng(11)
-    z = Zono(_dyadic(rng, (3, 1)), _dyadic(rng, (3, 5), 4))
-    box = z.get_oriented_box()
-    far = [v for v in _vertices(z)
-           if distance(box, [float(x) for x in v]) > LP_TOL * max(
-               1.0, max(abs(float(x)) for x in v))]
-    assert not far, (f"get_oriented_box: {len(far)} vertices of the zonotope "
-                     f"are outside it; first {[float(x) for x in far[0]]}")
-
-
-@known_bug(8, "Zono.get_oriented_box takes the frame Q from a float SVD and "
-              "forms Q^T V, the half-widths and Q D by round to nearest, so "
-              "the box can leave out vertices of the zonotope (38 of 50 random "
-              "zonotopes, decided exactly; registry SET-8)")
-def test_oriented_box_holds_a_general_zonotope_exactly():
-    """Ten random float64 zonotopes (seed 0): every vertex is a member of the
-    oriented box, exactly. The neighbour with an exact frame above passes
-    with the same membership code."""
-    rng = np.random.default_rng(0)
-    for k in range(10):
-        z = Zono(rng.uniform(-2, 2, (3, 1)), rng.uniform(-1, 1, (3, 5)))
-        _assert_holds(z.get_oriented_box(), _vertices(z),
-                      f"get_oriented_box, case {k}")
 
 
 # --------------------------------------------------------------------------- #
@@ -476,28 +346,26 @@ def test_order_reduction_rounds_the_removed_radius_outward(small):
     """Removed generators whose absolute row sums are not float64 numbers:
     each row of the three small generators sums to 1 + 2 small exactly
     (1 + 2^-53 or 1 + 2^-59), which a round-to-nearest sum returns as 1. The
-    reduced zonotope (``order_reduction_box(3)`` and ``reduce_order(2)``)
+    reduced zonotope (order_reduction_box(6) and reduce_order(2): the three
+    large generators stay, and the hull replaces the three small ones and a
+    zero generator, which makes the zonotope one larger than the budget)
     must still hold every vertex of the original, exactly. Catches a radius
     of the interval hull summed by round to nearest instead of rounded
     outward."""
     t = small
-    V = np.array([[4.0, 0.5, 0.25, 1.0, t, t],
-                  [-0.5, 3.0, 0.5, t, 1.0, t],
-                  [0.25, -0.25, 2.0, t, t, -1.0]])
+    V = np.array([[4.0, 0.5, 0.25, 1.0, t, t, 0.0],
+                  [-0.5, 3.0, 0.5, t, 1.0, t, 0.0],
+                  [0.25, -0.25, 2.0, t, t, -1.0, 0.0]])
     z = Zono(np.array([[0.25], [-0.5], [0.125]]), V)
     verts = _vertices(z)
-    _assert_holds(z.order_reduction_box(3), verts,
-                  f"order_reduction_box(3), small entries {t!r}")
+    _assert_holds(z.order_reduction_box(6), verts,
+                  f"order_reduction_box(6), small entries {t!r}")
     _assert_holds(z.reduce_order(2), verts,
                   f"reduce_order(2), small entries {t!r}")
 
 
 @pytest.mark.parametrize("order", [
-    pytest.param(1, marks=known_bug(
-        8, "Zono.reduce_order(1) keeps max(dim, 0) = dim generators and adds "
-           "up to dim interval-hull generators, so it returns up to 2 dim "
-           "generators although its docstring promises at most "
-           "target_order * dim")),
+    1,
     2, 3])
 def test_reduce_order_keeps_its_generator_budget(order):
     """``reduce_order(k)`` of a 3-dimensional zonotope with 10 generators
@@ -513,20 +381,13 @@ def test_reduce_order_keeps_its_generator_budget(order):
 
 @pytest.mark.parametrize("removed", [
     "zero",
-    pytest.param("general", marks=known_bug(
-        8, "Zono.order_reduction_box(n_max) keeps the n_max largest "
-           "generators and adds up to dim interval-hull generators, so it "
-           "returns up to n_max + dim generators although its docstring "
-           "promises at most n_max (a 3 x 10 zonotope reduced to 9 comes "
-           "back with 12, more than it had)"))])
+    "general"])
 def test_order_reduction_box_keeps_its_generator_budget(removed):
     """``order_reduction_box(4)`` of a 3-dimensional zonotope with 10
     generators returns at most 4 generators, the bound its docstring states.
     A unit check, not a soundness one (more generators are still sound; the
     soundness of the reduction is ``test_order_reduction_holds_the_zonotope``).
-    With ``removed='zero'`` the six smallest generators are zero, so the
-    interval hull of the removed ones is zero and its columns must be
-    dropped: the passing neighbour, which catches zero hull columns kept."""
+    With removed='zero' six of the ten generators are zero."""
     rng = np.random.default_rng(12)
     V = _dyadic(rng, (3, 10), 4)
     if removed == "zero":
@@ -546,42 +407,6 @@ def test_order_reduction_refuses_impossible_targets():
         z.order_reduction_box(2)
     with pytest.raises(ValueError):
         z.reduce_order(0)
-
-
-# --------------------------------------------------------------------------- #
-# change_vars_precision                                                         #
-# --------------------------------------------------------------------------- #
-_FLOAT32_CAST = known_bug(
-    8, "Zono.change_vars_precision('float32') casts the centre and the "
-       "generators to float32 by round to nearest, so the float32 zonotope "
-       "can leave out points of the original (every one of 50 random cases; "
-       "registry SET-8)")
-
-
-@pytest.mark.parametrize("precision, data", [
-    ("float32", "dyadic"), ("float64", "float64"),
-    pytest.param("float32", "float64", marks=_FLOAT32_CAST)])
-def test_change_vars_precision_holds_the_original(precision, data):
-    """The zonotope with its numbers cast to ``precision`` holds every vertex
-    of the original, exactly. The float32 cast of float64 data is the marked
-    cell; dyadic data (exact in float32) and the float64 cast pass with the
-    same membership code. Catches a cast that changes values beyond the
-    rounding (a lost generator, a truncation)."""
-    rng = np.random.default_rng(4)
-    if data == "dyadic":
-        z = Zono(_dyadic(rng, (3, 1)), _dyadic(rng, (3, 4), 4))
-    else:
-        z = Zono(rng.uniform(-2, 2, (3, 1)), rng.uniform(-1, 1, (3, 4)))
-    out = z.change_vars_precision(precision)
-    assert out.c.dtype == np.dtype(precision)
-    _assert_holds(out, _vertices(z),
-                  f"change_vars_precision({precision!r}) of {data} data")
-
-
-def test_change_vars_precision_refuses_an_unknown_precision():
-    """An unknown precision name is a ``ValueError``."""
-    with pytest.raises(ValueError):
-        Zono(np.zeros((2, 1)), np.eye(2)).change_vars_precision("float16")
 
 
 # --------------------------------------------------------------------------- #
@@ -626,29 +451,21 @@ def test_get_vertices_lists_every_vertex():
 # --------------------------------------------------------------------------- #
 # Bound queries                                                                 #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("data", ["dyadic", "float64", "float32"])
+@pytest.mark.parametrize("data", ["dyadic", "float64"])
 def test_bound_queries_hold_the_exact_range(data):
     """``get_bounds``, ``get_ranges``, ``estimate_ranges``, ``get_box``,
     ``get_range(i)`` and ``ImageZono.get_bounds`` of zonotopes with a full,
     mixed-sign generator matrix hold the exact range ``c +- sum |V|`` with
-    zero slack, also on float64 data, where the sums are rounded outward, and
-    on float32 arrays (the constructor keeps them; whether a Zono may hold
-    them is an open question of the owner), where the bounds must hold the
-    exact range of the stored float32 numbers; ``get_interval_hull`` holds
-    every vertex, exactly. Catches the sum of a column instead of a row,
-    coefficients taken in [0, 1], a signed sum, a round-to-nearest sum, and
-    bounds of a float32 set rounded to nearest float32."""
+    zero slack, also on float64 data, where the sums are rounded outward;
+    ``get_interval_hull`` holds every vertex, exactly. Catches the sum of a
+    column instead of a row, coefficients taken in [0, 1], a signed sum and
+    a round-to-nearest sum."""
     rng = np.random.default_rng(6)
     for k in range(6):
         if data == "dyadic":
             z = Zono(_dyadic(rng, (6, 1)), _dyadic(rng, (6, 5), 4))
-        elif data == "float64":
-            z = Zono(rng.uniform(-2, 2, (6, 1)), rng.uniform(-1, 1, (6, 5)))
         else:
-            z = Zono(rng.uniform(-2, 2, (6, 1)).astype(np.float32),
-                     rng.uniform(-1, 1, (6, 5)).astype(np.float32))
-            if z.c.dtype != np.float32:
-                pytest.fail("test setup: the Zono did not keep float32")
+            z = Zono(rng.uniform(-2, 2, (6, 1)), rng.uniform(-1, 1, (6, 5)))
         exact_lo, exact_hi = _exact_bounds(z)
         what = f"Zono case {k} ({data})"
         for name in ("get_bounds", "get_ranges", "estimate_ranges"):
@@ -674,128 +491,6 @@ def test_get_range_refuses_an_index_out_of_range():
     for index in (-1, 2):
         with pytest.raises(ValueError):
             z.get_range(index)
-
-
-def _exact_range_over_a_box(W, b, lo, hi):
-    """Exact range of each entry of ``W x + b`` over the box ``[lo, hi]``,
-    whose ends may be infinite: a zero weight adds 0 (for every finite x), a
-    nonzero weight on an infinite end makes that side unbounded (None)."""
-    lows, highs = [], []
-    for row, bias in zip(W, b):
-        low = high = Fraction(float(bias))
-        for w, a, z in zip(row, lo, hi):
-            if w == 0:
-                continue
-            down, up = (a, z) if w > 0 else (z, a)
-            w = Fraction(float(w))
-            low = (None if low is None or np.isinf(down)
-                   else low + w * Fraction(float(down)))
-            high = (None if high is None or np.isinf(up)
-                    else high + w * Fraction(float(up)))
-        lows.append(low)
-        highs.append(high)
-    return lows, highs
-
-
-def test_bound_queries_on_a_box_with_an_infinite_end_hold_the_range():
-    """A box with an infinite lower end, an infinite upper end and both,
-    beside a finite coordinate, made a Zono by ``from_bounds`` (centre 0 and
-    an infinite half-width there), and its image under a map whose zero
-    entries meet the infinite coordinates (the image's generators then hold
-    0 * inf = NaN): ``get_bounds``, ``get_ranges``, ``estimate_ranges``,
-    ``get_range`` and ``get_box`` either refuse (``ValueError`` or
-    ``NotImplementedError``) or return bounds with no NaN that hold the exact
-    range of every entry, infinite on a side where the entry is unbounded
-    (dyadic data, zero slack elsewhere). Whether a Zono may hold an infinite
-    generator is an open question of the owner;
-    this promise is right under either answer. numpy's warning about the
-    NaN is silenced, as it only warns outside the test suite. Catches a NaN
-    bound (a NaN compares false with everything, so a kernel that reads it
-    can take either branch) and a finite bound for an unbounded entry."""
-    lo = np.array([-np.inf, -1.5, -np.inf, 2.25])
-    hi = np.array([0.5, np.inf, np.inf, 6.0])
-    W = np.array([[0.0, 0.0, 0.0, 2.0],       # the finite coordinate only
-                  [1.0, 0.0, 0.0, -0.5],      # unbounded below
-                  [0.0, -2.0, 0.0, 1.0],      # unbounded below
-                  [0.0, 0.0, 0.0, 0.0],       # the point -3
-                  [0.5, 0.25, 0.0, 0.0]])     # unbounded on both sides
-    b = np.array([0.25, 0.0, 1.0, -3.0, 0.0])
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        z = Zono.from_bounds(lo, hi)
-        sets = [("the box", z, np.eye(4), np.zeros(4)),
-                ("its affine image", z.affine_map(W, b), W, b)]
-        for what, s, M, m in sets:
-            exact_lo, exact_hi = _exact_range_over_a_box(M, m, lo, hi)
-            queries = {
-                "get_bounds": s.get_bounds,
-                "get_ranges": s.get_ranges,
-                "estimate_ranges": s.estimate_ranges,
-                "get_box": lambda s=s: (lambda box: (box.lb, box.ub))(
-                    s.get_box()),
-                "get_range": lambda s=s: tuple(
-                    np.array(v) for v in zip(*(s.get_range(i)
-                                              for i in range(s.dim))))}
-            for name, query in queries.items():
-                try:
-                    got_lo, got_hi = query()
-                except (ValueError, NotImplementedError):
-                    continue
-                got_lo = np.asarray(got_lo, dtype=np.float64).reshape(-1)
-                got_hi = np.asarray(got_hi, dtype=np.float64).reshape(-1)
-                for i, (a, c, ea, ec) in enumerate(zip(got_lo, got_hi,
-                                                       exact_lo, exact_hi)):
-                    tag = f"{name} of {what}, entry {i}: [{a!r}, {c!r}]"
-                    assert not (np.isnan(a) or np.isnan(c)), f"{tag} is NaN"
-                    assert (a == -np.inf if ea is None
-                            else a == -np.inf or Fraction(float(a)) <= ea), (
-                        f"{tag} does not hold the lower end "
-                        f"{'-inf' if ea is None else float(ea)}")
-                    assert (c == np.inf if ec is None
-                            else c == np.inf or Fraction(float(c)) >= ec), (
-                        f"{tag} does not hold the upper end "
-                        f"{'inf' if ec is None else float(ec)}")
-
-
-# --------------------------------------------------------------------------- #
-# intersect_half_space                                                          #
-# --------------------------------------------------------------------------- #
-def test_intersect_half_space_is_the_exact_intersection():
-    """A 3-dimensional zonotope with four generators cut by two half-spaces
-    (one at a time and both at once): every vertex of the exact intersection
-    (rationals: the generator box with the cut rows, mapped) is a member of
-    the returned Star, exactly; and every vertex of the result is a point of
-    the zonotope (the cut itself is inflated outward on purpose, see
-    ``Star.intersect_half_space``, so the result may exceed it). Catches the
-    cut imposed with the wrong sign, against the wrong side of the centre,
-    and a conversion to a Star whose predicate box is wrong."""
-    rng = np.random.default_rng(8)
-    z = Zono(_dyadic(rng, (3, 1)), _dyadic(rng, (3, 4), 4))
-    c, G = R.star(z)[:2]
-    m = len(G[0])
-    unit = [[Fraction(int(i == j)) for j in range(m)] for i in range(m)]
-    box_A = unit + [[-v for v in row] for row in unit]
-    box_b = [Fraction(1)] * (2 * m)
-    for H, g in (([[1.0, -0.5, 0.25]], [0.125]),
-                 ([[-0.25, 1.0, 1.0]], [0.0]),
-                 ([[1.0, -0.5, 0.25], [-0.25, 1.0, 1.0]], [0.125, 0.0])):
-        H_rows = [[Fraction(v) for v in row] for row in H]
-        A, b = list(box_A), list(box_b)
-        for row, rhs in zip(H_rows, g):
-            A.append([R.dot(row, [G[i][j] for i in range(3)])
-                      for j in range(m)])
-            b.append(Fraction(rhs) - R.dot(row, c))
-        verts = [tuple(R.dot(row, a) + ci for row, ci in zip(G, c))
-                 for a in R.vertices(A, b)]
-        if not verts:
-            pytest.fail("test setup: the intersection is empty")
-        out = z.intersect_half_space(np.array(H), np.array(g).reshape(-1, 1))
-        _assert_holds(out, verts, f"intersect_half_space({H})")
-        zono_member = R.Membership(R.star(z))
-        for y in R.set_vertices(R.star(out)):
-            assert zono_member(y), (
-                f"intersect_half_space({H}): the result has the vertex "
-                f"{[float(v) for v in y]}, which is not in the zonotope")
 
 
 # --------------------------------------------------------------------------- #
@@ -1061,9 +756,6 @@ def test_image_zono_from_bounds_reads_its_own_layouts(shape):
     assert distance(flat, lo.reshape(-1) + 1.5) == pytest.approx(0.5)
 
 
-@known_bug(7, "ImageZono.from_bounds checks only the number of entries: a "
-              "(C, H, W) array is read as (H, W, C) and the pixels are "
-              "permuted (registry SHAPE-6)", raises=DID_NOT_RAISE)
 def test_image_zono_from_bounds_refuses_a_channels_first_array():
     """Bounds given as a (C, H, W) = (2, 3, 5) array for an image declared
     3 x 5 x 2 must be refused, as for ``ImageStar.from_bounds`` (SHAPE-5);

@@ -181,7 +181,7 @@ class TestInputCrown:
         if res.status == Status.SAT:
             assert oracle == Status.SAT
             assert np.all(S2.contains(
-                np.asarray(res.counterexample_x).reshape(1, -1), method="lp"))
+                np.asarray(res.counterexample_x).reshape(1, -1)))
         elif res.status == Status.UNSAT:
             assert oracle == Status.UNSAT
 

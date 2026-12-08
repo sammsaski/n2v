@@ -32,7 +32,6 @@ import time
 from typing import List, Optional, Sequence, Union
 
 from n2v.sets import HalfSpace
-from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.sets.star import Star
 from n2v.config import resolve_lp_solver
 from n2v.utils.lpsolver import LPFailure
@@ -132,15 +131,14 @@ def _finite_input_star(input_star, lp_solver, who):
     box exists: an unconfirmed 'infeasible' report, bound LPs that contradict
     each other, an unbounded or failed bound LP, or NaN in the star)."""
     try:
-        star, empty = ensure_finite_predicate_box(input_star,
-                                                  lp_solver=lp_solver)
+        star, empty = input_star.with_finite_predicate_box(lp_solver=lp_solver)
     except ValueError as exc:
         logger.warning("%s: the input star's predicate box could not be "
                        "finitized (%s) -- UNKNOWN", who, exc)
         return input_star, Status.UNKNOWN
     if not empty:
         return star, None
-    # ensure_finite_predicate_box acts on the default solve's 'infeasible',
+    # Star.with_finite_predicate_box acts on the default solve's 'infeasible',
     # which is not a certificate on tiny-scale systems (a presolve artefact);
     # the vacuous UNSAT needs the confirmed emptiness check
     # (check_feasibility -> confirm_infeasible).

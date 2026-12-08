@@ -353,7 +353,7 @@ def _s_curve_single_star_approx(
     new_pred_lb = np.vstack([I.predicate_lb, fl.reshape(-1, 1)]) if I.predicate_lb is not None else None
     new_pred_ub = np.vstack([I.predicate_ub, fu.reshape(-1, 1)]) if I.predicate_ub is not None else None
 
-    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub, outer_zono=None)
+    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
 
 
 def _s_curve_single_zono(I: Zono, func: Callable) -> Zono:

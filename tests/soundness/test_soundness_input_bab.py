@@ -874,9 +874,6 @@ def test_model_bab_builds_each_subdomain_with_the_given_set_type():
                                    tuple(F(v) for v in _UB)))
 
 
-@known_bug(19, "verify_bab_model builds its input set with "
-               "set_type.from_bounds, which Box does not have: set_type=Box "
-               "raises AttributeError", raises=AttributeError)
 def test_model_bab_with_box_sets_answers():
     """DESIGN section 13: verify_bab_model bounds with n2v.reach on any set
     type, and reach supports Box. The safe-by-1/64 problem is VERIFIED or

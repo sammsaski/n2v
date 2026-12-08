@@ -1,5 +1,5 @@
 """Soundness cells for the methods of ``Star`` that reach and verification
-rely on, and for ``n2v/sets/predicate_box.py``.
+rely on, and for ``n2v/sets/_predicate_box.py``.
 
 Covered: the constructor, ``from_bounds``, ``fresh_from_bounds`` and
 ``fresh_predicate_tag``; the set operations ``affine_map``,
@@ -14,9 +14,9 @@ every LP; the CVXPY solvers stop inside the range and are marked in
 setting, stored state bounds that are stale, a star unbounded in one
 direction, an empty point star, constant entries, and the approx and exact
 ReLU that read them through ``reach_layer`` and the model entry;
-``is_empty_set``, ``contains``, ``sample``, ``get_vertices``,
+``is_empty_set``, ``contains``, ``sample``, star_vertices of n2v.sets.plot,
 ``to_image_star`` (alone and consumed by ReLU then a pooling layer) and
-``__repr__``; and ``ensure_finite_predicate_box``. The input stars cover a
+``__repr__``; and ``Star.with_finite_predicate_box``. The input stars cover a
 box star with a zero-width coordinate, a star with binding rows that are not
 box rows, a predicate box that excludes 0, a predicate box open on one side,
 a predicate box given on one side only (the other bound None), no predicate
@@ -68,8 +68,9 @@ from scipy.optimize import linprog
 
 from n2v.config import config_context, resolve_lp_solver
 from n2v.sets import Star
+from n2v.sets._predicate_box import box_cut_by_single_entry_rows
 from n2v.sets.image_star import ImageStar
-from n2v.sets.predicate_box import ensure_finite_predicate_box
+from n2v.sets.plot import star_vertices
 from n2v.sets.star import fresh_predicate_tag
 from tests._oracles import rational as Q
 from tests._oracles.membership import LP_TOL, distance, uncovered
@@ -82,6 +83,9 @@ from tests.known_bugs import known_bug
 INF = float("inf")
 LP_REL = 1e-12        # pad of the LP range queries (float64 class)
 TIGHT_REL = 1e-9      # how far an LP range query may lie outside the range
+# How far bounds() may lie outside the range: the safety margin of an LP
+# bound, 1e-7 (1 + |x|), which is at most 2e-7 max(1, |x|), and the LP error.
+MARGIN_REL = 2e-7 + TIGHT_REL
 
 
 # --------------------------------------------------------------------------- #
@@ -581,22 +585,14 @@ _HALF_BOXED = ([0.25, 0, -0.5], [[1, 0], [0.5, 1], [0, 0.5]],
 
 
 @pytest.mark.parametrize("pair", [
-    pytest.param(("offset-box", "no-box"), id="box+no-box", marks=known_bug(
-        8, "Star.minkowski_sum drops both predicate boxes when one operand "
-           "has none, so the other operand's variables are bounded by its "
-           "rows alone and the result is unbounded instead of the sum")),
-    pytest.param(("offset-box", _HALF_BOXED), id="box+lower-bounds-only",
-                 marks=known_bug(
-        8, "Star.minkowski_sum drops both upper predicate bounds when one "
-           "operand has none, so the other operand's upper bounds are lost "
-           "and the result is larger than the sum")),
+    pytest.param(("offset-box", "no-box"), id="box+no-box"),
+    pytest.param(("offset-box", _HALF_BOXED), id="box+lower-bounds-only"),
     pytest.param(("offset-box", "half-open-box"), id="box+box"),
 ])
 def test_minkowski_sum_keeps_each_operands_predicate_box(pair):
     """The sum of a star with a predicate box and one without (or with lower
     bounds only) is still the sum: each operand keeps its own bounds. The
-    last parameter, two stars with full boxes, is the passing neighbour that
-    shows the reference right."""
+    last parameter is two stars with full boxes."""
     ea, sa, eb, sb = _pair(*pair)
     result = sa.minkowski_sum(sb)
     V = sum_vertices(ea, eb)
@@ -756,6 +752,8 @@ def _lp_query(star, query):
         return star.get_ranges(parallel=True, n_workers=2)
     if query == "get_ranges()":
         return star.get_ranges()
+    if query == "bounds()":
+        return star.bounds()
     if query == "get_range":
         pairs = [star.get_range(i) for i in range(n)]
         return [p[0] for p in pairs], [p[1] for p in pairs]
@@ -788,6 +786,23 @@ def test_lp_range_query_is_the_exact_range(name, query):
     e_lo, e_hi = exact.ranges()
     assert_encloses(lo, hi, e_lo, e_hi, f"{name}: {query}", rel=LP_REL,
                     tight=TIGHT_REL)
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_bounds_hold_the_exact_range_within_the_margin(name):
+    """Soundness. `bounds()` holds the exact range of every entry with no
+    slack at all, and lies outside it by no more than the safety margin of
+    an LP bound (`MARGIN_REL`). The star with binding non-box rows has a
+    range strictly narrower than its interval estimate, so a query that
+    returns the estimate fails the second check. Catches a centre left out
+    of a bound, a maximum solved as a minimum, a result read from the wrong
+    LP and a bound that is not moved outward."""
+    exact, star = make(name)
+    lo, hi = star.bounds()
+    assert lo.shape == hi.shape == (exact.dim,)
+    e_lo, e_hi = exact.ranges()
+    assert_encloses(lo, hi, e_lo, e_hi, f"{name}: bounds()", rel=0.0,
+                    tight=MARGIN_REL)
 
 
 _BIG = ([3 * 2.0 ** 39 + 1, -(5 * 2.0 ** 38) - 3, 7 * 2.0 ** 37 + 0.5],
@@ -994,6 +1009,7 @@ def test_range_queries_of_a_star_unbounded_below_give_no_finite_minimum():
         "get_ranges(parallel=True)": lambda: _lp_query(
             star, "get_ranges(parallel=True)"),
         "get_box": lambda: _lp_query(star, "get_box"),
+        "bounds()": lambda: _lp_query(star, "bounds()"),
     }
     for query, run in queries.items():
         lo, hi = (np.asarray(v, dtype=np.float64).reshape(-1) for v in run())
@@ -1013,6 +1029,7 @@ _UNBOUNDED_FALLBACK = (
 
 @pytest.mark.parametrize("query", [
     "get_max",
+    "bounds()",
     pytest.param("get_ranges(parallel=False)", marks=known_bug(
         18, f"{_UNBOUNDED_FALLBACK} (batch path)")),
     pytest.param("get_ranges(parallel=True)", marks=known_bug(
@@ -1038,6 +1055,36 @@ def test_range_queries_of_a_star_unbounded_below_keep_its_finite_maximum(
         f"{query}: upper bounds {hi}, exact maxima 1 and 7/4")
 
 
+def test_bounds_take_no_optimum_on_the_solver_word_without_a_finite_box():
+    """Soundness. `x = a1 + 1e-9 a2` over `-1 <= a1 <= 1` and `a2 >= 0`
+    (rows only, no predicate box) has no maximum: the member
+    `a = (1, 1e12)` has `x = 1001`. HiGHS reports the optimum 1, because
+    the slope of the unbounded direction lies below its tolerance. Without a
+    finite predicate box no optimum can be proven, so `bounds()` must give
+    an infinite upper bound, and a lower bound at or below the minimum -1."""
+    star = Star(np.array([[0.0, 1.0, 1e-9]]),
+                np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, -1.0]]),
+                np.array([[1.0], [1.0], [0.0]]))
+    lo, hi = star.bounds()
+    assert hi[0] == INF, f"finite upper bound {hi[0]}; a member has x = 1001"
+    assert lo[0] <= -1.0
+
+
+def test_a_box_side_read_from_a_row_holds_every_point_of_the_row():
+    """Soundness. The rows `3 a <= 1` and `-3 a <= 1` state the sides 1/3 and
+    -1/3, which are no float numbers, and the float nearest to 1/3 lies below
+    it. The helper that reads such rows as sides of the predicate box, which
+    `Star.bounds()` uses on a star without a finite box, must round each
+    quotient outward: to the float next above 1/3 and next below -1/3."""
+    lb, ub = box_cut_by_single_entry_rows(
+        np.array([[3.0], [-3.0]]), np.array([1.0, 1.0]),
+        np.array([-INF]), np.array([INF]))
+    assert Fraction(float(ub[0])) >= Fraction(1, 3), f"upper side {ub[0]!r}"
+    assert Fraction(float(lb[0])) <= Fraction(-1, 3), f"lower side {lb[0]!r}"
+    assert ub[0] == np.nextafter(1 / 3, 1.0)
+    assert lb[0] == np.nextafter(-1 / 3, -1.0)
+
+
 def _point_cut(offset):
     """The point (1, -2) as a star with no predicate variable, cut by the
     half-space ``y0 + y1/2 <= offset``: through the point for ``offset`` 0,
@@ -1048,17 +1095,9 @@ def _point_cut(offset):
     return point, star
 
 
-_EMPTY_POINT = (
-    "{q} of a star with no predicate variable answers its centre without "
-    "reading its rows, so an empty point star (a point cut off by a "
-    "half-space) gets a number as its range instead of None")
-
-
 @pytest.mark.parametrize("query, cut", [
-    pytest.param("get_range", "beyond", marks=known_bug(
-        8, _EMPTY_POINT.format(q="get_range"))),
-    pytest.param("get_min/get_max", "beyond", marks=known_bug(
-        8, _EMPTY_POINT.format(q="get_min and get_max (via _solve_lp)"))),
+    ("get_range", "beyond"),
+    ("get_min/get_max", "beyond"),
     ("get_range", "touching"),
     ("get_min/get_max", "touching"),
 ])
@@ -1202,8 +1241,7 @@ def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
 @pytest.mark.parametrize("name", ["rows", "no-box"])
 def test_range_queries_ignore_stale_stored_state_bounds(name):
     """A star can carry state bounds that do not hold its entries: given to
-    the constructor, kept by an operation that changed the set, or handed on
-    in the wrong order (``ImageStar.flatten_to_star``, registry SET-9). No
+    the constructor, or kept by an operation that changed the set. No
     range query reads them: on a star whose stored bounds are its centre
     alone, ``estimate_ranges``, ``estimate_range``, ``get_ranges`` (both
     paths) and ``get_box`` still contain the exact range, and
@@ -1363,10 +1401,9 @@ def _row_probes(exact):
     return out
 
 
-@pytest.mark.parametrize("method", ["lp", "algebraic"])
 @pytest.mark.parametrize("name", ["rows", "offset-box", "no-box",
-                                  "one-variable"])
-def test_contains_answers_by_the_rows(name, method):
+                                  "one-variable", "wide"])
+def test_contains_answers_by_the_rows(name):
     """``Star.contains`` accepts points of the set, including vertices, and
     rejects points beyond a vertex and, for the stars with a predicate box
     and constraint rows ('rows', 'offset-box'), points that break one
@@ -1385,50 +1422,40 @@ def test_contains_answers_by_the_rows(name, method):
         pytest.fail("test data: no point that breaks a row only")
     outside = outside + row_only
     for y in inside:
-        assert star.contains(y, method=method), y
+        assert star.contains(y), y
     for y in outside:
         assert distance(star, y) > 1e-6
-        assert not star.contains(y, method=method), y
-    batch = star.contains(np.vstack(inside + outside), method=method)
+        assert not star.contains(y), y
+    batch = star.contains(np.vstack(inside + outside))
     assert batch.tolist() == [True] * len(inside) + [False] * len(outside)
-
-
-def test_contains_algebraic_refuses_a_wide_basis():
-    """The algebraic containment test needs a basis of full column rank; a
-    star with more predicate variables than dimensions must refuse it."""
-    _, star = make("wide")
-    with pytest.raises(ValueError):
-        star.contains(np.zeros(2), method="algebraic")
-    assert star.contains(np.array([0.25, -0.5]), method="lp")
 
 
 # --------------------------------------------------------------------------- #
 # sample                                                                        #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("name", ["offset-box", "no-box", "wide",
+@pytest.mark.parametrize("name", ["rows", "offset-box", "no-box", "wide",
                                   "box-zero-width"])
 def test_sample_returns_points_of_the_set(name):
-    """``Star.sample(N)`` returns at most N points, each a member of the set
-    by the LP oracle and, in exact arithmetic, within 1e-9 of the true set.
-    The stars here fill a large part of their bounding box, so rejection
-    sampling from the box finds at least one point. Catches a sampler that
-    skips the rejection by the rows (it returns points of the bounding box
-    that the rows cut off) or draws from the wrong box. A star of lower
-    dimension than its space (the 'rows' star) gets no point from rejection
-    sampling, which the docstring allows (``k <= N``), so it has no cell."""
+    """`Star.sample(40)` returns at most 40 points as rows, each a member of
+    the set by the LP oracle and, in exact arithmetic, within 1e-9 of the
+    true set. The predicate systems here fill a large part of their boxes,
+    so rejection sampling finds at least one point, also for the 'rows'
+    star, which is of lower dimension than its space. Catches a sampler
+    that skips the rejection by the rows (it returns points of the bounding
+    box that the rows cut off) or draws from the wrong box."""
     exact, star = make(name)
-    pts = star.sample(40)
-    assert pts.shape[0] == star.dim and 1 <= pts.shape[1] <= 40
-    bad = uncovered([star], list(pts.T))
+    pts = star.sample(40, seed=0)
+    assert pts.shape[1] == star.dim and 1 <= pts.shape[0] <= 40
+    bad = uncovered([star], list(pts))
     assert not bad, f"{name}: {len(bad)} samples outside the star"
-    outside_exact = [k for k, y in enumerate(pts.T)
+    outside_exact = [k for k, y in enumerate(pts)
                      if not exact.holds(Q.vector(y))]
-    far = [k for k in outside_exact if distance(star, pts[:, k]) > 1e-9]
+    far = [k for k in outside_exact if distance(star, pts[k]) > 1e-9]
     assert not far
 
 
 # --------------------------------------------------------------------------- #
-# get_vertices                                                                  #
+# star_vertices of n2v.sets.plot                                                #
 # --------------------------------------------------------------------------- #
 def _extreme_points_2d(points):
     """The vertices of the convex hull of rational 2-D points (Andrew's
@@ -1456,34 +1483,34 @@ def _close_to(points, targets, tol=1e-9):
                    for t in targets) for p in points)
 
 
-def test_get_vertices_of_a_polygon_are_its_vertices():
-    """``get_vertices`` of a 2-D star with a cut corner returns points that are
+def test_star_vertices_of_a_polygon_are_its_vertices():
+    """star_vertices of a 2-D star with a cut corner returns points that are
     vertices of the set, and every vertex (each has a normal cone wider than
     the 64 directions' spacing). Catches a projection or an LP direction of
     the wrong sign, and returned points outside the set."""
     exact = Exact.of([0.5, 0.25], [[1, 0.5], [0, 1]], [[1, 1]], [1],
                      [-1, -1], [1, 1])
     star = exact.star()
-    got = star.get_vertices()
+    got = star_vertices(star)
     true = [np.array([float(x) for x in v]) for v in exact.vertices()]
     assert got is not None and got.shape[1] == 2
     assert _close_to(got, true), "a returned point is not a vertex"
     assert _close_to(true, got), "a vertex was not returned"
 
 
-def test_get_vertices_of_a_box_in_three_dimensions_and_a_projection():
-    """``get_vertices`` of a 3-D box star finds its 8 corners (directions on
+def test_star_vertices_of_a_box_in_three_dimensions_and_a_projection():
+    """star_vertices of a 3-D box star finds its 8 corners (directions on
     the sphere reach every octant); the projection onto coordinates (0, 2)
     of the star with rows returns vertices of the projected polygon only.
     Catches a projection onto the wrong coordinates."""
     lo, hi = np.array([-1.0, 0.5, -0.25]), np.array([0.5, 1.5, 2.0])
     box = Star.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
-    got = box.get_vertices()
+    got = star_vertices(box)
     corners = [np.where(bits, hi, lo) for bits in np.ndindex(2, 2, 2)]
     assert got is not None and _close_to(got, corners) and \
         _close_to(corners, got)
     exact, star = make("offset-box")
-    proj = star.get_vertices(projection=[0, 2])
+    proj = star_vertices(star, projection=[0, 2])
     # The vertices of the projected polygon are among the projections of the
     # true vertices, so a returned point close to one of them is in the
     # projection and is a vertex of it.
@@ -1495,21 +1522,21 @@ def test_get_vertices_of_a_box_in_three_dimensions_and_a_projection():
         "a vertex of the projected polygon was not returned"
 
 
-def test_get_vertices_degenerate_cases():
+def test_star_vertices_degenerate_cases():
     """A point star returns its centre; an empty star returns None; a star of
     dimension 4 without a projection, or a projection onto one coordinate,
     is refused."""
     exact, star = make("point")
     two = Star(star.V[:2])
-    got = two.get_vertices()
+    got = star_vertices(two)
     assert got.shape == (1, 2) and np.array_equal(got[0], star.V[:2, 0])
     empty = Exact.of(*_two_var([[1, 1]], [-2.25])).star()
-    assert empty.get_vertices() is None
+    assert star_vertices(empty) is None
     _, rows = make("rows")
     with pytest.raises(ValueError):
-        rows.get_vertices()
+        star_vertices(rows)
     with pytest.raises(ValueError):
-        rows.get_vertices(projection=[1])
+        star_vertices(rows, projection=[1])
 
 
 # --------------------------------------------------------------------------- #
@@ -1666,7 +1693,7 @@ def test_repr_names_dimension_variables_and_rows():
 
 
 # --------------------------------------------------------------------------- #
-# ensure_finite_predicate_box                                                   #
+# Star.with_finite_predicate_box                                                   #
 # --------------------------------------------------------------------------- #
 def _predicate_ranges(exact):
     """Exact least and greatest value of every predicate variable over the
@@ -1683,7 +1710,7 @@ def _predicate_ranges(exact):
                                   "low-variable", "lower-bounds-only",
                                   "upper-bounds-only"])
 def test_ensure_finite_predicate_box_keeps_the_set(name):
-    """``ensure_finite_predicate_box`` returns a star with a finite predicate
+    """``Star.with_finite_predicate_box`` returns a star with a finite predicate
     box that holds every feasible predicate point (no slack) and is the same
     set, both directions. A finite box is returned unchanged. The
     'low-variable' star has no predicate box and a variable that reaches -3,
@@ -1700,7 +1727,7 @@ def test_ensure_finite_predicate_box_keeps_the_set(name):
     else:
         exact = make(name)[0]
     star = exact.star()
-    star2, empty = ensure_finite_predicate_box(star)
+    star2, empty = star.with_finite_predicate_box()
     assert empty is False
     if name == "rows":
         assert star2 is star
@@ -1721,11 +1748,11 @@ def test_ensure_finite_predicate_box_reports_empty_only_when_empty():
     nothing, a false UNSAT."""
     empty = Exact.of(*_two_var([[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1]],
                                [1, 1, 1, 1, -2.25], lb=None, ub=None)).star()
-    star2, is_empty = ensure_finite_predicate_box(empty)
+    star2, is_empty = empty.with_finite_predicate_box()
     assert is_empty is True and star2 is empty
     sliver = Exact.of(*_two_var([[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1]],
                                 [1, 1, 1, 1, -2 + _EIGHTH], lb=None, ub=None))
-    star2, is_empty = ensure_finite_predicate_box(sliver.star())
+    star2, is_empty = sliver.star().with_finite_predicate_box()
     assert is_empty is False
     assert_holds_exact(star2, sliver.vertices(), "sliver after finite box")
 
@@ -1736,15 +1763,19 @@ def test_ensure_finite_predicate_box_refuses_what_it_cannot_bound():
     open_star = Star(np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0]]),
                      np.array([[1.0]]))
     with pytest.raises(ValueError):
-        ensure_finite_predicate_box(open_star)
-    nan_box = Star(np.array([[0.0, 1.0]]), None, None, np.array([np.nan]),
-                   np.array([1.0]))
+        open_star.with_finite_predicate_box()
+    # The public constructor refuses NaN, so the two stars with NaN are built
+    # the way library code builds a star.
+    unchecked = dict(rounding_radius=np.zeros(1), token=0)
+    nan_box = Star._trusted(np.array([[0.0, 1.0]]), np.zeros((0, 1)),
+                            np.zeros((0, 1)), np.array([[np.nan]]),
+                            np.array([[1.0]]), **unchecked)
     with pytest.raises(ValueError):
-        ensure_finite_predicate_box(nan_box)
-    nan_rows = Star(np.array([[0.0, 1.0]]), np.array([[np.nan]]),
-                    np.array([[1.0]]), None, None)
+        nan_box.with_finite_predicate_box()
+    nan_rows = Star._trusted(np.array([[0.0, 1.0]]), np.array([[np.nan]]),
+                             np.array([[1.0]]), None, None, **unchecked)
     with pytest.raises(ValueError):
-        ensure_finite_predicate_box(nan_rows)
+        nan_rows.with_finite_predicate_box()
 
 
 @pytest.mark.parametrize("status", ["error", "infeasible"])
@@ -1753,7 +1784,7 @@ def test_ensure_finite_predicate_box_refuses_when_both_solves_fail(
     """When both bound LPs of a variable fail (an error status), or both
     report the polytope infeasible while it is not, no trustworthy box exists:
     the helper must raise ``ValueError`` and never return a box or an
-    emptiness report (predicate_box.py, the error after two failed solves;
+    emptiness report (_predicate_box.py, the error after two failed solves;
     the 'infeasible' that ``confirm_infeasible`` does not confirm). Both
     solves are replaced by a stub; the star is the feasible 'no-box' star."""
     import n2v.utils.lpsolver as lpsolver
@@ -1764,4 +1795,4 @@ def test_ensure_finite_predicate_box_refuses_when_both_solves_fail(
     monkeypatch.setattr(lpsolver, "solve_lp", failed)
     _, star = make("no-box")
     with pytest.raises(ValueError):
-        ensure_finite_predicate_box(star)
+        star.with_finite_predicate_box()

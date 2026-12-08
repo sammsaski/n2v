@@ -12,7 +12,7 @@ Each test pins one measured failure mode with a minimal reproduction:
     the unsafe region at exact margin 0 must not be rounded into "disjoint",
     also when the products underflow into the subnormal range.
   * Infinite predicate boxes (13): ``0 * inf`` must not poison interval
-    bounds; ``ensure_finite_predicate_box`` finitizes over the full polytope.
+    bounds; ``Star.with_finite_predicate_box`` finitizes over the full polytope.
   * The zonotope ReLU error generator (15) is kept when it is small.
   * ImageStar specs are checked in CHW order (16).
   * Box-derived stars carry the raw float64 input bounds, and the falsify
@@ -41,7 +41,6 @@ from n2v.nn.reach import reach_pytorch_model
 from n2v.sets.box import Box
 from n2v.sets.halfspace import HalfSpace
 from n2v.sets.image_star import ImageStar
-from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.sets.star import Star
 from n2v.sets.zono import Zono
 from n2v.utils.lpsolver import (LPFailure, check_feasibility,
@@ -136,7 +135,7 @@ def test_infeasible_by_a_small_margin_is_still_certified():
 
 def test_solve_lp_no_presolve_returns_optimum():
     """The presolve-off re-solve (fix 12; the careful solve behind
-    ``ensure_finite_predicate_box`` and the retry of an undecided HiGHS
+    ``Star.with_finite_predicate_box`` and the retry of an undecided HiGHS
     solve) returns the optimum of the sense it is asked for, pushed outward
     over a finite box: a minimum at or below the exact minimum, a maximum at
     or above the exact maximum, zero slack, the exact values taken over the
@@ -778,7 +777,7 @@ def test_finite_box_passes_through_by_identity(inf_box_star):
     S = inf_box_star
     S_fin = Star(S.V, S.C, S.d, np.array([[-1.0], [-1.0]]),
                  np.array([[1.0], [1.0]]))
-    S2, empty = ensure_finite_predicate_box(S_fin)
+    S2, empty = S_fin.with_finite_predicate_box()
     assert S2 is S_fin and not empty
 
 
@@ -788,7 +787,7 @@ def test_finitized_box_is_outward_of_the_polytope(inf_box_star):
     inward, a finite entry overwritten and the rows scaled with a wrong
     right-hand side."""
     S = inf_box_star
-    S2, empty = ensure_finite_predicate_box(S)
+    S2, empty = S.with_finite_predicate_box()
     assert not empty
     lb = S2.predicate_lb.flatten()
     ub = S2.predicate_ub.flatten()
@@ -809,7 +808,7 @@ def test_none_box_is_bounded_from_cd_rows(inf_box_star):
     C = np.vstack([S.C, [[0.0, 1.0], [0.0, -1.0]]])  # also bound alpha_1
     d = np.vstack([S.d, [[0.5], [0.5]]])
     S_none = Star(S.V, C, d)                          # no predicate box at all
-    S2, empty = ensure_finite_predicate_box(S_none)
+    S2, empty = S_none.with_finite_predicate_box()
     assert not empty
     assert np.all(np.isfinite(S2.predicate_lb))
     assert np.all(np.isfinite(S2.predicate_ub))
@@ -823,7 +822,7 @@ def test_finitized_box_holds_the_exact_range_of_every_variable():
     """A star given by its rows alone, three variables whose ranges differ in
     width and sign and reach beyond [-1, 1], one narrowed by a row that
     couples two variables (a1 - a0 <= 4 gives a1 <= 4.5): the box
-    ``ensure_finite_predicate_box`` computes holds the exact range of every
+    ``Star.with_finite_predicate_box`` computes holds the exact range of every
     variable (vertices in fractions, zero slack), and a reach of a Linear
     layer through ``reach_pytorch_model`` holds the image of every vertex by
     the rows of the returned set. Catches a bound LP solved for another
@@ -839,7 +838,7 @@ def test_finitized_box_holds_the_exact_range_of_every_variable():
                   [-1.0, 0.0, 3.0, -1.0]])
     S = Star(V, C, d)                                    # no predicate box
     verts = _polytope_vertices(C, d)
-    S2, empty = ensure_finite_predicate_box(S)
+    S2, empty = S.with_finite_predicate_box()
     assert not empty
     assert np.all(np.isfinite(S2.predicate_lb))
     assert np.all(np.isfinite(S2.predicate_ub))
@@ -867,7 +866,7 @@ def test_unbounded_dim_raises(inf_box_star):
     S_unb = Star(S.V, np.zeros((0, 2)), np.zeros((0, 1)),
                  S.predicate_lb.copy(), S.predicate_ub.copy())
     with pytest.raises(ValueError, match="unbounded"):
-        ensure_finite_predicate_box(S_unb)
+        S_unb.with_finite_predicate_box()
 
 
 def test_nan_box_entries_raise(inf_box_star):
@@ -875,23 +874,21 @@ def test_nan_box_entries_raise(inf_box_star):
     LP wrapper fail in a way that masqueraded as an emptiness certificate
     (vacuous UNSAT on a ground-truth-SAT star). They must raise."""
     S = inf_box_star
-    plb = S.predicate_lb.copy()
-    plb[0, 0] = np.nan
-    S_nan = Star(S.V, S.C, S.d, plb, S.predicate_ub.copy())
+    S_nan = Star(S.V, S.C, S.d, S.predicate_lb.copy(), S.predicate_ub.copy())
+    S_nan.predicate_lb[0, 0] = np.nan   # afterwards: the constructor refuses NaN
     with pytest.raises(ValueError, match="NaN"):
-        ensure_finite_predicate_box(S_nan)
+        S_nan.with_finite_predicate_box()
 
 
 def test_nan_cd_rows_raise(inf_box_star):
     """A NaN in the rows is corruption and is refused with ValueError, never
     finitized over (its LP failure must not pass for emptiness)."""
     S = inf_box_star
-    C_bad = S.C.copy()
-    C_bad[0, 0] = np.nan
-    S_bad = Star(S.V, C_bad, S.d, S.predicate_lb.copy(),
+    S_bad = Star(S.V, S.C, S.d, S.predicate_lb.copy(),
                  S.predicate_ub.copy())
+    S_bad.C[0, 0] = np.nan              # afterwards: the constructor refuses NaN
     with pytest.raises(ValueError, match="non-finite"):
-        ensure_finite_predicate_box(S_bad)
+        S_bad.with_finite_predicate_box()
 
 
 def test_mixed_none_box_is_bounded(inf_box_star):
@@ -901,7 +898,7 @@ def test_mixed_none_box_is_bounded(inf_box_star):
     C = np.vstack([S.C, [[0.0, -1.0]]])           # also alpha_1 >= -0.5
     d = np.vstack([S.d, [[0.5]]])
     S_mix = Star(S.V, C, d, None, np.array([[1.0], [1.0]]))
-    S2, empty = ensure_finite_predicate_box(S_mix)
+    S2, empty = S_mix.with_finite_predicate_box()
     assert not empty
     assert np.all(np.isfinite(S2.predicate_lb))
     assert S2.predicate_lb.flatten()[0] == pytest.approx(-1.0, abs=1e-6)
@@ -919,7 +916,7 @@ def test_infeasible_polytope_is_reported_empty_and_reaches_nothing(inf_box_star)
     d_bad = np.array([[-2.0], [1.0]])                 # alpha_0 <= -2 & >= -1
     S_emp = Star(S.V, C_bad, d_bad, S.predicate_lb.copy(),
                  S.predicate_ub.copy())
-    _, empty = ensure_finite_predicate_box(S_emp)
+    _, empty = S_emp.with_finite_predicate_box()
     assert empty
     # y = relu(x0) + relu(x1); an empty input set reaches nothing
     net = nn.Sequential(nn.Linear(2, 2), nn.ReLU(), nn.Linear(2, 1)).double()

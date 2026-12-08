@@ -56,7 +56,7 @@ def test_faithful_witness_is_feasible_in_P():
 
     alpha, t = violation_lp(S, spec, include_Cd=True)
     y = S.V[:, 0] + S.V[:, 1:] @ alpha
-    assert S.contains(y, method="lp"), "faithful witness fell outside P"
+    assert S.contains(y), "faithful witness fell outside P"
     # min (a0+a1) over P is 0.5, so worst margin t = 0.5 + 0.3 = 0.8 > 0 -> safe.
     assert t == pytest.approx(0.8, abs=1e-6)
 
@@ -78,7 +78,7 @@ def test_box_corner_witness_can_leave_P_and_misjudges_safety():
 
     # Box corner minimizes the sum freely -> (-1, -1), which violates C.
     y_b = S.V[:, 0] + S.V[:, 1:] @ alpha_b
-    assert not S.contains(y_b, method="lp"), "box corner unexpectedly inside P"
+    assert not S.contains(y_b), "box corner unexpectedly inside P"
     assert np.any(S.C @ alpha_b > S.d.flatten() + 1e-9)
 
     # Divergence Delta = t_faithful - t_box >= 0, and strictly positive here.

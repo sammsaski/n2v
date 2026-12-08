@@ -363,8 +363,7 @@ def contract_input_boxes(systems, boxes, n_dims, gpu_iters=None, device=None):
             # downstream prune) -- fail loudly instead.
             raise ValueError(
                 "contract_input_boxes requires finite predicate boxes; "
-                "finitize the star first via "
-                "n2v.sets.predicate_box.ensure_finite_predicate_box"
+                "finitize the star first via Star.with_finite_predicate_box"
             )
         base.append((lbf[:n_dims].copy(), ubf[:n_dims].copy()))
         ni = lbf.size

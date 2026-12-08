@@ -6,8 +6,7 @@ Star, which the verdict route (``verify_specification``) and the Star lane
 rely on:
 - every point of the set is in the Star (a Star smaller than the set is a
   false UNSAT on the verdict route);
-- where the conversion is exact (an Octatope, a Zono, a Hexatope whose rows do
-  not cut against its anchor) every point of the Star is in the set;
+- the conversion is exact: every point of the Star is in the set;
 - ``verify_specification`` on a list of Hexatopes or Octatopes answers UNSAT
   only when no true output lies in the unsafe region.
 The oracle is exact (vertices and membership in Fractions, ``tests/_oracles``).
@@ -28,11 +27,9 @@ class TestHexatopeToStarSoundness:
         so the membership LP of ``Star.contains`` has an equality row with a
         negative right-hand side. Catches the certificate path of
         ``check_feasibility`` writing the negated copy of an equality row with
-        the wrong sign of its right-hand side (a member then reads as empty),
-        a generator written into the anchor column, and predicate lower bounds
-        0 instead of -1. The other old point checks of this class were
-        removed: ``test_to_star_is_the_same_set_without_an_anchor_cut``
-        replaces them with an exact oracle."""
+        the wrong sign of its right-hand side (a member then reads as empty)
+        and predicate lower bounds 0 instead of -1. The check with an exact
+        oracle is ``test_to_star_is_the_same_set``."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         hexatope = Hexatope.from_bounds(lb, ub)
@@ -60,10 +57,8 @@ class TestOctatopeToStarSoundness:
         construction). Catches the certificate path of ``check_feasibility``
         writing the negated copy of an equality row with the wrong sign of its
         right-hand side (the corners below the centre then read as empty), and
-        the basis stacked as [G, c]. The other old point checks of this class
-        were removed: ``test_to_star_is_the_same_set_without_an_anchor_cut``
-        and ``test_octatope_to_star_adds_no_point`` replace them with an exact
-        oracle."""
+        the basis stacked as [G, c]. The checks with an exact oracle are
+        ``test_to_star_is_the_same_set`` and ``test_to_star_adds_no_point``."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         octatope = Octatope.from_bounds(lb, ub)
@@ -85,13 +80,10 @@ class TestOctatopeToStarSoundness:
 # =========================================================================== #
 # Soundness cells: to_star of Zono, Hexatope and Octatope                      #
 # =========================================================================== #
-# Oracle: each set read from its stored arrays by ``tests/_oracles`` (a
-# Hexatope with its anchor pinned to 0, see ``membership.rows``), its vertices
-# and the vertices of the Star computed in rationals, membership decided
-# exactly (``rational.Membership``, zero slack). Inputs are dyadic. A Star is
-# compared with the set it came from, never with another n2v path. The
-# direction "the Star of a Hexatope holds no extra point" is marked in
-# ``contracts/test_set_protocol.py`` (registry HEXOCT-1) and is not repeated.
+# Oracle: each set read from its stored arrays by ``tests/_oracles``, its
+# vertices and the vertices of the Star computed in rationals, membership
+# decided exactly (``rational.Membership``, zero slack). Inputs are dyadic. A
+# Star is compared with the set it came from, never with another n2v path.
 from fractions import Fraction as _Fraction
 
 import torch.nn as _nn
@@ -101,7 +93,6 @@ from n2v.sets.hexatope import DifferenceConstraintSystem
 from n2v.sets.octatope import UTVPIConstraintSystem
 from tests._oracles import rational as _R
 from tests.cell_support import reach_one_layer
-from tests.known_bugs import known_bug
 
 
 def _set_polytope(s):
@@ -186,15 +177,15 @@ def _octatope(center, generators, rows):
 
 
 _TS_CENTER = [-0.375, 0.5, -1.25]
-_TS_HEX_G = [[0.0, 0.5, -0.25, 0.75], [0.0, -1.0, 0.5, 0.25],
-             [0.0, 0.25, 0.25, -0.5]]
-_TS_OCT_G = [[0.5, -0.25, 0.75], [-1.0, 0.5, 0.25], [0.25, 0.25, -0.5]]
+_TS_G = [[0.5, -0.25, 0.75], [-1.0, 0.5, 0.25], [0.25, 0.25, -0.5]]
 
 
 def _to_star_family(kind, name):
     """Sets whose kernel lies in [-1, 1] (``from_bounds`` on a dyadic box,
-    cut by a difference row, then mapped; or a kernel with extra rows), or the set
-    ``(t, 2 t)`` whose rows give t the interval [-3, 3] ("wide")."""
+    cut by a difference row, then mapped; or a kernel with extra rows), the set
+    ``(t, 2 t)`` whose rows give t the interval [-3, 3] ("wide"), or a
+    kernel whose rows bound x0 only through sums of 0.2 and 0.7
+    ("inexact")."""
     lo, hi = np.array([-0.5, -0.75, 0.0]), np.array([1.5, 1.25, 0.5])
     if name == "cut":
         # the cut x0 - x1 <= 1/4 on equal half-widths is one difference (or
@@ -206,58 +197,62 @@ def _to_star_family(kind, name):
                                       [0.0, 0.25, 2.0]]),
                             np.array([[0.125], [-0.25], [0.5]]))
     if name == "rows" and kind == "Hexatope":
-        box = [r for i in (1, 2, 3) for r in ((i, 0, 1.0), (0, i, 1.0))]
-        return _hexatope(_TS_CENTER, _TS_HEX_G,
-                         box + [(1, 2, 0.25), (3, 0, 0.5), (0, 1, 0.75),
-                                (2, 3, 0.5)])
+        box = [r for i in range(3) for r in ((i, None, 1.0), (None, i, 1.0))]
+        return _hexatope(_TS_CENTER, _TS_G,
+                         box + [(0, 1, 0.25), (2, None, 0.5), (None, 0, 0.75),
+                                (1, 2, 0.5)])
     if name == "rows":
         box = [r for i in range(3) for r in ((i, i, 1, 0, 1.0),
                                              (i, i, -1, 0, 1.0))]
-        return _octatope(_TS_CENTER, _TS_OCT_G,
+        return _octatope(_TS_CENTER, _TS_G,
                          box + [(0, 1, -1, -1, 0.5), (1, 2, 1, 1, 0.75),
                                 (0, 2, 1, -1, 0.25), (2, 1, -1, 1, 1.0)])
     if name == "wide" and kind == "Hexatope":
-        return _hexatope([0.0, 0.0], [[0.0, 1.0], [0.0, 2.0]],
-                         [(1, 0, 3.0), (0, 1, 3.0)])
+        return _hexatope([0.0, 0.0], [[1.0], [2.0]],
+                         [(0, None, 3.0), (None, 0, 3.0)])
     if name == "wide":
         return _octatope([0.0, 0.0], [[1.0], [2.0]],
                          [(0, 0, 1, 0, 3.0), (0, 0, -1, 0, 3.0)])
+    if name == "inexact" and kind == "Hexatope":
+        return _hexatope([0.0, 0.0, 0.0], np.eye(3), [
+            (0, 1, 0.2), (1, None, 0.7), (None, 2, 0.7), (2, 0, 0.2),
+            (None, 1, 2.0), (2, None, 2.0)])
+    if name == "inexact":
+        return _octatope([0.0, 0.0, 0.0], np.eye(3), [
+            (0, 1, 1, -1, 0.2), (1, 1, 1, 0, 0.7), (2, 2, -1, 0, 0.7),
+            (2, 0, 1, -1, 0.2), (1, 1, -1, 0, 2.0), (2, 2, 1, 0, 2.0)])
     raise ValueError(name)
 
 
-_WIDE_KERNEL = known_bug(
-    9, "Hexatope.to_star and Octatope.to_star give every predicate variable "
-       "the bounds [-1, 1]; for a set whose rows allow a kernel variable "
-       "beyond 1 the Star is strictly smaller (t in [-3, 3]: the member "
-       "(3, 6) is outside the Star; registry HEXOCT-9)")
-
-
-@pytest.mark.parametrize("name", [
-    "cut", "rows", pytest.param("wide", marks=_WIDE_KERNEL)])
+@pytest.mark.parametrize("name", ["cut", "rows", "wide", "inexact"])
 @pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
 def test_to_star_holds_every_point_of_the_set(kind, name):
-    """Every vertex of the Hexatope or Octatope (anchor pinned) is a member
-    of its ``to_star()``, exactly: the Star is an over-approximation. Sets: a
+    """Every vertex of the Hexatope or Octatope is a member of its
+    ``to_star()``, exactly: the Star is an over-approximation. Sets: a
     box cut by a difference row and then mapped, a kernel with one-sided (or
-    two-variable) rows, and a kernel variable in [-3, 3] (marked). Catches
-    predicate lower bounds 0 instead of -1, the basis stacked as [G, c], a
-    lost or mirrored kernel row, and a two-variable row written into the
-    wrong column."""
+    two-variable) rows, a kernel variable in [-3, 3], and rows whose bounds
+    do not add exactly in float64 (x0 - x1 <= 0.2 with x1 <= 0.7 gives x0
+    the bound 0.2 + 0.7, which lies above the float64 sum, and the same on
+    the lower side). Catches
+    predicate lower bounds 0 instead of -1, predicate bounds [-1, 1] where
+    the rows allow more, the basis stacked as [G, c], a lost or mirrored
+    kernel row, a two-variable row written into the wrong column, and a
+    predicate box whose bounds are sums of row bounds rounded to nearest."""
     s = _to_star_family(kind, name)
     _assert_inside(_set_vertices(s), s.to_star(),
                    f"{kind}.to_star() of the {name!r} set")
 
 
 @pytest.mark.parametrize("name", ["cut", "rows", "wide"])
-def test_octatope_to_star_adds_no_point(name):
-    """The other direction for an Octatope, which has no anchor: every vertex
-    of ``to_star()`` is a member of the Octatope, exactly (for the "wide"
-    set the Star is smaller, so this direction holds there too). Catches a
-    Star whose rows are looser than the UTVPI rows (a dropped or mirrored
-    two-variable row)."""
-    s = _to_star_family("Octatope", name)
+@pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
+def test_to_star_adds_no_point(kind, name):
+    """The other direction: every vertex of ``to_star()`` is a member of the
+    Hexatope or Octatope, exactly. Catches a Star whose rows are looser than
+    the stored rows (a dropped or mirrored two-variable row, a row on one
+    variable left out)."""
+    s = _to_star_family(kind, name)
     _assert_inside(_set_vertices(s.to_star()), s,
-                   f"Octatope.to_star() of the {name!r} set")
+                   f"{kind}.to_star() of the {name!r} set")
 
 
 def test_zono_to_star_is_the_same_set():
@@ -278,9 +273,8 @@ def test_zono_to_star_is_the_same_set():
 def test_to_star_then_exact_relu_holds_the_image(kind):
     """``to_star()`` followed by an exact ReLU on the Star (``reach_layer``):
     every piece of the exact image of the original set is held by one
-    returned Star, exactly; for a Zono and an Octatope, whose Star is the
-    same set, every vertex of every returned Star has a preimage too (the
-    exact method's other direction). Catches a conversion whose basis, rows
+    returned Star, exactly, and every vertex of every returned Star has a
+    preimage (the exact method's other direction). Catches a conversion whose basis, rows
     or predicate bounds the ReLU then reads wrongly."""
     if kind == "Zono":
         s = Zono(np.array([[0.25], [-0.5], [0.125]]),
@@ -297,17 +291,15 @@ def test_to_star_then_exact_relu_holds_the_image(kind):
               if not any(all(m(y) for y in image) for m in readers)]
     assert not spread, (f"exact ReLU on {kind}.to_star(): pieces {spread} of "
                         f"the exact image are held by no single returned set")
-    if kind != "Hexatope":
-        extra = [(k, y) for k, o in enumerate(out)
-                 for y in _set_vertices(o) if not _R.image_contains(pieces, y)]
-        assert not extra, (f"exact ReLU on {kind}.to_star(): returned set "
-                           f"{extra[0][0]} has the vertex "
-                           f"{[float(v) for v in extra[0][1]]} outside the image")
+    extra = [(k, y) for k, o in enumerate(out)
+             for y in _set_vertices(o) if not _R.image_contains(pieces, y)]
+    assert not extra, (f"exact ReLU on {kind}.to_star(): returned set "
+                       f"{extra[0][0]} has the vertex "
+                       f"{[float(v) for v in extra[0][1]]} outside the image")
 
 
 # =========================================================================== #
-# Soundness cells: to_star is the same set where no cut touches the            #
-# Hexatope anchor, and the verdict route through it                            #
+# Soundness cells: to_star is the same set, and the verdict route through it   #
 # =========================================================================== #
 # Same oracle as the cells above. ``verify_specification`` reaches
 # ``to_star`` for a list of Hexatopes or Octatopes (``_is_disjoint``) and
@@ -342,16 +334,14 @@ def _r6_family(kind, name):
 @pytest.mark.parametrize("kind,name", [("Hexatope", "box"), ("Hexatope", "cut"),
                                        ("Hexatope", "flat"), ("Octatope", "box"),
                                        ("Octatope", "flat")])
-def test_to_star_is_the_same_set_without_an_anchor_cut(kind, name):
-    """On a set whose rows do not cut against the Hexatope anchor, ``to_star()``
-    is the same set: every vertex of the set is in the Star and every vertex
-    of the Star is in the set, exactly. Sets: a box with a zero-width and a
-    long-mantissa coordinate, a difference cut of two kernel variables, and a
-    box mapped to fewer entries than kernel variables. Catches the basis
-    stacked as [G, c], predicate bounds other than [-1, 1] in either
-    direction, a dropped or mirrored row, and the centre or generators
-    rounded to float32 (the long-mantissa coordinate moves). An anchor cut is
-    registry HEXOCT-1 (``contracts/test_set_protocol.py``)."""
+def test_to_star_is_the_same_set(kind, name):
+    """``to_star()`` is the same set: every vertex of the set is in the Star
+    and every vertex of the Star is in the set, exactly. Sets: a box with a
+    zero-width and a long-mantissa coordinate, a difference cut of two kernel
+    variables, and a box mapped to fewer entries than kernel variables.
+    Catches the basis stacked as [G, c], predicate bounds other than [-1, 1]
+    in either direction, a dropped or mirrored row, and the centre or
+    generators rounded to float32 (the long-mantissa coordinate moves)."""
     s = _r6_family(kind, name)
     star = s.to_star()
     _assert_inside(_set_vertices(s), star, f"{kind}.to_star() of the {name!r} set")
@@ -359,16 +349,10 @@ def test_to_star_is_the_same_set_without_an_anchor_cut(kind, name):
                    f"the vertices of {kind}.to_star() of the {name!r} set")
 
 
-_WIDE_KERNEL_VERDICT = known_bug(
-    9, "Hexatope.to_star and Octatope.to_star give every predicate variable "
-       "the bounds [-1, 1], so verify_specification on the reach of "
-       "{(t, 2 t) : t in [-3, 3]} answers UNSAT for the unsafe region y0 >= 3, "
-       "which holds the true output (3, 6) (registry HEXOCT-9)")
-
 _DIRECTIONS = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -2)]
 
 
-@pytest.mark.parametrize("name", ["cut", pytest.param("wide", marks=_WIDE_KERNEL_VERDICT)])
+@pytest.mark.parametrize("name", ["cut", "wide"])
 @pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
 def test_verify_specification_through_to_star_is_unsat_only_when_safe(kind, name):
     """The verdict route of ``to_star``: the set (the "cut" set, or
@@ -378,8 +362,9 @@ def test_verify_specification_through_to_star_is_unsat_only_when_safe(kind, name
     d . y >= m, with m the exact maximum of d . y over the image (the region
     touches the image), holds a true output, so ``verify_specification`` must
     not answer UNSAT. Catches every to_star fault that makes the Star smaller
-    than the set (predicate bounds [0, 1], the basis stacked as [G, c], a
-    row tightened), which here is a false UNSAT."""
+    than the set (predicate bounds [0, 1], or [-1, 1] where the rows allow
+    more, the basis stacked as [G, c], a row tightened), which here is a
+    false UNSAT."""
     s = _to_star_family(kind, name)
     if name == "cut":
         W, b = np.array([[1.0, -0.5, 0.25], [0.5, 1.0, -1.0]]), np.array([0.25, -0.5])

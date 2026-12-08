@@ -799,9 +799,10 @@ def test_torch_softmax_in_a_model_holds_every_output(kind, entry):
 
 _INFINITE_LOGIT_GIVES_NAN = known_bug(
     7, "correlated_row_softmax_bounds evaluates the softmax at an infinite "
-       "logit bound (inf minus the row maximum inf is NaN), so a Box with an "
-       "infinite upper bound comes back from a Softmax node with NaN bounds, "
-       "which hold no point, although every member has a softmax in [0, 1]")
+       "logit bound (inf minus the row maximum inf is NaN), so for a Box with "
+       "an infinite upper bound a Softmax node computes NaN bounds, which the "
+       "Box constructor refuses (ValueError), although every member has a "
+       "softmax in [0, 1]", raises=ValueError)
 _INFINITE_LOGIT_CRASHES_THE_STAR = known_bug(
     7, "a Star whose predicate bounds are infinite (an ImageStar bounded by "
        "its rows, flattened) gets infinite logit ranges from "

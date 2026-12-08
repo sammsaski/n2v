@@ -21,24 +21,19 @@ set is called.
     branch for it.
 ``Hexatope``
     ``center + generators x`` with one row ``x_i - x_j <= b`` per stored
-    ``DifferenceConstraint(i, j, b)`` and the anchor variable ``x_0`` pinned
-    to 0 (``lb[0] = ub[0] = 0``, whatever its generator column holds); every
-    other variable is bounded by the rows alone, so a hexatope whose rows do
-    not bound a variable is an unbounded set. This is the meaning of
-    ``from_bounds`` (the anchor stands for 0), of the LP path
-    ``_optimize_dcs_lp`` and of ``contains``. It is not the meaning of
-    ``to_star`` or ``sample``, which leave ``x_0`` free in ``[-1, 1]``. A
-    constraint with ``i == j`` is ``0 <= b``.
+    ``DifferenceConstraint(i, j, b)``, where ``None`` in the place of a
+    variable stands for 0: ``(i, None, b)`` is ``x_i <= b`` and
+    ``(None, j, b)`` is ``-x_j <= b``. A variable is bounded by the rows
+    alone, so a hexatope whose rows do not bound a variable is an unbounded
+    set. A system whose ``has_impossible_row`` is set has the row
+    ``0 <= -1`` as well, and so no point.
 ``Octatope``
     ``center + generators x`` with one row ``a_i x_i + a_j x_j <= b`` per
     stored ``UTVPIConstraint(i, j, a_i, a_j, b)``, coefficients in
     ``{-1, 0, 1}``. A constraint with ``i == j`` adds both coefficients to the
-    one variable, ``(a_i + a_j) x_i <= b``: ``(i, i, 1, 0, b)`` is ``x_i <= b``,
-    ``(i, i, 1, 1, b)`` is ``2 x_i <= b`` and ``(i, i, 1, -1, b)`` is
-    ``0 <= b``. That is the reading of ``UTVPIConstraintSystem.to_matrix_form``
-    and of ``to_dcs`` (which turns ``x_i <= b`` into ``x+_i - x-_i <= 2 b``
-    with ``x_i = (x+_i - x-_i) / 2``). There is no anchor and no variable is
-    bounded except by the rows.
+    one variable, ``(a_i + a_j) x_i <= b``, so ``(i, i, 1, 0, b)`` is
+    ``x_i <= b``. No variable is bounded except by the rows, and
+    ``has_impossible_row`` is read as for a Hexatope.
 
 Image sets are read in the layout they store, height by width by channel, so
 the caller passes the point in that layout (:func:`hwc`).
@@ -102,6 +97,7 @@ from scipy.optimize import linprog
 
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
+from n2v.sets.image_zono import ImageZono
 
 # The slack ``uncovered`` allows by default: a point is a member when its
 # distance is at most LP_TOL * max(1, |y|). It was HiGHS's default primal
@@ -136,7 +132,7 @@ def rows(s):
     docstring for each set type). Raises ``TypeError`` for any other object."""
     if isinstance(s, (Star, ImageStar)):
         return _star_rows(s)
-    if isinstance(s, Zono):
+    if isinstance(s, (Zono, ImageZono)):
         G = np.asarray(s.V, dtype=np.float64)
         G = G.reshape(G.shape[0], -1)
         n_var = G.shape[1]
@@ -151,22 +147,18 @@ def rows(s):
     if isinstance(s, Hexatope):
         c, G = _centre_and_generators(s, s.dcs.num_vars)
         p = G.shape[1]
-        C = np.zeros((len(s.dcs.constraints), p))
-        d = np.zeros(len(s.dcs.constraints))
+        C, d = _system_rows(s.dcs, p)
         for k, dc in enumerate(s.dcs.constraints):
-            i, j = _index(dc.i, p), _index(dc.j, p)
-            C[k, i] += 1.0
-            C[k, j] -= 1.0
+            if dc.i is not None:
+                C[k, _index(dc.i, p)] += 1.0
+            if dc.j is not None:
+                C[k, _index(dc.j, p)] -= 1.0
             d[k] = float(dc.b)
-        lb, ub = np.full(p, -np.inf), np.full(p, np.inf)
-        if p:
-            lb[0] = ub[0] = 0.0                       # the anchor stands for 0
-        return c, G, C, d, lb, ub
+        return c, G, C, d, np.full(p, -np.inf), np.full(p, np.inf)
     if isinstance(s, Octatope):
         c, G = _centre_and_generators(s, s.utvpi.num_vars)
         p = G.shape[1]
-        C = np.zeros((len(s.utvpi.constraints), p))
-        d = np.zeros(len(s.utvpi.constraints))
+        C, d = _system_rows(s.utvpi, p)
         for k, uc in enumerate(s.utvpi.constraints):
             i, j = _index(uc.i, p), _index(uc.j, p)
             for coefficient in (uc.ai, uc.aj):
@@ -208,6 +200,18 @@ def _centre_and_generators(s, num_vars):
         raise ValueError(f"{type(s).__name__} has {G.shape[1]} generators and "
                          f"a constraint system on {num_vars} variables")
     return c, G
+
+
+def _system_rows(system, p):
+    """Zero arrays ``(C, d)`` for the stored rows of a constraint system on
+    ``p`` variables, with the row ``0 <= -1`` at the end when the system says
+    that it holds a row no point satisfies."""
+    count = len(system.constraints)
+    if not system.has_impossible_row:
+        return np.zeros((count, p)), np.zeros(count)
+    d = np.zeros(count + 1)
+    d[-1] = -1.0
+    return np.zeros((count + 1, p)), d
 
 
 def _index(i, p):

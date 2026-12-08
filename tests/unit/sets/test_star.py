@@ -3,7 +3,6 @@
 import pytest
 import numpy as np
 from n2v.sets import Star, Zono, Box, HalfSpace, Hexatope, Octatope
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 def _assert_exact_range(lb, ub, exact_lb, exact_ub, tight=1e-6):
@@ -77,7 +76,6 @@ class TestStar:
         assert star.predicate_ub is None
         assert star.state_lb is None
         assert star.state_ub is None
-        assert star.Z is None
 
     def test_creation_no_constraints(self):
         """Test Star creation with no constraints (empty C and d)."""
@@ -145,11 +143,6 @@ class TestStar:
         with pytest.raises(ValueError, match="Inconsistency between constraint matrix"):
             Star(V, C, d)
 
-    @known_bug(15, "Star.__init__ compares the rows of C and d only when C "
-                   "has entries, so right-hand sides given with no C (or a "
-                   "point star whose (k, 0) C and d differ in rows) are "
-                   "accepted; the extra right-hand sides belong to no row",
-               raises=DID_NOT_RAISE)
     def test_creation_invalid_d_rows_without_C_entries(self):
         """A right-hand side with no constraint row is an input that cannot
         be read: ``ValueError``, as for a C and d whose rows differ
@@ -178,7 +171,7 @@ class TestStar:
         pred_lb = np.array([[0.0], [0.0], [0.0]])  # 3 elements, should be 2 (nVar)
 
         with pytest.raises(ValueError, match="Predicate lb size"):
-            Star(V, C, d, pred_lb=pred_lb)
+            Star(V, C, d, predicate_lb=pred_lb)
 
     def test_creation_invalid_state_lb_size(self):
         """Test that wrong-sized state_lb raises error."""
@@ -199,9 +192,9 @@ class TestStar:
         C = np.array([[1.0, 0.0]])
         d = np.array([[1.0]])
         with pytest.raises(ValueError, match="Predicate ub size"):
-            Star(V, C, d, pred_lb=np.zeros(2), pred_ub=np.ones(1))
+            Star(V, C, d, predicate_lb=np.zeros(2), predicate_ub=np.ones(1))
         with pytest.raises(ValueError, match="Predicate ub size"):
-            Star(V, C, d, pred_lb=np.zeros(2), pred_ub=np.ones(3))
+            Star(V, C, d, predicate_lb=np.zeros(2), predicate_ub=np.ones(3))
 
     def test_creation_invalid_state_ub_size(self):
         """A state upper bound with fewer or more entries than the dimension
@@ -465,24 +458,16 @@ class TestStar:
         # W has wrong number of columns
         W = np.array([[1.0, 0.0, 0.0]])  # 3 columns, but star.dim = 2
 
-        with pytest.raises(ValueError, match="has 3 columns, expected 2"):
+        with pytest.raises(ValueError, match="a matrix with 2 columns"):
             star.affine_map(W)
 
     @pytest.mark.parametrize("W", [
         pytest.param(np.array([[0.5, -1.0]]), id="row-matrix"),
-        pytest.param(np.array([0.5, -1.0]), id="one-dimensional", marks=known_bug(
-            23, "Star.affine_map reads W.shape[1] without checking that W has two axes, so a one-dimensional "
-                "weight raises IndexError ('tuple index out of range') where a ValueError, or the answer as "
-                "one row that Box.affine_map gives, is due (registry row SET-29, which names the Zono twin)",
-            raises=IndexError))])
+        pytest.param(np.array([0.5, -1.0]), id="one-dimensional")])
     def test_affine_map_by_a_single_row_is_the_exact_image(self, W):
-        """``affine_map`` by a weight of one row, given as a (1, 2) matrix or as a one-dimensional array (which ``Box.affine_map`` reads as that row): the one-dimensional form may be refused with ``ValueError``; otherwise the result is the exact image, the interval [0.5 * 1 - 1 * 4, 0.5 * 3 - 1 * 2] = [-3.5, -0.5] of the box [1, 3] x [2, 4], which the range must hold and exceed by no more than the slack of an exact operation. The (1, 2) matrix is the passing neighbour."""
+        """``affine_map`` by a weight of one row, given as a (1, 2) matrix or as a one-dimensional array (which every set type reads as that row): the result is the exact image, the interval [0.5 * 1 - 1 * 4, 0.5 * 3 - 1 * 2] = [-3.5, -0.5] of the box [1, 3] x [2, 4], which the range must hold and exceed by no more than the slack of an exact operation."""
         star = Star.from_bounds(np.array([[1.0], [2.0]]), np.array([[3.0], [4.0]]))
-        try:
-            result = star.affine_map(W)
-        except ValueError:
-            assert W.ndim == 1, "the (1, 2) matrix was refused"
-            return
+        result = star.affine_map(W)
         assert result.dim == 1
         lb, ub = result.get_ranges()
         _assert_exact_range(lb, ub, [-3.5], [-0.5])
@@ -660,6 +645,16 @@ class TestStar:
 
         with pytest.raises(ValueError, match="Dimension mismatch: 2 vs 3"):
             star1.minkowski_sum(star2)
+
+    @pytest.mark.parametrize("H,g,message", [
+        (np.ones((2, 3)), np.array([[0.5]]), "H has 2 rows but g has 1 entries"),
+        (np.ones((1, 3)), np.array([[0.5], [0.25]]), "H has 1 rows but g has 2 entries"),
+        (np.ones((1, 2)), np.array([[0.5]]), "a matrix with 3 columns"),
+    ])
+    def test_intersect_half_space_refuses_operands_that_do_not_fit(self, simple_star, H, g, message):
+        """A matrix without one column per entry of the star, or a vector without one entry per row of the matrix, is a ValueError. One right-hand side is never spread over several rows."""
+        with pytest.raises(ValueError, match=message):
+            simple_star.intersect_half_space(H, g)
 
     def test_intersect_half_space(self, simple_star):
         """Test intersection with half-space - basic functionality."""
@@ -1811,3 +1806,62 @@ class TestStarIsEmptySet:
         assert s.is_empty_set()
 
 
+class TestStarBounds:
+    """API unit tests: the range queries every set type has, on a star."""
+
+    @staticmethod
+    def _star():
+        # x0 = 1 + a0 and x1 = a0 + 2 a1 over the box [-1, 1]^2 cut by
+        # a0 + a1 <= 1: the ranges are [0, 2] and [-3, 2].
+        return Star(np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 2.0]]),
+                    np.array([[1.0, 1.0]]), np.array([1.0]),
+                    -np.ones(2), np.ones(2))
+
+    def test_bounds_are_two_vectors_and_nothing_is_written_on_the_star(self):
+        s = self._star()
+        lb, ub = s.bounds()
+        assert s.shape == lb.shape == ub.shape == (2,)
+        np.testing.assert_allclose(lb, [0.0, -3.0], atol=1e-6)
+        np.testing.assert_allclose(ub, [2.0, 2.0], atol=1e-6)
+        assert np.all(lb <= [0.0, -3.0]) and np.all(ub >= [2.0, 2.0])
+        assert s.state_lb is None and s.state_ub is None
+        np.testing.assert_array_equal(s.bounds(lp_solver="highs")[1], ub)
+
+    def test_estimate_bounds_ignore_the_rows(self):
+        s = self._star()
+        lb, ub = s.estimate_bounds()
+        assert lb.shape == ub.shape == (2,)
+        np.testing.assert_allclose(lb, [0.0, -3.0], atol=1e-12)
+        np.testing.assert_allclose(ub, [2.0, 3.0], atol=1e-12)
+        assert np.all(lb <= [0.0, -3.0]) and np.all(ub >= [2.0, 3.0])
+        assert s.state_lb is None and s.state_ub is None
+
+    def test_bounds_of_a_star_with_no_variable_are_its_center(self):
+        s = Star(np.array([[1.0], [-2.0]]))
+        for query in (s.bounds, s.estimate_bounds):
+            lb, ub = query()
+            np.testing.assert_array_equal(lb, [1.0, -2.0])
+            np.testing.assert_array_equal(ub, [1.0, -2.0])
+
+
+class TestStarSample:
+    """`Star.sample(n, seed=)`: up to n points of the star, as rows."""
+
+    def test_points_are_rows_inside_the_star(self):
+        lb, ub = np.array([-1.0, 2.0, 0.0]), np.array([3.0, 5.0, 0.5])
+        s = Star.from_bounds(lb, ub)
+        points = s.sample(7, seed=1)
+        assert points.shape == (7, 3)
+        assert np.all(points >= lb) and np.all(points <= ub)
+        assert np.all(s.contains(points))
+
+    def test_seed_selects_the_points(self):
+        s = Star.from_bounds(-np.ones(2), np.ones(2))
+        np.testing.assert_array_equal(s.sample(5, seed=3), s.sample(5, seed=3))
+        assert not np.array_equal(s.sample(5, seed=3), s.sample(5, seed=4))
+
+    def test_no_point_asked_gives_none_and_a_negative_count_is_refused(self):
+        s = Star.from_bounds(-np.ones(2), np.ones(2))
+        assert s.sample(0).shape == (0, 2)
+        with pytest.raises(ValueError, match="negative"):
+            s.sample(-1)

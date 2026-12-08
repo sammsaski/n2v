@@ -54,7 +54,6 @@ from scipy.optimize import OptimizeResult
 import n2v.utils.lpsolver as lpsolver
 from n2v.config import HIGHS_SOLVERS, config_context
 from n2v.sets import Star
-from n2v.sets.predicate_box import ensure_finite_predicate_box
 from n2v.utils.lpsolver import (LPFailure, _outward_optima,
                                 _outward_optimum, _solve_lp_careful,
                                 check_feasibility, confirm_infeasible,
@@ -782,7 +781,7 @@ def test_rows_of_very_different_scales_are_solved_as_given(problem):
     HiGHS route (single solves, batches in an unsorted mixed order, the
     careful re-solve and its wrapper) and through the public routes (the
     range queries of the Star ``x = alpha`` over the same rows, and the
-    finite predicate box that ``ensure_finite_predicate_box`` computes for
+    finite predicate box that ``Star.with_finite_predicate_box`` computes for
     it). Catches a HiGHS model built without the lowered small-matrix
     threshold, scipy not asked for it, a row scaling that ignores the
     guard on its smallest entry, does not scale small rows up or forgets a
@@ -825,7 +824,7 @@ def test_rows_of_very_different_scales_are_solved_as_given(problem):
                    f"get_min {what}")
             _check(star.get_max(i, solver), exact[i, False], False,
                    f"get_max {what}")
-    boxed, empty = ensure_finite_predicate_box(star)
+    boxed, empty = star.with_finite_predicate_box()
     assert not empty, problem
     for i in range(n):
         assert Fraction(float(boxed.predicate_lb[i, 0])) <= exact[i, True], (
@@ -879,7 +878,7 @@ def test_a_row_too_wide_for_the_solver_is_not_answered_without_a_box():
         lo, hi = star.get_ranges(lp_solver=solver)
         assert np.all(lo == -np.inf) and np.all(hi == np.inf), (solver, lo, hi)
     with pytest.raises(ValueError, match="no trustworthy finite predicate box"):
-        ensure_finite_predicate_box(star)
+        star.with_finite_predicate_box()
 
 
 def test_a_row_too_wide_for_the_solver_is_solved_outward_over_a_finite_box():

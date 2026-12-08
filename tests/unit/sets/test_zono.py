@@ -246,7 +246,7 @@ class TestZono:
         zono = Zono(np.array([[1.0], [2.0]]), np.eye(2))
 
         W = np.eye(3)  # Wrong dimensions
-        with pytest.raises(ValueError, match="expected 2"):
+        with pytest.raises(ValueError, match="a matrix with 2 columns"):
             zono.affine_map(W)
 
     def test_minkowski_sum_basic(self):
@@ -296,48 +296,6 @@ class TestZono:
         with pytest.raises(ValueError, match="Dimension mismatch"):
             z1.convex_hull(z2)
 
-    def test_convex_hull_with_linear_transform(self):
-        """Test convex hull with linear transformation."""
-        c = np.array([[1.0], [1.0]])
-        V = np.array([[0.5, 0.0], [0.0, 0.5]])
-        zono = Zono(c, V)
-
-        L = np.array([[0.5, 0.0],
-                     [0.0, 0.5]])  # Scale by 0.5
-        result = zono.convex_hull_with_linear_transform(L)
-
-        assert result.dim == 2
-        # Result should be valid zonotope
-        pytest.assert_zono_valid(result)
-
-    def test_convex_hull_with_linear_transform_invalid_nonsquare(self):
-        """Test that non-square matrix raises error."""
-        zono = Zono(np.array([[1.0], [1.0]]), np.eye(2))
-
-        L = np.array([[1.0, 0.0, 0.0]])  # Not square
-        with pytest.raises(ValueError, match="square"):
-            zono.convex_hull_with_linear_transform(L)
-
-    def test_convex_hull_with_linear_transform_invalid_dimension(self):
-        """Test that wrong dimension raises error."""
-        zono = Zono(np.array([[1.0], [1.0]]), np.eye(2))
-
-        L = np.eye(3)  # Wrong dimension
-        with pytest.raises(ValueError, match="doesn't match"):
-            zono.convex_hull_with_linear_transform(L)
-
-    def test_intersect_half_space(self):
-        """Test intersection with half-space returns Star."""
-        zono = Zono(np.array([[0.0], [0.0]]), np.eye(2))
-
-        H = np.array([[1.0, 0.0]])
-        g = np.array([[0.5]])
-        result = zono.intersect_half_space(H, g)
-
-        # Result should be a Star (imported from star module)
-        from n2v.sets import Star
-        assert isinstance(result, Star)
-
     # ========================================================================
     # Order Reduction Tests
     # ========================================================================
@@ -363,8 +321,8 @@ class TestZono:
 
         result = zono.order_reduction_box(n_max=10)
 
-        # Should have at most 10 + dim generators (kept + hull)
-        assert result.V.shape[1] <= 10 + 3
+        # At most 10 generators, the hull counted
+        assert result.V.shape[1] <= 10
         # Bounds should contain original
         orig_lb, orig_ub = zono.get_bounds()
         red_lb, red_ub = result.get_bounds()
@@ -521,36 +479,19 @@ class TestZono:
         """Test that dimension mismatch raises error."""
         zono = Zono(np.array([[0.0], [0.0]]), np.eye(2))
 
-        with pytest.raises(ValueError, match="doesn't match"):
+        with pytest.raises(ValueError, match="2 entries"):
             zono.contains(np.array([[0.0], [0.0], [0.0]]))
 
-    def test_get_oriented_box(self):
-        """Test oriented box computation."""
-        c = np.array([[0.0], [0.0]])
-        V = np.random.rand(2, 5)
-        zono = Zono(c, V)
-
-        result = zono.get_oriented_box()
-
-        # Result should be a zonotope
-        pytest.assert_zono_valid(result)
-        # Should contain original (over-approximation)
-        orig_lb, orig_ub = zono.get_bounds()
-        orient_lb, orient_ub = result.get_bounds()
-        assert np.all(orient_lb <= orig_lb + 1e-6)
-        assert np.all(orient_ub >= orig_ub - 1e-6)
-
-    def test_get_oriented_box_empty(self):
-        """Test oriented box with no generators."""
-        c = np.array([[1.0], [2.0]])
-        V = np.zeros((2, 0))  # No generators
-        zono = Zono(c, V)
-
-        result = zono.get_oriented_box()
-
-        # Should return unchanged
-        np.testing.assert_array_equal(result.c, c)
-        assert result.V.shape == (2, 0)
+    def test_contains_answers_for_the_zonotope_and_takes_a_tolerance(self):
+        """The diamond with the corners (2, 0) and (0, 2): (1.25, 1) lies in
+        its bounding box and outside the set, and (0, 2.1) lies 0.1 beyond a
+        corner."""
+        zono = Zono(np.zeros((2, 1)), np.array([[1.0, 1.0], [1.0, -1.0]]))
+        np.testing.assert_array_equal(
+            zono.contains(np.array([[2.0, 0.0], [0.5, 0.5], [1.25, 1.0], [0.0, 2.1]])),
+            [True, True, False, False])
+        assert zono.contains(np.array([0.0, 2.1]), tol=0.2) is True
+        assert zono.contains(np.array([0.0, 2.1]), tol=0.05) is False
 
     def test_get_interval_hull(self):
         """Test interval hull (axis-aligned zonotope)."""
@@ -598,36 +539,6 @@ class TestZono:
     # Utility Tests
     # ========================================================================
 
-    def test_change_vars_precision_to_float32(self):
-        """Test conversion to float32."""
-        c = np.array([[1.0], [2.0]], dtype=np.float64)
-        V = np.array([[0.5, 0.0], [0.0, 0.5]], dtype=np.float64)
-        zono = Zono(c, V)
-
-        result = zono.change_vars_precision('float32')
-
-        # Check dtype is float32 (use == for dtype comparison)
-        assert result.c.dtype == np.dtype('float32')
-        assert result.V.dtype == np.dtype('float32')
-
-    def test_change_vars_precision_to_float64(self):
-        """Test conversion to float64."""
-        c = np.array([[1.0], [2.0]], dtype=np.float32)
-        V = np.array([[0.5, 0.0], [0.0, 0.5]], dtype=np.float32)
-        zono = Zono(c, V)
-
-        result = zono.change_vars_precision('float64')
-
-        assert result.c.dtype == np.float64
-        assert result.V.dtype == np.float64
-
-    def test_change_vars_precision_invalid(self):
-        """Test that invalid precision raises error."""
-        zono = Zono(np.array([[0.0]]), np.array([[1.0]]))
-
-        with pytest.raises(ValueError, match="Unknown precision"):
-            zono.change_vars_precision('float16')
-
     def test_repr_reports_dimension_and_generator_count(self):
         """``repr`` of a Zono with more generators than entries, of one with
         no generator, and of a non-square ImageZono with two channels and
@@ -645,3 +556,52 @@ class TestZono:
             assert part in text, text
 
 
+class TestZonoSharedMethods:
+    """API unit tests: the methods every set type has, on a zonotope."""
+
+    @staticmethod
+    def _zono():
+        return Zono(np.array([1.0, -2.0]), np.array([[1.0, 0.5], [0.0, 2.0]]))
+
+    def test_bounds_are_two_vectors_and_the_older_names_give_columns(self):
+        z = self._zono()
+        lb, ub = z.bounds()
+        assert z.shape == lb.shape == ub.shape == (2,)
+        np.testing.assert_allclose(lb, [-0.5, -4.0], rtol=1e-12)
+        np.testing.assert_allclose(ub, [2.5, 0.0], atol=1e-12)
+        assert np.all(lb <= [-0.5, -4.0]) and np.all(ub >= [2.5, 0.0])
+        for older in (z.get_bounds, z.get_ranges, z.estimate_ranges):
+            lb_col, ub_col = older()
+            np.testing.assert_array_equal(lb_col, lb.reshape(2, 1))
+            np.testing.assert_array_equal(ub_col, ub.reshape(2, 1))
+        np.testing.assert_array_equal(z.estimate_bounds()[0], lb)
+        np.testing.assert_array_equal(z.bounds(lp_solver="highs")[1], ub)
+
+    def test_a_zonotope_is_never_empty(self):
+        assert self._zono().is_empty() is False
+        assert Zono(np.zeros(3), np.zeros((3, 0))).is_empty() is False
+
+    def test_sample_gives_rows_inside_the_bounds_and_repeats_with_a_seed(self):
+        z = self._zono()
+        points = z.sample(50, seed=3)
+        assert points.shape == (50, 2)
+        lb, ub = z.bounds()
+        assert np.all(points >= lb) and np.all(points <= ub)
+        np.testing.assert_array_equal(points, z.sample(50, seed=3))
+        assert not np.array_equal(points, z.sample(50, seed=4))
+        assert z.sample(0).shape == (0, 2)
+        with pytest.raises(ValueError):
+            z.sample(-1)
+
+    @pytest.mark.parametrize("budget", [2.0, True, "3"])
+    def test_order_reduction_refuses_a_budget_that_is_no_integer(self, budget):
+        z = Zono(np.zeros(2), np.ones((2, 9)))
+        with pytest.raises(ValueError):
+            z.reduce_order(budget)
+        with pytest.raises(ValueError):
+            z.order_reduction_box(budget)
+
+    def test_reduce_order_leaves_a_zonotope_within_the_order_as_it_is(self):
+        z = Zono(np.zeros(2), np.arange(8.0).reshape(2, 4))
+        out = z.reduce_order(2)
+        np.testing.assert_array_equal(out.V, z.V)

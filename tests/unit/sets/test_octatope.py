@@ -24,10 +24,9 @@ class TestOctatope:
         pytest.assert_octatope_valid(octatope)
 
         # Check bounds are preserved
-        assert octatope.state_lb is not None
-        assert octatope.state_ub is not None
-        np.testing.assert_allclose(octatope.state_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(octatope.state_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = octatope.get_ranges(solver='lp')
+        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
 
     def test_affine_map(self, simple_octatope):
         """Test affine transformation."""
@@ -48,10 +47,6 @@ class TestOctatope:
         assert lb.shape == (simple_octatope.dim, 1)
         assert ub.shape == (simple_octatope.dim, 1)
         assert np.all(lb <= ub)
-
-        # Check that state bounds are updated
-        assert simple_octatope.state_lb is not None
-        assert simple_octatope.state_ub is not None
 
     def test_get_bounds(self, simple_octatope):
         """Test bounds computation."""
@@ -148,7 +143,7 @@ class TestOctatope:
 
     def test_octatope_to_box_conversion(self, simple_octatope):
         """Test conversion to Box."""
-        box = simple_octatope.get_box(solver='lp')
+        box = simple_octatope.get_box()
 
         assert box.dim == simple_octatope.dim
         assert np.all(box.lb <= box.ub)
@@ -653,8 +648,9 @@ class TestOctatope:
         loose_tol = 1e-3
         point = np.array([1.0 + 0.5e-3, 0.5])
 
-        # With default tight tolerance, should fail
-        assert not oct_box.contains(point, tolerance=1e-7)
+        # With a tight tolerance, should fail
+        assert not oct_box.contains(point, tol=1e-7)
+        assert oct_box.contains(point, tol=loose_tol)
 
     def test_octatope_contains_degenerate_case(self):
         """Test contains on very small/degenerate octatope"""
@@ -735,17 +731,17 @@ class TestOctatope:
         assert ub_result[0] <= 1.0  # Should be tightened
         assert ub_result[1] <= 1.0  # Should be tightened
 
-    def test_octatope_utvpi_fastpath_activation(self):
+    def test_octatope_cut_by_rows_it_can_hold(self):
         """
-        Test that MCF fast-path is activated for UTVPI-expressible constraints
+        A cut by a sum of two variables and by one variable is stored as it is
         """
         lb = np.array([0.0, 0.0])
         ub = np.array([1.0, 1.0])
         oct_box = Octatope.from_bounds(lb, ub)
 
-        # UTVPI-expressible constraints:
-        # x1 + x2 ≤ 1.2  (two variables with ±1 coefficients)
-        # x1 ≤ 0.8       (single variable)
+        # Rows the system can hold (the box has equal half-widths):
+        # y1 + y2 <= 1.2  (two variables with coefficients of equal size)
+        # y1 <= 0.8       (single variable)
         H = np.array([
             [1.0, 1.0],
             [1.0, 0.0]
@@ -754,14 +750,16 @@ class TestOctatope:
 
         result = oct_box.intersect_half_space(H, g)
 
-        # Point (0.5, 0.5) should be inside (sum = 1.0 < 1.2, x1 = 0.5 < 0.8)
+        # Point (0.5, 0.5) should be inside (sum = 1.0 < 1.2, y1 = 0.5 < 0.8)
         assert result.contains(np.array([0.5, 0.5]))
 
-        lb_result, ub_result = result.get_ranges(solver='lp')
+        # (0.7, 0.7) breaks the sum row and (0.9, 0.1) the row on y1
+        assert not result.contains(np.array([0.7, 0.7]))
+        assert not result.contains(np.array([0.9, 0.1]))
 
 
 class TestUTVPIBoundingBoxCorrectness:
-    """Test that optimized _utvpi_bounding_box matches expected behavior."""
+    """Test the cut of an Octatope by rows it cannot hold as they are."""
 
     def test_bounding_box_3d_non_utvpi_constraint(self):
         """Test bounding box with a non-UTVPI constraint in 3D."""
@@ -878,7 +876,6 @@ class TestOctatopeSample:
 # non-finite point of contains, and the shape of sample                         #
 # --------------------------------------------------------------------------- #
 from n2v.sets.octatope import UTVPIConstraintSystem
-from tests.known_bugs import known_bug
 
 
 def test_constructor_keeps_its_data_and_refuses_inconsistent_shapes():
@@ -886,72 +883,64 @@ def test_constructor_keeps_its_data_and_refuses_inconsistent_shapes():
     exactly, as float64 (a centre entry 1 + 2^-40, which float32 cannot hold,
     given as a Python list; float32 generators of dyadic values), reads a 1-D
     generator array as one column, and refuses with ``ValueError`` a centre
-    of the wrong length, a constraint system over another number of variables
-    and state bounds of the wrong length. Catches the data stored in float32,
+    of the wrong length and a constraint system over another number of
+    variables. Catches the data stored in float32,
     a 1-D generator array read as a row, and a missing shape check."""
     utvpi = UTVPIConstraintSystem(3)
     utvpi.add_constraint(0, 1, 1, -1, 1.0)
     o = Octatope([1.0 + 2.0 ** -40, -2.5],
                  np.array([[0.25, 0.5, -1.25], [-1.0, 2.0, 0.75]], dtype=np.float32),
-                 utvpi, state_lb=[-1.0, -2.0], state_ub=[[3.0], [4.0]])
+                 utvpi)
     assert o.center.dtype == np.float64 and o.generators.dtype == np.float64
     assert o.center.tolist() == [1.0 + 2.0 ** -40, -2.5]
     assert o.generators.tolist() == [[0.25, 0.5, -1.25], [-1.0, 2.0, 0.75]]
     assert (o.dim, o.nVar) == (2, 3)
-    assert o.state_lb.tolist() == [[-1.0], [-2.0]] and o.state_ub.tolist() == [[3.0], [4.0]]
     column = Octatope(np.zeros(3), np.array([0.5, 1.0, -2.0]), UTVPIConstraintSystem(1))
     assert column.generators.tolist() == [[0.5], [1.0], [-2.0]]
     with pytest.raises(ValueError):
         Octatope(np.zeros(3), np.zeros((2, 3)), UTVPIConstraintSystem(3))
     with pytest.raises(ValueError):
         Octatope(np.zeros(2), np.zeros((2, 3)), UTVPIConstraintSystem(4))
-    with pytest.raises(ValueError):
-        Octatope(np.zeros(2), np.zeros((2, 3)), UTVPIConstraintSystem(3),
-                 state_lb=np.zeros(3))
-    with pytest.raises(ValueError):
-        Octatope(np.zeros(2), np.zeros((2, 3)), UTVPIConstraintSystem(3),
-                 state_ub=np.zeros(1))
 
 
 def test_repr_names_its_entries_variables_and_rows():
     """``repr`` names the number of entries, of kernel variables and of rows,
-    each its own number. Catches two of them swapped."""
+    each its own number (after a map to two entries the three differ).
+    Catches two of them swapped."""
     o = Octatope.from_bounds(np.array([-1.0, 0.0, 2.0]), np.array([1.0, 4.0, 2.5]))
     assert repr(o) == "Octatope(dim=3, nVar=3, nConstraints=6)"
     assert repr(o.affine_map(np.ones((2, 3)))) == "Octatope(dim=2, nVar=3, nConstraints=6)"
 
 
 def test_contains_reads_its_tolerance():
-    """``tolerance`` is the slack of the membership test. On the box
-    [-3, 5] x [0.5, 4.5] (half-widths 4 and 2) the point 2^-12 beyond the
-    face y0 = 5 breaks its kernel row by 2^-14: accepted at tolerance 2^-10,
-    rejected at the default 1e-7 and at 0. The point 2^-28 beyond that face
-    (2^-30 in the kernel) is accepted at the default and rejected at 0; a
-    point on the face is accepted at 0. Catches the option ignored (a fixed
-    1e-7) and a tolerance of 0 read as 'use the default'."""
+    """``tol`` is how far outside a point may lie and still be accepted; it
+    is 0 unless given. On the box [-3, 5] x [0.5, 4.5] the point 2^-12
+    beyond the face y0 = 5 is accepted at tol 2^-10 and rejected at the
+    default and at 0. The point 2^-28 beyond that face is rejected at the
+    default and accepted at tol 2^-20; a point on the face is accepted at 0.
+    A negative or NaN tol is refused. Catches the option ignored, a default
+    other than 0, and a tolerance of 0 read as 'use another default'."""
     o = Octatope.from_bounds(np.array([-3.0, 0.5]), np.array([5.0, 4.5]))
     near = np.array([5.0 + 2.0 ** -12, 2.5])
     nearer = np.array([5.0 + 2.0 ** -28, 2.5])
-    assert o.contains(near, tolerance=2.0 ** -10)
+    assert o.contains(near, tol=2.0 ** -10)
     assert not o.contains(near)
-    assert not o.contains(near, tolerance=0.0)
-    assert o.contains(nearer)
-    assert not o.contains(nearer, tolerance=0.0)
-    assert o.contains(np.array([5.0, 2.5]), tolerance=0.0)
+    assert not o.contains(near, tol=0.0)
+    assert not o.contains(nearer)
+    assert o.contains(nearer, tol=2.0 ** -20)
+    assert o.contains(np.array([5.0, 2.5]), tol=0.0)
+    for refused in (-1.0, np.nan):
+        with pytest.raises(ValueError):
+            o.contains(near, tol=refused)
 
 
-_NON_FINITE = known_bug(
-    9, "Hexatope.contains and Octatope.contains answer True for a point with a "
-       "NaN or an infinite entry: each of their checks compares a NaN residual "
-       "or row value with the tolerance, which is False, so none rejects it")
-
-
-@pytest.mark.parametrize("point", ["finite-far", pytest.param("non-finite", marks=_NON_FINITE)])
+@pytest.mark.parametrize("point", ["finite-far", "non-finite"])
 def test_contains_says_false_for_a_point_far_outside_or_not_finite(point):
     """A point far outside the box, and points with a NaN or an infinite
     entry, are not members of a bounded set: ``contains`` answers False (or
-    refuses a non-finite point with ``ValueError``). The finite point is the
-    passing neighbour. Catches a membership test that a NaN passes."""
+    refuses a non-finite point with ``ValueError``). Catches a membership
+    test that a NaN passes: a comparison of a NaN with a tolerance is False,
+    so a check written as 'reject when the residual is larger' accepts it."""
     o = Octatope.from_bounds(np.array([-3.0, 0.5]), np.array([5.0, 4.5]))
     points = ([[100.0, 2.5]] if point == "finite-far"
               else [[np.nan, 2.5], [np.inf, 2.5], [-np.inf, -np.inf]])
@@ -963,15 +952,10 @@ def test_contains_says_false_for_a_point_far_outside_or_not_finite(point):
         assert not answer, f"Octatope.contains({p}) is True"
 
 
-_SAMPLE_OF_NONE = known_bug(
-    9, "Hexatope.sample(0) and Octatope.sample(0) return an array of shape "
-       "(0,), not the (0, dim) their docstring states")
-
-
-@pytest.mark.parametrize("n", [3, pytest.param(0, marks=_SAMPLE_OF_NONE)])
+@pytest.mark.parametrize("n", [3, 0])
 def test_sample_has_shape_n_by_dim(n):
     """``sample(n)`` returns an (n, dim) array, also for n = 0 (a value Python
-    reads as false). Catches the count or the layout of the result wrong;
-    n = 3 is the passing neighbour."""
+    reads as false, for which an array of shape (0,) is the easy mistake).
+    Catches the count or the layout of the result wrong."""
     o = Octatope.from_bounds(np.array([-3.0, 0.5, -2.0]), np.array([5.0, 4.5, -1.0]))
     assert o.sample(n).shape == (n, 3)

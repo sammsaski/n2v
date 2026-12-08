@@ -463,8 +463,9 @@ def _graph(tmp_path, name, relu=True):
     """The ONNX file of graph ``name`` and its exact network (W1, b1, W2),
     dyadic. With ``relu`` the graph has a Relu, run on the set types whose
     ReLU is exact in rationals or padded (Star, Box); without it, on Zono,
-    Hexatope and Octatope (whose ReLU rounds: registry ROUND-10, HEXOCT-4,
-    cells of other files)."""
+    Hexatope and Octatope (the Zono ReLU rounds, registry ROUND-10; the
+    ReLU of the other two has its cells in
+    ``test_soundness_hexoct_relu.py``)."""
     middle, inits, opset = _GRAPHS[name]
     weights = _weights()
     path = save_onnx(tmp_path, _gemm_nodes(middle, relu), [1, _N_IN], [1, 3],

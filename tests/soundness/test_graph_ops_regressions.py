@@ -48,7 +48,6 @@ import torch.nn.functional as F
 from onnx import TensorProto, helper, numpy_helper
 from scipy.optimize import linprog
 
-import n2v.sets.predicate_box as predicate_box
 from n2v.nn.layer_ops.relu_reach import relu_star_exact
 from n2v.nn.reach import (ReachConfig, _add_sets, _div_sets, _mul_sets,
                           _propagate_shapes, reach_pytorch_model)
@@ -803,13 +802,13 @@ def test_mccormick_constant_operand_rows_stay_exact():
 @pytest.mark.parametrize('use_config', [False, True])
 def test_finitization_uses_callers_lp_solver(monkeypatch, use_config):
     seen = []
-    orig = predicate_box.ensure_finite_predicate_box
+    orig = Star.with_finite_predicate_box
 
-    def spy(star, lp_solver=None):
+    def spy(self, *, lp_solver=None):
         seen.append(lp_solver)
-        return orig(star, lp_solver=lp_solver)
+        return orig(self, lp_solver=lp_solver)
 
-    monkeypatch.setattr(predicate_box, 'ensure_finite_predicate_box', spy)
+    monkeypatch.setattr(Star, 'with_finite_predicate_box', spy)
     model = nn.Sequential(nn.Linear(2, 2), nn.ReLU())
     S = Star.from_bounds(-np.ones(2), np.ones(2))
     if use_config:

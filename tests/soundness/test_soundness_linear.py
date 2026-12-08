@@ -35,9 +35,11 @@ right size), a single output, and one whose parameters are frozen
 
 Defects of today's library marked here (strict expected failures):
 
-- The affine map of a Hexatope and of an Octatope rounds to nearest with no
-  error term, so the set returned for a Linear layer can leave out the exact
-  image of the stored set by units in the last place (registry ROUND-24; the
+- The affine map of a Hexatope and of an Octatope rounds to nearest, so the
+  stored arrays of the set returned for a Linear layer can leave out the exact
+  image of the stored set by units in the last place. The set carries a
+  bound of that rounding (its rounding radius), which the reading of a set
+  used here does not add yet (registry ROUND-24; the
   Star and Zono form of the same rounding is registry ROUND-8, PLAN step 7b,
   marked in ``tests/contracts/test_verdicts.py`` and not repeated here).
 - ONNX Gemm with an alpha or beta that is not a power of two: the loader
@@ -103,9 +105,7 @@ def _full_row(row, k):
 
 def _build(kind, c, G, row=None):
     """The set {c + G a : -1 <= a <= 1, row . a <= 1} as an n2v set of
-    ``kind``, from the arrays given (no ``from_bounds``). A Hexatope gets an
-    anchor variable 0 with a zero generator, as ``Hexatope.from_bounds``
-    does; its rows bound every other variable against the anchor."""
+    ``kind``, from the arrays given (no ``from_bounds``)."""
     n, k = G.shape
     row = _full_row(row, k)
     if kind == "Box":
@@ -124,14 +124,14 @@ def _build(kind, c, G, row=None):
                     np.ones((C.shape[0], 1)), -np.ones((k, 1)),
                     np.ones((k, 1)))
     if kind == "Hexatope":
-        dcs = DifferenceConstraintSystem(k + 1)
-        for i in range(1, k + 1):
-            dcs.add_constraint(i, 0, 1.0)
-            dcs.add_constraint(0, i, 1.0)
+        dcs = DifferenceConstraintSystem(k)
+        for i in range(k):
+            dcs.add_constraint(i, None, 1.0)
+            dcs.add_constraint(None, i, 1.0)
         if row is not None:
             i, j = int(np.flatnonzero(row == 1)[0]), int(np.flatnonzero(row == -1)[0])
-            dcs.add_constraint(i + 1, j + 1, 1.0)
-        return Hexatope(c.copy(), np.hstack([np.zeros((n, 1)), G]), dcs)
+            dcs.add_constraint(i, j, 1.0)
+        return Hexatope(c.copy(), G.copy(), dcs)
     if kind == "Octatope":
         utvpi = UTVPIConstraintSystem(k)
         for i in range(k):
@@ -366,9 +366,9 @@ def _exact_mlp(model, pieces):
 
 
 # No ReLU behind a Zono, Hexatope or Octatope here: the Zono ReLU relaxation
-# rounds to nearest (registry ROUND-10) and the Hexatope and Octatope split
-# carries unpadded solver bounds (HEXOCT-4); both belong to other cells, and
-# the exact check here has no slack.
+# rounds to nearest (registry ROUND-10), and the Hexatope and Octatope split
+# has its cells in test_soundness_hexoct_relu.py; the exact check here has
+# no slack.
 _MODEL_CELLS = (("Star", "exact", "one", "ReLU"), ("Star", "exact", "row", "ReLU"),
                 ("Star", "approx", "row", "ReLU"), ("Box", "approx", "one", "ReLU"),
                 ("Zono", "approx", "row", "Dropout"),
@@ -807,12 +807,13 @@ def test_linear_on_a_box_with_an_infinite_end_keeps_that_side_unbounded():
 
 
 _HEXOCT_AFFINE_ROUNDED = known_bug(
-    9, "the affine map of a Hexatope and of an Octatope is computed in "
-       "float64 rounded to nearest with no error term (Hexatope.affine_map, "
-       "Octatope.affine_map), so the set returned for a Linear layer leaves "
-       "out vertices of the exact image of the stored set under the stored "
-       "weights by units in the last place; DESIGN section 1 narrows the "
-       "claim for the Star and the Zono only")
+    "7b", "registry ROUND-24: the affine map of a Hexatope and of an Octatope "
+          "is computed in float64 rounded to nearest (Hexatope.affine_map, "
+          "Octatope.affine_map), so the stored arrays of the set returned "
+          "for a Linear layer leave out vertices of the exact image of the "
+          "stored set under the stored weights by units in the last place; "
+          "the set carries a bound of that rounding as its rounding radius, "
+          "which this cell's reading of a set does not add")
 
 
 @pytest.mark.parametrize("kind", [

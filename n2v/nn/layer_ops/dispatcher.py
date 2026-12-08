@@ -187,7 +187,7 @@ def reach_layer(
     with region(type(layer).__name__, LAYER, layer_type=type(layer).__name__):
         count("n_sets_in", len(input_sets))
 
-        # Route based on set type (including ImageStar/ImageZono as subclasses)
+        # Route based on set type (an image type goes with its flat type)
         if isinstance(first_set, (Star, ImageStar)):
             out = _reach_layer_star(layer, input_sets, method, **kwargs)
         elif isinstance(first_set, (Zono, ImageZono)):

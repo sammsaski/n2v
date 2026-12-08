@@ -112,22 +112,6 @@ class TestNeuralNetworkReach:
         assert pbox.epsilon == 0.05
 
 
-class TestProbabilisticBoxOperations:
-    """Tests for ProbabilisticBox operations in the context of n2v."""
-
-    def test_sample_from_probabilistic_box(self):
-        """Test sampling from ProbabilisticBox."""
-        lb = np.array([0.0, 0.0, 0.0])
-        ub = np.array([1.0, 1.0, 1.0])
-        pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
-
-        samples = pbox.sample(100)
-
-        assert samples.shape == (3, 100)
-        assert np.all(samples >= 0.0)
-        assert np.all(samples <= 1.0)
-
-
 class TestEndToEndWorkflow:
     """End-to-end workflow tests."""
 

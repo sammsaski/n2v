@@ -15,7 +15,7 @@ import pytest
 
 from n2v.sets import Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
-from n2v.sets.volume import star_union_volume_sound_lower, star_volume
+from n2v.sets.volume import star_volume, union_volume
 from tests._oracles.membership import LP_TOL, distance
 from tests.known_bugs import DID_NOT_RAISE, known_bug
 
@@ -39,12 +39,9 @@ def test_zono_contains_rejects_points_outside_its_bounding_box(point):
     assert not _DIAMOND.contains(np.array(point))
 
 
-# One marked case: every point between the set and its box fails on the one
-# bounding-box test today. (1.25, 1.0) lies 0.25 outside the set in the sum
-# of its coordinates, the nearest of the points once kept here; the passing
-# neighbours are the two tests above.
+# (1.25, 1.0) lies inside the bounding box and 0.25 outside the set in the
+# sum of its coordinates: a test of the bounding box alone accepts it.
 @pytest.mark.parametrize("point", [pytest.param([1.25, 1.0], id="point1")])
-@known_bug(8, "Zono.contains tests the bounding box, not the zonotope")
 def test_zono_contains_rejects_points_between_the_set_and_its_bounding_box(
         point):
     assert not _DIAMOND.contains(np.array(point))
@@ -54,10 +51,7 @@ def test_zono_contains_rejects_points_between_the_set_and_its_bounding_box(
 # ImageStar.contains                                                            #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("lp_solver", [
-    None, "highs",
-    pytest.param("highs-ds", marks=known_bug(
-        8, "ImageStar.contains hands the solver name to cvxpy, which has no "
-           "'highs-ds'; the error is swallowed and reported as 'not a member'")),
+    None, "highs", "highs-ds",
 ])
 def test_image_star_contains_its_centre_with_every_solver(lp_solver):
     lo = np.arange(30.0).reshape(3, 5, 2) / 4.0
@@ -108,16 +102,11 @@ def _unit_square_cut(cls, bound):
                                        np.array([[bound]]))
 
 
-@pytest.mark.parametrize("cls", [
-    pytest.param(Hexatope, marks=known_bug(
-        9, "Hexatope.to_star leaves the anchor variable free in [-1, 1], so "
-           "a cut stated against the anchor no longer binds")),
-    Octatope,
-])
+@pytest.mark.parametrize("cls", [Hexatope, Octatope])
 def test_to_star_after_a_cut_is_the_same_set(cls):
-    """Replaces the assertion of ``test_hexatope_to_star_basic`` that every
-    predicate variable, the anchor included, ranges over [-1, 1]. On a set
-    built by ``from_bounds`` alone the free anchor cannot be seen."""
+    """The star of [0, 1]^2 cut by y0 <= 0.6 holds the rectangle
+    [0, 0.6] x [0, 1] and no point beyond the cut. Catches a conversion in
+    which a cut on one variable no longer binds."""
     star = _unit_square_cut(cls, 0.6).to_star()
     for inside in ([0.0, 0.0], [0.6, 1.0], [0.3, 0.5], [0.6, 0.0], [0.0, 1.0]):
         assert distance(star, inside) <= LP_TOL, inside
@@ -128,16 +117,11 @@ def test_to_star_after_a_cut_is_the_same_set(cls):
         f"[0, 0.6] x [0, 1] does not")
 
 
-@pytest.mark.parametrize("cls", [
-    pytest.param(Hexatope, marks=known_bug(
-        9, "Hexatope.sample draws the anchor variable from [-1, 1] instead of "
-           "fixing it at 0, so it returns points outside the set")),
-    Octatope,
-])
+@pytest.mark.parametrize("cls", [Hexatope, Octatope])
 def test_sample_after_a_cut_returns_points_of_the_set(cls):
     points = _unit_square_cut(cls, 0.6).sample(200)
     assert points.shape[1] == 2 and len(points) >= 1
-    # 1e-9: the sampler's own rejection test admits 1e-10 in the variables.
+    # 1e-9: a sample is the float64 sum of its centre and generator terms.
     outside = points[points[:, 0] > 0.6 + 1e-9]
     assert len(outside) == 0, (
         f"{len(outside)} of {len(points)} samples have y0 > 0.6 "
@@ -145,8 +129,6 @@ def test_sample_after_a_cut_returns_points_of_the_set(cls):
 
 
 @pytest.mark.parametrize("cls", [Hexatope, Octatope])
-@known_bug(9, "sample() fills the samples it could not draw with the centre "
-              "of the generators, whether or not the centre is in the set")
 def test_sample_of_a_thin_set_returns_points_of_the_set(cls):
     """[0, 0.001] x [0, 1]: rejection accepts one draw in a thousand. Fewer
     points than asked for is allowed; a point outside the set is not."""
@@ -178,37 +160,23 @@ def test_star_volume_of_a_cut_box(method):
 # x = a0 + 0.01 a1 with a in [-1, 1]^2: the segment [-1.01, 1.01].
 _SEGMENT = Star(np.array([[0.0, 1.0, 0.01]]), np.zeros((0, 2)),
                 np.zeros((0, 1)), -np.ones((2, 1)), np.ones((2, 1)))
-_WIDE_BASIS = known_bug(
-    8, "the volume of a star with more predicate variables than outputs is "
-       "the predicate volume times a row-space factor: 4.0002 for a segment "
-       "of length 2.02")
 
 
 @pytest.mark.parametrize("method", ["exact", "mc"])
-@_WIDE_BASIS
 def test_star_volume_with_more_variables_than_outputs(method):
-    """Refusing is correct (vertex enumeration in predicate space does not
-    give the image's volume); a number must be the length of the segment."""
-    try:
-        estimate = star_volume(_SEGMENT, method=method)
-    except NotImplementedError:
-        return
+    """The volume is the length of the segment: it is measured in the space
+    of the star, whatever the number of predicate variables. (1500 draws:
+    membership in this star is one LP per point.)"""
+    estimate = star_volume(_SEGMENT, method=method, n_samples=1_500)
     _assert_volume(estimate, method, 2.02)
 
 
-@_WIDE_BASIS
-def test_sound_lower_volume_with_more_variables_than_outputs():
-    try:
-        estimate = star_union_volume_sound_lower([_SEGMENT])
-    except NotImplementedError:
-        return
-    assert estimate.mean <= 2.02, (
-        f"a lower bound of {estimate.mean} on a volume of 2.02")
+def test_lower_bound_of_a_union_with_more_variables_than_outputs():
+    lower = union_volume([_SEGMENT], n_samples=100).lower
+    assert lower <= 2.02, f"a lower bound of {lower} on a volume of 2.02"
 
 
 @pytest.mark.parametrize("method", ["exact", "mc"])
-@known_bug(8, "star_volume assumes the predicate box [-1, 1]^n when the star "
-              "has none: 4 for the square [-3, 3]^2")
 def test_star_volume_of_a_star_without_a_predicate_box(method):
     """x = a with |a_i| <= 3 given as rows only: the square of area 36."""
     rows = np.vstack([np.eye(2), -np.eye(2)])

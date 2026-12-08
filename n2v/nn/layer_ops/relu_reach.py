@@ -28,7 +28,7 @@ from n2v.nn.layer_ops._profiling import (
     record_relax_outcome,
 )
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _lp_pad
-from n2v.utils.ns_certificate import outward_interval_bounds, outward_interval_slack
+from n2v.utils.ns_certificate import outward_interval_slack
 
 logger = logging.getLogger(__name__)
 
@@ -163,18 +163,7 @@ def _phase_sliver_star(I: Star, index: int, row_scale: float, width: float) -> S
         new_d = np.vstack([I.d, [[-t_lb], [t_ub]]])
         new_pred_lb = new_pred_ub = None
 
-    if I.Z is not None:
-        c = I.Z.c.copy()
-        c[index] = row_scale * c[index] + 0.5 * (t_lb + t_ub)
-        V_z = I.Z.V.copy()
-        V_z[index, :] = row_scale * V_z[index, :]
-        gen = np.zeros((I.dim, 1))
-        gen[index] = 0.5 * (t_ub - t_lb)
-        new_Z = Zono(c, np.hstack([V_z, gen]))
-    else:
-        new_Z = None
-
-    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub, outer_zono=new_Z)
+    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
 
 
 def _thin_neuron_side(I: Star, index: int, xmin: float, xmax: float,
@@ -316,17 +305,7 @@ def _relu_single_star_exact(
     V = I.V.copy()
     V[reset_map, :] = 0
 
-    # Update outer zonotope
-    if I.Z is not None:
-        c1 = I.Z.c.copy()
-        c1[reset_map] = 0
-        V1 = I.Z.V.copy()
-        V1[reset_map, :] = 0
-        new_Z = Zono(c1, V1)
-    else:
-        new_Z = None
-
-    current_stars = [Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)]
+    current_stars = [Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)]
 
     # Neurons crossing zero (lb < 0 and ub > 0) - need splitting
     split_map = np.where((lb.flatten() < 0) & (ub.flatten() > 0))[0]
@@ -433,21 +412,12 @@ def _step_relu(I: Star, index: int, lp_solver: Optional[str] = None) -> List[Sta
         new_V1 = I.V.copy()
         new_V1[index, :] = 0
 
-        if I.Z is not None:
-            c1 = I.Z.c.copy()
-            c1[index] = 0
-            V1 = I.Z.V.copy()
-            V1[index, :] = 0
-            new_Z1 = Zono(c1, V1)
-        else:
-            new_Z1 = None
-
-        S1 = Star(new_V1, new_C1, new_d1, I.predicate_lb, I.predicate_ub, outer_zono=new_Z1)
+        S1 = Star(new_V1, new_C1, new_d1, I.predicate_lb, I.predicate_ub)
 
         # Case 2: x[index] >= 0 (active)
         new_C2 = np.vstack([I.C, -V])
         new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
-        S2 = Star(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub, outer_zono=I.Z)
+        S2 = Star(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub)
 
         return [S1, S2]
 
@@ -580,19 +550,7 @@ def _relu_single_star_approx(
     V = I.V.copy()
     V[reset_map, :] = 0
 
-    if I.Z is not None:
-        c1 = I.Z.c.copy()
-        c1[reset_map] = 0
-        V1 = I.Z.V.copy()
-        V1[reset_map, :] = 0
-        new_Z = Zono(c1, V1)
-    else:
-        new_Z = None
-
-    current_star = Star(
-        V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-        outer_zono=new_Z,
-    )
+    current_star = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)
 
     if len(crossing_map) == 0:
         return current_star
@@ -677,23 +635,7 @@ def _step_relu_approx(
     new_predicate_lb = np.vstack([I.predicate_lb, [[0.0]]]) if I.predicate_lb is not None else None
     new_predicate_ub = np.vstack([I.predicate_ub, [[ub]]]) if I.predicate_ub is not None else None
 
-    # Update outer zonotope with triangle approximation
-    # y ≈ lambda*x + mu, where lambda = ub/(ub-lb), mu = -0.5*ub*lb/(ub-lb)
-    mu = -0.5 * ub * lb / (ub - lb)
-    if I.Z is not None:
-        c = I.Z.c.copy()
-        c[index] = lambda_val * c[index] + mu
-        V_zono = I.Z.V.copy()
-        V_zono[index, :] = lambda_val * V_zono[index, :]
-        # Add generator for approximation error
-        I1 = np.zeros((I.dim, 1))
-        I1[index] = mu
-        V_zono = np.hstack([V_zono, I1])
-        new_Z = Zono(c, V_zono)
-    else:
-        new_Z = None
-
-    return Star(new_V, new_C, new_d, new_predicate_lb, new_predicate_ub, outer_zono=new_Z)
+    return Star(new_V, new_C, new_d, new_predicate_lb, new_predicate_ub)
 
 
 def relu_zono_approx(input_zonos: List[Zono]) -> List[Zono]:
@@ -856,16 +798,7 @@ def _relu_single_star_relax_range(
     V = I.V.copy()
     V[map1, :] = 0
 
-    if I.Z is not None:
-        c1 = I.Z.c.copy()
-        c1[map1] = 0
-        V1 = I.Z.V.copy()
-        V1[map1, :] = 0
-        new_Z = Zono(c1, V1)
-    else:
-        new_Z = None
-
-    In = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)
+    In = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)
 
     # Step 3: Find neurons crossing zero
     map2 = np.where((lb < 0) & (ub > 0))[0]
@@ -969,16 +902,7 @@ def _relu_single_star_relax_area(
     V = I.V.copy()
     V[map1, :] = 0
 
-    if I.Z is not None:
-        c1 = I.Z.c.copy()
-        c1[map1] = 0
-        V1 = I.Z.V.copy()
-        V1[map1, :] = 0
-        new_Z = Zono(c1, V1)
-    else:
-        new_Z = None
-
-    In = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)
+    In = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)
 
     # Find neurons crossing zero
     map2 = np.where((lb < 0) & (ub > 0))[0]
@@ -1077,16 +1001,7 @@ def _relu_single_star_relax_bound(
     V = I.V.copy()
     V[map1, :] = 0
 
-    if I.Z is not None:
-        c1 = I.Z.c.copy()
-        c1[map1] = 0
-        V1 = I.Z.V.copy()
-        V1[map1, :] = 0
-        new_Z = Zono(c1, V1)
-    else:
-        new_Z = None
-
-    In = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)
+    In = Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)
 
     # Find neurons crossing zero
     map2 = np.where((lb < 0) & (ub > 0))[0]
@@ -1181,16 +1096,7 @@ def _reset_star_rows(I: Star, indices: np.ndarray) -> Star:
     V = I.V.copy()
     V[indices, :] = 0
 
-    if I.Z is not None:
-        c = I.Z.c.copy()
-        c[indices] = 0
-        V_zono = I.Z.V.copy()
-        V_zono[indices, :] = 0
-        new_Z = Zono(c, V_zono)
-    else:
-        new_Z = None
-
-    return Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub, outer_zono=new_Z)
+    return Star(V, I.C, I.d, I.predicate_lb, I.predicate_ub)
 
 
 def _apply_triangle_approx_multi(
@@ -1275,7 +1181,7 @@ def _apply_triangle_approx_multi(
     new_pred_lb = np.vstack([I.predicate_lb, np.zeros((m, 1))]) if I.predicate_lb is not None else None
     new_pred_ub = np.vstack([I.predicate_ub, ubs.reshape(-1, 1)]) if I.predicate_ub is not None else None
 
-    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub, outer_zono=None)
+    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
 
 
 def _get_maxs(
@@ -1482,26 +1388,21 @@ def _relu_star_exact_parallel(
 
 
 def _kernel_phase_ranges(I, solver: str):
-    """Ranges of a Hexatope/Octatope for deciding ReLU phases.
+    """Ranges of a Hexatope/Octatope for deciding ReLU phases, when the
+    caller names a solver.
 
-    The LP/MCF optimum is padded outward (``_lp_pad``) and intersected with
-    the rigorous interval bound of ``c + G x`` over the kernel box
-    ``[-1, 1]`` (the bound ``estimate_ranges`` uses when no solver is given).
-    That bound is exact where it can be: a row with no nonzero generator (a
-    dead neuron) stays ``[c, c]``, and a box bound of 0 stays 0. Padding those
-    alone turned each such neuron into a crossing one, split in two with no
-    emptiness check (2^k sets for k of them).
-
-    ``fmax``/``fmin`` let the interval bound govern if an LP bound is NaN.
+    The ranges come from the certified LP layer whichever solver is named
+    (``get_ranges('lp')``): the phase of a neuron is a claim of the reach,
+    and the minimum-cost flow (``'mcf'``) supplies no bound of a proof.
+    Each range is the tighter of the LP bound and the interval estimate over
+    the bounds that the rows give each variable (``estimate_ranges``). The
+    estimate is exact where it can be, so a neuron with no nonzero
+    generator stays ``[c, c]`` and a box bound of 0 stays 0, and neither is
+    split.
     """
-    lb, ub = I.get_ranges(solver=solver)
-    lb = np.asarray(lb, dtype=np.float64).reshape(-1, 1)
-    ub = np.asarray(ub, dtype=np.float64).reshape(-1, 1)
-    lb = lb - _lp_pad(lb)
-    ub = ub + _lp_pad(ub)
-    box = np.ones(I.nVar)
-    elb, eub = outward_interval_bounds(I.center, I.generators, -box, box)
-    return (np.fmax(lb, elb.reshape(-1, 1)), np.fmin(ub, eub.reshape(-1, 1)))
+    if solver not in ('lp', 'mcf'):
+        raise ValueError(f"Unknown solver {solver!r}. Must be 'lp' or 'mcf'.")
+    return I.get_ranges('lp')
 
 
 def _relu_single_hexatope(I: Hexatope, solver: str = None) -> List[Hexatope]:
@@ -1555,13 +1456,13 @@ def _relu_single_hexatope(I: Hexatope, solver: str = None) -> List[Hexatope]:
             H_active = np.zeros((1, n))
             H_active[0, idx] = -1.0  # -x_i <= 0 means x_i >= 0
             g_active = np.array([[0.0]])
-            active = s.intersect_half_space(H_active, g_active, solver=solver)
+            active = s.intersect_half_space(H_active, g_active)
 
             # Inactive case: x_i <= 0, then zero out dimension i
             H_inactive = np.zeros((1, n))
             H_inactive[0, idx] = 1.0  # x_i <= 0
             g_inactive = np.array([[0.0]])
-            inactive_set = s.intersect_half_space(H_inactive, g_inactive, solver=solver)
+            inactive_set = s.intersect_half_space(H_inactive, g_inactive)
             W = np.eye(n, dtype=np.float64)
             W[idx, idx] = 0.0
             b = np.zeros((n, 1), dtype=np.float64)
@@ -1648,12 +1549,12 @@ def _relu_single_octatope(I: Octatope, solver: str = None) -> List[Octatope]:
             H_active = np.zeros((1, n))
             H_active[0, idx] = -1.0
             g_active = np.array([[0.0]])
-            active = s.intersect_half_space(H_active, g_active, solver=solver)
+            active = s.intersect_half_space(H_active, g_active)
 
             H_inactive = np.zeros((1, n))
             H_inactive[0, idx] = 1.0
             g_inactive = np.array([[0.0]])
-            inactive_set = s.intersect_half_space(H_inactive, g_inactive, solver=solver)
+            inactive_set = s.intersect_half_space(H_inactive, g_inactive)
             W = np.eye(n, dtype=np.float64)
             W[idx, idx] = 0.0
             b = np.zeros((n, 1), dtype=np.float64)

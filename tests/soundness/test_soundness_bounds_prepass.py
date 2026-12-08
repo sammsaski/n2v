@@ -2995,23 +2995,18 @@ def test_parallel_exact_relu_with_the_pre_pass_holds_every_output(pre):
 
 @pytest.mark.parametrize("dtype", [
     pytest.param(np.float64, id="float64"),
-    pytest.param(np.float32, id="float32", marks=known_bug(
-        7, "ROUND-11 (another trigger of its mechanism): given a "
-           "float32 Zono, the zonotope pre-pass bounds none of its own "
-           "rounding (the error step returns None for a set that is not "
-           "float64) and records the unwidened row bounds [0, 0] of a ReLU "
-           "input whose real value is -2^-53 + 2^-60")),
+    pytest.param(np.float32, id="float32"),
 ])
 def test_zonotope_pass_on_a_float32_zono_bounds_its_rounding(dtype):
-    """The zonotope pre-pass given a Zono stored in float32 (a legal
+    """The zonotope pre-pass given a Zono built from float32 arrays (a legal
     constructor input; its points are the float32 numbers as reals) records
     a ReLU interval that holds the real pre-activation, here
     (1 + 2^-30)(x0 + 2^-30) - (1 + 2^-23 + 2^-29 + 2^-52) = -2^-53 + 2^-60
     at x0 = 1 + 2^-23, which one rounding of the product turns into 0.
 
     Catches the pass dropping its rounding bound for an input set whose
-    arrays are not float64 (the float64 Zono with the same values is the
-    passing neighbour)."""
+    arrays were not float64 (the Zono built from float64 arrays with the same
+    values is the neighbour)."""
     x0 = 1.0 + 2.0 ** -23
     l1 = _set(nn.Linear(2, 2).double(), [[1, 0], [0, 1]], [E30, 0])
     l2 = _set(nn.Linear(2, 2).double(), [[C1, 0], [0, 1]],
