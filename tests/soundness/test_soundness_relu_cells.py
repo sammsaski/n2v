@@ -39,8 +39,8 @@ carry a binding row that is not a box row, and neurons whose interval
 estimate crosses zero while the LP proves them stable. Lists of several input
 sets are pieces of one set cut along a predicate variable. The Zono families
 give each crossing neuron one generator and a slope that is a power of two,
-so the relaxation is computed without rounding (the rounding of other slopes
-is ROUND-10, marked below); one of them has more generators than entries.
+so the relaxation is computed without rounding (other slopes are checked
+on their end points below); one of them has more generators than entries.
 One Box cell has bounds that float32 cannot hold and infinite ends, compared
 in exact arithmetic.
 
@@ -63,8 +63,11 @@ import torch.nn as nn
 from onnx import helper
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.nn.layer_ops.relu_reach import relu_star_approx
 from n2v.nn.reach import reach_pytorch_model
-from n2v.sets import Box, Star, Zono
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import LPFailure
@@ -746,8 +749,9 @@ def test_relu_relax_factor_outside_zero_one_is_refused(method, factor):
     """A relaxation factor outside [0, 1] has no meaning and raises."""
     star = _star(*_MIXED)
     with pytest.raises(ValueError):
-        reach_layer(nn.ReLU(), [star], "approx", relax_method=method,
-                    relax_factor=factor)
+        reach_layer(nn.ReLU(), [star], "approx",
+                    options=RuleOptions(relax_method=method,
+                                        relax_factor=factor))
 
 
 def test_relu_relax_factor_zero_is_the_exact_image_or_refused():
@@ -763,8 +767,9 @@ def test_relu_relax_factor_zero_is_the_exact_image_or_refused():
     for method in ("range", "area", "bound", "standard"):
         what = f"ReLU approx relax_factor=0 relax_method={method!r}"
         try:
-            out = reach_layer(nn.ReLU(), sets, "approx", relax_factor=0.0,
-                              relax_method=method)
+            out = reach_layer(nn.ReLU(), sets, "approx",
+                              options=RuleOptions(relax_factor=0.0,
+                                                  relax_method=method))
         except ValueError:
             continue
         assert out, f"{what}: no set returned for non-empty input stars"
@@ -847,27 +852,15 @@ def _pinned_crossing_stars(predicate_box, count=24, seed=1):
     return out
 
 
-_ROWS_ONLY_TRIANGLE_ROUNDED = known_bug(
-    16, "the approx ReLU moves the right-hand side of the triangle's upper "
-        "face out by a bound on its rounding only when the Star has a "
-        "predicate box; on a Star given by rows only, with given bounds equal "
-        "to a crossing neuron's real range, the row stays rounded to nearest "
-        "and the true output 0 at the neuron's minimum violates it by up to "
-        "1.1e-16 (ROUND-14, its ReLU path; the fix of REACH-5 removes it)")
-
-
-@pytest.mark.parametrize("box", [
-    "predicate-box",
-    pytest.param("rows-only", marks=_ROWS_ONLY_TRIANGLE_ROUNDED)])
+@pytest.mark.parametrize("box", ["predicate-box", "rows-only"])
 def test_relu_approx_with_tight_given_bounds_holds_the_ends_exactly(box):
     """Standard approx ReLU through ``reach_layer`` on 24 Stars with one
     crossing neuron whose given bounds (``precomputed_bounds``) are its exact
     range, so the triangle's faces pass through the true outputs at both ends
     of the range with no margin: every vertex of the exact image must be a
     member of the returned star in exact arithmetic. Catches a triangle row
-    whose rounding is not bounded outward (rounding). The Stars with a
-    predicate box pass; the same Stars given by rows only are the defect in
-    the marker."""
+    whose rounding is not bounded outward (rounding), with and without a
+    predicate box."""
     missed = []
     for k, (star, bounds) in enumerate(_pinned_crossing_stars(
             box == "predicate-box")):
@@ -883,6 +876,40 @@ def test_relu_approx_with_tight_given_bounds_holds_the_ends_exactly(box):
     assert not missed, (
         f"{len(missed)} vertices of the exact images lie outside the returned "
         f"stars ({box}); first: star {missed[0][0]}, output {missed[0][1]}")
+
+
+# Entry 0 is (1 + 1e-8)/2 + (1 - 1e-8)/2 a on a in [-1, 1], so its range is
+# [1e-8, 1]; entry 1 is a and crosses zero.
+_NEAR_MISS_V = np.array([[(1 + 1e-8) / 2, (1 - 1e-8) / 2], [0.0, 1.0]])
+
+
+@pytest.mark.parametrize("method,opts,given_ub", [
+    pytest.param("exact", {}, -1.5e-7, id="exact")] + [
+    pytest.param("approx", o, -5e-8, id=_option_id("approx", o))
+    for o in _APPROX_HALF])
+def test_relu_with_given_bounds_below_a_neuron_holds_the_exact_image(
+        method, opts, given_ub):
+    """Soundness test. ``reach_layer`` with ``precomputed_bounds`` that give
+    entry 0 the interval [-1, ``given_ub``], wholly below its range
+    [1e-8, 1] by less than the LP pad (the exact rule widens given bounds
+    by the pad first, to about -5e-8; the approximate rules use them as
+    given), and then [-1, -1e-3], below it by more than the pad. Bounds
+    that miss the star's own enclosure describe other neurons, so the rule
+    must ignore them and keep entry 0 active. Every vertex of the exact
+    image must lie in a returned set, in fractions. Catches given bounds
+    that are kept while their intersection with the star's enclosure is
+    crossed by less than a band (entry 0 is then zeroed: range), and given
+    bounds that are never ignored."""
+    star = Star(_NEAR_MISS_V, np.zeros((0, 1)), np.zeros((0, 1)),
+                -np.ones((1, 1)), np.ones((1, 1)))
+    pieces = R.relu(_pieces(star))
+    for upper in (given_ub, -1e-3):
+        given = (np.array([-1.0, -1.0]), np.array([upper, 1.0]))
+        what = (f"ReLU {method} {opts}, given bounds [-1, {upper}] for "
+                f"entry 0, whose range is [1e-8, 1]")
+        out = reach_one_layer(nn.ReLU(), [star], method, what,
+                              precomputed_bounds=given, **opts)
+        _assert_holds_image(pieces, out, what)
 
 
 # --------------------------------------------------------------------------- #
@@ -962,7 +989,7 @@ def test_relu_chain_through_the_model_entry(kind, method, opts, two_relus):
     With ``precompute_bounds`` the graph walker hands each ReLU node the
     bounds the pre-pass recorded for it, and the exact kernel widens them by
     the LP pad and intersects them with each star's own enclosure before
-    they decide a phase (``_intersect_precomputed``). Catches given bounds
+    they decide a phase (``intersect_precomputed``). Catches given bounds
     that are widened inward or from the wrong end (a crossing neuron then
     reads as stably inactive and is zeroed: range), at the first ReLU and at
     the second, which receives several pieces and one set of bounds for all
@@ -1459,43 +1486,17 @@ def test_exact_through_the_model_entry_refuses_a_set_without_exact_rules(kind):
         reach_pytorch_model(model, input_set, method="exact")
 
 
-_MIXED_LIST_CRASH = known_bug(
-    23, "reach_layer with a ReLU on a list whose sets are of two families "
-        "(a Box after a Zono or an ImageZono, a Zono after a Box, a Zono or "
-        "a Box after a Star) crashes with AttributeError in the kernel of "
-        "the first set's family (_relu_single_zono reads get_bounds, "
-        "relu_box reads lb, _relu_single_star_approx and "
-        "_relu_single_star_exact read V and C) where a refusal is due",
-    raises=AttributeError)
-
-
-_HEXOCT_LIST_CRASH = (
-    "reach_layer with a ReLU on a list led by {} whose second set is of "
-    "another family and has a neuron that crosses zero: the {} kernel "
-    "splits that set with its own call {}.intersect_half_space(H, g), "
-    "which {}, where a refusal is due (registry REACH-6)")
-
-
 @pytest.mark.parametrize("first,second,method", [
     pytest.param("Zono", "ImageZono", "approx", id="zono-then-imagezono"),
-    pytest.param("Zono", "Box", "approx", marks=_MIXED_LIST_CRASH,
-                 id="zono-then-box"),
-    pytest.param("Box", "Zono", "approx", marks=_MIXED_LIST_CRASH,
-                 id="box-then-zono"),
+    pytest.param("Zono", "Box", "approx", id="zono-then-box"),
+    pytest.param("Box", "Zono", "approx", id="box-then-zono"),
     pytest.param("Star", "ImageStar", "approx", id="star-then-imagestar"),
-    pytest.param("Star", "Zono", "approx", marks=_MIXED_LIST_CRASH,
-                 id="star-then-zono"),
-    pytest.param("Star", "Box", "exact", marks=_MIXED_LIST_CRASH,
-                 id="star-then-box-exact"),
+    pytest.param("Star", "Zono", "approx", id="star-then-zono"),
+    pytest.param("Star", "Box", "exact", id="star-then-box-exact"),
     pytest.param("Hexatope", "Octatope", "approx",
                  id="hexatope-then-octatope"),
     pytest.param("Hexatope", "Star", "approx", id="hexatope-then-star"),
-    pytest.param("Octatope", "Box", "approx", marks=known_bug(
-        23, _HEXOCT_LIST_CRASH.format(
-            "an Octatope", "Octatope", "s",
-            "a Box does not have (AttributeError; a Zono or ImageZono the "
-            "same)"),
-        raises=AttributeError), id="octatope-then-box")])
+    pytest.param("Octatope", "Box", "approx", id="octatope-then-box")])
 def test_relu_on_a_list_mixing_set_families_refuses_or_holds_every_output(
         first, second, method):
     """One ``reach_layer`` call with two input sets of two families, the
@@ -1505,24 +1506,18 @@ def test_relu_on_a_list_mixing_set_families_refuses_or_holds_every_output(
     (``NotImplementedError`` or ``ValueError``) or return sets that hold
     every true output of 128 samples of each box replayed on torch in
     float64 (LP oracle against the rows), so a set dropped from the list
-    fails as well. The dispatcher picks the lane by the first set; the Zono
-    lane answers an ImageZono after a Zono and the Star lane an ImageStar
-    after a Star (the passing neighbours, the same reference); a Box after a
-    Zono, a Zono after a Box, a Zono after a Star under ``approx`` and a Box
-    after a Star under ``exact`` are the defect in the marker, one per
-    kernel that is handed a set of another family.
+    fails as well. The orders are one per kernel that the list would reach:
+    an ImageZono after a Zono, a Box after a Zono, a Zono after a Box, an
+    ImageStar or a Zono after a Star under ``approx`` and a Box after a Star
+    under ``exact``.
 
     The Hexatope and Octatope kernels hand back unchanged a set with no
     crossing neuron, which every family survives, so a list led by one of
     them gets a second box that crosses zero (the first moved by (1/2, -1,
     2, 0)): the kernel then splits the second set by calling its
-    ``intersect_half_space``. A Hexatope then an Octatope and a Hexatope
-    then a Star are answered (the passing neighbours: both second sets have
-    every method the kernel calls); an Octatope then a Box crashes
-    (REACH-6). The
-    method is not read by these kernels, so ``exact`` runs the same code.
-    The orders with a Hexatope or Octatope second crash in the Star, Zono
-    and Box kernels already marked here."""
+    ``intersect_half_space``: a Hexatope then an Octatope, a Hexatope then
+    a Star and an Octatope then a Box. The method is not read by these
+    kernels, so ``exact`` runs the same code."""
     lo = np.array([-1.0, 0.25, -2.0, -0.5]).reshape(1, 2, 2)
     hi = np.array([1.0, 1.5, -0.5, 0.75]).reshape(1, 2, 2)
     shift = np.array([1.5, 1.0, 2.0, 1.0]).reshape(1, 2, 2)
@@ -1549,14 +1544,8 @@ def _zero_dimensional_star():
                 -np.ones((1, 1)), np.ones((1, 1)))
 
 
-_ZERO_DIM_DROPPED = known_bug(
-    7, "ReLU returns no set for a non-empty Star with zero entries (the "
-       "kernels skip a star of dimension 0), an empty result that no "
-       "certificate backs and that a verdict reads as a proof (EMPTY-6)")
-
-
 @pytest.mark.parametrize("dim", [
-    pytest.param(0, marks=_ZERO_DIM_DROPPED, id="zero-entries"),
+    pytest.param(0, id="zero-entries"),
     pytest.param(1, id="one-entry")])
 @pytest.mark.parametrize("method,opts", [
     ("exact", {}), ("approx", {}),
@@ -1576,7 +1565,8 @@ def test_relu_never_drops_a_non_empty_star(method, opts, dim):
         star = Star(np.array([[0.25, 1.0]]), np.array([[1.0], [-1.0]]),
                     np.ones((2, 1)), -np.ones((1, 1)), np.ones((1, 1)))
     try:
-        out = reach_layer(nn.ReLU(), [star], method, **opts)
+        out = reach_layer(nn.ReLU(), [star], method,
+                          options=RuleOptions(**opts))
     except ValueError:
         if dim == 1:
             raise
@@ -1588,15 +1578,8 @@ def test_relu_never_drops_a_non_empty_star(method, opts, dim):
         _assert_holds_image(R.relu(_pieces(star)), out, f"ReLU {method}")
 
 
-_ZONO_RELU_ROUNDED_TO_NEAREST = known_bug(
-    "7b", "the Zono ReLU relaxation computes its slope, error term and scaled "
-          "row in round-to-nearest, so the true image of an end point of a "
-          "crossing neuron lies outside the returned zonotope by up to "
-          "2.8e-16 (ROUND-10)")
-
-
 @pytest.mark.parametrize("data", [
-    pytest.param("float", marks=_ZONO_RELU_ROUNDED_TO_NEAREST),
+    pytest.param("float"),
     pytest.param("dyadic"),
     pytest.param("float32 numbers"),
     pytest.param("float32 numbers, float32")])
@@ -1640,3 +1623,198 @@ def test_relu_zono_holds_the_end_points_in_exact_arithmetic(data):
     assert not missed, (
         f"{len(missed)} of {2 * len(cases)} end-point outputs are outside "
         f"the returned zonotope; first (c, r, a) = {missed[0]}")
+
+
+@pytest.mark.parametrize("depth", [
+    pytest.param(-54, id="slope-rounded-to-one"),
+    pytest.param(-36, id="error-term-2^-37")])
+def test_relu_zono_holds_the_true_outputs_of_a_neuron_that_barely_crosses_0(
+        depth):
+    """Soundness test. Entry 0 = 1/2 - t + a/2 with t = 2^depth crosses 0
+    by t, and entry 1 = 3 + a pins the variable. With t = 2^-54 the slope
+    u / (u - l) = 1 - 2^-54 rounds to 1 in float64, and the error term
+    (1 - slope) u / 2 is then 0; with t = 2^-36 the slope is exact, the
+    error term is about 2^-37, and the product of the slope and the center
+    is rounded. The true outputs (0, 2) at a = -1 and (1 - t, 4) at a = 1
+    must be members of the returned zonotope widened by its radius, in
+    fractions. Catches an error
+    term taken from the rounded slope, a generator dropped because it is
+    small, and a rounded center without its rounding radius."""
+    t = Fraction(2) ** depth
+    zono = Zono(np.array([[0.5 - float(t)], [3.0]]), np.array([[0.5], [1.0]]))
+    out = reach_layer(nn.ReLU(), [zono], "approx")
+    assert len(out) == 1, f"ReLU on one Zono returned {len(out)} sets"
+    member = R.Membership(R.star(out[0]))
+    missed = [y for y in ([Fraction(0), Fraction(2)], [1 - t, Fraction(4)])
+              if not member(y)]
+    assert not missed, (
+        f"true outputs outside the returned zonotope: {missed}")
+
+
+# --------------------------------------------------------------------------- #
+# The rounding radius of the input                                              #
+# --------------------------------------------------------------------------- #
+# Two predicate variables e0, e1 in [-1, 1]. Entry 0 = 3/4 + e0/4 is above 0 on
+# the stored set and, with its radius 1, reaches -1/2 in the exact set; entry
+# 1 = -3/4 + e0/4 is below 0 on the stored set and reaches 1/4; entry 2 =
+# e1/2 crosses 0 (radius 1/16); entries 3 and 4 pin e0 and e1 (radius 0);
+# entries 5 = e0 + e1 and 6 = -e0 - e1 (radius 1/16) cross 0 by their
+# interval estimate, and on a star the row e0 + e1 >= 0 makes the LP minimum
+# of entry 5 and the LP maximum of entry 6 exactly 0, so the exact rule keeps
+# each in one star with a sliver variable.
+_RADIUS_C = np.array([0.75, -0.75, 0.0, 2.0, 2.0, 0.0, 0.0])
+_RADIUS_G = np.array([[0.25, 0.0], [0.25, 0.0], [0.0, 0.5], [1.0, 0.0],
+                      [0.0, 1.0], [1.0, 1.0], [-1.0, -1.0]])
+_RADIUS_R = np.array([1.0, 1.0, 0.0625, 0.0, 0.0, 0.0625, 0.0625])
+
+
+def _set_with_radius(kind):
+    """The set above as a `kind`, built over its arrays with the radius
+    `_RADIUS_R` (an image set as 1 x 1 x 7)."""
+    c, G, r = _RADIUS_C.copy(), _RADIUS_G.copy(), _RADIUS_R.copy()
+    if kind in ("Star", "ImageStar"):
+        V = np.hstack([c.reshape(-1, 1), G])
+        C, d = np.array([[-1.0, -1.0]]), np.zeros((1, 1))
+        box = (-np.ones((2, 1)), np.ones((2, 1)))
+        if kind == "Star":
+            return Star._trusted(V, C, d, *box, rounding_radius=r,
+                                 token=next_token())
+        return ImageStar._trusted(V.reshape(1, 1, 7, 3), C, d, *box,
+                                  rounding_radius=r.reshape(1, 1, 7),
+                                  token=next_token())
+    if kind == "Zono":
+        return Zono._trusted(c.reshape(-1, 1), G, rounding_radius=r)
+    if kind == "ImageZono":
+        return ImageZono._trusted(c.reshape(-1, 1), G, 1, 1, 7,
+                                  rounding_radius=r.reshape(1, 1, 7))
+    cls = {"Hexatope": Hexatope, "Octatope": Octatope}[kind]
+    box = cls.from_bounds(-np.ones(2), np.ones(2))
+    rows = box.dcs if kind == "Hexatope" else box.utvpi
+    return cls._trusted(c, G, rows, rounding_radius=r)
+
+
+@pytest.mark.parametrize("kind,method,opts", [
+    ("Star", "exact", {}), ("Star", "approx", {}),
+    ("Star", "approx", {"relax_method": "range", "relax_factor": 0.25}),
+    ("Star", "approx", {"relax_method": "bound", "relax_factor": 0.25}),
+    ("ImageStar", "exact", {}), ("ImageStar", "approx", {}),
+    ("Zono", "approx", {}), ("ImageZono", "approx", {}),
+    ("Hexatope", "approx", {}), ("Hexatope", "approx", {"solver": "lp"}),
+    ("Octatope", "approx", {})],
+    ids=lambda v: "-".join(f"{k}={x}" for k, x in v.items())
+    if isinstance(v, dict) else str(v))
+def test_relu_keeps_the_rounding_radius_of_its_input(kind, method, opts):
+    """Soundness test. The input set carries a rounding radius: the exact
+    set it stands for is the stored set widened by the box of the radius,
+    which reaches across 0 where the stored set does not. ReLU has slope at
+    most 1, so every rule may decide the phases on the stored set and carry
+    the radius to its result. The ReLU of each vertex of the widened input
+    (a vertex of the predicate polytope, each entry with a radius moved by
+    -r or +r) is computed in fractions and must be a member of a returned
+    set widened by its own radius (`rational.Membership`). Catches a rule
+    that returns radius 0 (its result rebuilt by a public constructor), and
+    a zeroed entry, a split piece or a sliver piece that loses the radius of
+    its entry."""
+    input_set = _set_with_radius(kind)
+    c, G, C, d, lb, ub = R.star(input_set)
+    radius = R.star(input_set).radius
+    corners = R.vertices(*_predicate_rows((c, G, C, d, lb, ub)))
+    moved = [i for i, r in enumerate(radius) if r != 0]
+    points = []
+    for a in corners:
+        x = [ci + R.dot(row, a) for ci, row in zip(c, G)]
+        for signs in itertools.product((-1, 1), repeat=len(moved)):
+            y = list(x)
+            for i, sign in zip(moved, signs):
+                y[i] += sign * radius[i]
+            points.append([max(v, Fraction(0)) for v in y])
+    out = reach_layer(nn.ReLU(), [input_set], method,
+                      options=RuleOptions(**opts))
+    members = [R.Membership(R.star(s)) for s in out]
+    missed = [[float(v) for v in y] for y in points
+              if not any(m(y) for m in members)]
+    assert not missed, (
+        f"ReLU {method} {opts} on a {kind} with a rounding radius: "
+        f"{len(missed)} of {len(points)} points of the exact image are in "
+        f"none of the {len(out)} returned sets; first {missed[0]}")
+
+
+@pytest.mark.parametrize("kind,method", [
+    ("Star", "exact"), ("Star", "approx"), ("Zono", "approx"),
+    ("Hexatope", "approx"), ("Octatope", "approx")])
+def test_relu_after_a_rounded_linear_layer_holds_the_true_output(kind,
+                                                                  method):
+    """Soundness test on the public route. The box x0 in [0, 2],
+    x1 = 2^-60 goes through x0 + x1 - 2 and then ReLU. The stored center of
+    the Linear output is 1 + 2^-60 - 2 rounded to -1, so the stored set has
+    the upper end 0 and the Linear layer's rounding radius covers the true
+    upper end 2^-60. ReLU then sees a neuron at most 0 on the stored set:
+    the true output 2^-60 (at x0 = 2) must stay below the upper end of
+    `bounds()` of some returned set. Catches a ReLU rule that drops the
+    radius of a zeroed entry."""
+    tiny = 2.0 ** -60
+    lo, hi = np.array([0.0, tiny]), np.array([2.0, tiny])
+    cls = {"Star": Star, "Zono": Zono, "Hexatope": Hexatope,
+           "Octatope": Octatope}[kind]
+    if kind in ("Star", "Zono"):
+        lo, hi = lo.reshape(-1, 1), hi.reshape(-1, 1)
+    linear = _linear(np.array([[1.0, 1.0]]), np.array([-2.0]))
+    mid = reach_layer(linear, [cls.from_bounds(lo, hi)], method)
+    out = reach_layer(nn.ReLU(), mid, method)
+    top = max(float(np.max(s.bounds()[1])) for s in out)
+    assert top >= tiny, (
+        f"ReLU {method} on a {kind} after x0 + x1 - 2: the true output "
+        f"2^-60 is above the upper end {top!r} of every returned set")
+
+
+@pytest.mark.parametrize("opts", [
+    {}, {"relax_method": "range", "relax_factor": 0.5},
+    {"relax_method": "area", "relax_factor": 1.0},
+    {"relax_method": "bound", "relax_factor": 1.0}],
+    ids=lambda v: "-".join(f"{k}={x}" for k, x in v.items()) or "standard")
+def test_relu_triangle_refuses_a_neuron_without_finite_bounds(opts):
+    """Soundness test of a direct call. The rows of the star hold both
+    predicate variables in [-1, 1], but its predicate box is infinite, so
+    the interval estimate of each entry is (-inf, inf). The triangle of a
+    crossing neuron needs finite ends: the approximate rule must refuse with
+    ValueError naming an entry without them (entry 1 where the LP of a
+    relaxed rule bounds entry 0) and the remedy, never compute a row from an
+    infinite end (NaN rows, or numpy's invalid-value warning under the
+    suite's warnings policy)."""
+    V = np.array([[0.25, 1.0, 0.0], [-0.125, 0.0, 1.0]])
+    C = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
+    star = Star(V, C, np.ones((4, 1)), np.full((2, 1), -np.inf),
+                np.full((2, 1), np.inf))
+    with pytest.raises(ValueError,
+                       match=r"entry [01] crosses 0 .*with_finite_predicate_box"):
+        relu_star_approx(None, [star], NodeInputs(), RuleOptions(**opts))
+
+
+@pytest.mark.parametrize("opts", [
+    {}, {"relax_method": "range", "relax_factor": 1.0},
+    {"relax_method": "bound", "relax_factor": 1.0},
+    {"relax_method": "range", "relax_factor": 0.25},
+    {"relax_method": "bound", "relax_factor": 0.25}],
+    ids=lambda v: "-".join(f"{k}={x}" for k, x in v.items()) or "standard")
+def test_relu_triangle_on_given_bounds_holds_a_star_with_a_radius(opts):
+    """Soundness test of a direct call. The star (a, a), a in [-1, 1],
+    carries the radius 1/2 in entry 0, so the exact set it stands for may be
+    (a / 2, a); the given bounds of the layer, [-1/2, 1/2] and [-1, 1], hold
+    that set. The given bounds decide the phases, but the triangle's rows
+    are written over the stored entry a, which reaches 1: ends taken from
+    the given bounds alone, or LP bounds capped by them (relax_factor 0.25
+    solves the LPs of both neurons), cut the predicate a = 1 off. The true
+    output (1/2, 1) of a = 1 must be in a returned set widened by its
+    radius, in fractions."""
+    V = np.array([[0.0, 1.0], [0.0, 1.0]])
+    star = Star._trusted(V, np.zeros((0, 1)), np.zeros((0, 1)),
+                         -np.ones((1, 1)), np.ones((1, 1)),
+                         rounding_radius=np.array([0.5, 0.0]),
+                         token=next_token())
+    given = (np.array([-0.5, -1.0]), np.array([0.5, 1.0]))
+    out = relu_star_approx(None, [star], NodeInputs(bounds=given),
+                           RuleOptions(**opts))
+    assert any(R.Membership(R.star(s))([Fraction(1, 2), Fraction(1)])
+               for s in out), (
+        f"ReLU approx {opts} with given bounds: the true output (1/2, 1) is "
+        f"in none of the {len(out)} returned sets")

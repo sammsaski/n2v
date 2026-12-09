@@ -3,13 +3,16 @@
 The three are ONNX operators; ``load_onnx`` turns each node into onnx2torch's
 ``OnnxRound`` module, which is what the cells pass to ``reach_layer`` (one
 layer) and what ``reach_pytorch_model`` meets inside a graph (Gemm or Conv
-before and after). The kernels are ``round_star``, ``round_zono`` and
-``round_box`` in ``n2v/nn/layer_ops/round_reach.py``; every one is an
-over-approximation, so the soundness cells use ``method='approx'``. What
+before and after). The kernels are `round_star_approx`, `round_zono_approx`
+and `round_box_approx` in `n2v/nn/layer_ops/round_reach.py`, and the same
+three for Floor and Ceil in `n2v/reachability/layers/floor.py` and
+`ceil.py`; every one is an over-approximation, so the soundness cells use
+`method='approx'`. What
 ``'exact'`` does: through the model entry on a Star,
 ``tests/contracts/test_reach_coverage.py::test_exact_refuses_an_operation_with_no_exact_rule``;
 on the other set types, and through ``reach_layer`` on a Zono and a Box, the
 cells near the end of this file. An ImageZono input is
+`test_rounding_on_an_image_zono_keeps_the_image` here and
 ``test_rounding_op_on_an_image_set_keeps_the_pixel_order`` in the same
 contracts file. A torch model that calls ``torch.round``, ``torch.floor`` or
 ``torch.ceil`` is refused today (one cell here holds the promise).
@@ -30,7 +33,7 @@ these data, and checked by one LP on the set's own rows.
 Layout: a network tensor is (C, H, W) and the bounds and samples here are in
 that order; an image set stores (H, W, C), and the image cells compare the
 exact image in the stored order of the input after checking that every
-result is an ImageStar of the input's height, width and channels.
+result is an image set of the input's type, height, width and channels.
 """
 from fractions import Fraction
 from itertools import product as _cartesian
@@ -42,7 +45,15 @@ import torch.nn as nn
 from onnx import helper
 from onnx2torch.node_converters.roundings import OnnxRound
 
+from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.nn.layer_ops.round_reach import (round_box_approx, round_star_approx,
+                                          round_zono_approx)
+from n2v.reachability.layers.ceil import (ceil_box_approx, ceil_star_approx,
+                                          ceil_zono_approx)
+from n2v.reachability.layers.floor import (floor_box_approx, floor_star_approx,
+                                           floor_zono_approx)
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
@@ -430,6 +441,33 @@ def test_rounding_on_an_image_star_keeps_the_image(op, parts):
                                      (1,) + _CHW), what, out_chw=_CHW)
 
 
+@pytest.mark.parametrize("parts", [1, 2])
+@pytest.mark.parametrize("op", sorted(_OPS))
+def test_rounding_on_an_image_zono_keeps_the_image(op, parts):
+    """Unit test of the API (the type and shape of the result) with the
+    soundness check of the same cell: Round, Floor and Ceil on an ImageZono
+    of shape (2, 2, 3), one set and two parts at once. Every result is an
+    ImageZono of the input's height, width and channels and holds the exact
+    image in the stored (height, width, channel) order. Catches a flat
+    Zono returned for an image (a later Flatten reads its stored order as
+    channel, height, width), a result with height and width exchanged, and
+    a flat Zono in channel, height, width order, which a later Flatten reads
+    right but which is no image."""
+    sets = ([image_set("ImageZono", _IMG_LO, _IMG_HI)] if parts == 1
+            else image_split_cover("ImageZono", _IMG_LO, _IMG_HI, parts))
+    layer = OnnxRound(op)
+    what = f"{op} on ImageZono ({parts} sets)"
+    out = reach_one_layer(layer, sets, "approx", what)
+    shapes = {(type(s).__name__, getattr(s, "height", None),
+               getattr(s, "width", None), getattr(s, "num_channels", None))
+              for s in out}
+    assert shapes == {("ImageZono", 2, 3, 2)}, (
+        f"{what}: results {shapes}, expected ImageZono 2x3x2")
+    _assert_holds_product_image(_OPS[op], sets, out, what, pieces=False)
+    assert_covered(out, replay_torch(layer, samples(_IMG_LO, _IMG_HI, n=_N),
+                                     (1,) + _CHW), what, out_chw=_CHW)
+
+
 # Entries that each stay inside one step of all three operations: [1/8, 3/8]
 # (Round 0, Floor 0, Ceil 1) and [-15/8, -13/8] (Round -2, Floor -2,
 # Ceil -1), on two predicate variables; and the same as a point.
@@ -437,30 +475,36 @@ _ONE_STEP_C = np.array([0.25, -1.75])
 _ONE_STEP_G = np.array([[0.125, 0.0], [0.0625, 0.0625]])
 
 
-@pytest.mark.parametrize("kind", ["a Star", "a point"])
+@pytest.mark.parametrize("kind", ["a Star", "a point", "a Zono"])
 @pytest.mark.parametrize("op", sorted(_OPS))
 def test_rounding_of_entries_that_each_round_to_one_value(tmp_path, op,
                                                           kind):
     """Every entry of the Star lies inside one step of the operation, so the
-    image is one point and ``round_star`` appends no variable and no row
+    image is one point and the star rule appends no variable and no row
     (its branch for no varying entry): a Star on two predicate variables
     through ``reach_layer``, and "a point", a Star with no predicate
     variable at all (``from_bounds`` of a zero-width box), through an ONNX
-    file of the one node and ``reach_pytorch_model``. The exact image, in
+    file of the one node and `reach_pytorch_model`; and "a Zono" of the
+    same center and generators through `reach_layer`, whose rule gives
+    such an entry its one value (no error generator). The exact image, in
     fractions, must be held. Catches the branch for no varying entry
-    returning its input or the unrounded values."""
+    returning its input or the unrounded values, and a constant entry of
+    the Zono given a value other than its rounded one."""
     what = f"{op} on {kind} whose entries each round to one value"
     if kind == "a Star":
         input_set = Star(np.hstack([_ONE_STEP_C[:, None], _ONE_STEP_G]),
                          np.vstack([np.eye(2), -np.eye(2)]), np.ones((4, 1)),
                          -np.ones((2, 1)), np.ones((2, 1)))
         out = reach_one_layer(OnnxRound(op), [input_set], "approx", what)
+    elif kind == "a Zono":
+        input_set = Zono(_ONE_STEP_C[:, None], _ONE_STEP_G.copy())
+        out = reach_one_layer(OnnxRound(op), [input_set], "approx", what)
     else:
         input_set = flat_set("Star", _ONE_STEP_C, _ONE_STEP_C)
         path = save_onnx(tmp_path, [helper.make_node(op, ["X"], ["Y"])],
                          [1, 2], [1, 2], name=f"{op}_point")
         out = reach_model(load_onnx(path), input_set, "approx", what)
-    if kind == "a Star":
+    if kind != "a point":
         _assert_holds_exact_image(_OPS[op](_input_pieces(input_set)), out,
                                   what)
     else:
@@ -477,6 +521,77 @@ def test_rounding_on_a_hexatope_or_octatope_is_refused(kind):
     ``test_rounding_model_on_a_set_without_a_rule_is_refused``."""
     with pytest.raises(NotImplementedError):
         reach_layer(OnnxRound("Round"), [flat_set(kind, _LO, _HI)], "approx")
+
+
+@pytest.mark.parametrize("kind", ["Star", "ImageStar"])
+@pytest.mark.parametrize("op", sorted(_OPS))
+def test_rounding_passes_a_certified_empty_star_on(op, kind):
+    """Unit test of the API on an empty input: the Star on a0, a1 in
+    [-1, 1] with the rows a0 + a1 >= 3/2 and a0 + a1 <= 1 (they add up to
+    0 <= -1/2) has no point, so the LPs of its ranges have no optimum. One
+    set comes back, of the input's dimension, and it is empty. Catches the
+    rule raising on an empty star (a range LP without an optimum read as a
+    failure) and the rule dropping it (only a certified emptiness lets an
+    empty result read as a proof). The same star as an ImageStar of height
+    1, width 2 and one channel must come back as an ImageStar of that
+    shape: catches the empty image passed on as its flat Star."""
+    star = Star(np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+                np.array([[-1.0, -1.0], [1.0, 1.0]]), np.array([[-1.5], [1.0]]),
+                -np.ones((2, 1)), np.ones((2, 1)))
+    if kind == "ImageStar":
+        star = star.to_image_star(1, 2, 1)
+    out = reach_layer(OnnxRound(op), [star], "approx")
+    assert len(out) == 1 and out[0].dim == 2 and out[0].is_empty(), (len(out), out)
+    assert type(out[0]) is type(star), (
+        f"{op} on an empty {kind}: returned a {type(out[0]).__name__}")
+    if kind == "ImageStar":
+        shape = (out[0].height, out[0].width, out[0].num_channels)
+        assert shape == (1, 2, 1), f"{op} on an empty ImageStar: shape {shape}"
+
+
+_STAR_RULES = {"Round": round_star_approx, "Floor": floor_star_approx,
+               "Ceil": ceil_star_approx}
+
+
+@pytest.mark.parametrize("op", sorted(_OPS))
+def test_rounding_refuses_an_entry_without_a_finite_range(op):
+    """Unit test of the API, a refusal on a direct call of the star rule
+    (`reach_layer` gives every star a finite predicate box first): the
+    entry y = a with the one row a <= 1 and no predicate bounds has no
+    lower bound, and the star is not empty. The rule raises `ValueError`
+    naming the entry and the remedy. Catches a rule that passes the star on
+    as its own image whenever a range LP has no optimum, without the proof
+    that the star is empty (round(y) is not y)."""
+    star = Star(np.array([[0.0, 1.0]]), np.array([[1.0]]), np.array([[1.0]]))
+    with pytest.raises(ValueError, match="entry 0.*with_finite_predicate_box"):
+        _STAR_RULES[op](OnnxRound(op), [star], NodeInputs(), RuleOptions())
+
+
+_RULES_BY_KIND = {
+    "Round": {"Star": round_star_approx, "Zono": round_zono_approx,
+              "Box": round_box_approx},
+    "Floor": {"Star": floor_star_approx, "Zono": floor_zono_approx,
+              "Box": floor_box_approx},
+    "Ceil": {"Star": ceil_star_approx, "Zono": ceil_zono_approx,
+             "Box": ceil_box_approx}}
+
+
+@pytest.mark.parametrize("op", sorted(_OPS))
+def test_a_rounding_rule_refuses_the_layer_of_another_operation(op):
+    """Unit test of the API, a refusal on a direct call (`reach_layer`
+    hands each layer the rules of its own operation): Round, Floor and
+    Ceil are not interchangeable. The star, zono and box rules of `op`,
+    each handed the OnnxRound layer of either other operation, raise
+    `UnsupportedError`. Catches a layer check that accepts every rounding
+    function, so that a rule returns the image under its own function
+    where the layer computes another (floor and ceil differ by 1 on every
+    entry that is not an integer)."""
+    lo, hi = np.array([0.25, -1.75]), np.array([0.75, -1.25])
+    for other in sorted(set(_OPS) - {op}):
+        for kind, rule in _RULES_BY_KIND[op].items():
+            with pytest.raises(UnsupportedError):
+                rule(OnnxRound(other), [flat_set(kind, lo, hi)], NodeInputs(),
+                     RuleOptions())
 
 
 # --------------------------------------------------------------------------- #
@@ -710,19 +825,6 @@ def test_rounding_in_a_torch_model_refuses_or_holds_every_output(op):
 # --------------------------------------------------------------------------- #
 # Data whose rounding error the kernels' own float arithmetic rounds            #
 # --------------------------------------------------------------------------- #
-_ZONO_CENTRE_TO_NEAREST = known_bug(
-    "7b", "round_zono adds the midpoint of the error interval to the centre "
-          "in round to nearest (Floor: c - 1/2, Ceil: c + 1/2): with "
-          "c = 2^-60 the stored centre -1/2 is 2^-60 below the exact one, "
-          "and the true output floor(1) = 1 lies 2^-60 above the returned "
-          "zonotope (at c = 2^53 + 2 the gap is 1/4)")
-_STAR_ROW_BOUND_TO_NEAREST = known_bug(
-    7, "round_star writes the bounds of its rows z - y <= e_hi and "
-       "y - z <= -e_lo as e_hi + c and -e_lo - c in round to nearest "
-       "(Round: 1/2 + c and 1/2 - c; Ceil: 1 + c; Floor: 1 - c): with "
-       "c = 2^-60 the bound 1/2 + 2^-60 is stored as 1/2, and the true output "
-       "round(3/2) = 2 lies 2^-60 outside the returned star (at "
-       "c = 2^53 + 2 the gap is 1/2)")
 
 # One entry y = c + g0 a0 + g1 a1, a in [-1, 1]^2, with c = 2^-60 cancelled
 # by the last generator, so that the largest value of y is the integer 1
@@ -733,28 +835,95 @@ _PINNED = {"Zono": (_TINY, [1.0 - 2.0 ** -53, 2.0 ** -53 - _TINY]),
 
 
 @pytest.mark.parametrize("kind,op", [
-    pytest.param("Zono", "Floor", marks=_ZONO_CENTRE_TO_NEAREST),
+    ("Zono", "Floor"),
     ("Zono", "Round"),
-    pytest.param("Star", "Round", marks=_STAR_ROW_BOUND_TO_NEAREST),
-    ("Star", "Floor")])
+    ("Zono", "Ceil"),
+    ("Star", "Round"),
+    ("Star", "Floor"),
+    ("Star next to an integer", "Floor")])
 def test_rounding_holds_the_exact_image_of_data_its_arithmetic_rounds(kind,
                                                                       op):
     """The result must hold the exact image of the stored set in fractions,
     with no slack, also where the kernel's own float arithmetic rounds. On
     a Zono the kernel stores the centre c + (e_lo + e_hi) / 2, on a Star the
     row bounds e_hi + c and -e_lo - c. Floor on the Zono and Round on the
-    Star round them inward today (strict expected failures, one per kernel;
-    the class of ``ROUND-10`` for the Zono, of ``ROUND-1`` for the Star).
+    Star round them inward when that arithmetic is rounded to nearest.
     Round on the same Zono adds 0 and Floor on the same Star rounds its one
-    rounded bound outward: they pass and check the reference on the same
-    data. Catches a centre or a row bound moved inward by its rounding."""
-    c, g = _PINNED[kind]
+    rounded bound outward: they check the reference on the same data.
+    Catches a center or a row bound moved inward by its rounding.
+
+    "Star next to an integer" is y = -2^-60 + a0 + 2^-61 a1 with a0 pinned
+    to 1 by its box and a1 in [1/2, 1]: y lies just below 1 and floors to 0
+    everywhere, and the bound 1 - c = 1 + 2^-60 of the row y - z <= -e_lo
+    is not a float. It catches that second row of the Star rule rounded to
+    nearest (the Round case above sees only the first). The Zono of Ceil
+    has c = -2^-60, so that its least value is the integer -1 and the
+    center c + 1/2 rounds upward; it catches a bound of the rounding of the
+    center that holds on one side only (Floor rounds it downward)."""
+    if kind == "Star next to an integer":
+        input_set = Star(np.array([[-_TINY, 1.0, 2.0 ** -61]]),
+                         np.zeros((0, 2)), np.zeros((0, 1)),
+                         np.array([[1.0], [0.5]]), np.array([[1.0], [1.0]]))
+    else:
+        c, g = _PINNED[kind]
+        if op == "Ceil":
+            c = -c
     if kind == "Zono":
         input_set = Zono(np.array([[c]]), np.array([g]))
-    else:
+    elif kind == "Star":
         input_set = Star(np.array([[c] + g]),
                          np.vstack([np.eye(2), -np.eye(2)]), np.ones((4, 1)),
                          -np.ones((2, 1)), np.ones((2, 1)))
     what = f"{op} on a pinned {kind}"
     out = reach_one_layer(OnnxRound(op), [input_set], "approx", what)
     _assert_holds_exact_image(_OPS[op](_input_pieces(input_set)), out, what)
+
+
+# x = 3298534887325 + 4.999908447265514 a, a in [-1, 1], through y = x / 10
+# - 329853488732 in float64: the product rounds by about 1.8e-5, so the
+# stored y tops out at 0.99999084... while the exact y reaches 1.0000091...
+# The Gemm's rounding radius covers the gap; Floor and Ceil, whose steps lie
+# at the integers, lose the output 1 (Floor) or 2 (Ceil) unless they read it.
+_SCALE_W = np.array([[0.1]])
+_SCALE_B = np.array([-329853488732.0])
+_SCALE_C, _SCALE_G = 3298534887325.0, 4.999908447265514
+# The same Gemm with the weight negated, y = -x / 10 + 329853488733: the
+# exact y reaches -9.155e-6 while the stored y stays above 0, so the miss is
+# at the lower end, where Floor loses the output -1 and Ceil the output 0.
+_NEGATED_W = np.array([[-0.1]])
+_NEGATED_B = np.array([329853488733.0])
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Star, weight negated"])
+@pytest.mark.parametrize("op", sorted(_OPS))
+def test_rounding_after_an_affine_map_that_rounds_holds_the_exact_image(
+        tmp_path, op, kind):
+    """Soundness: a float64 ONNX Gemm whose product rounds, then Round,
+    Floor or Ceil, reached through `reach_pytorch_model`. The exact image
+    of the input set under the Gemm's real map and the operation, in
+    fractions, must be held with no slack. The Gemm hands the rounding
+    radius of its product to the operation. Catches a rule that reads the
+    stored set alone: its ranges, its rows or its error generator miss the
+    exact input by that radius, and Floor and Ceil lose an output. Round,
+    whose step lies at the halves, is the neighbor that holds either way.
+    With the weight negated the exact input lies below the stored one, so
+    the star rule needs the radius in the bound of its row y - z <= -e_lo:
+    that kind catches the radius left out of that row alone, which the
+    upper end does not see."""
+    W, B = ((_NEGATED_W, _NEGATED_B) if kind == "Star, weight negated"
+            else (_SCALE_W, _SCALE_B))
+    path = save_onnx(tmp_path,
+                     [helper.make_node("Gemm", ["X", "W", "B"], ["H"],
+                                       transB=1),
+                      helper.make_node(op, ["H"], ["Y"])],
+                     [1, 1], [1, 1], {"W": W, "B": B},
+                     name=f"gemm_{op}", in_type="DOUBLE", out_type="DOUBLE")
+    if kind == "Zono":
+        input_set = Zono(np.array([[_SCALE_C]]), np.array([[_SCALE_G]]))
+    else:
+        input_set = Star(np.array([[_SCALE_C, _SCALE_G]]), np.zeros((0, 1)),
+                         np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)))
+    what = f"float64 Gemm whose product rounds, then {op}, on a {kind}"
+    out = reach_model(load_onnx(path), input_set, "approx", what)
+    pieces = _OPS[op](R.affine(_input_pieces(input_set), W, B))
+    _assert_holds_exact_image(pieces, out, what)

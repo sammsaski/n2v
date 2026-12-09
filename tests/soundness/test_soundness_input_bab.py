@@ -930,10 +930,6 @@ def _conv_top():
                for corner in itertools.product((F(0), F(1)), repeat=6))
 
 
-@known_bug(19, "verify_bab_model flattens the box and builds a flat set, so a "
-               "model whose first layer needs an image set (Conv2d) is refused "
-               "by that layer with ValueError instead of answered",
-           raises=ValueError)
 def test_model_bab_on_a_convolutional_model_answers():
     """The docstring and DESIGN section 13: verify_bab_model works for any
     model n2v's reach handles, and reach handles Conv2d on an image set.
@@ -1211,10 +1207,10 @@ def test_relu_bab_hands_its_options_to_the_node_bound(monkeypatch):
     seen = {"relax_factor": set(), "lp_solver": set(), "emptiness": set()}
     real_relu, real_empty = relu_reach.relu_star_approx, Star.is_empty_set
 
-    def relu(*args, **kwargs):
-        seen["relax_factor"].add(kwargs.get("relax_factor"))
-        seen["lp_solver"].add(kwargs.get("lp_solver"))
-        return real_relu(*args, **kwargs)
+    def relu(layer, sets, node, options):
+        seen["relax_factor"].add(options.relax_factor)
+        seen["lp_solver"].add(options.lp_solver)
+        return real_relu(layer, sets, node, options)
 
     def empty(self, *args, **kwargs):
         seen["emptiness"].add(args[0] if args else kwargs.get("lp_solver"))

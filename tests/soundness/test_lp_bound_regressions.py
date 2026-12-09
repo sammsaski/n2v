@@ -25,20 +25,22 @@ import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+from onnx2torch.node_converters.functions import OnnxFunction
 
 from n2v.config import HIGHS_SOLVERS, config_context, resolve_lp_solver
-from n2v.nn.layer_ops.bilinear_matmul_reach import bilinear_matmul_star
-from n2v.nn.layer_ops.pow_reach import pow_star
-from n2v.nn.layer_ops.round_reach import round_star
+from n2v.nn.layer_ops.bilinear_matmul_reach import matmul_star_approx
+from n2v.nn.layer_ops.pow_reach import pow_star_approx
 from n2v.nn.layer_ops.sigmoid_reach import sigmoid_star_approx
-from n2v.nn.layer_ops.softmax_attention_reach import softmax_attn_star
-from n2v.nn.layer_ops.softmax_reach import softmax_star
+from n2v.nn.layer_ops.softmax_reach import softmax_star_approx
 from n2v.nn.layer_ops.tanh_reach import tanh_star_approx
-from n2v.nn.layer_ops.trig_reach import trig_star
 from n2v.nn.reach import _div_sets, _mul_sets
 from n2v.refine.tighten import _lp_ranges
 from n2v.sets import HalfSpace, Star
 from n2v.utils.verify_specification import verify_specification
+from n2v.reachability.layers.ceil import ceil_star_approx
+from n2v.reachability.layers.floor import floor_star_approx
+from n2v.reachability.layers.sin import sin_star_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _line_star(center, radius):
@@ -73,27 +75,33 @@ def _sigmoid(x):
 _X = _line_star([0.25], [0.75])
 _X2 = _box_star([0.25, -0.1], [0.75, 0.5])
 _CASES = {
-    "sigmoid": (lambda s: sigmoid_star_approx([_X], lp_solver=s),
+    "sigmoid": (lambda s: sigmoid_star_approx(None, [_X], NodeInputs(), RuleOptions(lp_solver=s)),
                 (_sigmoid(-0.5), _sigmoid(1.0))),
-    "tanh": (lambda s: tanh_star_approx([_X], lp_solver=s),
+    "tanh": (lambda s: tanh_star_approx(None, [_X], NodeInputs(), RuleOptions(lp_solver=s)),
              (np.tanh(-0.5), np.tanh(1.0))),
-    "pow3": (lambda s: pow_star([_X], 3, lp_solver=s),
+    "pow3": (lambda s: pow_star_approx(
+        None, [_X], NodeInputs(constants={"exponent": 3}),
+        RuleOptions(lp_solver=s)),
              (-0.125, 1.0)),
-    "sin": (lambda s: trig_star([_X], "sin", lp_solver=s),
+    "sin": (lambda s: sin_star_approx(OnnxFunction("Sin"), [_X], NodeInputs(),
+                                      RuleOptions(lp_solver=s)),
             (np.sin(-0.5), np.sin(1.0))),
     # floor of a range whose max is exactly the integer 1
-    "floor": (lambda s: round_star(_FLOOR, [_X], lp_solver=s),
+    "floor": (lambda s: floor_star_approx(_FLOOR, [_X], NodeInputs(),
+                                          RuleOptions(lp_solver=s)),
               (-1.0, 1.0)),
-    "softmax": (lambda s: softmax_star(nn.Softmax(dim=-1), [_X2],
-                                       lp_solver=s),
+    "softmax": (lambda s: softmax_star_approx(nn.Softmax(dim=-1), [_X2], NodeInputs(),
+                                              RuleOptions(lp_solver=s, ranges="lp")),
                 (_sigmoid(-0.5 - 0.4), _sigmoid(1.0 + 0.6))),
-    "softmax_attn": (lambda s: softmax_attn_star([_X2], (1, 2), -1,
-                                                 lp_solver=s, bounds="lp"),
+    "softmax_over_axis": (lambda s: softmax_star_approx(
+        None, [_X2], NodeInputs(shapes=((1, 2),), arguments={"axis": -1}),
+        RuleOptions(lp_solver=s, ranges="lp")),
                      (_sigmoid(-0.5 - 0.4), _sigmoid(1.0 + 0.6))),
     # 3 * x as a set-by-set MatMul with a constant right operand
-    "bilinear": (lambda s: bilinear_matmul_star(
-        [_X], [_line_star([3.0], [0.0])], (1, 1), (1, 1),
-        lp_solver=s, bounds="lp"),
+    "bilinear": (lambda s: matmul_star_approx(
+        None, [_X], NodeInputs(operands=([_line_star([3.0], [0.0])],),
+                               shapes=((1, 1), (1, 1))),
+        RuleOptions(lp_solver=s, ranges="lp")),
         (-1.5, 3.0)),
 }
 
@@ -202,10 +210,11 @@ def test_relaxation_box_survives_lp_undershoot_below_minus_one_and_at_zero(
 
     monkeypatch.setattr(Star, "_solve_lp_batch", undershooting)
     if op == "ceil":
-        outs = round_star(_CEIL, [X], lp_solver="highs")
+        outs = ceil_star_approx(_CEIL, [X], NodeInputs(),
+                                RuleOptions(lp_solver="highs"))
         lo, hi = np.ceil(lo_x), np.ceil(hi_x)
     else:
-        outs = sigmoid_star_approx([X], lp_solver="highs")
+        outs = sigmoid_star_approx(None, [X], NodeInputs(), RuleOptions(lp_solver="highs"))
         lo, hi = _sigmoid(lo_x), _sigmoid(hi_x)
     monkeypatch.undo()
     out_lo = min(float(o.estimate_ranges()[0][0, 0]) for o in outs)
@@ -226,7 +235,7 @@ def test_relaxation_box_lps_keep_a_requested_highs_method(
     changes = {} if configured is None else {"lp_solver": configured}
     with config_context(**changes):
         seen = _spy_solvers(monkeypatch)
-        sigmoid_star_approx([_X], lp_solver=requested)
+        sigmoid_star_approx(None, [_X], NodeInputs(), RuleOptions(lp_solver=requested))
         assert seen and all(resolve_lp_solver(s) == expected
                             for s in seen), seen
 
@@ -236,7 +245,7 @@ def test_constant_rows_stay_exact():
     # still map it exactly (sigmoid of the constant 0 is 0.5).
     S = Star(np.array([[0.0, 0.0], [0.25, 0.75]]), np.zeros((0, 1)),
              np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)))
-    out = sigmoid_star_approx([S])[0]
+    out = sigmoid_star_approx(None, [S], NodeInputs(), RuleOptions())[0]
     lo, hi = out.estimate_ranges()
     assert lo[0, 0] == hi[0, 0] == 0.5
 

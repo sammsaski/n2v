@@ -304,7 +304,7 @@ def _ibp_pool(
         # only the in-image entries) and raises for a divisor torch and ONNX
         # disagree on, which leaves the graph pass untrusted downstream.
         from n2v.nn.layer_ops.avgpool2d_reach import _avg_pool
-        from n2v.nn.layer_ops.conv2d_reach import kernel_area
+        from n2v.reachability.layers._image_maps import kernel_area
         new_lb = _avg_pool(layer, lb_t).squeeze(0)
         new_ub = _avg_pool(layer, ub_t).squeeze(0)
         # Rounding: a window sum and one division. The pooled magnitudes
@@ -971,7 +971,7 @@ def _conv2d_error(layer: nn.Conv2d, z_in: ImageZono, z_out: ImageZono,
     (the rows are the ImageZono's (H, W, C) order, the convolution's
     (C, H, W)). ``n_gens`` is the largest generator count of the input
     sets."""
-    from n2v.nn.layer_ops.conv2d_reach import float64_params
+    from n2v.reachability.layers._parameters import float64_params
     weight, bias = float64_params(layer)
     fan_in = int(np.prod(weight.shape[1:]))
     g = _SAFETY * _gamma(fan_in + 1)

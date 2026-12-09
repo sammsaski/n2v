@@ -17,7 +17,6 @@ from n2v.nn.layer_ops import avgpool2d_reach
 from n2v.nn.layer_ops import global_avgpool_reach
 from n2v.nn.layer_ops import batchnorm_reach
 from n2v.nn.layer_ops import pad_reach
-from n2v.nn.layer_ops import reduce_reach
 from n2v.nn.layer_ops import leakyrelu_reach
 from n2v.nn.layer_ops import sigmoid_reach
 from n2v.nn.layer_ops import tanh_reach
@@ -33,7 +32,6 @@ __all__ = [
     "global_avgpool_reach",
     "batchnorm_reach",
     "pad_reach",
-    "reduce_reach",
     "leakyrelu_reach",
     "sigmoid_reach",
     "tanh_reach",

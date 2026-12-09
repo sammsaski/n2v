@@ -1,29 +1,31 @@
-"""Soundness of the attention Softmax: the correlated row bound.
+"""Soundness of the Softmax rule over one axis of a tensor: the correlated
+row bound.
 
-What the file covers. ``n2v/nn/layer_ops/softmax_attention_reach.py`` bounds
-a softmax over one axis of a tensor (the attention weights) per entry: entry
-j of a row is greatest with its own logit at the top of its range and the
-rest of its row at the bottom, least the other way round, and those corners
-are jointly attainable on a box of logits. ``softmax_attn_box``,
-``softmax_attn_zono`` and ``softmax_attn_star`` take the logit ranges of
-their input set (``box.lb``/``box.ub``, ``Zono.get_bounds``,
-``Star.estimate_ranges`` or, with ``bounds='lp'``, padded LP ranges), apply
-``correlated_row_softmax_bounds`` and return one Box, Zono or Star (on new
-predicate variables, ``Star.fresh_from_bounds``) per input set.
+What the file covers. `n2v/nn/layer_ops/softmax_reach.py` bounds a softmax
+over one axis of a tensor (the attention weights, for example) per entry:
+entry j of a row is greatest with its own logit at the top of its range and
+the rest of its row at the bottom, least the other way round, and those
+corners are jointly attainable on a box of logits. `softmax_box_approx`,
+`softmax_zono_approx` and `softmax_star_approx` take the logit ranges of
+their input set (the box, the bounds of the Zono, the interval estimate of
+the Star or, with `ranges='lp'`, its padded LP ranges, each widened by the
+set's rounding radius), bound them with `correlated_row_softmax_bounds`
+rounded outward, and return one Box, Zono or Star (on new predicate
+variables, `Star.fresh_from_bounds`) per input set.
 
-No public route reaches these kernels except the graph walker's Softmax
-handler (``_handle_softmax_flat`` in ``n2v/nn/reach.py``), for a flat Star,
-Zono or Box whose tensor shape is tracked: ONNX Softmax at opset 13 (one
-axis) and at opset 11 (the flattened tail from the axis), and ``nn.Softmax``
-in a traced torch model. ``reach_layer`` with ``nn.Softmax`` goes to
-``softmax_reach.py`` (``test_soundness_softmax.py``). Cells here:
+The graph walker's Softmax handler (`_handle_softmax_flat` in
+`n2v/nn/reach.py`) calls the rules with the tracked tensor shape and axis:
+ONNX Softmax at opset 13 (one axis) and at opset 11 (the flattened tail from
+the axis), and `nn.Softmax` in a traced torch model. `reach_layer` with
+`nn.Softmax` calls them on a flat set without a shape
+(`test_soundness_softmax.py`). Cells here:
 
 - the kernels called directly: tensors with two axes after the softmax axis,
   negative axes, rows of one key, several input sets, Stars whose predicate
   box is not [-1, 1], Stars cut by a binding row, a Star without a predicate
   box (bounded by its rows alone), a Zono and a Star with more
   generators or predicate variables than entries, rows of logits far apart,
-  ``bounds='lp'`` on a Star whose cut rows bind the logit ranges (checked in
+  `ranges='lp'` on a Star whose cut rows bind the logit ranges (checked in
   exact arithmetic at every vertex), wrong arguments, lists that mix set
   families;
 - the model entry: ONNX Softmax on a flat set at opsets 11 and 13, between
@@ -31,7 +33,8 @@ in a traced torch model. ``reach_layer`` with ``nn.Softmax`` goes to
   ``nn.Softmax`` in a torch model through ``reach_pytorch_model`` and
   ``NeuralNetwork.reach``, an input set with an infinite bound, and the rows
   that refuse;
-- the rounding of the bounds (registry ROUND-6), one marked cell per kernel.
+- the rounding of the bounds on random and far logits, and logit ranges
+  with infinite ends.
 
 Not here: Softmax on an image set of more than one pixel (``ACT-1``,
 ``tests/contracts/test_reach_coverage.py``), ``method='exact'`` on a flat
@@ -54,18 +57,22 @@ Layout. A flat set holds the tensor in its row-major order; image sets store
 (height, width, channel) and are compared through ``out_chw``.
 """
 
+import itertools
 from fractions import Fraction
 
+import mpmath
 import numpy as np
 import pytest
 import torch.nn as nn
 from onnx import helper
 
-from n2v.nn.layer_ops.softmax_attention_reach import (
+from n2v.errors import UnsupportedError
+from n2v.nn.layer_ops.softmax_reach import (
+    _exp_down,
     correlated_row_softmax_bounds,
-    softmax_attn_box,
-    softmax_attn_star,
-    softmax_attn_zono,
+    softmax_box_approx,
+    softmax_star_approx,
+    softmax_zono_approx,
 )
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.sets import Box, Star, Zono
@@ -77,10 +84,10 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_box, flat_set,
                                 image_set, pixel_box, reach_model,
                                 replay_onnx, replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
-_ATTN_KERNEL = {"Box": softmax_attn_box, "Zono": softmax_attn_zono,
-                "Star": softmax_attn_star}
+_ATTN_KERNEL = {"Box": softmax_box_approx, "Zono": softmax_zono_approx,
+                "Star": softmax_star_approx}
 
 
 def _softmax_np(x, axis):
@@ -276,7 +283,7 @@ def _attention_inputs(kind, family, shape, axis):
     if family == "lp-default":
         lo, hi = _logit_bounds(n, seed=5)
         star, pts = _cut_logit_star(lo, hi, shape, axis, rng)
-        return [star], {"bounds": "lp", "lp_solver": None}, [pts]
+        return [star], {"ranges": "lp", "lp_solver": None}, [pts]
     if family == "extra-variables":
         lo, hi = _logit_bounds(n, seed=7, scale=4.0)
         s, pts = _extra_variable_set(kind, lo, hi, shape, axis, rng)
@@ -334,7 +341,10 @@ def test_attention_softmax_kernel_holds_every_softmax(kind, family, shape):
     tensor_shape, axis = _ATTN_SHAPES[shape]
     sets, options, points = _attention_inputs(kind, family, tensor_shape,
                                               axis)
-    out = _ATTN_KERNEL[kind](sets, tensor_shape, axis, **options)
+    out = _ATTN_KERNEL[kind](
+        None, sets,
+        NodeInputs(shapes=(tensor_shape,), arguments={"axis": axis}),
+        RuleOptions(**options))
     what = f"attention softmax, {kind}, {family}, shape {shape}"
     if not out:
         raise AssertionError(f"{what}: no output set")
@@ -344,7 +354,7 @@ def test_attention_softmax_kernel_holds_every_softmax(kind, family, shape):
 
 
 # --------------------------------------------------------------------------- #
-# bounds='lp' on a Star whose cut rows bind the logit ranges, exact           #
+# ranges='lp' on a Star whose cut rows bind the logit ranges, exact           #
 # --------------------------------------------------------------------------- #
 # Logits (2, 2), softmax over the last axis: rows (x0, x1) and (x2, x3),
 # x = c + diag(g) a over a in [-1, 1]^4 cut by two rows that bind ranges:
@@ -385,7 +395,7 @@ def _softmax_over_rows(shape, axis):
 
 @pytest.mark.parametrize("lp_solver", [None, "highs", "SCS"])
 def test_attention_softmax_star_lp_ranges_hold_the_extreme_members(lp_solver):
-    """``bounds='lp'`` on the cut logit Star above: at every vertex of the
+    """`ranges='lp'` on the cut logit Star above: at every vertex of the
     predicate polytope (exact, from its rows), the softmax enclosed at 100
     bits must meet the returned set, decided exactly on its rows. Among the
     vertices are, for every entry, the logits where it is greatest and least
@@ -401,8 +411,9 @@ def test_attention_softmax_star_lp_ranges_hold_the_extreme_members(lp_solver):
     d = np.array([float(v) for v in _LP_D]).reshape(-1, 1)
     V = np.hstack([np.array(_LP_CENTRE)[:, None], np.diag(_LP_SCALE)])
     star = Star(V, C, d, -np.ones((4, 1)), np.ones((4, 1)))
-    out = softmax_attn_star([star], (2, 2), -1, lp_solver=lp_solver,
-                            bounds="lp")
+    out = softmax_star_approx(
+        None, [star], NodeInputs(shapes=((2, 2),), arguments={"axis": -1}),
+        RuleOptions(lp_solver=lp_solver, ranges="lp"))
     if len(out) != 1:
         pytest.fail(f"{len(out)} output sets for one input set")
     computed = rational.star(out[0])
@@ -419,7 +430,7 @@ def test_attention_softmax_star_lp_ranges_hold_the_extreme_members(lp_solver):
         if not rational.meets_box(computed, low, high):
             missed.append([float(v) for v in a])
     assert not missed, (
-        f"bounds='lp', lp_solver={lp_solver}: the exact softmax at "
+        f"ranges='lp', lp_solver={lp_solver}: the exact softmax at "
         f"{len(missed)} of {len(corners)} vertices of the predicate polytope "
         f"is outside the returned set, e.g. at a = {missed[0]}")
 
@@ -445,29 +456,31 @@ def _rounding_box(family, shape, axis):
         centre = rng.uniform(-4.0, 4.0, n)
         radius = 10.0 ** rng.uniform(-6.0, 0.0, n)
         return centre - radius, centre + radius
+    if family == "far":
+        # logit differences beyond the range of exp: in the first row the
+        # last value is below the smallest normal number, in the second the
+        # least value of the first entry is about 1e-435, which float64
+        # rounds to 0
+        return (np.array([709.5, 709.5, 709.5, 0.0, -1000.0, 0.0, -500.0, -500.0]),
+                np.array([709.5, 709.5, 709.5, 0.0, -1000.0, 0.0, 500.0, 500.0]))
+    if family == "far-inexact":
+        # one point per row, non-dyadic logits about 540 and 640 apart: the
+        # difference from the row maximum rounds by up to half a unit in the
+        # last place of 640, which exp turns into a relative error of about
+        # 500 units in the last place
+        x = np.array([640.230664834533, -0.26472043248617294, 0.1, -0.3,
+                      537.5979257446797, -0.3056378436143077, 0.7, 0.2])
+        return x, x.copy()
     # equal logits in every row, one point: every value is 1/4, a float64
     # number, so a correct kernel returns it exactly
     return np.full(n, 0.75), np.full(n, 0.75)
 
 
-_ROUNDING_DEFECT = known_bug(
-    7, "the attention softmax bounds (correlated_row_softmax_bounds, used by "
-       "softmax_attn_box, softmax_attn_zono and softmax_attn_star) are "
-       "computed by subtraction of the row maximum, exp, a sum and a "
-       "division in round-to-nearest with no outward step, so a bound can "
-       "lie inside the exact least or greatest value of its entry by several "
-       "units in the last place (measured up to 10.6 ulps, 2.75e-16 "
-       "absolute; a one-ulp step does not fix it): the returned set leaves "
-       "out the true softmax at the corner where the bound is attained "
-       "(registry ROUND-6)")
-
-
 def _rounding_cells():
     cells = []
     for kind in ("Box", "Zono", "Star"):
-        for family in ("equal", "random"):
-            marks = () if family == "equal" else (_ROUNDING_DEFECT,)
-            cells.append(pytest.param(kind, "(2,4)/-1", family, marks=marks,
+        for family in ("equal", "random", "far", "far-inexact"):
+            cells.append(pytest.param(kind, "(2,4)/-1", family,
                                       id=f"{kind}-(2,4)/-1-{family}"))
     return cells
 
@@ -482,7 +495,10 @@ def test_attention_softmax_bounds_hold_the_exact_extremes(kind, shape, family):
     returned set, decided exactly on its rows (``rational.meets_box``): a
     set that misses the enclosure leaves out a true output, by however
     little. Catches a bound that is not moved outward after round-to-nearest
-    exp and division (registry ROUND-6; one marked cell per kernel). The
+    exp and division (the random family), exp that underflows or
+    differences past the range of exp clipped (the far family), and the
+    difference from the row maximum taken by round-to-nearest where the
+    logits lie hundreds apart (the far-inexact family). The
     ``equal`` family (every value 1/4, exact in float64) is the passing
     neighbour with the same reference; it also catches a sum over the whole
     tensor (1/8) and a softmax over the other axis (1/2)."""
@@ -494,7 +510,10 @@ def test_attention_softmax_bounds_hold_the_exact_extremes(kind, shape, family):
     else:
         input_set = {"Zono": Zono, "Star": Star}[kind].from_bounds(
             lo.reshape(-1, 1), hi.reshape(-1, 1))
-    out = _ATTN_KERNEL[kind]([input_set], tensor_shape, axis)
+    out = _ATTN_KERNEL[kind](
+        None, [input_set],
+        NodeInputs(shapes=(tensor_shape,), arguments={"axis": axis}),
+        RuleOptions())
     if len(out) != 1:
         pytest.fail(f"{kind}: {len(out)} output sets for one input set")
     computed = rational.star(out[0])
@@ -516,6 +535,169 @@ def test_attention_softmax_bounds_hold_the_exact_extremes(kind, shape, family):
         f"returned set at {len(missed)} of {2 * n} extreme corners, e.g. the "
         f"{'greatest' if missed[0][1] else 'least'} value of entry "
         f"{missed[0][0]} (row-moved index)")
+
+
+def _logits_whose_sum_rounds_up():
+    """A row of 79 logits, entry 0 the largest at 0, such that NumPy's sum
+    of the terms of the other entries (each term the rule's lower bound of
+    exp of its logit) lies above the exact sum of their exp values. NumPy
+    sums a row of 79 entries in eight running sums (entries k, k + 8, ...,
+    k + 64), adds the eight as a tree, then adds the last seven entries one
+    by one. Each logit is the one, among the 601 floats around the logit
+    whose exp is the size aimed at, whose term leaves its running sum
+    farthest above the exact sum. The running sums aim at 32.32 together;
+    each of the last seven terms is just above half a unit in the last
+    place of the sum, so each rounds the sum up by a whole unit."""
+    logits = np.zeros(79)
+
+    def pick(total, target):
+        d = np.log(target)
+        ds = d + np.arange(-300, 301) * abs(np.spacing(d))
+        new = total + _exp_down(ds)
+        # the new running sum less the exact term: the old sum is the same
+        # for every candidate
+        above = [mpmath.mpf(s) - mpmath.exp(v) for s, v in zip(new, ds)]
+        best = max(range(ds.size), key=above.__getitem__)
+        return ds[best], new[best]
+
+    sums = [0.0] * 8
+    with mpmath.workprec(100):
+        for k in range(8):
+            entries = range(k or 8, 72, 8)      # the term of entry 0 is 0
+            for i in entries:
+                logits[i], sums[k] = pick(sums[k], 32.32 / 8 / len(entries))
+        total = (((sums[0] + sums[1]) + (sums[2] + sums[3]))
+                 + ((sums[4] + sums[5]) + (sums[6] + sums[7])))
+        for i in range(72, 79):
+            logits[i], total = pick(total,
+                                    np.spacing(total) * 0.5 * (1 + 2.0 ** -30))
+    return logits
+
+
+def test_softmax_box_rule_bounds_the_rounding_of_its_sums():
+    """Soundness test, a direct call of the Box rule on one point, the row
+    of `_logits_whose_sum_rounds_up`: the exact softmax, enclosed at 100
+    bits, must meet the returned box, decided exactly. The upper bound of
+    entry 0 is 1 over 1 plus the sum of the other terms, and NumPy's sum of
+    those terms lies above the exact sum of the exp values. Catches the sums
+    of the bounds taken without the bound on their rounding error: the
+    upper bound of entry 0 then lies about half a unit in the last place
+    below its exact value. The row is built at run time against the order
+    in which NumPy sums a row of 79 entries on this build, so on another
+    build the case stays valid but may lose its bite."""
+    x = _logits_whose_sum_rounds_up()
+    out = softmax_box_approx(
+        None, [Box(x, x)],
+        NodeInputs(shapes=((1, 79),), arguments={"axis": -1}), RuleOptions())
+    if len(out) != 1:
+        pytest.fail(f"{len(out)} output sets for one input set")
+    low, high = _exact_softmax(x, (1, 79), -1)
+    assert rational.meets_box(rational.star(out[0]), low, high), (
+        f"the exact softmax of the row of 79 logits is outside the returned "
+        f"box; entry 0 has the upper bound {float(out[0].ub[0, 0])!r} and an "
+        f"exact value of about {float(low[0])!r}")
+
+
+# Rows of logits with an infinite end, as (lower, upper) per entry: an infinite
+# upper end, an infinite lower end, both, and a finite neighbour; then rows of
+# one entry, whose softmax is 1 whatever the logit.
+_INFINITE_ROWS = (
+    [[(-1.0, 1.0), (0.0, np.inf), (-2.0, -1.0)],
+     [(-np.inf, 1.0), (0.0, 1.5), (-2.0, -1.0)],
+     [(-np.inf, np.inf), (-np.inf, 0.0), (0.0, 0.0)],
+     [(0.5, 0.5), (-1.0, 2.0), (0.0, 0.0)]],
+    [[(-np.inf, np.inf)], [(0.0, np.inf)], [(-np.inf, -3.0)], [(2.0, 2.0)]])
+
+
+@pytest.mark.parametrize("rows", _INFINITE_ROWS, ids=["rows of three",
+                                                      "rows of one"])
+def test_attention_softmax_bound_with_an_infinite_end_holds_every_member(rows):
+    """Soundness test of the row bound on logit ranges with infinite ends:
+    no bound is NaN, and the exact softmax (100 bits) of members lies within
+    the bounds. The members are the logits where each entry is greatest and
+    least, with each infinite end replaced by -1000, -40, 40 or 1000.
+    Catches the difference inf - inf, which gives NaN, and a row of one
+    entry that is not bounded by 1."""
+    lo = np.array([[a for a, _ in row] for row in rows])
+    hi = np.array([[b for _, b in row] for row in rows])
+    a_lb, a_ub = correlated_row_softmax_bounds(lo, hi, axis=-1)
+    assert not (np.isnan(a_lb).any() or np.isnan(a_ub).any()), (
+        f"NaN bounds: lower {a_lb.tolist()}, upper {a_ub.tolist()}")
+    missed = []
+    for far, (r, j), greatest in itertools.product(
+            (40.0, 1000.0), np.ndindex(*lo.shape), (True, False)):
+        x = lo.copy()
+        x[r] = lo[r] if greatest else hi[r]
+        x[r, j] = hi[r, j] if greatest else lo[r, j]
+        x = np.clip(np.nan_to_num(x, posinf=far, neginf=-far), -far, far)
+        low, high = _exact_softmax(x, lo.shape, -1)
+        for i, (b_lo, b_hi) in enumerate(zip(a_lb.reshape(-1),
+                                             a_ub.reshape(-1))):
+            if Fraction(b_lo) > low[i] or high[i] > Fraction(b_hi):
+                missed.append((x.tolist(), i))
+    assert not missed, (
+        f"the exact softmax is outside the bounds at {len(missed)} members, "
+        f"e.g. entry {missed[0][1]} at {missed[0][0]}")
+
+
+def test_softmax_rule_takes_the_axis_from_the_layer_where_the_node_names_none():
+    """Soundness test, a direct call of the Box rule with the tensor shape
+    (2, 3) in `node.shapes` and no axis in `node.arguments`: the axis is the
+    layer's `dim`, here 0, so each entry is normalized with the other entry
+    of its column. The exact softmax over axis 0 of the point
+    [[0, 1, 2], [3, 4, 5]], enclosed at 100 bits, must meet the returned
+    box, decided exactly. Catches the layer's `dim` ignored where a shape is
+    given: a softmax over the last axis gives the first entry 0.090, the
+    true value is 0.047."""
+    x = np.arange(6.0)
+    out = softmax_box_approx(nn.Softmax(dim=0), [Box(x, x)],
+                             NodeInputs(shapes=((2, 3),)), RuleOptions())
+    if len(out) != 1:
+        pytest.fail(f"{len(out)} output sets for one input set")
+    low, high = _exact_softmax(x, (2, 3), 0)
+    assert rational.meets_box(rational.star(out[0]), low, high), (
+        f"Softmax(dim=0) of a (2, 3) tensor: the exact softmax over axis 0 is "
+        f"outside the returned box [{out[0].lb.ravel().tolist()}, "
+        f"{out[0].ub.ravel().tolist()}]")
+
+
+_FAMILIES = ("Box", "Zono", "Star", "ImageStar", "ImageZono", "Hexatope",
+             "Octatope")
+
+
+@pytest.mark.parametrize("kind,other", [
+    pytest.param(kind, other, id=f"{kind}-{other}")
+    for kind in ("Box", "Zono", "Star") for other in _FAMILIES
+    if other != kind])
+def test_attention_softmax_kernel_refuses_a_set_of_another_family(kind, other):
+    """API unit test: each rule takes its own set family only; a set of
+    another family, alone or after a set of its own, raises
+    `UnsupportedError`, never an `AttributeError` or a softmax read in the
+    wrong layout. Catches a rule that checks no set of its list."""
+    lo, hi = _logit_bounds(6, seed=21)
+    if other.startswith("Image"):
+        lo3, hi3 = pixel_box(1, 2, 3, seed=2)
+        foreign = image_set(other, lo3, hi3)
+    else:
+        foreign = flat_set(other, lo, hi)
+    node = NodeInputs(shapes=((2, 3),), arguments={"axis": -1})
+    for sets in ([foreign], [flat_set(kind, lo, hi), foreign]):
+        with pytest.raises(UnsupportedError):
+            _ATTN_KERNEL[kind](None, sets, node, RuleOptions())
+
+
+def test_softmax_star_rule_names_the_remedy_for_an_image_star():
+    """API unit test: the Star rule called directly with an ImageStar refuses
+    with `UnsupportedError` and names the remedy, flattening the set
+    (`flatten_to_star`) and giving the tensor shape in `node.shapes`.
+    Catches an image set refused with the general message for a set of
+    another type, which names no remedy."""
+    lo, hi = pixel_box(1, 2, 3, seed=2)
+    with pytest.raises(UnsupportedError,
+                       match=r"flatten_to_star.*node\.shapes"):
+        softmax_star_approx(nn.Softmax(dim=-1),
+                            [image_set("ImageStar", lo, hi)], NodeInputs(),
+                            RuleOptions())
 
 
 # --------------------------------------------------------------------------- #
@@ -558,26 +740,18 @@ def test_attention_softmax_kernel_refuses_wrong_arguments(kind, case):
     s = flat_set(kind, lo, hi)
     args = {"axis": ((2, 3), 2), "axis-negative": ((2, 3), -3),
             "shape": ((2, 2), -1), "mode": ((2, 3), -1)}[what]
-    options = {"bounds": "interval"} if what == "mode" else {}
+    options = {"ranges": "interval"} if what == "mode" else {}
     with pytest.raises(ValueError):
-        _ATTN_KERNEL[kind]([s], args[0], args[1], **options)
-
-
-_MIXED_LIST_READ_IN_STORED_ORDER = known_bug(
-    7, "softmax_attn_star and softmax_attn_zono check no set of their "
-       "list: an ImageStar or ImageZono after a flat Star or Zono is read as "
-       "a flat set, its (height, width, channel) entries taken for the "
-       "tensor's row-major order, so its softmax is bounded over the wrong "
-       "groups and none of its outputs is in the result (only a direct call "
-       "builds such a list; registry ACT-4, the kind of REACH-6)")
+        _ATTN_KERNEL[kind](
+            None, [s],
+            NodeInputs(shapes=(args[0],), arguments={"axis": args[1]}),
+            RuleOptions(**options))
 
 
 @pytest.mark.parametrize("first,second,channels", [
-    pytest.param("Star", "ImageStar", 2,
-                 marks=_MIXED_LIST_READ_IN_STORED_ORDER),
+    ("Star", "ImageStar", 2),
     ("Star", "ImageStar", 1),
-    pytest.param("Zono", "ImageZono", 2,
-                 marks=_MIXED_LIST_READ_IN_STORED_ORDER),
+    ("Zono", "ImageZono", 2),
     ("Zono", "ImageZono", 1),
 ], ids=["Star-then-ImageStar", "Star-then-one-channel-ImageStar",
         "Zono-then-ImageZono", "Zono-then-one-channel-ImageZono"])
@@ -587,12 +761,10 @@ def test_attention_softmax_kernel_on_a_list_mixing_set_families_refuses_or_holds
     over the width, in one direct call: the kernel must
     refuse (``NotImplementedError`` or ``ValueError``) or hold every output
     of both sets, the image set's in the layout of the set returned for it.
-    Today the answers are sound for the flat set and, with one channel
-    (stored order equal to tensor order, the passing neighbour), for the
-    image set; with two channels the image set is read in its stored order.
-    The other orders of the probe (a Box, Hexatope or Octatope after a Zono,
-    any other family after a Box, an ImageStar after a Zono) crash with
-    ``AttributeError`` or ``TypeError`` (registry ACT-4, no case here)."""
+    Catches an image set read in its stored (height, width, channel) order,
+    which differs from the tensor order with two channels; with one channel
+    the two orders agree. Other mixed lists are in
+    `test_attention_softmax_kernel_refuses_a_set_of_another_family`."""
     shape = (channels, 2, 3)
     n = int(np.prod(shape))
     lo_f, hi_f = _logit_bounds(n, seed=21)
@@ -601,7 +773,9 @@ def test_attention_softmax_kernel_on_a_list_mixing_set_families_refuses_or_holds
     sets = [flat_set(first, lo_f, hi_f), image_set(second, lo3, hi3)]
     rng = np.random.default_rng(4)
     try:
-        out = _ATTN_KERNEL[first](sets, shape, -1)
+        out = _ATTN_KERNEL[first](
+            None, sets, NodeInputs(shapes=(shape,), arguments={"axis": -1}),
+            RuleOptions())
     except (NotImplementedError, ValueError):
         return
     if len(out) != 2:
@@ -797,22 +971,6 @@ def test_torch_softmax_in_a_model_holds_every_output(kind, entry):
     assert_covered(sets, replay_torch(model, points, shape), what)
 
 
-_INFINITE_LOGIT_GIVES_NAN = known_bug(
-    7, "correlated_row_softmax_bounds evaluates the softmax at an infinite "
-       "logit bound (inf minus the row maximum inf is NaN), so for a Box with "
-       "an infinite upper bound a Softmax node computes NaN bounds, which the "
-       "Box constructor refuses (ValueError), although every member has a "
-       "softmax in [0, 1]", raises=ValueError)
-_INFINITE_LOGIT_CRASHES_THE_STAR = known_bug(
-    7, "a Star whose predicate bounds are infinite (an ImageStar bounded by "
-       "its rows, flattened) gets infinite logit ranges from "
-       "estimate_ranges; correlated_row_softmax_bounds turns them into NaN "
-       "and the reach returns a Star whose generators hold NaN or inf, which "
-       "is no set, where an answer is due; the membership oracle of the tests "
-       "refuses that Star with ValueError ('the set's generators hold NaN or "
-       "inf')", raises=ValueError)
-
-
 def _flattened_image_softmax(tmp_path):
     """X (1, 2, 3, 2) -> Flatten -> Reshape (1, 2, 6) -> Softmax(axis 2)
     -> Flatten, float64."""
@@ -830,11 +988,9 @@ def _flattened_image_softmax(tmp_path):
 # and the cell judges what the reach returns
 @pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
 @pytest.mark.parametrize("case", [
-    pytest.param("Box, an infinite upper bound",
-                 marks=_INFINITE_LOGIT_GIVES_NAN),
+    "Box, an infinite upper bound",
     "Box, an infinite lower bound",
-    pytest.param("ImageStar, infinite predicate bounds",
-                 marks=_INFINITE_LOGIT_CRASHES_THE_STAR),
+    "ImageStar, infinite predicate bounds",
     "ImageStar, one infinite predicate bound",
 ])
 def test_onnx_softmax_of_a_set_with_an_infinite_bound_holds_every_output(
@@ -843,12 +999,11 @@ def test_onnx_softmax_of_a_set_with_an_infinite_bound_holds_every_output(
     the model entry: a Box with +inf or -inf ends into ONNX Softmax over the
     rows of X (1, 2, 3); an ImageStar bounded by its rows whose predicate
     bounds are all infinite, or only one, flattened and passed to a Softmax
-    over the six entries of each channel (the model entry finitizes a flat
-    Star's predicate box, not an ImageStar's). Every finite member has a
+    over the six entries of each channel (the Flatten layer gives the
+    ImageStar a finite predicate box first). Every finite member has a
     softmax in [0, 1], so the result must hold the onnxruntime outputs (a
     refusal with ``NotImplementedError`` keeps the promise too). Catches
-    NaN bounds from an infinite logit and a crash on one. The cells with
-    -inf only and with one infinite predicate bound pass today."""
+    NaN bounds from an infinite logit and a crash on one."""
     if case.startswith("Box"):
         path = _softmax_graph(tmp_path, (1, 2, 3), -1, 13, name="box_inf")
         lo = np.array([-1.0, 0.0, -2.0, -0.5, 0.5, -1.0])

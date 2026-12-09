@@ -34,12 +34,14 @@ import pytest
 import torch
 import torch.nn as nn
 
-from n2v.nn.layer_ops import batchnorm_reach, reduce_reach
-from n2v.nn.layer_ops.bilinear_matmul_reach import bilinear_matmul_box
+from n2v.nn.layer_ops import batchnorm_reach
+from n2v.nn.layer_ops.bilinear_matmul_reach import matmul_box_approx
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets import Box, HalfSpace
 from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
 from n2v.utils.verify_specification import verify_specification
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.reachability.layers import _reduce
 
 
 # ---------------------------------------------------------------------------
@@ -230,8 +232,10 @@ def test_bilinear_matmul_box_encloses_the_exact_interval_product():
     random products of mixed magnitudes. Catches the midpoint-radius product
     summed in round-to-nearest with no margin."""
     # Point case: fl(2^53 + 1 + 1) = 2^53, the exact product is 2^53 + 2.
-    out = bilinear_matmul_box([Box([2.0 ** 53, 1, 1], [2.0 ** 53, 1, 1])],
-                              [Box([1.0, 1, 1], [1.0, 1, 1])], (1, 3), (3, 1))[0]
+    out = matmul_box_approx(None, [Box([2.0 ** 53, 1, 1], [2.0 ** 53, 1, 1])],
+                            NodeInputs(operands=([Box([1.0, 1, 1], [1.0, 1, 1])],),
+                                       shapes=((1, 3), (3, 1))),
+                            RuleOptions())[0]
     assert Fraction(float(out.lb[0, 0])) <= 2 ** 53 + 2 <= Fraction(float(out.ub[0, 0]))
 
     rng = np.random.default_rng(0)
@@ -243,8 +247,10 @@ def test_bilinear_matmul_box_encloses_the_exact_interval_product():
         wA = np.abs(rng.standard_normal(k)) * 1e-3 * (rng.random(k) < 0.5)
         wB = np.abs(rng.standard_normal(k)) * 1e-3 * (rng.random(k) < 0.5)
         La, Ua, Lb, Ub = A - wA, A + wA, B - wB, B + wB
-        out = bilinear_matmul_box([Box(La, Ua)], [Box(Lb, Ub)],
-                                  (1, k), (k, 1))[0]
+        out = matmul_box_approx(None, [Box(La, Ua)],
+                                NodeInputs(operands=([Box(Lb, Ub)],),
+                                           shapes=((1, k), (k, 1))),
+                                RuleOptions())[0]
         prods = [[Fraction(float(a)) * Fraction(float(b))
                   for a in (La[j], Ua[j]) for b in (Lb[j], Ub[j])]
                  for j in range(k)]
@@ -325,7 +331,8 @@ def test_half_infinite_box_keeps_its_finite_side_through_batchnorm():
     stays finite and holds the real output, and exact zero lower bounds stay
     0. Catches both bounds charged for the larger endpoint magnitude."""
     box = Box([0.0, 0.0], [np.inf, 1.0])
-    out = batchnorm_reach.batchnorm_box(nn.BatchNorm1d(2).eval(), [box])[0]
+    out = batchnorm_reach.batchnorm_box_exact(
+        nn.BatchNorm1d(2).eval(), [box], NodeInputs(), RuleOptions())[0]
     # Default BN (mean 0, beta 0): the lower bounds are exact zeros.
     assert np.array_equal(out.lb.ravel(), [0.0, 0.0])
     assert out.ub[0, 0] == np.inf
@@ -335,7 +342,8 @@ def test_half_infinite_box_keeps_its_finite_side_through_batchnorm():
     with torch.no_grad():
         bn.running_mean.fill_(0.5)
         bn.bias.fill_(1.0)
-    out = batchnorm_reach.batchnorm_box(bn, [Box([-np.inf], [2.0])])[0]
+    out = batchnorm_reach.batchnorm_box_exact(
+        bn, [Box([-np.inf], [2.0])], NodeInputs(), RuleOptions())[0]
     assert out.lb[0, 0] == -np.inf
     assert Fraction(float(out.ub[0, 0])) >= _bn_exact(2.0, 0.5, 1.0, 1.0, 1.0, bn.eps)
 
@@ -346,9 +354,7 @@ def test_half_infinite_box_keeps_its_finite_side_through_reduce(op):
     finite side of the result stays the exact 0 and the other side is
     infinite. Catches both bounds charged for the larger endpoint
     magnitude."""
-    out = reduce_reach._reduce_flat_box(Box([0.0, 0.0], [np.inf, 1.0]),
-                                        None, op, True)
+    out = _reduce._reduce_flat_box(Box([0.0, 0.0], [np.inf, 1.0]), op)
     assert out.lb[0, 0] == 0.0 and out.ub[0, 0] == np.inf
-    out = reduce_reach._reduce_flat_box(Box([-np.inf, -0.1], [0.0, 0.0]),
-                                        None, op, True)
+    out = _reduce._reduce_flat_box(Box([-np.inf, -0.1], [0.0, 0.0]), op)
     assert out.lb[0, 0] == -np.inf and out.ub[0, 0] == 0.0

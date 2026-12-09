@@ -21,6 +21,7 @@ from n2v.sets import Star
 from n2v.nn.layer_ops import sigmoid_reach
 from tests._oracles import rational
 from tests._oracles.interval_proof import SIGMOID, chain, prove
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 class TestSigmoidConstantStar:
@@ -42,7 +43,7 @@ class TestSigmoidConstantStar:
         V = np.array([[0.0, 1.0]])  # x = 0 + 1 * alpha
         s = Star(V, np.zeros((0, 1)), np.zeros((0, 1)),
                  np.array([[val]]), np.array([[val]]))  # alpha == val
-        out = sigmoid_reach.sigmoid_star_approx([s], lp_solver='highs')[0]
+        out = sigmoid_reach.sigmoid_star_approx(None, [s], NodeInputs(), RuleOptions(lp_solver='highs'))[0]
         # One-sided: the returned set must hold sigmoid(val) for the stored
         # float val, by a containment proof on the set's own rows in
         # rationals (an outward mpmath enclosure of the value). The old

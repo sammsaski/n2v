@@ -13,6 +13,7 @@ from n2v.sets.image_star import ImageStar
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.layer_ops import sign_reach, softmax_reach
 from n2v.nn.reach import _mul_sets_by_constant
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _np_softmax(x):
@@ -52,8 +53,9 @@ class TestSoftmaxStar:
     def test_box_path(self):
         lb = np.array([0.0, 1.0])
         ub = np.array([0.5, 1.5])
-        out = softmax_reach.softmax_box(nn.Softmax(dim=-1),
-                                        [Box(lb, ub)])[0]
+        out = softmax_reach.softmax_box_approx(nn.Softmax(dim=-1),
+                                               [Box(lb, ub)], NodeInputs(),
+                                               RuleOptions())[0]
         rng = np.random.default_rng(4)
         for _ in range(200):
             y = _np_softmax(rng.uniform(lb, ub))
@@ -72,8 +74,8 @@ class TestSignImageStar:
         vals = np.array([-1.5, -0.2, 0.3, 2.0]).reshape(-1, 1)
         s = ImageStar.from_bounds(vals, vals, height=H, width=W,
                                   num_channels=C)
-        out = sign_reach.sign_star(None, [s], method='approx',
-                                   lp_solver='highs')[0]
+        out = sign_reach.sign_star_approx(None, [s], NodeInputs(),
+                                          RuleOptions(lp_solver='highs'))[0]
         assert isinstance(out, ImageStar)
         lo, hi = out.get_ranges()
         expected = np.sign(vals.flatten())

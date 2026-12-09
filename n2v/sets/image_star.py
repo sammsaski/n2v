@@ -13,6 +13,7 @@ Key design decisions:
 Translated from MATLAB NNV ImageStar.m
 """
 
+import copy
 from typing import List, Optional, Tuple, Union
 
 import numpy as np
@@ -369,11 +370,12 @@ class ImageStar(ReachableSet):
     def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
         """
         The interval bounds as two columns (dim, 1), pixels in the stored
-        order (height, width, channel). An older name of estimate_bounds.
+        order (height, width, channel). Unlike estimate_bounds they are the
+        bounds of the stored set alone: the rounding radius is not added.
 
         It answers as Star.estimate_ranges does: a set without a predicate
         box gets its bounds by LP. The result is also kept on the set
-        (state_lb, state_ub), where the pooling kernels read it.
+        (state_lb, state_ub).
         """
         flat = self.to_star()
         lb, ub = flat.estimate_ranges()
@@ -564,6 +566,35 @@ class ImageStar(ReachableSet):
     def is_empty_set(self, lp_solver: Optional[str] = None) -> bool:
         """The older name of `is_empty`."""
         return self.is_empty(lp_solver=lp_solver)
+
+    def with_finite_predicate_box(self, *, lp_solver: Optional[str] = None) -> Tuple['ImageStar', bool]:
+        """This set over a finite predicate box, or the proof that it is empty
+        (Star.with_finite_predicate_box on the flat star).
+
+        An image star whose predicate box is finite is returned as it is, with
+        no LP. Otherwise the new image star is the same set: it shares the
+        arrays of this one and keeps all its attributes but the box.
+
+        Args:
+            lp_solver: The solver of the second solve of each side (None is
+                the one set with n2v.set_lp_solver).
+
+        Returns:
+            `(image_star, empty)`. `empty` is True only with a proof that the
+            set has no point, and the image star is then this one.
+
+        Raises:
+            ValueError: no proven finite box exists, or the box or the rows
+                hold NaN.
+        """
+        flat = self.to_star()
+        star, empty = flat.with_finite_predicate_box(lp_solver=lp_solver)
+        if star is flat:
+            return self, empty
+        image = copy.copy(self)
+        image.predicate_lb = star.predicate_lb
+        image.predicate_ub = star.predicate_ub
+        return image, False
 
     def affine_map(self, W: np.ndarray, b: Optional[np.ndarray] = None) -> 'ImageStar':
         """

@@ -2,21 +2,22 @@
 
 Rows: (method, set type) for the seven set types and the two methods. The
 kernels read no option and run the same code for both methods. ImageStar and
-ImageZono answer; a flat Star or Zono is refused with ``ValueError`` (marked:
-the settled refusal is ``NotImplementedError``); Box, Hexatope and Octatope
-have no rule in the dispatcher and are refused with ``NotImplementedError``;
-the placeholder kernels ``conv2d_hexatope`` and ``conv2d_octatope``, which no
-public entry reaches, are checked by direct calls (registry HEXOCT-5).
+ImageZono answer; a flat Star, Zono or Box, a Hexatope and an Octatope have
+no rule in the dispatcher and are refused with `NotImplementedError`; the
+rules `conv2d_hexatope_exact` and `conv2d_octatope_exact`, which are not
+written yet and which no public entry reaches, are checked by direct calls.
 
 Several other soundness files import the exact-image helpers below
 (``_assert_exact_image``, ``_few_var_inputs``, ``_piece``, ``_chain``,
 ``_inputs`` and others); keep their names and behaviour.
 """
 
+import itertools
+
 import numpy as np
 import torch
 import torch.nn as nn
-from n2v.sets import ImageStar, ImageZono
+from n2v.sets import ImageStar, ImageZono, Zono
 
 
 # =========================================================================== #
@@ -36,15 +37,17 @@ from n2v.sets import ImageStar, ImageZono
 import pytest  # noqa: E402
 from onnx import helper  # noqa: E402
 
-from n2v.nn.layer_ops.conv2d_reach import conv2d_box  # noqa: E402
+from n2v.errors import UnsupportedError  # noqa: E402
+from n2v.nn.layer_ops.conv2d_reach import conv2d_box_approx, conv2d_star_exact  # noqa: E402
 from n2v.nn.layer_ops.dispatcher import reach_layer  # noqa: E402
+from n2v.utils import fuse_batchnorm  # noqa: E402
 from n2v.utils.model_loader import load_onnx  # noqa: E402
 from tests._oracles import rational as R  # noqa: E402
 from tests.cell_support import (  # noqa: E402
     assert_covered, constrained_image_star, flat_box, flat_set, hwc_index,
     image_set, image_split_cover, pixel_box, reach_model, reach_one_layer,
     replay_onnx, replay_torch, samples, save_onnx, split_cover)
-from tests.known_bugs import known_bug  # noqa: E402
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 # id: ((C, H, W) of the input, keyword arguments of nn.Conv2d besides
 # in_channels). Every output is non-square, so a result stored with height
@@ -560,14 +563,14 @@ def test_conv2d_in_several_column_batches_is_the_exact_image_in_rationals(
     both directions for the exact method. Catches a batch read from or
     written to the wrong columns, a shorter last batch left out or written
     in another order, and a lost set."""
-    from n2v.nn.layer_ops import conv2d_reach
+    from n2v.reachability.layers import _image_maps
     layer, chw = _make_conv2d("stride-pad-dilation", seed=1, bits=20)
     out_chw = _out_chw(layer, chw)
     n_in, n_out = int(np.prod(chw)), int(np.prod(out_chw))
     area = int(np.prod(layer.kernel_size))
     column = 8 * (n_in + n_out + area * max(n_in, n_out))
     per_batch = 1 if batches == "one-column" else 3
-    monkeypatch.setattr(conv2d_reach, "_COLUMN_BATCH_BYTES",
+    monkeypatch.setattr(_image_maps, "_COLUMN_BATCH_BYTES",
                         per_batch * column)
     calls = _spy_on_column_batches(monkeypatch)
     f = _exact_conv2d(layer, chw)
@@ -775,25 +778,212 @@ def test_onnx_conv_with_auto_pad_same_upper_refuses_or_holds_every_onnxruntime_o
 
 
 # --------------------------------------------------------------------------- #
+# Rounding                                                                      #
+# --------------------------------------------------------------------------- #
+# A (2, 2, 2) image (height, width, channels); three entries of the stored
+# order have a width, the others are points.
+_ROUNDING_HWC = (2, 2, 2)
+_WIDE = (0, 3, 5)
+
+
+def _stored_vertices(s):
+    """The vertices of an image set over its predicate box, as stored (no
+    radius), each exactly: a list of Fractions in the stored order. A
+    variable whose generator is zero is left at its lower bound. Every
+    corner must satisfy the set's rows, so that the corners are the
+    vertices."""
+    if isinstance(s, ImageStar):
+        V = s.V.reshape(-1, s.V.shape[-1])
+        c, G = V[:, 0], V[:, 1:]
+        lo, hi = s.predicate_lb.reshape(-1), s.predicate_ub.reshape(-1)
+        rows = R.matrix(s.C.tolist()), R.vector(s.d.reshape(-1))
+    else:
+        c, G = s.c.reshape(-1), s.V
+        lo, hi = -np.ones(G.shape[1]), np.ones(G.shape[1])
+        rows = [], []
+    out = []
+    for corner in itertools.product(*[(l, h) if G[:, j].any() else (l,)
+                                      for j, (l, h) in enumerate(zip(lo, hi))]):
+        a = [R.frac(v) for v in corner]
+        if not all(R.dot(row, a) <= v for row, v in zip(*rows)):
+            pytest.fail("test setup: a corner of the predicate box is cut by "
+                        "a row of the set")
+        out.append([R.frac(ci) + sum((R.frac(g) * aj for g, aj in zip(row, a)),
+                                     R.Fraction(0)) for ci, row in zip(c, G)])
+    return out
+
+
+def _rounded_input(kind, case):
+    """`(input set, exact input points, layer)`. `own-rounding`: an image
+    near 1e8 (not dyadic), through a 1x1 Conv2d with weights 0.1 and -0.1
+    and bias 0.7, whose float64 products and sums round; the exact input set
+    is the stored one. `bias-rounding`: an image near 0.3 through the same
+    weights with the bias 1e8 + 0.1, so the rounding is that of adding the
+    bias. `carried-radius`: an image box mapped by
+    `x -> f x + B` and then `x -> x - B`, with B near 1e8 (not dyadic),
+    so the set carries a rounding radius and its exact set is `f x` over
+    the stored box set; then through the 1x1 Conv2d with weight -I and no
+    bias, whose own arithmetic is exact. `subnormal-products`: an image of
+    dyadic subnormal numbers near 1e-310, which the stored set holds
+    exactly, through the 1x1 Conv2d with the float64 weights 0.1 and -0.1
+    and no bias, whose products round at the scale of the smallest
+    subnormal number. `one-term-sums`: an image of short dyadic numbers
+    through the 1x1 Conv2d with two groups, the float64 weights 0.1 and 1/3
+    and no bias, so each output entry is one rounded product. Points are
+    the exact vertices, in the stored order."""
+    H, W, C = _ROUNDING_HWC
+    n = H * W * C
+    if case in ("subnormal-products", "one-term-sums"):
+        if case == "subnormal-products":
+            lo = (3.0 * np.arange(n) + 50.0) * 2.0 ** -1036
+            hi = lo.copy()
+            hi[list(_WIDE)] += 7.0 * 2.0 ** -1037
+            layer = nn.Conv2d(C, 1, 1, bias=False).double()
+            weight = torch.tensor([0.1, -0.1], dtype=torch.float64).reshape(1, C, 1, 1)
+        else:
+            lo = (np.arange(n) + 3.0) / 8.0
+            hi = lo.copy()
+            hi[list(_WIDE)] += 3.0 / 16.0
+            layer = nn.Conv2d(C, C, 1, groups=C, bias=False).double()
+            weight = torch.tensor([0.1, 1.0 / 3.0], dtype=torch.float64).reshape(C, 1, 1, 1)
+        with torch.no_grad():
+            layer.weight.copy_(weight)
+        s = (ImageStar.from_bounds(lo, hi, H, W, C) if kind == "ImageStar"
+             else ImageZono.from_bounds(lo, hi, H, W, C))
+        if np.any(s.rounding_radius):
+            pytest.fail("test setup: the input set carries a rounding radius")
+        return s, _stored_vertices(s), layer
+    if case in ("own-rounding", "bias-rounding"):
+        lo = (1e8 if case == "own-rounding" else 0.3) + 0.3 * np.arange(n) + 0.1
+        hi = lo.copy()
+        hi[list(_WIDE)] += 0.5
+        s = (ImageStar.from_bounds(lo, hi, H, W, C) if kind == "ImageStar"
+             else ImageZono.from_bounds(lo, hi, H, W, C))
+        layer = nn.Conv2d(C, 1, 1).double()
+        with torch.no_grad():
+            layer.weight.copy_(torch.tensor([0.1, -0.1]).reshape(1, C, 1, 1))
+            layer.bias.fill_(0.7 if case == "own-rounding" else 1e8 + 0.1)
+        return s, _stored_vertices(s), layer
+    lo = np.arange(n) / 3.0 - 1.0
+    hi = lo.copy()
+    hi[list(_WIDE)] += 0.7
+    f = np.array([0.7, 1.3, -0.45, 1.55, 2.1, -1.35, 0.55, 1.85])
+    B = 1e8 + 0.1 * np.arange(1, n + 1)
+    if kind == "ImageStar":
+        s0 = ImageStar.from_bounds(lo, hi, H, W, C)
+        s = s0.affine_map(f, B).affine_map(np.ones(n), -B)
+    else:
+        s0 = Zono.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
+        s = s0.affine_map(np.diag(f), B).affine_map(np.eye(n), -B)
+        s = s.to_image_zono(H, W, C)
+    if not np.any(s.rounding_radius):
+        pytest.fail("test setup: the input set carries no rounding radius")
+    points = [[R.frac(fi) * x for fi, x in zip(f, v)]
+              for v in _stored_vertices(s0 if kind == "ImageStar"
+                                        else s0.to_image_zono(H, W, C))]
+    layer = nn.Conv2d(C, C, 1, bias=False).double()
+    with torch.no_grad():
+        layer.weight.copy_(-torch.eye(C, dtype=torch.float64).reshape(C, C, 1, 1))
+    return s, points, layer
+
+
+@pytest.mark.parametrize("case", ["own-rounding", "bias-rounding", "carried-radius",
+                                  "subnormal-products", "one-term-sums"])
+@pytest.mark.parametrize("kind,method", [("ImageStar", "exact"),
+                                         ("ImageZono", "approx")])
+def test_conv2d_holds_the_exact_image_of_a_rounded_input(kind, method, case):
+    """Soundness test, against exact arithmetic. Every exact vertex image of
+    the input set under the convolution (the definition in rationals) is a
+    member of a returned set widened by its rounding radius, decided in
+    rationals with no other slack. `own-rounding` catches a result whose
+    radius leaves out the rounding of the float64 convolution,
+    `bias-rounding` one that leaves out the rounding of adding the bias;
+    `carried-radius` catches a radius of the input that is dropped, or
+    convolved with the signed weights in place of their absolute values.
+    `subnormal-products` catches a radius that leaves out the rounding of
+    products below the smallest normal number, which no term relative to
+    the size of the sum covers; `one-term-sums` catches a radius that
+    counts fewer terms than the sum has, which leaves a sum of one rounded
+    product with no rounding at all."""
+    s, points, layer = _rounded_input(kind, case)
+    H, W, C = _ROUNDING_HWC
+    f = _exact_conv2d(layer, (C, H, W))
+    to_chw = hwc_index(C, H, W)
+    what = f"Conv2d on a {kind} ({case}, {method})"
+    result = reach_one_layer(layer, [s], method, what)
+    computed = [R.star(r) for r in result]
+    missed = 0
+    for x in points:
+        x_chw = [None] * len(x)
+        for k, p in enumerate(to_chw):
+            x_chw[p] = x[k]
+        y, out_chw = f(x_chw)
+        y_stored = [y[p] for p in hwc_index(*out_chw)]
+        missed += not any(R.member(r, y_stored) for r in computed)
+    assert not missed, (f"{what}: {missed} of {len(points)} exact vertex "
+                        f"images are in no returned set (exact check)")
+
+
+def test_conv2d_star_rule_on_an_unbounded_variable_holds_the_exact_image():
+    """Soundness test, against exact arithmetic, on a direct call of the
+    rule (the entry gives every star a finite predicate box first). A (2, 2,
+    2) image star whose variable 0 has no upper bound and feeds pixels (0, 0)
+    and (1, 1), through a 1x1 Conv2d whose float64 products round and with
+    one weight 0: the exact image of each input point, with variable 0 at -1
+    and at 2**100, must be a member of the returned set widened by its
+    rounding radius, decided in rationals; an entry whose radius is +inf
+    holds any value. A coefficient of variable 0 that is rounded with a
+    finite radius in its entry misses the point at 2**100 by far more than
+    that radius, and a radius that is NaN where the weight 0 meets variable
+    0 is refused by the oracle."""
+    H, W, C = _ROUNDING_HWC
+    V = np.zeros((H, W, C, 3))
+    V[..., 0] = np.arange(H * W * C).reshape(H, W, C) / 3.0
+    V[0, 0, :, 1] = [0.1, 0.3]
+    V[1, 1, 0, 1] = 0.7
+    V[..., 2] = 0.25
+    lb, ub = np.array([[-1.0], [-1.0]]), np.array([[np.inf], [1.0]])
+    s = ImageStar(V, np.zeros((0, 2)), np.zeros((0, 1)), lb, ub)
+    layer = nn.Conv2d(C, C, 1).double()
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[0.3, -0.7], [0.0, 0.45]]).reshape(C, C, 1, 1))
+        layer.bias.copy_(torch.tensor([0.15, -0.35]))
+    result = conv2d_star_exact(layer, [s], NodeInputs(), RuleOptions())
+    if len(result) != 1:
+        pytest.fail(f"the rule returned {len(result)} sets for one star")
+    c, G, rows, d, p_lb, p_ub = computed = R.star(result[0])
+    held = [i for i, r in enumerate(computed.radius) if r is not None]
+    finite_part = R.ComputedSet(([c[i] for i in held], [G[i] for i in held], rows, d,
+                                 p_lb, p_ub), [computed.radius[i] for i in held])
+    f = _exact_conv2d(layer, (C, H, W))
+    to_chw = hwc_index(C, H, W)
+    flat = V.reshape(-1, 3)
+    missed = []
+    for a in itertools.product([-1, 2 ** 100], [-1, 1]):
+        x = [R.frac(row[0]) + R.frac(row[1]) * a[0] + R.frac(row[2]) * a[1] for row in flat]
+        x_chw = [None] * len(x)
+        for k, p in enumerate(to_chw):
+            x_chw[p] = x[k]
+        y, out_chw = f(x_chw)
+        y_stored = [y[p] for p in hwc_index(*out_chw)]
+        if not R.member(finite_part, [y_stored[i] for i in held]):
+            missed.append(a)
+    assert not missed, (f"Conv2d on an image star with an unbounded variable: the exact "
+                        f"images of the points {missed} are not in the returned set "
+                        f"(exact check)")
+
+
+# --------------------------------------------------------------------------- #
 # Refusals                                                                      #
 # --------------------------------------------------------------------------- #
-_FLAT_REFUSED_BY_VALUE_ERROR = known_bug(
-    23, "Conv2d on a flat Star or Zono raises ValueError instead of the "
-        "refusal of an unsupported combination (NotImplementedError, which "
-        "UnsupportedError will subclass), so a caller that tries the next "
-        "method on a refusal stops instead", raises=ValueError)
-
-
 @pytest.mark.parametrize("kind", [
-    pytest.param("Star", marks=_FLAT_REFUSED_BY_VALUE_ERROR),
-    pytest.param("Zono", marks=_FLAT_REFUSED_BY_VALUE_ERROR),
-    "Box", "Hexatope", "Octatope"])
+    "Star", "Zono", "Box", "Hexatope", "Octatope"])
 def test_conv2d_on_a_flat_set_is_refused(kind):
     """A flat set carries no height, width or channel count, and no rule
     reaches Conv2d on it: ``reach_layer`` must refuse, never answer. The set
     has 32 entries, which a square 4 x 4 image of the layer's 2 channels
-    could hold, so a kernel that guesses a square image (as
-    ``conv2d_hexatope`` does) answers here instead of failing on the size.
+    could hold, so a kernel that guesses a square image answers here instead
+    of failing on the size.
     Catches such a guess in the Star and Zono kernels, which reads the
     tensor-order entries as height, width, channel, and a dispatcher that
     routes Box, Hexatope or Octatope to a convolution rule."""
@@ -810,9 +1000,9 @@ def test_conv2d_model_on_a_hexatope_or_octatope_is_refused(kind):
     a flat Hexatope or Octatope of 32 entries (a square 2 x 4 x 4 image
     could hold them): the model entry accepts the set type for the approx
     method, and the convolution has no rule for it, so the reach must
-    refuse. Catches the placeholder kernels ``conv2d_hexatope`` and
-    ``conv2d_octatope``, whose result is the input's bounds whatever the
-    layer (registry HEXOCT-5), routed into the model entry."""
+    refuse. Catches a rule for these set types routed into the model entry
+    before it is written (`conv2d_hexatope_exact` and
+    `conv2d_octatope_exact` refuse)."""
     lo, hi = flat_box(32)
     layer, _ = _make_conv2d("stride-pad-dilation")
     with pytest.raises(NotImplementedError):
@@ -821,13 +1011,14 @@ def test_conv2d_model_on_a_hexatope_or_octatope_is_refused(kind):
 
 
 def test_conv2d_box_kernel_is_refused():
-    """``conv2d_box`` (not routed by the dispatcher) has no image shape to
-    convolve: a direct call must refuse."""
+    """API unit test of a refusal. `conv2d_box_approx` (not routed by the
+    dispatcher) has no image shape to convolve: a direct call must refuse
+    with `UnsupportedError`."""
     from n2v.sets import Box
     lo, hi = flat_box(30)
     layer, _ = _make_conv2d("stride-pad-dilation")
-    with pytest.raises(NotImplementedError):
-        conv2d_box(layer, [Box(lo, hi)])
+    with pytest.raises(UnsupportedError):
+        conv2d_box_approx(layer, [Box(lo, hi)], NodeInputs(), RuleOptions())
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -840,26 +1031,17 @@ def test_conv2d_with_the_wrong_channel_count_is_refused(kind):
         reach_layer(layer, [image_set(kind, lo, hi)], "approx")
 
 
-_MIXED_LIST_TYPE_ERROR = known_bug(
-    23, "conv2d_star handed an ImageZono after an ImageStar raises TypeError "
-        "('conv2d_star expects Star or ImageStar') instead of the refusal of "
-        "an unsupported combination (NotImplementedError) or of an input "
-        "that cannot be read (ValueError)", raises=TypeError)
-
-
 @pytest.mark.parametrize("first,second", [
-    pytest.param("ImageStar", "ImageZono", marks=_MIXED_LIST_TYPE_ERROR),
+    ("ImageStar", "ImageZono"),
     ("ImageZono", "ImageStar")])
 def test_conv2d_on_a_list_of_mixed_set_types_refuses_or_is_sound(first,
                                                                   second):
     """An ImageStar and an ImageZono in one ``reach_layer`` call (only a
-    direct call can build such a list). The dispatcher routes by the first
-    set; the kernel must refuse the other (``ValueError`` for an input it
-    cannot read, ``NotImplementedError`` for an unsupported combination),
-    or answer with sets that hold the outputs of both. Catches a kernel
-    that skips a set of the wrong type, or appends the previous result in
-    its place. The ImageZono-led list is refused with ``ValueError`` today
-    and is the passing neighbour of the marked case."""
+    direct call can build such a list). The call must refuse it
+    (``ValueError`` for an input it cannot read, ``NotImplementedError`` for
+    an unsupported combination), or answer with sets that hold the outputs
+    of both. Catches a kernel that skips a set of the wrong type, or
+    appends the previous result in its place."""
     layer, chw = _make_conv2d("stride-pad-dilation")
     lo, hi = pixel_box(*chw)
     try:
@@ -893,27 +1075,34 @@ class _ShiftedWeightConv2d(nn.Conv2d):
         return super()._conv_forward(x, 2.0 * weight - 0.5, bias)
 
 
-_OWN_FORWARD = known_bug(
-    7, "reach_layer matches a Conv2d subclass by isinstance and convolves "
-       "with the stock rule, so a subclass whose forward is not the stock "
-       "one (here twice the convolution) is answered for another function "
-       "and every true output lies outside (REACH-9; the model entry traces "
-       "into such a subclass and refuses its functional conv2d)")
+class _OwnBiasConv2d(nn.Conv2d):
+    """A Conv2d subclass whose `_conv_forward` adds the layer's own bias,
+    whatever bias it is handed. Its forward hands over that same bias, so
+    the layer computes the stock convolution, but a call of its
+    `_conv_forward` without a bias still adds one."""
+
+    def _conv_forward(self, x, weight, bias):
+        return super()._conv_forward(x, weight, self.bias.to(weight.dtype))
 
 
 @pytest.mark.parametrize("subclass", [
-    pytest.param(_DoubledConv2d, marks=_OWN_FORWARD, id="own-forward"),
-    pytest.param(_ShiftedWeightConv2d, id="own-conv-forward")])
+    pytest.param(_DoubledConv2d, id="own-forward"),
+    pytest.param(_ShiftedWeightConv2d, id="own-conv-forward"),
+    pytest.param(_OwnBiasConv2d, id="own-conv-forward-with-its-own-bias")])
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 def test_conv2d_subclass_refuses_or_holds_every_torch_output(kind, subclass):
-    """A Conv2d subclass handed to ``reach_layer`` on a (2, 3, 5) pixel box:
+    """Soundness test, against torch in float64.
+
+    A Conv2d subclass handed to ``reach_layer`` on a (2, 3, 5) pixel box:
     the reach must refuse it (``NotImplementedError``) or hold every output
     of the subclass's own forward (torch in float64 on 128 corners and grid
-    points, membership by LP on the rows). The kernels call the layer's
-    ``_conv_forward``, so a subclass that overrides only that is followed:
-    it is the passing neighbour of the marked case, and it catches a kernel
-    that convolves with ``F.conv2d`` and the layer's parameters instead of
-    the layer's own convolution."""
+    points, membership by LP on the rows). The rules refuse a subclass that
+    replaces only `_conv_forward` as well, because their rounding radius
+    describes the convolution of nn.Conv2d alone. The subclass that adds its
+    own bias in `_conv_forward` catches a rule that maps each generator by
+    the layer's `_conv_forward`, which adds the bias to every generator; the
+    one that changes its weight catches a rule that answers with the stock
+    convolution of the layer's parameters in place of the subclass's."""
     chw, kwargs = _CONV2D["stride-pad-dilation"]
     layer = _set_params(subclass(chw[0], **kwargs), np.random.default_rng(0))
     lo, hi = pixel_box(*chw, seed=26)
@@ -928,20 +1117,127 @@ def test_conv2d_subclass_refuses_or_holds_every_torch_output(kind, subclass):
 
 
 # --------------------------------------------------------------------------- #
+# A Conv2d with a hook                                                          #
+# --------------------------------------------------------------------------- #
+def _double_output(module, args, output):
+    return 2.0 * output
+
+
+def _shift_input(module, args):
+    return (args[0] + 1.0,)
+
+
+# id: (how the hook is registered, the hook). The global hook is torch's,
+# for every module; the test removes it at its end.
+_HOOKS = {
+    "forward-hook-x2": (lambda layer, hook: layer.register_forward_hook(hook),
+                        _double_output),
+    "pre-hook-plus-1": (
+        lambda layer, hook: layer.register_forward_pre_hook(hook),
+        _shift_input),
+    "global-hook-x2": (
+        lambda layer, hook:
+            torch.nn.modules.module.register_module_forward_hook(hook),
+        _double_output),
+}
+
+
+def _float32_batchnorm2d(features):
+    """An eval-mode float32 BatchNorm2d with dyadic statistics, its
+    ``running_var + eps`` the square of a dyadic number, so that its scale
+    and shift are exact."""
+    layer = nn.BatchNorm2d(features, eps=2.0 ** -8)
+    rng = np.random.default_rng(features)
+    roots = rng.choice([0.5, 1.0, 2.0], size=features)
+    with torch.no_grad():
+        layer.running_mean.copy_(torch.as_tensor(
+            rng.integers(-4, 5, size=features) / 4.0))
+        layer.running_var.copy_(torch.as_tensor(roots ** 2 - 2.0 ** -8))
+        layer.weight.copy_(torch.as_tensor(
+            rng.choice([-1.5, -0.5, 0.75, 1.25], size=features)))
+        layer.bias.copy_(torch.as_tensor(
+            rng.integers(-4, 5, size=features) / 4.0))
+    return layer.eval()
+
+
+def _held_in_rationals(sets, outputs, out_chw, what):
+    """Every output (tensor order) is a member of one returned image set,
+    decided in rationals with no slack beyond the sets' rounding radius."""
+    members = [R.Membership(R.star(s)) for s in sets]
+    order = hwc_index(*out_chw)
+    missed = [k for k, y in enumerate(outputs)
+              if not any(m(np.asarray(y)[order]) for m in members)]
+    assert not missed, (
+        f"{what}: {len(missed)} of {len(outputs)} true outputs are in none "
+        f"of the {len(sets)} returned sets (exact check), the first is "
+        f"output {missed[0]}")
+
+
+@pytest.mark.parametrize("entry", ["reach_layer", "reach_pytorch_model"])
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+@pytest.mark.parametrize("hook", sorted(_HOOKS))
+def test_conv2d_with_a_hook_refuses_or_holds_every_torch_output(hook, kind,
+                                                                entry):
+    """Soundness test. A Conv2d with a forward hook that doubles its output,
+    a forward pre-hook that adds 1 to its input, or torch's global forward hook that
+    doubles the output of every module, on a (2, 3, 5) pixel box, through
+    ``reach_layer`` and through ``reach_pytorch_model``: the reach must
+    refuse with ``UnsupportedError`` or hold every output of the hooked
+    layer (torch in float64 with the hooks running, on 16 corners and grid
+    points), decided in rationals. The rules read the layer's weight and do
+    not run its hooks. The passing neighbour is the test below, whose fused
+    layer carries n2v's own two hooks."""
+    chw, kwargs = _CONV2D["stride-pad-dilation"]
+    layer = _set_params(nn.Conv2d(chw[0], **kwargs), np.random.default_rng(0))
+    out_chw = _out_chw(layer, chw)
+    lo, hi = pixel_box(*chw, seed=26)
+    what = f"Conv2d with the {hook} on {kind} through {entry}"
+    register, function = _HOOKS[hook]
+    handle = register(layer, function)
+    try:
+        try:
+            if entry == "reach_layer":
+                result = reach_one_layer(layer, [image_set(kind, lo, hi)],
+                                         "approx", what)
+            else:
+                result = reach_model(nn.Sequential(layer),
+                                     image_set(kind, lo, hi), "approx", what)
+        except UnsupportedError:
+            return
+        outputs = replay_torch(layer, samples(lo, hi, 16), (1,) + chw)
+    finally:
+        handle.remove()
+    _held_in_rationals(result, outputs, out_chw, what)
+
+
+def test_conv2d_fused_with_a_float32_batchnorm_holds_every_torch_output():
+    """Soundness test. Conv2d then a float32 BatchNorm2d through
+    ``reach_pytorch_model`` on an ImageStar: the model entry fuses the two into one Conv2d with float64
+    parameters that carries n2v's own two cast hooks, which the reach must
+    accept, and the result must hold every torch output (float64, on 16
+    corners and grid points), decided in rationals. The neighbour of the
+    hooked layers above."""
+    chw, kwargs = _CONV2D["stride-pad-dilation"]
+    conv = _set_params(nn.Conv2d(chw[0], **kwargs), np.random.default_rng(0))
+    model = nn.Sequential(conv, _float32_batchnorm2d(kwargs["out_channels"]))
+    if not (fuse_batchnorm(model)[0]._forward_hooks
+            and fuse_batchnorm(model)[0]._forward_pre_hooks):
+        pytest.fail("test setup: the fused Conv2d carries no cast hooks")
+    lo, hi = pixel_box(*chw, seed=26)
+    what = "Conv2d and a float32 BatchNorm2d through reach_pytorch_model"
+    result = reach_model(model, image_set("ImageStar", lo, hi), "approx", what)
+    _held_in_rationals(result,
+                       replay_torch(model, samples(lo, hi, 16), (1,) + chw),
+                       _out_chw(model, chw), what)
+
+
+# --------------------------------------------------------------------------- #
 # Hexatope and Octatope (direct kernel calls; the dispatcher refuses them)      #
 # --------------------------------------------------------------------------- #
-_HEXOCT_PLACEHOLDER = known_bug(
-    9, "conv2d_hexatope and conv2d_octatope return the input's bounds "
-       "whatever the layer (a placeholder, registry HEXOCT-5), so the true "
-       "outputs of any convolution other than the identity lie outside the "
-       "result")
-
-# id: ((C, H, W), the layer). The identity is the one layer the placeholder
-# kernels answer soundly; (2, 2, 2) takes conv2d_hexatope's square-image
-# branch, (2, 3, 5) its fallback for an image that is not square
-# (conv2d_octatope has no branch). "-30bit" uses bounds with 31 significant
-# bits (kept exactly by ``from_bounds``, not representable in float32), so a
-# bound rounded to float32 is seen.
+# id: ((C, H, W), the layer). The identity and a 3x3 convolution, on a
+# square image (2, 2, 2) and on one that is not square (2, 3, 5). "-30bit"
+# uses bounds with 31 significant bits (kept exactly by `from_bounds`, not
+# representable in float32), so a bound rounded to float32 is seen.
 _HEXOCT_LAYERS = {
     "identity-2x2x2": (2, 2, 2),
     "identity-2x3x5-30bit": (2, 3, 5),
@@ -973,23 +1269,22 @@ def _hexoct_layer(layer_id):
 
 @pytest.mark.parametrize("layer_id,kind", [
     ("identity-2x2x2", "Hexatope"), ("identity-2x3x5-30bit", "Hexatope"),
-    pytest.param("conv-2x2x2", "Hexatope", marks=_HEXOCT_PLACEHOLDER),
-    pytest.param("conv-2x3x5", "Hexatope", marks=_HEXOCT_PLACEHOLDER),
+    ("conv-2x2x2", "Hexatope"), ("conv-2x3x5", "Hexatope"),
     ("identity-2x2x2", "Octatope"), ("identity-2x3x5-30bit", "Octatope"),
-    pytest.param("conv-2x2x2", "Octatope", marks=_HEXOCT_PLACEHOLDER)])
+    ("conv-2x2x2", "Octatope")])
 def test_conv2d_hexatope_and_octatope_kernels_are_sound_or_refuse(kind,
                                                                   layer_id):
-    """``conv2d_hexatope`` and ``conv2d_octatope`` called directly on three
+    """`conv2d_hexatope_exact` and `conv2d_octatope_exact` called directly on three
     flat sets (tensor order) that cover a box: every torch output must be in
     the result, or the kernel must refuse (NotImplementedError). Catches a
     kernel that keeps one of several sets, a bound read from the wrong side,
     and a bound rounded to float32."""
-    from n2v.nn.layer_ops.conv2d_reach import conv2d_hexatope, conv2d_octatope
-    kernel = conv2d_hexatope if kind == "Hexatope" else conv2d_octatope
+    from n2v.nn.layer_ops.conv2d_reach import conv2d_hexatope_exact, conv2d_octatope_exact
+    kernel = conv2d_hexatope_exact if kind == "Hexatope" else conv2d_octatope_exact
     layer, chw = _hexoct_layer(layer_id)
     lo, hi = _hexoct_box(layer_id)
     try:
-        result = kernel(layer, split_cover(kind, lo, hi, 3))
+        result = kernel(layer, split_cover(kind, lo, hi, 3), NodeInputs(), RuleOptions())
     except NotImplementedError:
         return
     what = f"{kernel.__name__} with {layer_id}"

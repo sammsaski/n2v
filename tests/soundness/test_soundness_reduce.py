@@ -32,20 +32,21 @@ pytestmark = pytest.mark.skipif(
 #
 # Cells: ReduceSum (the opset-13 node, axes as an input, and the opset-11
 # node, axes as an attribute) and ReduceMean through ``reach_layer`` on
-# ImageStar and ImageZono (``reduce_star``, ``reduce_zono``, ``_get_axes``,
+# ImageStar and ImageZono (``reduce_sum_star_exact``, ``reduce_mean_zono_exact``, ``_get_axes``,
 # ``_reduce_hwc``) for one, several and every axis, negative axes, the batch
 # axis, keepdims 0 and 1; on several input sets at once and on an ImageStar
 # with a binding row; the non-affine reduce ops, which must be refused or
-# answered soundly; flat Star, Zono and Box (``_reduce_flat_*``), which carry
-# no tensor shape, and Hexatope and Octatope, which have no Reduce; the
+# answered soundly; flat Star, Zono and Box (``_reduce_flat``, ``_reduce_flat_box``), which carry
+# no tensor shape (the rule takes it from the node, and refuses named axes
+# without it), and Hexatope and Octatope, which have no Reduce; the
 # outward rounding of the Box reduction, in exact fractions; the chains of
-# Reduce nodes through ``reach_layer`` that the flat kernel misreads
-# (registry row AFFINE-4, marked); and the chains Conv, Reduce, Conv and
+# Reduce nodes through ``reach_layer``, which a flat set without its tensor
+# shape makes the rule refuse; and the chains Conv, Reduce, Conv and
 # Mul, Add, Reduce, Mul, Add through ``reach_pytorch_model`` for image sets
 # and for flat sets with a known tensor shape (``_handle_onnx_reduce_flat``).
 # For flat sets also: the model routes without ``input_shape`` (shape
-# tracked, and no shape tracked: the flat kernel answers), a model whose
-# shape record is lost to another node (marked, SHAPE-8), the torch
+# tracked, and no shape tracked: the rule refuses named axes), a model whose
+# shape record is lost to another node, the torch
 # model route and the opset-13 ReduceSum without an axes input (both refused
 # today), the exact method in both directions in rationals, and the strict
 # refusals of the rows the library does not answer (Hexatope, Octatope, the
@@ -67,18 +68,21 @@ import torch  # noqa: E402
 from onnx import helper  # noqa: E402
 
 from fractions import Fraction  # noqa: E402
+import itertools  # noqa: E402
 
 from n2v.utils.model_loader import load_onnx  # noqa: E402
+from n2v.nn.layer_ops.dispatcher import reach_layer  # noqa: E402
+from n2v.reachability.rule import NodeInputs  # noqa: E402
 from n2v.sets.image_star import ImageStar  # noqa: E402
 from n2v.sets.image_zono import ImageZono  # noqa: E402
 from tests._oracles import rational  # noqa: E402
-from tests.cell_support import (N_SAMPLES, assert_covered,  # noqa: E402
+from tests.cell_support import (N_SAMPLES, _assert_unchanged,  # noqa: E402
+                                _set_contents, assert_covered,
                                 constrained_image_star,
                                 constrained_star, flat_box, flat_set,
                                 hwc_index, image_set, pixel_box, reach_model,
                                 reach_one_layer, replay_onnx, replay_torch,
                                 samples, save_onnx)
-from tests.known_bugs import known_bug  # noqa: E402
 
 _RC, _RH, _RW = 2, 3, 5
 _RLO, _RHI = pixel_box(_RC, _RH, _RW, seed=9)
@@ -155,6 +159,19 @@ def _rid(value):
     if isinstance(value, (list, tuple)):
         return "[" + ",".join(map(str, value)) + "]"
     return str(value)
+
+
+def _reach_with_shape(layer, sets, method, what, shape):
+    """`reach_layer` with the tensor shape of the input in the node, as
+    the model walk hands it to the rule: a flat set alone does not say which
+    entries an axis gathers. The input sets must come back as they were
+    given, compared in all they hold by the same functions as in
+    `reach_one_layer`, and the result must not be empty."""
+    before = [_set_contents(s) for s in sets]
+    result = reach_layer(layer, sets, method, node=NodeInputs(shapes=(tuple(shape),)))
+    _assert_unchanged(before, sets, what)
+    assert result, f"{what}: reach_layer returned no sets"
+    return list(result)
 
 
 def _assert_holds(sets, outputs, out_shape, what):
@@ -481,7 +498,10 @@ def _flat_cell(kind, inputs, op, axes, keepdims, shape, data="mixed"):
         sets = [flat_set(kind, a, b) for a, b in boxes]
         points = samples(lo, hi)
     try:
-        result = reach_one_layer(layer, sets, "approx", what)
+        if axes:
+            result = _reach_with_shape(layer, sets, "approx", what, shape)
+        else:
+            result = reach_one_layer(layer, sets, "approx", what)
     except NotImplementedError:
         return
     _assert_holds(result, _true_outputs([(op, axes, keepdims)], points, shape),
@@ -508,7 +528,8 @@ _ROW_VECTOR_CELLS = (
 def test_reduce_layer_on_a_flat_set_of_a_row_vector(kind, data, op, axes,
                                                     keepdims):
     """A flat set of six entries that stands for a (1, 6) tensor (one entry
-    of zero width) through ``reach_layer``: the feature axis in the opset-13
+    of zero width) through ``reach_layer``, with that shape in the node where
+    the layer names axes: the feature axis in the opset-13
     form (axes as an input) and the opset-11 form (an attribute), no axes in
     both forms, the batch and feature axes, the batch axis alone, on a box
     above zero (``positive``), where the ranges of a sum and of a mean are
@@ -620,10 +641,10 @@ def test_box_reduce_is_rounded_outward_in_exact_arithmetic(tmp_path, inputs,
 def test_reduce_layer_on_a_flat_set_of_a_matrix_refuses_or_is_sound(
         kind, op, axes, keepdims):
     """The same six entries standing for a (1, 2, 3) tensor, reduced over an
-    axis other than 1 or over a negative one: the kernel cannot tell which
-    entries form an axis, so it must refuse (or hold every output of the
-    (1, 2, 3) tensor). Catches a flat kernel that reads axis 2, or a negative
-    axis, as 'every entry'."""
+    axis other than 1 or over a negative one, with that shape in the node:
+    the rule must refuse, or hold every output of the (1, 2, 3) tensor.
+    Catches a flat rule that reads axis 2, or a negative axis, as 'every
+    entry'."""
     _flat_cell(kind, "one set", op, axes, keepdims, (1, 2, 3))
 
 
@@ -671,7 +692,7 @@ def test_reduce_sum_with_no_axes_and_noop_is_the_identity(kind, axes):
     """ReduceSum with no axes and ``noop_with_empty_axes=1`` returns its input
     (whatever keepdims says). Catches a no-op test that reads the flag wrongly
     and reduces every axis, which changes the number of entries, and a
-    kernel that skips the no-op test (``reduce_star``, ``reduce_zono``)."""
+    kernel that skips the no-op test (``reduce_sum_star_exact``, ``reduce_sum_zono_exact``)."""
     layer = _reducer("ReduceSum", axes, 0, noop=1)
     what = f"ReduceSum(axes={axes}, noop) on {kind}"
     if kind.startswith("Image"):
@@ -688,14 +709,6 @@ def test_reduce_sum_with_no_axes_and_noop_is_the_identity(kind, axes):
 # --------------------------------------------------------------------------- #
 # Chains of Reduce nodes through reach_layer (registry row AFFINE-4)            #
 # --------------------------------------------------------------------------- #
-_FLAT_AXIS_ONE = known_bug(
-    7, "A Reduce on a flat set through reach_layer takes axis 1 to mean every "
-       "entry, which is right only when the set stands for a (1, n) tensor; "
-       "after an image-set Reduce (which returns a bare flat set) or on a flat "
-       "set that stands for a rank-3 tensor it returns a set with the wrong "
-       "number of entries, or, after a second Reduce, one that leaves the "
-       "true outputs out (registry AFFINE-4)")
-
 _CHAINS = {
     # the image-set reductions alone keep the image: right today
     "mean3k-sum1k": [("ReduceMean", [3], 1), ("ReduceSum", [1], 1)],
@@ -708,7 +721,7 @@ _CHAINS = {
 
 @pytest.mark.parametrize("chain", [
     "mean3k-sum1k",
-    pytest.param("mean3-mean1-sum1", marks=_FLAT_AXIS_ONE)])
+    "mean3-mean1-sum1"])
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 def test_reduce_chain_on_an_image_set_through_reach_layer(kind, chain):
     """Reduce nodes applied one after another with ``reach_layer`` to a
@@ -716,12 +729,12 @@ def test_reduce_chain_on_an_image_set_through_reach_layer(kind, chain):
     entry count of the true output and hold every output. ReduceMean over
     the width without keepdims leaves a (1, 2, 3) tensor as a flat set; the
     next ReduceMean over axis 1 averages the two channels (3 entries), where
-    the flat kernel today averages all six (1 entry); the third node, a
-    ReduceSum over axis 1, then gives a set of the right size whose value is
-    the mean of the six, not the sum over the height of the channel means.
-    One marked case per kind: the flat Star and the flat Zono kernel each
-    take axis 1 for every entry (registry AFFINE-4); the kept-dims chain,
-    which stays an image, is the passing neighbour; through the model, with
+    a rule that takes axis 1 of a flat set for every entry averages all six
+    (1 entry); the third node, a ReduceSum over axis 1, then gives a set of
+    the right size whose value is the mean of the six, not the sum over the
+    height of the channel means. Without the tensor shape in the node the
+    rule refuses the second node; the kept-dims chain, which stays an image,
+    is the neighbor that is answered; through the model, with
     the tensor shape tracked, the same chains are
     ``test_reduce_chain_on_an_image_set_through_the_model_is_sound``."""
     layers = [_reducer(*node) for node in _CHAINS[chain]]
@@ -742,7 +755,7 @@ def test_reduce_chain_on_an_image_set_through_reach_layer(kind, chain):
 
 @pytest.mark.parametrize("chain,shape", [
     pytest.param([("ReduceMean", [1], 0), ("ReduceSum", [1], 0)], (1, 3, 4),
-                 marks=_FLAT_AXIS_ONE, id="mean1-sum1-of-1x3x4"),
+                 id="mean1-sum1-of-1x3x4"),
     pytest.param([("ReduceMean", [1], 1), ("ReduceSum", [1], 0)], (1, 12),
                  id="mean1k-sum1-of-1x12")])
 @pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
@@ -751,15 +764,15 @@ def test_reduce_chain_on_a_flat_set_of_a_matrix_through_reach_layer(kind, chain,
     """The same flat set of 12 entries, reduced with ``reach_layer`` node by
     node, standing for a (1, 3, 4) tensor or for a (1, 12) row vector. For
     the (1, 3, 4) tensor ReduceMean over axis 1 has 4 outputs (the column
-    means), where the flat kernel returns 1, the mean of all 12; the
-    ReduceSum over axis 1 that follows then gives one entry, the right
-    count, whose value (the sum over 12) is a quarter of the true one (the
-    sum of the column means, which is the sum over 3).
+    means), where a rule that takes axis 1 for every entry returns 1, the
+    mean of all 12; the ReduceSum over axis 1 that follows then gives one
+    entry, the right count, whose value (the sum over 12) is a quarter of
+    the true one (the sum of the column means, which is the sum over 3).
     Each call must refuse, or the result must have the true entry count and
-    hold every output. One marked case per flat kernel (Star, Zono, Box:
-    registry AFFINE-4); the passing neighbour, with the same builder and
-    reference, is the row vector, for which axis 1 is every entry (a
-    kept-dims mean followed by a sum over its one entry)."""
+    hold every output. Without the tensor shape in the node the rule
+    refuses both chains; the row vector, for which axis 1 is every entry (a
+    kept-dims mean followed by a sum over its one entry), has the same
+    builder and reference."""
     lo, hi = flat_box(12, seed=17)
     layers = [_reducer(*node) for node in chain]
     what = f"{chain} on {kind} standing for a {shape} tensor"
@@ -1131,7 +1144,7 @@ def test_reduce_after_an_image_reduce_without_input_shape_refuses_or_is_sound(
     through ``reach_pytorch_model`` without ``input_shape``. An ImageZono
     gets no tracked tensor shape then, so the second Reduce takes the flat
     kernel, which knows no shape: it must refuse, or hold every onnxruntime
-    output (axis 1 is wrong today, registry SHAPE-3, marked in
+    output (axis 1 is the cell of
     ``tests/soundness/test_soundness_tensor_shape.py::test_an_image_set_without_input_shape_holds_every_output``;
     these are the other spellings of the axis). The ImageStar, whose shape
     is tracked, is the neighbour. Catches a flat kernel that reads the batch
@@ -1285,8 +1298,8 @@ def test_reduce_chain_on_an_image_set_through_the_model_is_sound(tmp_path, kind,
     """The chains of the ``reach_layer`` cell above as one ONNX graph through
     ``reach_pytorch_model`` with ``input_shape``: the walker tracks the
     tensor shape of the flat set between the nodes, so the second and third
-    Reduce act on the right axis. The neighbour that passes of the marked
-    ``reach_layer`` cells."""
+    Reduce act on the right axis. The neighbor of the ``reach_layer``
+    cells, where the shape is known."""
     nodes, inits, shape = [], {}, (1, _RC, _RH, _RW)
     names = ["X"] + [f"R{k}" for k in range(len(_CHAINS[chain]) - 1)] + ["Y"]
     for k, (op, axes, keepdims) in enumerate(_CHAINS[chain]):
@@ -1324,7 +1337,7 @@ def test_reduce_chain_on_a_flat_set_of_a_matrix_through_the_model_is_sound(
         tmp_path, kind, data):
     """ReduceMean over axis 1, then ReduceSum over axis 1, of a flat set
     standing for a (1, 3, 4) tensor, as one graph with ``input_shape``: the
-    neighbour that passes of the marked flat ``reach_layer`` cell. The walker
+    neighbor of the flat ``reach_layer`` cell, where the shape is known. The walker
     must track the (1, 4) shape between the two nodes. On a box straddling
     zero and on the same box above zero, where the mean's divisor shows.
     Catches a shape recorded for the wrong
@@ -1470,6 +1483,7 @@ _FLAT_EXACT = [
     ("Star", "reach_layer", "ReduceSum", None, 1, (1, 8)),
     ("Zono", "reach_layer", "ReduceMean", [1], 0, (1, 8)),
     ("Zono", "reach_layer", "ReduceSum11", [0, 1], 1, (1, 8)),
+    ("Star", "reach_layer", "ReduceMean", [1, 2], 0, (1, 2, 2, 2)),
     ("Star", "model", "ReduceMean", [2], 0, (1, 2, 4)),
     ("Star", "model", "ReduceSum", [1], 1, (1, 2, 4)),
 ]
@@ -1483,7 +1497,10 @@ def test_exact_reduce_on_a_flat_set_is_the_exact_image(tmp_path, kind, route, op
                                                        axes, keepdims, shape):
     """``method='exact'`` on a flat set whose entries are an affine image of
     three predicate variables (a Star cut by a binding row; a Zono), through
-    ``reach_layer`` on a set standing for a (1, 8) row vector and, for the
+    ``reach_layer`` on a set standing for a (1, 8) row vector, with that
+    shape in the node (for the Star also a (1, 2, 2, 2) tensor averaged
+    over two axes of size 2, where a mean divided by the size of one axis
+    alone misses), and, for the
     Star, through a one-node ONNX model on a set standing for a (1, 2, 4)
     tensor (``input_shape`` given; the Reduce is the first node, so the
     placeholder's shape is the one it reads). ``reach_layer`` does not read
@@ -1507,8 +1524,8 @@ def test_exact_reduce_on_a_flat_set_is_the_exact_image(tmp_path, kind, route, op
         sets = reach_model(load_onnx(path), made, "exact", what,
                            input_shape=shape[1:])
     else:
-        sets = reach_one_layer(_reducer(op, axes, keepdims), [made], "exact",
-                               what)
+        sets = _reach_with_shape(_reducer(op, axes, keepdims), [made], "exact",
+                                 what, shape)
     assert len(sets) == 1, f"{what}: {len(sets)} sets for one linear map"
     computed = rational.star(sets[0])
     assert len(computed[0]) == len(pieces[0].c), (
@@ -1530,21 +1547,11 @@ def test_exact_reduce_on_a_flat_set_is_the_exact_image(tmp_path, kind, route, op
 # --------------------------------------------------------------------------- #
 # Flat sets: entry routes without a tracked shape, and routes that refuse      #
 # --------------------------------------------------------------------------- #
-_NO_TRACKED_SHAPE = known_bug(
-    12, "a flat set reached through an ONNX model whose input has rank 3, "
-        "without input_shape, gets no tracked tensor shape when the "
-        "placeholder forward fails, and the Reduce then takes the flat "
-        "kernel, which reads axis 1 as every entry: ReduceSum over axis 1 of "
-        "a set standing for a (1, 3, 4) tensor returns one entry where the "
-        "model has four (registry SHAPE-2, on the path where no shape is "
-        "tracked; the kernel's reading of axis 1 is AFFINE-4)")
-
 _K3 = ("Star", "Zono", "Box")
 _NO_SHAPE_CELLS = (
     [(kind, "row-vector", axis) for kind in _K3 for axis in (0, 1)]
     + [(kind, "behind-a-mul", axis) for kind in _K3 for axis in (0, -1, 2)]
-    + [pytest.param("Star", "behind-a-mul", 1, marks=_NO_TRACKED_SHAPE,
-                    id="Star-behind-a-mul-1")])
+    + [pytest.param("Star", "behind-a-mul", 1, id="Star-behind-a-mul-1")])
 
 
 @pytest.mark.parametrize("kind,tensor,axis", _NO_SHAPE_CELLS)
@@ -1558,8 +1565,8 @@ def test_reduce_through_a_model_without_input_shape_refuses_or_is_sound(
     (keepdims=0) over axis 0, -1, 2 or 1 of a set standing for a (1, 3, 4)
     tensor; both placeholders, (1, 12) and (12,), fail at the Mul, so no
     shape is tracked and the Reduce takes the flat kernel, which knows no
-    shape: it must refuse, or hold every output (axis 1 is wrong today,
-    marked; the batch axis is the identity, -1 and 2 are refused). Catches
+    shape: it must refuse, or hold every output (the rule refuses every
+    named axis without the shape). Catches
     the unbatched placeholder tried first (the batch-axis reduction of a
     row vector then sums every entry), and a handler that, with no shape,
     takes the set for a row vector (axis 2 then reads as the batch axis, -1
@@ -1661,20 +1668,8 @@ def test_reduce_sum_without_an_axes_input_on_a_flat_set_refuses_or_is_sound(
         assert_covered(sets, outputs, f"{what} via {route}")
 
 
-_SHAPE_RECORD_LOST = known_bug(
-    12, "an opset-13 ReduceSum with an empty constant axes input and "
-        "keepdims=0 loads as an onnx2torch module whose forward raises "
-        "(LOAD-12), so the shape-recording forward of the "
-        "whole model fails and no node gets a tensor shape, input_shape given "
-        "or not; another Reduce of the model then takes the flat kernel, "
-        "which reads axis 1 as every entry: ReduceMean over axis 1 of a set "
-        "standing for a (1, 3, 4) tensor, then that ReduceSum, returns a "
-        "quarter of the true output (SHAPE-8; the kernel's reading of "
-        "axis 1 is AFFINE-4)")
-
-
 @pytest.mark.parametrize("keepdims", [
-    pytest.param(0, marks=_SHAPE_RECORD_LOST, id="keepdims0"),
+    pytest.param(0, id="keepdims0"),
     pytest.param(1, id="keepdims1")])
 def test_reduce_in_a_model_whose_shape_record_fails_refuses_or_is_sound(
         tmp_path, keepdims):
@@ -1699,3 +1694,263 @@ def test_reduce_in_a_model_whose_shape_record_fails_refuses_or_is_sound(
     except NotImplementedError:
         return
     assert_covered(sets, replay_onnx(path64, samples(lo, hi), [1, 3, 4]), what)
+
+
+# --------------------------------------------------------------------------- #
+# Flat sets with the tensor shape handed to the rule                          #
+# --------------------------------------------------------------------------- #
+# A flat set of 12 entries standing for a (1, 3, 4) tensor: the rows (axis 1,
+# a mean over 3), the columns (axis 2), a negative axis, the batch axis with
+# the columns, and ReduceMax over the batch axis (size 1: the input itself).
+_SHAPE_GIVEN = [("ReduceMean", [1], 0), ("ReduceSum", [2], 1), ("ReduceMean", [-1], 0),
+                ("ReduceSum11", [0, 2], 0), ("ReduceMax", [0], 0)]
+
+
+def _exact_tensor_reduction(x, op, axes, shape):
+    """The ONNX reduction of the tensor `x` (fractions, row-major) of
+    `shape`, flat in row-major order. ReduceMax is only asked over axes of
+    size 1, where it is its input."""
+    t = np.array(list(x), dtype=object).reshape(shape)
+    if op == "ReduceMax":
+        return t.reshape(-1)
+    reduced = tuple(sorted({a % len(shape) for a in axes}))
+    total = np.sum(t, axis=reduced, keepdims=True)
+    if op == "ReduceMean":
+        total = total / int(np.prod([shape[a] for a in reduced]))
+    return total.reshape(-1)
+
+
+@pytest.mark.parametrize("op,axes,keepdims", _SHAPE_GIVEN, ids=_rid)
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
+def test_reduce_of_a_flat_set_with_its_shape_given_holds_the_exact_image(kind, op, axes,
+                                                                        keepdims):
+    """Soundness test. A flat set of 12 entries standing for a (1, 3, 4)
+    tensor through `reach_layer` with the shape in `node.shapes`. The
+    result has the output's entry count, and, in fractions with no slack:
+    for a Star (cut by a binding row) and a Zono, at every vertex of the
+    predicate box the exact reduction of the stored input point lies within
+    the result's rounding radius of the stored output point; for a Box, its
+    bounds hold the exact reduction of the input's bounds (every weight is
+    positive). Catches a rule that ignores the shape (one entry for a mean
+    over the rows), the rows read as the columns, mean and sum swapped, a
+    mean whose divisor is not covered by the radius or the outward rounding,
+    and ReduceMax over the batch axis (size 1) answered as anything but its
+    input."""
+    shape = (1, 3, 4)
+    layer = _reducer(op, axes, keepdims)
+    out_n = int(np.prod(_reduced_shape(shape, axes, keepdims)))
+    what = f"{op}(axes={axes}, keepdims={keepdims}) on {kind} with shape {shape}"
+    if kind == "Box":
+        lo, hi = flat_box(12, seed=17)
+        out = _reach_with_shape(layer, [Box(lo.copy(), hi.copy())], "approx", what, shape)
+        assert len(out) == 1 and out[0].dim == out_n, f"{what}: {out}"
+        want_lo = _exact_tensor_reduction(map(Fraction, lo), op, axes, shape)
+        want_hi = _exact_tensor_reduction(map(Fraction, hi), op, axes, shape)
+        got_lo = [Fraction(float(v)) for v in np.asarray(out[0].lb).reshape(-1)]
+        got_hi = [Fraction(float(v)) for v in np.asarray(out[0].ub).reshape(-1)]
+        bad = [i for i in range(out_n) if got_lo[i] > want_lo[i] or got_hi[i] < want_hi[i]]
+        assert not bad, f"{what}: entries {bad} do not hold the exact bounds"
+        return
+    made = _low_rank_flat(kind, 12)[0]
+    out = _reach_with_shape(layer, [made], "approx", what, shape)
+    assert len(out) == 1 and out[0].dim == out_n, (
+        f"{what}: {len(out)} sets of {[s.dim for s in out]} entries, the output has {out_n}")
+    stored_in = (np.hstack([made.c, made.V]) if kind == "Zono" else made.V)
+    res = out[0]
+    stored_out = (np.hstack([res.c, res.V]) if kind == "Zono" else res.V)
+    radius = [Fraction(float(v)) for v in np.asarray(res.rounding_radius).reshape(-1)]
+    for vertex in itertools.product([-1, 1], repeat=stored_in.shape[1] - 1):
+        a = [Fraction(1)] + [Fraction(v) for v in vertex]
+        x = [sum((Fraction(float(w)) * aj for w, aj in zip(row, a)), Fraction(0)) for row in stored_in]
+        y = [sum((Fraction(float(w)) * aj for w, aj in zip(row, a)), Fraction(0)) for row in stored_out]
+        exact = _exact_tensor_reduction(x, op, axes, shape)
+        bad = [i for i in range(out_n) if abs(exact[i] - y[i]) > radius[i]]
+        assert not bad, (f"{what}: at the predicate vertex {vertex} the entries {bad} are "
+                         f"further from the exact image than the rounding radius")
+
+
+# --------------------------------------------------------------------------- #
+# The rounding radius of the image path                                       #
+# --------------------------------------------------------------------------- #
+_RADIUS_H, _RADIUS_W, _RADIUS_C, _RADIUS_N = 3, 4, 3, 3
+_RADIUS_CASES = {"mean-hw-kept": ("ReduceMean", [2, 3], 1),
+                 "sum-channels-flat": ("ReduceSum11", [1], 0),
+                 "mean-all-flat": ("ReduceMean", [1, 2, 3], 0),
+                 "sum-width-kept": ("ReduceSum11", [3], 1)}
+
+
+def _fractions(a):
+    return np.vectorize(lambda v: Fraction(float(v)), otypes=[object])(a)
+
+
+def _stored_columns(s):
+    """The center and the generators of a set, one row per stored entry."""
+    if isinstance(s, (ImageStar, Star)):
+        V = np.asarray(s.V)
+        return V.reshape(-1, V.shape[-1])
+    c = np.asarray(s.c).reshape(-1, 1)
+    return np.concatenate([c, np.asarray(s.V).reshape(c.size, -1)], axis=1)
+
+
+def _radius_input(kind, carried, rng):
+    """`(set, uncarried set, scale, predicate vertices)`: an image set whose
+    entries range over six decades, each with its own size shared by its
+    center and its three generators, the centers smaller than the
+    generators by 1e-4 to 1e-3; the ImageStar over the predicate box
+    [-1000, 1000]. `carried`: the same set after x -> 0.1 x + 1e8 and
+    x - 1e8, which leave a rounding radius; its exact points are 0.1 times
+    those of the uncarried set at the same predicate point."""
+    H, W, C, N = _RADIUS_H, _RADIUS_W, _RADIUS_C, _RADIUS_N
+    size = 10.0 ** rng.uniform(-3, 3, (H, W, C))
+    c = rng.choice([-1, 1], (H, W, C)) * size * 10.0 ** rng.uniform(-4, -3, (H, W, C))
+    G = rng.choice([-1, 1], (H, W, C, N)) * size[..., None] * rng.uniform(0.3, 1.0, (H, W, C, N))
+    n = H * W * C
+    if kind == "ImageStar":
+        s0 = ImageStar(np.concatenate([c[..., None], G / 1000.0], axis=-1), np.zeros((0, N)),
+                       np.zeros(0), -1000.0 * np.ones(N), 1000.0 * np.ones(N), H, W, C)
+        vertices = [1000.0 * np.array(v) for v in itertools.product([-1, 1], repeat=N)]
+        flat = s0.to_star()
+    else:
+        s0 = ImageZono(c.reshape(-1, 1), G.reshape(-1, N), H, W, C)
+        vertices = [np.array(v, dtype=float) for v in itertools.product([-1, 1], repeat=N)]
+        flat = s0.to_zono()
+    if not carried:
+        return s0, s0, Fraction(1), vertices
+    # to_star and to_zono are the flat views in the stored (height, width,
+    # channel) order, which to_image_star and to_image_zono read back.
+    f = flat.affine_map(0.1 * np.eye(n), np.full(n, 1e8)).affine_map(np.eye(n), np.full(n, -1e8))
+    back = f.to_image_star(H, W, C) if kind == "ImageStar" else f.to_image_zono(H, W, C)
+    return back, s0, Fraction(1, 10), vertices
+
+
+def _exact_image_reduction(x_hwc, op, axes, keepdims):
+    """The ONNX reduction of an image stored (height, width, channel), over
+    the axes of its (1, C, H, W) tensor, in the layout the result stores."""
+    t = np.transpose(x_hwc, (2, 0, 1))
+    reduced = tuple(a - 1 for a in axes)
+    total = np.sum(t, axis=reduced, keepdims=True)
+    if op == "ReduceMean":
+        total = total / int(np.prod([t.shape[a] for a in reduced]))
+    return np.transpose(total, (1, 2, 0)).reshape(-1) if keepdims else total.reshape(-1)
+
+
+@pytest.mark.parametrize("carried", [False, True], ids=["own", "carried"])
+@pytest.mark.parametrize("case", list(_RADIUS_CASES))
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_reduce_of_an_image_set_holds_the_exact_image_within_its_radius(kind, case, carried):
+    """Soundness test. ReduceMean and ReduceSum of an image set, kept as an
+    image or flat, decided in fractions with no slack: at every vertex of
+    the predicate box the exact reduction of the exact input point lies
+    within the result's rounding radius of the stored output point. The
+    input's entries range over six decades with small centers, so the
+    rounding of the sums shows; `carried` gives the input a rounding
+    radius of its own. Catches a result without a radius of its own
+    rounding, a radius that leaves out the generators or the size of the
+    predicate variables, a result that drops the input's radius, and a kept
+    image whose radius is stored in another layout."""
+    rng = np.random.default_rng(7)
+    s, s0, scale, vertices = _radius_input(kind, carried, rng)
+    if carried and not np.any(np.asarray(s.rounding_radius) > 0):
+        pytest.fail("setup: the carried input has no rounding radius")
+    op, axes, keepdims = _RADIUS_CASES[case]
+    what = f"{op}(axes={axes}, keepdims={keepdims}) on {kind} ({'carried' if carried else 'own'})"
+    out = reach_one_layer(_reducer(op, axes, keepdims), [s], "approx", what)[0]
+    V0, Vout = _fractions(_stored_columns(s0)), _fractions(_stored_columns(out))
+    radius = np.asarray(out.rounding_radius).reshape(-1)
+    for a in vertices:
+        af = np.array([Fraction(float(x)) for x in a], dtype=object)
+        exact_in = scale * (V0[:, 0] + V0[:, 1:].dot(af))
+        stored_out = Vout[:, 0] + Vout[:, 1:].dot(af)
+        exact = _exact_image_reduction(
+            exact_in.reshape(_RADIUS_H, _RADIUS_W, _RADIUS_C), op, axes, keepdims)
+        bad = [i for i in range(len(exact))
+               if abs(exact[i] - stored_out[i]) > Fraction(float(radius[i]))]
+        assert not bad, (f"{what}: {len(bad)} of {len(exact)} entries are further from the "
+                         f"exact image than the rounding radius at the vertex {a}")
+
+
+@pytest.mark.parametrize("keepdims", [0, 1])
+def test_reduce_of_an_image_zono_without_generators_holds_its_center(keepdims):
+    """Soundness test. An ImageZono with no generator (a single point),
+    ReduceMean over the height and width: the result holds the exact mean of
+    the point within its rounding radius, in fractions. Catches the
+    reshapes that cannot place zero generator columns (a crash)."""
+    H, W, C = 2, 3, 2
+    c = np.arange(H * W * C, dtype=np.float64) / 3.0
+    z = ImageZono(c.reshape(-1, 1), np.zeros((H * W * C, 0)), H, W, C)
+    what = f"ReduceMean(axes=[2, 3], keepdims={keepdims}) on a point ImageZono"
+    out = reach_one_layer(_reducer("ReduceMean", [2, 3], keepdims), [z], "approx", what)[0]
+    exact = _exact_image_reduction(_fractions(c.reshape(H, W, C)), "ReduceMean", [2, 3], keepdims)
+    got = _fractions(np.asarray(out.c).reshape(-1))
+    radius = _fractions(np.asarray(out.rounding_radius).reshape(-1))
+    assert len(got) == C, f"{what}: {len(got)} entries, the output has {C}"
+    bad = [i for i in range(C) if abs(exact[i] - got[i]) > radius[i]]
+    assert not bad, f"{what}: entries {bad} are further from the exact mean than the radius"
+
+
+# --------------------------------------------------------------------------- #
+# True outputs that only the rounding radius holds                            #
+# --------------------------------------------------------------------------- #
+_ETA = 5e-324  # the smallest subnormal float64
+
+
+def _radius_only_input(name):
+    """`(set, axes, predicate points)` of one cell of the test below. Each
+    set has no rounding radius of its own, so its stored points are its
+    exact points.
+
+    `subnormal-star`: an ImageStar of one pixel with two channels, the
+    first eta (the smallest subnormal float64) times its one predicate
+    variable in [-1, 1], the second 0. Their mean is eta/2 at most, which
+    float64 rounds to 0.
+    `subnormal-zono`: an ImageZono of the same two channels with twenty
+    generators, each eta in the first channel; every generator of the mean
+    rounds to 0, and the true outputs reach 10 eta.
+    `point-zono`: an ImageZono of one point, 2 x 3 x 2, whose first channel
+    is six decades larger than its second, averaged over the width: the
+    flat result is in (channel, height) order, the stored image in
+    (height, channel) order."""
+    if name == "subnormal-star":
+        V = np.zeros((1, 1, 2, 2))
+        V[0, 0, 0, 1] = _ETA
+        made = ImageStar(V, np.zeros((0, 1)), np.zeros(0), -np.ones(1), np.ones(1), 1, 1, 2)
+        return made, [1], [np.ones(1), -np.ones(1)]
+    if name == "subnormal-zono":
+        G = np.zeros((2, 20))
+        G[0] = _ETA
+        return ImageZono(np.zeros((2, 1)), G, 1, 1, 2), [1], [np.ones(20), -np.ones(20)]
+    sizes = np.arange(1, 7, dtype=np.float64).reshape(2, 3)
+    c = np.stack([sizes * 1e6 / 3, sizes / 3], axis=-1)
+    return ImageZono(c.reshape(-1, 1), np.zeros((12, 0)), 2, 3, 2), [3], [np.zeros(0)]
+
+
+@pytest.mark.parametrize("name", ["subnormal-star", "subnormal-zono", "point-zono"])
+def test_reduce_mean_holds_the_true_outputs_that_only_its_radius_covers(name):
+    """Soundness test. ReduceMean with a flat result, on image sets whose
+    stored result misses true outputs, so that only the rounding radius can
+    hold them (the inputs are described in `_radius_only_input`). Each true
+    output, the exact mean of an input point in fractions, must be a member
+    of the result widened by its radius, decided by the rational oracle.
+    Catches a mean whose radius leaves out the underflow of its division
+    (both subnormal cells), an image zonotope whose underflow is charged as
+    if it had no generators (`subnormal-zono`), and a flat result whose
+    radius is left in the stored (height, width, channel) order
+    (`point-zono`)."""
+    made, axes, points = _radius_only_input(name)
+    what = f"ReduceMean(axes={axes}, keepdims=0) on {name}"
+    out = reach_one_layer(_reducer("ReduceMean", axes, 0), [made], "approx", what)
+    assert len(out) == 1, f"{what}: {len(out)} sets for one linear map"
+    computed = rational.star(out[0])
+    if isinstance(made, ImageStar):
+        columns = _fractions(made.V.reshape(-1, made.V.shape[-1]))
+    else:
+        columns = _fractions(np.hstack([made.c.reshape(-1, 1), made.V]))
+    shape = (made.height, made.width, made.num_channels)
+    missed = []
+    for a in points:
+        x = columns[:, 0] + columns[:, 1:].dot(_fractions(a))
+        y = _exact_image_reduction(x.reshape(shape), "ReduceMean", axes, 0)
+        if not rational.member(computed, list(y)):
+            missed.append(a.tolist())
+    assert not missed, (f"{what}: the exact mean at the predicate points {missed} is not "
+                        f"in the result widened by its radius")

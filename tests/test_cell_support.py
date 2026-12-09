@@ -19,6 +19,7 @@ import torch.nn as nn
 from onnx import TensorProto, helper
 
 import n2v.sets
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -735,7 +736,9 @@ def test_reach_one_layer_fails_on_an_empty_result_and_lets_a_refusal_through(
     monkeypatch.setattr(CS, "reach_layer", stub)
     assert CS.reach_one_layer("keep", parts, "approx", "keep",
                               lp_solver="highs") == parts
-    assert calls == [("keep", parts, "approx", {"lp_solver": "highs"})]
+    assert calls == [("keep", parts, "approx",
+                      {"node": NodeInputs(),
+                       "options": RuleOptions(lp_solver="highs")})]
     assert CS.reach_one_layer("keep", parts[0], "approx", "one") == [parts[0]]
     with pytest.raises(AssertionError, match="drop: reach_layer returned no "
                                              "sets for 3"):

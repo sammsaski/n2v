@@ -2,22 +2,22 @@
 
 Cells:
 
-- Neg through ``reach_layer``, the dispatcher's ``_neg_sets_star`` (Star and
-  ImageStar), ``_neg_sets_zono`` (Zono and ImageZono), ``_neg_sets_box``,
-  ``_neg_sets_hexatope`` and ``_neg_sets_octatope``: one input set, several
+- Neg through reach_layer, the rules neg_star_exact (Star and
+  ImageStar), neg_zono_exact (Zono and ImageZono), neg_box_exact,
+  neg_hexatope_exact and neg_octatope_exact: one input set, several
   input sets at once (the box cut into three parts of different sizes) and a
   Star or ImageStar with a binding constraint row that is not a box row, on
   data scaled by 8 (bounds well beyond plus and minus 1, widths above 2).
+  After a float64 Linear layer with weights that are not dyadic, the Neg of
+  a Star, a Zono and a Hexatope keeps the rounding radius the Linear rule
+  put on the set.
   The kernel never reads ``method``: a flat Star runs under ``'exact'`` (the
   stronger check) for one and several sets, under both methods for the
   binding row; Zono, Box, Hexatope and Octatope run under ``'approx'``, the
   only method the model entry lets them use.
-- A ``reach_layer`` list whose sets are of two families (registry REACH-6):
-  the dispatcher picks the Hexatope lane by the first set, and the Hexatope
-  helper maps an ImageZono through its own ``affine_map``, which returns a
-  flat Zono in the stored order (marked), while an ImageStar comes back as an
-  ImageStar (its passing neighbour). The orders that crash are not tested
-  here.
+- A ``reach_layer`` list whose sets are of two families: a Hexatope
+  followed by an ImageZono or by an ImageStar is refused, or each set is
+  answered in the tensor's own layout.
 - The three-node chain affine, Neg, affine through ``reach_pytorch_model``
   on an ONNX graph: Gemm, Neg, Gemm for the five flat kinds; Conv, Neg, Conv
   with asymmetric kernels for the two image kinds; an exact ReLU in front of
@@ -51,11 +51,16 @@ height, width, channel; image outputs are compared with ``out_chw``, which
 also checks the stored height, width and channel count of every result.
 """
 
+from decimal import Decimal, localcontext
+
 import numpy as np
 import pytest
+import torch
+import torch.nn as nn
 from onnx import helper
 from onnx2torch.node_converters.neg import OnnxNeg
 
+from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
 from tests._oracles.membership import rows, uncovered
@@ -64,7 +69,6 @@ from tests.cell_support import (FLAT_KINDS, assert_covered,
                                 flat_box, flat_set, image_set, pixel_box,
                                 reach_model, reach_one_layer, replay_onnx,
                                 replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
 
 # A flat input of four entries: entry 0 straddles zero, entry 1 is positive,
 # entry 2 has zero width at a nonzero value, entry 3 is negative. The box is
@@ -254,6 +258,45 @@ def test_neg_layer_on_image_sets_holds_every_output(kind, method, inputs):
 # --------------------------------------------------------------------------- #
 # The chain affine, Neg, affine through the model entry point                   #
 # --------------------------------------------------------------------------- #
+# A point and a float64 Linear layer whose weights and bias are not dyadic:
+# W x + b is rounded, so the Linear rule gives its result a rounding radius,
+# and the real value lies beside the computed center.
+_POINT = np.array([0.1, 0.2, 0.3])
+_W_ROUNDED = [[0.1, 0.2, 0.3], [0.7, -0.3, 0.11]]
+_B_ROUNDED = [0.013, -0.029]
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Hexatope"])
+def test_neg_after_a_rounding_linear_layer_holds_the_real_value(kind):
+    """Soundness test. The point (0.1, 0.2, 0.3) as a set of zero width, a
+    float64 Linear layer with W = [[0.1, 0.2, 0.3], [0.7, -0.3, 0.11]] and
+    b = [0.013, -0.029], then Neg, each through reach_layer: the real value
+    -(W x + b), computed with 60 decimal digits from the layer's own float64
+    parameters and the point's float64 entries, lies in `bounds()` of the
+    result, entry by entry, with no tolerance. Catches a Neg that drops the
+    rounding radius the Linear rule put on the set. The Hexatope, whose
+    negation goes through `affine_map`, is the neighbor."""
+    linear = nn.Linear(3, 2).double().eval()
+    with torch.no_grad():
+        linear.weight.copy_(torch.tensor(_W_ROUNDED, dtype=torch.float64))
+        linear.bias.copy_(torch.tensor(_B_ROUNDED, dtype=torch.float64))
+    W = linear.weight.detach().numpy()
+    b = linear.bias.detach().numpy()
+    after_linear = reach_layer(linear, [flat_set(kind, _POINT, _POINT)], 'approx')
+    result = reach_layer(OnnxNeg(), after_linear, 'approx')
+    assert len(result) == 1, f"Neg on {kind}: {len(result)} sets for one"
+    lb, ub = (np.asarray(v, dtype=np.float64).reshape(-1)
+              for v in result[0].bounds())
+    with localcontext() as ctx:
+        ctx.prec = 60
+        for i in range(2):
+            real = -(sum(Decimal(float(W[i, j])) * Decimal(float(_POINT[j]))
+                         for j in range(3)) + Decimal(float(b[i])))
+            assert Decimal(float(lb[i])) <= real <= Decimal(float(ub[i])), (
+                f"Linear then Neg on {kind}: entry {i}, real value {real:.20e} "
+                f"outside [{lb[i]!r}, {ub[i]!r}]")
+
+
 _W1 = np.array([[1, -2, 1, 0], [2, 1, 0, -1], [-1, 1, 2, 1], [0, -1, 1, 2]],
                np.float32) / 4
 _B1 = np.array([0.25, -0.5, 0.125, 0.75], np.float32)
@@ -415,17 +458,9 @@ def test_conv_neg_relu_conv_with_the_ibp_prepass_on_an_image(tmp_path):
 # --------------------------------------------------------------------------- #
 # A reach_layer list of two set families                                        #
 # --------------------------------------------------------------------------- #
-_LANE_BY_FIRST_SET = known_bug(
-    7, "REACH-6: reach_layer picks the kernel by the first set of the list; "
-       "Neg on a Hexatope followed by an ImageZono maps the ImageZono "
-       "through the Hexatope helper's affine map, which returns a flat Zono "
-       "in the stored (height, width, channel) order, so every true output "
-       "of that set lies outside it in the tensor's order")
-
-
 @pytest.mark.parametrize("first,second", [
     ("Hexatope", "ImageStar"),
-    pytest.param("Hexatope", "ImageZono", marks=_LANE_BY_FIRST_SET)])
+    ("Hexatope", "ImageZono")])
 def test_neg_layer_on_a_list_mixing_set_families_refuses_or_holds_every_output(
         first, second):
     """``reach_layer`` of Neg on a Hexatope of a (2, 3, 5) tensor followed by
@@ -433,7 +468,7 @@ def test_neg_layer_on_a_list_mixing_set_families_refuses_or_holds_every_output(
     or ``ValueError``), or each returned set holds every true output in the
     tensor's own layout. Catches a lane that hands a later set of another
     family to a kernel written for the first one and returns it in the wrong
-    layout (the ImageZono order, marked) or un-negated."""
+    layout (the ImageZono order) or un-negated."""
     lo, hi = _SCALE * _ILO, _SCALE * _IHI
     sets = [flat_set(first, lo.reshape(-1), hi.reshape(-1)),
             image_set(second, lo, hi)]

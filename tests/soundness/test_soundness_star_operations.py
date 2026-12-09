@@ -64,6 +64,7 @@ from scipy.optimize import linprog
 import n2v.sets.star as star_module
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets import HalfSpace, Star
+from n2v.sets.image_star import ImageStar
 from n2v.sets.plot import star_vertices
 from n2v.sets.star import fresh_predicate_tag
 from n2v.utils.lpsolver import LPFailure
@@ -1115,6 +1116,54 @@ def test_ensure_finite_predicate_box_under_injected_bound_lps(injected,
                          np.array([[1.0], [1.0], [0.0]]))
         with pytest.raises(ValueError):
             open_star.with_finite_predicate_box()
+
+
+@pytest.mark.parametrize("name", ["no-box", "half-open", "lower-missing"])
+def test_image_star_with_finite_predicate_box_gives_the_box_of_its_flat_star(
+        name):
+    """API unit test. `ImageStar.with_finite_predicate_box` of an image star
+    without a finite box gives the box that the method of its flat star
+    gives, entry for entry, over the same arrays (V, C and d shared, the
+    image shape, the rounding radius and the token kept), and leaves the
+    input as it was. Catches a box solved on another set, an image star
+    rebuilt from copies or with a new token, and the input changed in
+    place."""
+    _, star = _finite_box_case(name)
+    image = star.to_image_star(1, star.dim, 1)
+    image.rounding_radius = np.full((1, star.dim, 1), 2.0 ** -40)
+    box_before = (image.predicate_lb, image.predicate_ub)
+    flat, flat_empty = star.with_finite_predicate_box()
+    out, empty = image.with_finite_predicate_box()
+    assert empty is False and flat_empty is False
+    assert type(out) is ImageStar and out is not image
+    assert np.array_equal(out.predicate_lb, flat.predicate_lb)
+    assert np.array_equal(out.predicate_ub, flat.predicate_ub)
+    assert out.V is image.V and out.C is image.C and out.d is image.d
+    assert (out.height, out.width, out.num_channels) == (1, star.dim, 1)
+    assert out.rounding_radius is image.rounding_radius
+    assert out.token == image.token
+    assert (image.predicate_lb, image.predicate_ub) == box_before
+
+
+def test_image_star_with_finite_predicate_box_keeps_a_finite_box_reports_empty_and_refuses():
+    """API unit test. An image star whose box is finite is returned as it is
+    (the same object, no LP), even when its rows empty it; one whose rows
+    contradict each other without a box is the same object with True; one
+    with a variable unbounded over its rows is refused with `ValueError`.
+    Catches an LP run on a finite box, an empty set answered with a box,
+    and an unbounded variable answered."""
+    finite = Exact.of(*_EMPTINESS["empty-by-rows"]).star().to_image_star(
+        1, 1, 2)
+    assert finite.with_finite_predicate_box() == (finite, False)
+    empty = Exact.of(*_EMPTINESS["empty-by-rows-no-box"]).star(
+        ).to_image_star(2, 1, 1)
+    out, is_empty = empty.with_finite_predicate_box()
+    assert out is empty and is_empty is True
+    open_star = Star(np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0]]),
+                     np.array([[1.0]])).to_image_star(1, 1, 1)
+    with pytest.raises(ValueError):
+        open_star.with_finite_predicate_box()
+
 
 def _scaled_star_with_members(seed, trial):
     """The star ``x = a`` over ``C a <= d`` with no predicate box that draw

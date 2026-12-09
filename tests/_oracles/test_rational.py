@@ -19,6 +19,7 @@ from scipy.optimize import linprog
 
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.sets.hexatope import DifferenceConstraintSystem
+from n2v.sets.image_star import ImageStar
 from n2v.sets.octatope import UTVPIConstraintSystem
 from tests._oracles import rational as R
 
@@ -391,12 +392,18 @@ def test_meets_box_is_exact():
 # --------------------------------------------------------------------------- #
 # Membership of many points, with remembered certificates                       #
 # --------------------------------------------------------------------------- #
+def _stored(star):
+    """A star over the stored arrays of ``star``, with a rounding radius of
+    zero: what the oracle is asked about is then the arrays themselves."""
+    return Star(star.V, star.C, star.d, star.predicate_lb, star.predicate_ub)
+
+
 def _sets_to_ask():
     hexagon = R.star(Zono(np.zeros((2, 1)),
                           np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 1.0]])))
-    slanted = R.star(
+    slanted = R.star(_stored(
         Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1))).affine_map(
-            np.array([[1.0, 0.5], [-0.25, 1.0]]), np.array([[0.5], [0.0]])))
+            np.array([[1.0, 0.5], [-0.25, 1.0]]), np.array([[0.5], [0.0]]))))
     triangle = R.halfspaces([[-1, 0], [0, -1], [1, 1]], [0, 0, 1])
     return {"hexagon": hexagon, "slanted": slanted, "triangle": triangle,
             "relaxation": tuple(_triangle_relaxation())}
@@ -677,13 +684,14 @@ def test_vertices_spread_over_two_sets_are_not_a_proof():
 # End to end on a set n2v computed                                              #
 # --------------------------------------------------------------------------- #
 def test_one_ulp_in_a_stored_array_is_reported():
-    """An affine map with dyadic data is exact in float64, so the computed star
-    passes with no slack. Moving one stored number by one unit in the last
-    place is enough to fail."""
+    """An affine map with dyadic data is exact in float64, so the stored arrays
+    of the computed star hold the image with no slack. Read as a star with no
+    rounding radius, they pass, and moving one stored number by one unit in
+    the last place is enough to fail."""
     W, c = [[1, F(1, 2)], [F(-1, 4), 1]], [F(1, 2), 0]
     pieces = R.affine(R.box(*SQUARE), W, c)
-    star = Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1))).affine_map(
-        np.array(W, dtype=float), np.array(c, dtype=float).reshape(2, 1))
+    star = _stored(Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1))).affine_map(
+        np.array(W, dtype=float), np.array(c, dtype=float).reshape(2, 1)))
     assert R.escapes(pieces, R.star(star)) == []
     assert _extra(pieces, [R.star(star)]) == []
 
@@ -767,3 +775,146 @@ def test_an_unbounded_or_point_set_has_its_own_vertex_answer():
     assert R.set_vertices(R.star(point)) == [(F(1), F(2))]
     empty = Star(np.array([[1.0], [2.0]]), np.zeros((1, 0)), np.array([[-1.0]]))
     assert R.set_vertices(R.star(empty)) == []
+
+
+# --------------------------------------------------------------------------- #
+# The rounding radius                                                           #
+# --------------------------------------------------------------------------- #
+# The unit square, stored exactly (center and half-width 1/2), with a radius
+# of two floats that are not dyadic fractions. The rationals they are, F(0.1)
+# and F(0.3), are not one tenth and three tenths, so a radius converted any
+# other way than exactly moves the boundary.
+TENTH, THREE_TENTHS = F(0.1), F(0.3)
+BEYOND = 1 + F(1, 2 ** 60)             # one part in 2^60 more
+HALF = F(1, 2)
+STORED_CORNERS = [(F(0), F(0)), (F(0), F(1)), (F(1), F(0)), (F(1), F(1))]
+
+
+def _square_with_radius(radius):
+    """The unit square as a Star, with its rounding radius set by hand: the
+    exact set may lie up to ``radius`` away from the stored square in each
+    entry."""
+    s = Star.from_bounds(np.zeros((2, 1)), np.ones((2, 1)))
+    s.rounding_radius = np.array(radius, dtype=float)
+    return s
+
+
+@pytest.mark.parametrize("y, covered", [
+    ([1 + TENTH, HALF], True), ([-TENTH, HALF], True),
+    ([HALF, 1 + THREE_TENTHS], True), ([1 + TENTH, -THREE_TENTHS], True),
+    ([1 + F(1, 10), HALF], True),          # one tenth is below F(0.1)
+    ([1 + TENTH * BEYOND, HALF], False), ([-TENTH * BEYOND, HALF], False),
+    ([HALF, 1 + THREE_TENTHS * BEYOND], False),
+    ([HALF, -THREE_TENTHS * BEYOND], False),
+    ([HALF, 1 + F(3, 10)], False),         # three tenths is above F(0.3)
+    ([1 + THREE_TENTHS, HALF], False),     # entry 1's radius, in entry 0
+])
+def test_a_miss_equal_to_the_radius_is_covered_and_a_larger_one_is_not(
+        y, covered):
+    computed = R.star(_square_with_radius([0.1, 0.3]))
+    assert computed.radius == [TENTH, THREE_TENTHS]
+    assert TENTH > F(1, 10) and THREE_TENTHS < F(3, 10)
+    assert R.member(computed, y) is covered
+    holder = R.Membership(computed)
+    assert [holder(y), holder(y)] == [covered, covered]
+    assert R.meets_box(computed, y, y) is covered
+
+
+def test_a_set_with_the_radius_zero_is_read_as_stored():
+    computed = R.star(Star.from_bounds(np.zeros((2, 1)), np.ones((2, 1))))
+    assert computed.radius == [0, 0] and R.widened(computed) is computed
+    assert R.member(computed, [1, HALF])
+    for y in ([1 + F(1, 2 ** 200), HALF], [1 + TENTH, HALF],
+              [HALF, -THREE_TENTHS]):
+        assert not R.member(computed, y) and not R.Membership(computed)(y)
+
+
+def test_the_exact_image_escapes_only_beyond_the_radius():
+    """The stored square with the radius (F(0.1), F(0.3)) covers the box that
+    reaches exactly that far, and no box that reaches one part in 2^60
+    farther in either entry. The escaped vertices are the ones beyond."""
+    computed = R.star(_square_with_radius([0.1, 0.3]))
+    low, high = [-TENTH, -THREE_TENTHS], [1 + TENTH, 1 + THREE_TENTHS]
+    reach = R.box(low, high)
+    assert R.escapes(reach, computed) == []
+    assert R.straddlers(reach, computed) == []
+    right = 1 + TENTH * BEYOND
+    assert R.escapes(R.box(low, [right, high[1]]), computed) == [
+        (0, (right, low[1])), (0, (right, high[1]))]
+    bottom = -THREE_TENTHS * BEYOND
+    assert R.escapes(R.box([low[0], bottom], high), computed) == [
+        (0, (low[0], bottom)), (0, (high[0], bottom))]
+    # The stored square alone holds none of the four corners.
+    stored = tuple(computed)
+    assert len(R.escapes(reach, stored)) == 4
+
+
+def test_the_other_direction_reads_the_stored_set_without_the_radius():
+    """The vertices asked whether they are true outputs are those of the
+    stored square: the exact image [0, 1]^2 reaches every one. The corners
+    of the widened square are not true outputs, and a method that claimed
+    the exact image would be reported for them."""
+    computed = R.star(_square_with_radius([0.1, 0.3]))
+    exact = R.box([0, 0], [1, 1])
+    assert R.set_vertices(computed) == STORED_CORNERS
+    assert R.unreached(exact, R.set_vertices(computed)) == []
+    corners = sorted(product([-TENTH, 1 + TENTH],
+                             [-THREE_TENTHS, 1 + THREE_TENTHS]))
+    assert set(corners) <= set(R.set_vertices(R.widened(computed)))
+    assert [y for _, y in R.unreached(exact, corners)] == corners
+
+
+# An image of height 2, width 3 and 4 channels whose pixel at height 0, width
+# 1, channel 3 has the radius 1/2: in the stored order (height, width,
+# channel) it is entry 7; in the tensor's order (channel, height, width) the
+# same number would be entry 19.
+IMAGE = (2, 3, 4)
+
+
+def _image_with_radius():
+    height, width, channels = IMAGE
+    V = np.zeros((height, width, channels, 2))
+    V[..., 0] = np.arange(height * width * channels).reshape(IMAGE)
+    V[1, 1, 3, 1] = 1.0                 # entry 19 moves by up to 1/4
+    s = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)),
+                  np.array([[-0.25]]), np.array([[0.25]]),
+                  height, width, channels)
+    radius = np.zeros(IMAGE)
+    radius[0, 1, 3] = 0.5
+    s.rounding_radius = radius
+    return s
+
+
+@pytest.mark.parametrize("entry, step, covered", [
+    (7, HALF, True), (7, -HALF, True), (7, HALF * BEYOND, False),
+    (19, F(1, 4), True), (19, HALF, False), (6, HALF, False),
+    (8, F(1, 4), False)])
+def test_an_image_radius_is_read_in_the_stored_order(entry, step, covered):
+    computed = R.star(_image_with_radius())
+    assert computed.radius == [F(int(k == 7), 2) for k in range(24)]
+    y = [F(k) for k in range(24)]
+    y[entry] += step
+    assert R.member(computed, y) is covered
+
+
+def test_an_infinite_radius_refuses_coverage_and_keeps_the_stored_arrays():
+    """The library writes +inf where it cannot bound an entry; reading that
+    as coverage would pass every value of the entry, so every coverage
+    question refuses. The stored arrays and their vertices are read as
+    stored."""
+    computed = R.star(_square_with_radius([np.inf, 0.3]))
+    assert computed.radius == [None, THREE_TENTHS]
+    assert R.set_vertices(computed) == STORED_CORNERS
+    for ask in (lambda: R.member(computed, [HALF, HALF]),
+                lambda: R.Membership(computed),
+                lambda: R.meets_box(computed, [0, 0], [1, 1]),
+                lambda: R.escapes(R.box([0, 0], [1, 1]), computed),
+                lambda: R.straddlers(R.box([0, 0], [1, 1]), computed)):
+        with pytest.raises(ValueError, match=r"\+inf"):
+            ask()
+
+
+def test_a_nan_or_negative_radius_is_refused_when_read():
+    for radius, match in (([np.nan, 0.0], "NaN"), ([-0.1, 0.0], "negative")):
+        with pytest.raises(ValueError, match=match):
+            R.star(_square_with_radius(radius))

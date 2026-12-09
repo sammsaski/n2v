@@ -43,19 +43,23 @@ import torch
 import torch.nn as nn
 from onnx import helper
 
+from n2v.errors import ModelError
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import NodeInputs
 from n2v.sets import Box, Star, Zono
+from n2v.sets.base import next_token
+from n2v.sets.halfspace import HalfSpace
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
-from tests._oracles import rational
+from n2v.utils.verify_specification import verify_specification
+from tests._oracles import interval_proof, rational
 from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_box, flat_set,
                                 hwc_index, image_set, image_split_cover,
                                 pixel_box, reach_model, reach_one_layer,
                                 replay_onnx, replay_torch, samples, save_onnx,
                                 split_cover)
-from tests.known_bugs import known_bug
 
 
 _BN_EPS = 0.25
@@ -231,7 +235,7 @@ def test_batchnorm1d_on_flat_sets_holds_the_exact_image(params, kind, variant):
     _bn_check(out, pieces, what, exact=kind in ("Star", "Zono"))
 
 
-# The Box kernel rounds its folding outward (_bn_fold_mag, _widen_sum). Its
+# The Box kernel rounds its folding outward. Its
 # bounds are checked against the exact endpoint images of the real-number
 # layer with non-dyadic float32 parameters, where float64 rounds. One
 # feature for every combination of: the sign of the scale (positive,
@@ -853,6 +857,43 @@ def test_batchnorm_without_running_statistics_is_refused(kind, route):
         reach_layer(bn, [s], "approx")
 
 
+# Channel 0 of an otherwise ordinary layer: (parameter, value, eps).
+_BN_DEGENERATE = {
+    "var-0-eps-0": ("running_var", 0.0, 0.0),
+    "var-negative": ("running_var", -1.0, 1e-5),
+    "mean-nan": ("running_mean", float("nan"), 1e-5),
+    "weight-inf": ("weight", float("inf"), 1e-5),
+    "bias-nan": ("bias", float("nan"), 1e-5),
+    "eps-inf": ("running_var", 1.0, float("inf")),
+}
+
+
+@pytest.mark.parametrize("kind", ["Box", "Star", "Zono", "Hexatope",
+                                  "Octatope", "ImageStar", "ImageZono"])
+@pytest.mark.parametrize("case", sorted(_BN_DEGENERATE))
+def test_batchnorm_with_degenerate_statistics_is_refused(case, kind):
+    """API unit test (a refusal). A layer whose running variance plus eps is
+    not positive in a channel, or whose mean or weight there is not finite,
+    has no real-number map y = s x + t in that channel (torch gives NaN).
+    A bias that is not finite and an eps of +inf are refused as well, as
+    the rules state. `reach_layer` must refuse it with `ModelError` on
+    every set type. Catches an answer for such a layer (a Box of infinite
+    bounds), a refusal that only the set constructor raises or that comes
+    as the overflow error of the map, and numpy's warning of the
+    division."""
+    name, value, eps = _BN_DEGENERATE[case]
+    if kind.startswith("Image"):
+        bn = nn.BatchNorm2d(2, eps=eps)
+        s = image_set(kind, *pixel_box(*_BN_CHW))
+    else:
+        bn = nn.BatchNorm1d(4, eps=eps)
+        s = flat_set(kind, *flat_box(4))
+    with torch.no_grad():
+        getattr(bn, name)[0] = value
+    with pytest.raises(ModelError):
+        reach_layer(bn.eval(), [s], "approx")
+
+
 # --------------------------------------------------------------------------- #
 # BatchNorm on a flat set that stands for an (N, C, ...) tensor                #
 # --------------------------------------------------------------------------- #
@@ -914,6 +955,35 @@ def test_batchnorm_on_a_flat_set_with_a_tensor_shape(name, kind, variant):
     _bn_check(out, pieces, what, exact=False)
 
 
+@pytest.mark.parametrize("name,kind", [
+    pytest.param(name, kind, id=f"{name}-{kind}")
+    for name in sorted(_BN_TENSOR_SHAPES) for kind in _BN_FLAT_KINDS])
+def test_batchnorm_rule_reads_the_tensor_shape_of_its_node(name, kind):
+    """Soundness: the cells of `test_batchnorm_on_a_flat_set_with_a_tensor_shape`
+    by a direct call of `reach_layer` that hands the tensor shape in
+    `NodeInputs.shapes`, as the graph walk does for other rules: every
+    torch output of a sample point is in a returned set (LP on the rows),
+    and the exact image of the box (rationals) is inside the result with
+    zero slack. Catches the rule's reading of the shape (the channel taken
+    for the last axis, the shift not expanded with the scale) and a refusal
+    of a flat set whose channels the shape gives."""
+    cls, shape, params = _BN_TENSOR_SHAPES[name]
+    bn = _bn_layer(cls, params).double()
+    n = int(np.prod(shape))
+    lo, hi = flat_box(n, seed=7)
+    lo, hi = 8.0 * lo, 8.0 * hi
+    what = f"{name} on a flat {kind} with its tensor shape, direct call"
+    out = reach_layer(bn, [flat_set(kind, lo, hi)], "approx",
+                      node=NodeInputs(shapes=((1,) + shape,)))
+    model = nn.Sequential(bn, nn.Flatten()).eval()
+    assert_covered(out, replay_torch(model, samples(lo, hi), (1,) + shape),
+                   what)
+    M, offset = _bn_affine_of(model, shape)
+    pieces = rational.affine(_bn_box_piece(lo.tolist(), hi.tolist()),
+                             M.tolist(), offset.tolist())
+    _bn_check(out, pieces, what, exact=False)
+
+
 def test_batchnorm1d_box_on_a_channel_by_length_tensor_holds_the_exact_endpoint_images():
     """The Box rounding cell of
     ``test_batchnorm1d_box_holds_the_exact_endpoint_images`` through the
@@ -948,40 +1018,22 @@ def test_batchnorm1d_box_on_a_channel_by_length_tensor_holds_the_exact_endpoint_
                        f"side): {worst}")
 
 
-def _bn_mixed_list_crash(kernel, exc, why):
-    return known_bug(
-        23, f"{kernel} handed a list whose second set is of another family "
-            f"raises {exc.__name__} ({why}) instead of the refusal of an "
-            f"unsupported combination (NotImplementedError) or of an input "
-            f"it cannot read (ValueError)", raises=exc)
-
-
 @pytest.mark.parametrize("kinds", [
-    pytest.param(("Star", "Zono"), id="star-then-zono",
-                 marks=_bn_mixed_list_crash(
-                     "batchnorm_star", TypeError,
-                     "'batchnorm_star expects Star or ImageStar'")),
-    pytest.param(("Zono", "Star"), id="zono-then-star",
-                 marks=_bn_mixed_list_crash(
-                     "batchnorm_zono", TypeError,
-                     "'batchnorm_zono expects Zono or ImageZono'")),
-    pytest.param(("Box", "Star"), id="box-then-star",
-                 marks=_bn_mixed_list_crash(
-                     "batchnorm_box", AttributeError,
-                     "the Box rule reads the Star's lb")),
+    pytest.param(("Star", "Zono"), id="star-then-zono"),
+    pytest.param(("Zono", "Star"), id="zono-then-star"),
+    pytest.param(("Box", "Star"), id="box-then-star"),
     pytest.param(("Hexatope", "Star"), id="hexatope-then-star")])
 def test_batchnorm_on_a_list_mixing_set_types_refuses_or_holds_every_output(
         kinds):
     """Two sets of different families in one ``reach_layer`` call (only a
-    direct call can build such a list). The dispatcher routes by the first
-    set; the kernel must refuse the other (``ValueError`` for an input it
-    cannot read, ``NotImplementedError`` for an unsupported combination) or
-    answer with sets that hold the torch outputs of both (LP on the rows;
-    the second box is moved by 4, so a result reused from the first set
-    misses them). Catches a kernel that maps the second set as if it were of
-    the first family, skips it, or repeats the first result. The Star, Zono
-    and Box rules crash today (one marked case each); the Hexatope lane maps
-    each set by its own affine map and is the passing neighbour."""
+    direct call can build such a list). The call must refuse it
+    (``ValueError`` for an input it cannot read, ``NotImplementedError`` for
+    an unsupported combination) or answer with sets that hold the torch
+    outputs of both (LP on the rows; the second box is moved by 4, so a
+    result reused from the first set misses them). Catches a kernel that
+    maps the second set as if it were of the first family, skips it, or
+    repeats the first result. One order is led by each of the Star, Zono,
+    Box and Hexatope rules."""
     bn = _bn_layer(nn.BatchNorm1d, _BN1D_PARAMS["mixed"])
     lo, hi = flat_box(5, seed=3)
     try:
@@ -1081,3 +1133,222 @@ def test_batchnorm_float64_layer_with_a_mean_that_float32_cannot_hold(kind):
     out = reach_one_layer(bn, input_set, "approx", what)
     assert_covered(out, replay_torch(bn, samples(lo, hi), shape), what,
                    out_chw=chw if image else None)
+
+
+# --------------------------------------------------------------------------- #
+# The rounding of the scale and the shift                                      #
+# --------------------------------------------------------------------------- #
+# The rules map by the float64 scale and shift, which differ from the
+# real-number s and t of the layer; the result must still hold the exact
+# output. Each layer here is float64 with one feature (one channel), on a set
+# that is one point x, and the exact output s x + t is decided in fractions.
+_BN_ALL_KINDS = _BN_FLAT_KINDS + ("ImageStar", "ImageZono")
+
+
+def _bn_point_layer(gamma, var, eps, mean, beta, image):
+    """A float64 eval-mode BatchNorm1d(1), or BatchNorm2d(1) for an image
+    set, with the given parameters."""
+    bn = (nn.BatchNorm2d if image else nn.BatchNorm1d)(1, eps=eps).double()
+    with torch.no_grad():
+        for target, value in ((bn.weight, gamma), (bn.running_var, var),
+                              (bn.running_mean, mean), (bn.bias, beta)):
+            target.fill_(value)
+    return bn.eval()
+
+
+def _bn_point_set(kind, x):
+    """The point x as a set of `kind` of one entry (a 1x1x1 image for the
+    image sets)."""
+    point = np.array([x])
+    if kind.startswith("Image"):
+        return image_set(kind, point.reshape(1, 1, 1), point.reshape(1, 1, 1))
+    return flat_set(kind, point, point)
+
+
+def _bn_bounds(out, what):
+    """The bounds of the one returned set (they hold its rounding radius),
+    as fractions."""
+    assert len(out) == 1, f"{what}: {len(out)} sets returned for one"
+    lb, ub = out[0].bounds()
+    return Fraction(float(np.ravel(lb)[0])), Fraction(float(np.ravel(ub)[0]))
+
+
+@pytest.mark.parametrize("kind", _BN_ALL_KINDS)
+def test_batchnorm_holds_the_exact_output_where_the_shift_rounds(kind):
+    """Soundness: gamma 1, var 2, eps 1/4 (s = 2/3), mean 7/2 and a beta
+    that nearly cancels s mean, at the point x = 1/4: the exact output
+    s x + beta - s mean is no float64 number, and the float64 shift misses
+    it by more than the rounding of the map. The bounds of the result
+    (which hold its rounding radius) must contain it. Catches a rule that
+    charges only the rounding of the map by the float64 scale and shift, or
+    leaves out the bound on the shift."""
+    beta = 2.334309895833333
+    bn = _bn_point_layer(1.0, 2.0, 0.25, 3.5, beta, kind.startswith("Image"))
+    what = f"BatchNorm with a rounded shift on a {kind} point"
+    out = reach_one_layer(bn, _bn_point_set(kind, 0.25), "approx", what)
+    s = Fraction(2, 3)
+    exact = s * Fraction(1, 4) + Fraction(beta) - s * Fraction(7, 2)
+    lb, ub = _bn_bounds(out, what)
+    assert lb <= exact <= ub, (f"{what}: bounds [{float(lb)!r}, {float(ub)!r}]"
+                               f" miss the exact output {float(exact)!r}")
+
+
+@pytest.mark.parametrize("kind", _BN_FLAT_KINDS[1:] + ("ImageStar", "ImageZono"))
+def test_batchnorm_keeps_the_rounding_radius_of_its_input(kind):
+    """Soundness: the point 1/3 of a set mapped by 3 x - 1, which float64
+    computes as 0 while the exact value of the stored numbers is about
+    -5.6e-17, so the mapped set is the point 0 with a rounding radius; then
+    a BatchNorm that is the identity (gamma 1, var 3/4, eps 1/4, mean 0,
+    beta 0). The bounds of the result must hold that exact value. Its
+    stored point is 0, so nothing but the input's radius holds it. Catches
+    a rule that rebuilds its result without the radius of its input, or
+    computes the new radius without it."""
+    third = 1.0 / 3.0
+    image = kind.startswith("Image")
+    before = _bn_point_set(kind, third)
+    if kind == "ImageStar":
+        before = before.affine_map(np.array([3.0]), np.array([-1.0]))
+    elif kind == "ImageZono":
+        before = before.to_zono().affine_map(np.array([[3.0]]), np.array([-1.0]))
+        before = before.to_image_zono(1, 1, 1)
+    else:
+        before = before.affine_map(np.array([[3.0]]), np.array([-1.0]))
+    exact = 3 * Fraction(third) - 1
+    lb, ub = _bn_bounds([before], f"the {kind} before the layer")
+    if not (lb <= exact <= ub and exact != 0):
+        pytest.fail(f"test setup: the {kind} before the layer misses its "
+                    f"exact value")
+    bn = _bn_point_layer(1.0, 0.75, 0.25, 0.0, 0.0, image=image)
+    what = f"identity BatchNorm on a {kind} with a rounding radius"
+    out = reach_one_layer(bn, before, "approx", what)
+    lb, ub = _bn_bounds(out, what)
+    assert lb <= exact <= ub, (f"{what}: bounds [{float(lb)!r}, {float(ub)!r}]"
+                               f" miss the exact value {float(exact)!r}")
+
+
+# Found by a search: the real scale gamma / sqrt(var + eps) lies more than one
+# unit in the last place above the float64 scale.
+_BN_LOW_SCALE = dict(gamma=0.9728154228850507, var=1.2462778561360766,
+                     eps=1e-5, mean=0.0, beta=0.0)
+
+
+def test_batchnorm_widens_the_input_radius_by_the_error_of_the_scale():
+    """Soundness: a Star and a Zono that are the point 0 with a rounding
+    radius of 1, so the exact input is any x in [-1, 1], through the
+    BatchNorm1d(1) of `_BN_LOW_SCALE` (mean 0, beta 0), whose float64 scale
+    lies more than one unit in the last place below the real scale s. The
+    exact outputs s x reach |s|, and the result widened by its radius must
+    hold them: proved by interval arithmetic at 100 bits, with s enclosed
+    from the stored parameters. Catches a rule that bounds the distance of
+    the float64 scale from s for the stored terms of the set but not for
+    its radius, whose result radius is then about the float64 scale."""
+    bn = _bn_point_layer(**_BN_LOW_SCALE, image=False)
+    iv = interval_proof.IV
+    gamma = Fraction(_BN_LOW_SCALE["gamma"])
+    total = Fraction(_BN_LOW_SCALE["var"]) + Fraction(_BN_LOW_SCALE["eps"])
+    computed = _BN_LOW_SCALE["gamma"] / math.sqrt(_BN_LOW_SCALE["var"]
+                                                  + _BN_LOW_SCALE["eps"])
+    above = Fraction(float(np.nextafter(computed, np.inf)))
+    if not above * above * total < gamma * gamma:
+        pytest.fail("test setup: the real scale is not more than one unit in "
+                    "the last place above the float64 scale")
+    scale = (iv.mpf(gamma.numerator) / gamma.denominator
+             / iv.sqrt(iv.mpf(total.numerator) / total.denominator))
+    enclose = interval_proof.chain(interval_proof.smooth(lambda q: scale * q,
+                                                         lambda q: scale))
+    radius = np.array([1.0])
+    points = {"Star": Star._trusted(np.zeros((1, 1)), np.zeros((0, 0)),
+                                    np.zeros((0, 1)), None, None,
+                                    rounding_radius=radius, token=next_token()),
+              "Zono": Zono._trusted(np.zeros((1, 1)), np.zeros((1, 0)),
+                                    rounding_radius=radius)}
+    for kind, point in points.items():
+        what = f"BatchNorm on a {kind} point with a rounding radius of 1"
+        out = reach_one_layer(bn, point, "approx", what)
+        result = interval_proof.prove(enclose, [-1], [1],
+                                      *[rational.star(s) for s in out])
+        assert result.proved, (f"{what}: the result does not hold every exact "
+                               f"output s x, |x| <= 1: {result}")
+
+
+def test_batchnorm_zono_radius_charges_the_underflow_of_every_generator():
+    """Soundness: a Zono of one entry with 20 generators (2k + 1) 2^-375 for
+    odd k, through a BatchNorm1d(1) whose scale is exactly 3 2^-700 (var
+    3/4, eps 1/4, mean 0, beta 0). Every product of the scale and a
+    generator lies halfway between two subnormal numbers and rounds down, so
+    the stored maximum is 10 units of the smallest subnormal below the exact
+    one. The two ends of the exact image, +-s times the sum of the
+    generators, must be members of the result widened by its radius
+    (rationals, zero slack). Catches a radius that charges the underflow of
+    one product per entry where each generator adds one."""
+    gamma = 3.0 * 2.0 ** -700
+    bn = _bn_point_layer(gamma, 0.75, 0.25, 0.0, 0.0, image=False)
+    V = np.array([[(2 * k + 1) * 2.0 ** -375 for k in range(1, 40, 2)]])
+    zono = Zono(np.zeros((1, 1)), V)
+    what = "BatchNorm on a Zono whose generators underflow when scaled"
+    out = reach_one_layer(bn, zono, "approx", what)
+    end = Fraction(gamma) * sum(Fraction(float(v)) for v in V[0])
+    _bn_check(out, _bn_box_piece([-end], [end]), what, exact=False)
+
+
+# gamma 1e-300 over sqrt(1e300 + 1e-5): the real scale is about 1e-450,
+# which float64 rounds to 0. At x = 1e300 the exact output is about 1e-150.
+_BN_TINY = dict(gamma=1e-300, var=1e300, eps=1e-5, mean=0.0, beta=0.0)
+_BN_HUGE_X = 1e300
+
+
+def _bn_holds_tiny_output(ub):
+    """Whether `ub` lies at or above the exact output gamma x /
+    sqrt(var + eps) of the layer of `_BN_TINY` at `_BN_HUGE_X`, decided
+    without a square root: the output is positive, so ub holds it exactly
+    when ub > 0 and ub^2 (var + eps) >= gamma^2 x^2."""
+    gamma, x = Fraction(_BN_TINY["gamma"]), Fraction(_BN_HUGE_X)
+    root2 = Fraction(_BN_TINY["var"]) + Fraction(_BN_TINY["eps"])
+    return ub > 0 and ub * ub * root2 >= gamma * gamma * x * x
+
+
+@pytest.mark.parametrize("kind", _BN_ALL_KINDS)
+def test_batchnorm_with_a_scale_that_underflows_holds_the_exact_output(kind):
+    """Soundness: a layer whose real scale (about 1e-450) rounds to 0 in
+    float64, at the point 1e300: the upper bound of the result must lie at
+    or above the exact output (about 1e-150), decided in fractions. Catches
+    a rule that charges only relative rounding errors, which are 0 where the
+    computed scale is 0, and so returns the point 0."""
+    bn = _bn_point_layer(**_BN_TINY, image=kind.startswith("Image"))
+    what = f"BatchNorm with a scale that underflows on a {kind} point"
+    out = reach_one_layer(bn, _bn_point_set(kind, _BN_HUGE_X), "approx",
+                          what)
+    lb, ub = _bn_bounds(out, what)
+    assert _bn_holds_tiny_output(ub), (f"{what}: upper bound {float(ub)!r} "
+                                       f"below the exact output, about 1e-150")
+
+
+def test_batchnorm_box_with_a_negative_scale_that_underflows_holds_the_exact_image():
+    """Soundness: the layer above with gamma -1e-300 on the Box [0, 1e300].
+    The real scale (about -1e-450) rounds to -0.0, and the exact image is
+    about [-1e-150, 0]: the lower bound must lie at or below its lower end,
+    decided in fractions. Catches a Box rule that takes the ends of a scale
+    of -0.0 as those of a positive scale (and so charges the end 0)."""
+    bn = _bn_point_layer(**dict(_BN_TINY, gamma=-1e-300), image=False)
+    what = "BatchNorm with a negative scale that underflows on a Box"
+    out = reach_one_layer(bn, Box(np.array([0.0]), np.array([_BN_HUGE_X])),
+                          "approx", what)
+    lb, ub = _bn_bounds(out, what)
+    assert _bn_holds_tiny_output(-lb) and ub >= 0, (
+        f"{what}: bounds [{float(lb)!r}, {float(ub)!r}] miss the exact image, "
+        f"about [-1e-150, 0]")
+
+
+def test_batchnorm_with_a_scale_that_underflows_is_no_proof_of_safety():
+    """Soundness, end to end: `Sequential(BatchNorm1d(1))` with the layer
+    above on the Box of the point 1e300 through `reach_pytorch_model` (a
+    Box keeps the BatchNorm as its own layer), then `verify_specification`
+    with the unsafe region y >= 1e-200, which holds the exact output (about
+    1e-150). The verdict must not be UNSAT. Catches the false proof of
+    safety that a rule charging no underflow of the scale gives."""
+    model = nn.Sequential(_bn_point_layer(**_BN_TINY, image=False)).eval()
+    what = "BatchNorm with a scale that underflows, Box, end to end"
+    out = reach_model(model, _bn_point_set("Box", _BN_HUGE_X), "approx", what)
+    unsafe = HalfSpace(np.array([[-1.0]]), np.array([[-1e-200]]))
+    assert verify_specification(out, unsafe).verdict != "UNSAT", (
+        f"{what}: UNSAT, but the exact output lies in the unsafe region")

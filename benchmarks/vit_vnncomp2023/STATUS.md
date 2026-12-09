@@ -31,7 +31,7 @@ BaB on top of this sound reach engine — see §5.
 |---|---|
 | `docs/theory/sound-vit-reach.md` | Verified per-op sound design (Box/Zono/Star) + 2 adversarial-review soundness corrections |
 | `n2v/nn/layer_ops/bilinear_matmul_reach.py` | Sound set@set matmul (QKᵀ, A·V) via Rump interval matmul; 83 tests |
-| `n2v/nn/layer_ops/softmax_attention_reach.py` | Exact correlated row-softmax bound; 62 tests |
+| `n2v/nn/layer_ops/softmax_reach.py` | Exact correlated row-softmax bound; 62 tests |
 | `benchmarks/vit_vnncomp2023/model.py` | ViT_BN mirroring the ONNX + weight loader; parity 9.5e-7 |
 | `benchmarks/vit_vnncomp2023/reach.py` | `ViTReacher` — sound end-to-end driver |
 | `run_benchmark.py`, `measure.py`, `instances/` | Sweep harness + vendored 100 instances/model |

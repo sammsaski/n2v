@@ -2,13 +2,13 @@
 Identity, Squeeze and Unsqueeze, the dropout functions and the value-keeping
 tensor methods.
 
-What is covered. The layers that ``n2v/nn/layer_ops/dispatcher.py`` returns
-unchanged (``_PASSTHROUGH_TYPES``: ``nn.Identity``, ``nn.Dropout``,
+What is covered. The layers whose rules return the sets unchanged
+(nn.Identity, nn.Dropout,
 ``nn.Dropout2d``, ``nn.Dropout3d`` with a drop probability above zero in
 evaluation mode, and the converter's ``OnnxDropoutDynamic`` that ONNX Dropout
 of opset 12 and later loads as), and the converter's four Squeeze and
-Unsqueeze modules (``_SHAPE_IDENTITY_TYPES``, static and dynamic axes), which
-the dispatcher answers as the identity on a flat set and must refuse on an
+Unsqueeze modules (static and dynamic axes), which
+are answered as the identity on a flat set and must be refused on an
 image set. Every set type: Box, Zono, Star (both methods), Hexatope,
 Octatope, ImageStar (both methods), ImageZono; through ``reach_layer`` with
 several input sets at once, through ``load_onnx`` and
@@ -58,11 +58,10 @@ answer is given on all seven set types; one
 case per lane of the three that the model entry reaches most (Star, Zono,
 Box) is marked.
 
-Not covered here: a torch ``nn.Dropout`` in training mode is answered as the
-evaluation-mode identity; ``NeuralNetwork`` and ``load_onnx`` call
-``.eval()`` and DESIGN section 9 analyses the evaluation-mode module, so that
-is the promise, not a defect. The bound pre-pass branches for these layers
-belong to ``test_soundness_bounds_prepass.py``.
+A torch Dropout or BatchNorm in training mode computes another function
+than the one its rule models, so ``reach_layer`` refuses it; the same module
+in evaluation mode is the passing neighbour. The bound pre-pass branches for
+these layers belong to ``test_soundness_bounds_prepass.py``.
 """
 
 import numpy as np
@@ -77,6 +76,7 @@ from onnx2torch.node_converters.squeeze import (OnnxSqueezeDynamicAxes,
 from onnx2torch.node_converters.unsqueeze import (OnnxUnsqueezeDynamicAxes,
                                                   OnnxUnsqueezeStaticAxes)
 
+from n2v.errors import UnsupportedError
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
 from tests.cell_support import (assert_covered, flat_box, flat_set, hwc_index,
@@ -317,6 +317,50 @@ def test_dropout_variants_outside_the_list_refuse_or_pass_through(kind,
     except NotImplementedError:
         return
     _assert_holds_exact_image(result, pieces, what)
+    assert_covered(result, _replay(layer, points, (1, _N_IN)), what)
+
+
+# --------------------------------------------------------------------------- #
+# A Dropout or a BatchNorm in training mode                                     #
+# --------------------------------------------------------------------------- #
+def _batchnorm1d_with_statistics():
+    """BatchNorm1d over the four entries with dyadic running statistics,
+    ``running_var + eps`` the square of a dyadic number, so that its
+    evaluation-mode scale and shift are exact."""
+    layer = nn.BatchNorm1d(_N_IN, eps=2.0 ** -8)
+    with torch.no_grad():
+        layer.running_mean.copy_(torch.tensor([0.25, -0.5, 1.0, 0.0]))
+        layer.running_var.copy_(torch.tensor([0.25, 1.0, 4.0, 1.0]) - 2.0 ** -8)
+        layer.weight.copy_(torch.tensor([1.5, -0.5, 0.75, 1.25]))
+        layer.bias.copy_(torch.tensor([0.25, 0.0, -0.75, 0.5]))
+    return layer
+
+
+_TRAINING_LAYERS = {"Dropout(0.5)": lambda: nn.Dropout(p=0.5),
+                    "BatchNorm1d": _batchnorm1d_with_statistics}
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+@pytest.mark.parametrize("kind", ["Star", "Box"])
+@pytest.mark.parametrize("name", sorted(_TRAINING_LAYERS))
+def test_a_dropout_or_batchnorm_in_training_mode_is_refused(name, kind, mode):
+    """Soundness test. A Dropout or a BatchNorm1d with running statistics
+    handed to ``reach_layer`` with four flat sets. In training mode it
+    computes another function than the one its rule models (random masks
+    scaled by 1 / (1 - p); the statistics of the batch), so the reach must
+    refuse it with ``UnsupportedError``. In evaluation mode the same module
+    is answered and the result holds every torch output (float64, member
+    points of the sets, membership by LP on the rows): the passing
+    neighbour."""
+    layer = _TRAINING_LAYERS[name]()
+    layer.train(mode == "train")
+    sets, _, points = _flat_inputs(kind, _N_REPLAY)
+    what = f"{name} in {mode} mode on {len(sets)} x {kind}"
+    if mode == "train":
+        with pytest.raises(UnsupportedError):
+            reach_one_layer(layer, sets, "approx", what)
+        return
+    result = reach_one_layer(layer, sets, "approx", what)
     assert_covered(result, _replay(layer, points, (1, _N_IN)), what)
 
 

@@ -109,8 +109,6 @@ def test_empty_list_of_reach_sets_is_refused():
         verify_specification([], _UNSAFE)
 
 
-@known_bug(16, "reach_layer passes an empty list of input sets through as an "
-               "empty result", raises=DID_NOT_RAISE)
 def test_reach_layer_refuses_an_empty_list_of_input_sets():
     with pytest.raises(ValueError):
         reach_layer(nn.ReLU(), [], "exact")
@@ -234,7 +232,7 @@ def test_reach_keeps_a_star_whose_phase_lps_only_reported_infeasible(
     the torch float64 outputs of the star's member points (corners, grid
     points and points on the cut face). Catches a ReLU kernel that drops the
     star, or a neuron's side, on an LP's 'infeasible' without the
-    confirmation (exact: the phase LP of ``_phase_range``; approx with the
+    confirmation (exact: the phase LP of ``phase_range``; approx with the
     area relaxation: its bound LPs; standard approx asks no LP)."""
     star, points = constrained_star(np.array([-3.0, -1.0]),
                                     np.array([1.0, 2.0]))
@@ -389,6 +387,9 @@ def _relu_then(tail, tmp_path):
     elif tail in ("Sin", "Cos"):
         nodes.append(helper.make_node(tail, ["r"], ["Y"]))
         at_zero = 0.0 if tail == "Sin" else 1.0
+    elif tail in ("Round", "Floor", "Ceil"):
+        nodes.append(helper.make_node(tail, ["r"], ["Y"]))
+        at_zero = 0.0
     elif tail == "Add":
         nodes.append(helper.make_node("Add", ["r", "r"], ["Y"]))
         at_zero = 0.0
@@ -401,19 +402,13 @@ def _relu_then(tail, tmp_path):
                                       np.array([[at_zero]]))
 
 
-_RANGE_LP_CRASHES_ON_AN_EMPTY_STAR = known_bug(
-    7, "the approx Pow, Sin and Cos kernels raise ValueError on an empty star "
-       "(their range LP finds no optimum and they read that as a failure), so "
-       "a certified-empty input reached through Relu then Pow, Sin or Cos is "
-       "an error instead of UNSAT",
-    raises=ValueError)
-_TAILS = ("Gemm", "Sigmoid", "Pow", "Add", "Mul", "Sin", "Cos")
-_CRASHING_TAILS = ("Pow", "Sin", "Cos")
+_TAILS = ("Gemm", "Sigmoid", "Pow", "Add", "Mul", "Sin", "Cos", "Round",
+          "Floor", "Ceil")
 # Operations with no exact rule: DESIGN section 17 and registry REACH-4 say
 # method='exact' on them raises NotImplementedError (UnsupportedError), which
 # is a correct outcome here; every
 # assertion still holds when an answer comes back.
-_NO_EXACT_RULE = ("Sigmoid", "Pow", "Sin", "Cos")
+_NO_EXACT_RULE = ("Sigmoid", "Pow", "Sin", "Cos", "Round", "Floor", "Ceil")
 
 
 def _reach_tail(model, star, method, tail):
@@ -428,26 +423,57 @@ def _reach_tail(model, star, method, tail):
 
 
 @pytest.mark.parametrize("method,tail", [
-    (method, tail) for method in ("exact", "approx") for tail in _TAILS
-    if method == "exact" or tail not in _CRASHING_TAILS] + [
-    pytest.param("approx", tail, marks=_RANGE_LP_CRASHES_ON_AN_EMPTY_STAR)
-    for tail in _CRASHING_TAILS])
+    (method, tail) for method in ("exact", "approx") for tail in _TAILS])
 def test_a_certified_empty_star_stays_unsat_through_the_rest_of_a_graph(
         method, tail, tmp_path):
     """The certified-empty star B through Relu followed by Gemm, Sigmoid, Pow,
-    the Add of two branches, a Mul by a constant, Sin or Cos, loaded from
-    ONNX: the verdict on
+    the Add of two branches, a Mul by a constant, Sin, Cos, Round, Floor or
+    Ceil, loaded from ONNX: the verdict on
     whatever reach returns is UNSAT, and nothing raises. An empty result is
     carried through the rest of the graph today; this guards the loop over
     model nodes and the kernels after the empty one. Under
-    ``method='exact'`` a Sigmoid, Pow, Sin or Cos tail may be refused with
-    ``NotImplementedError`` (no exact rule, REACH-4)."""
+    ``method='exact'`` a Sigmoid, Pow, Sin, Cos, Round, Floor or Ceil tail
+    may be refused with ``NotImplementedError`` (no exact rule, REACH-4)."""
     if not _rows_contradict():
         pytest.fail("the rows of the empty star do not contradict")
     model, unsafe = _relu_then(tail, tmp_path)
     result = _reach_tail(model, _case_star("B-certified-empty"), method, tail)
     if result is None:
         return                                  # the refusal is correct
+    assert verify_specification(result, unsafe).verdict == "UNSAT"
+
+
+class _ReluThenTorchCall(nn.Module):
+    """Linear(identity), ReLU, then a torch function or a tensor method."""
+
+    def __init__(self, tail):
+        super().__init__()
+        self.first, self.relu, self.tail = nn.Linear(2, 2), nn.ReLU(), tail
+        with torch.no_grad():
+            self.first.weight.copy_(torch.eye(2))
+            self.first.bias.zero_()
+
+    def forward(self, x):
+        r = self.relu(self.first(x))
+        return F.relu(r) if self.tail == "function" else r.flatten(1)
+
+
+@pytest.mark.parametrize("tail", ["function", "method"])
+@pytest.mark.parametrize("method", ["exact", "approx"])
+def test_a_certified_empty_star_stays_unsat_through_a_function_or_a_method(
+        method, tail):
+    """Unit test of the model entry: the certified-empty star B through
+    Linear and ReLU, followed by F.relu (a function node of the traced
+    graph) or .flatten(1) (a method node): the verdict on whatever reach
+    returns is UNSAT, and nothing raises. The neighbor above covers the
+    nodes that are layers. Catches a walk that hands the empty result of
+    the exact ReLU to the next node of either kind."""
+    if not _rows_contradict():
+        pytest.fail("the rows of the empty star do not contradict")
+    result = reach_pytorch_model(_ReluThenTorchCall(tail).eval(),
+                                 _case_star("B-certified-empty"),
+                                 method=method)
+    unsafe = HalfSpace(np.array([[1.0, 0.0]]), np.array([[0.0]]))
     assert verify_specification(result, unsafe).verdict == "UNSAT"
 
 
@@ -458,8 +484,8 @@ def test_a_feasible_star_through_the_rest_of_a_graph_is_not_unsat(
     """The neighbour: the feasible box A through the same graphs gives sets,
     and the unsafe region y0 <= (the output at x = 0), which every input with
     x0 <= 0 reaches, is not answered UNSAT. Under ``method='exact'`` a
-    Sigmoid, Pow, Sin or Cos tail may be refused with ``NotImplementedError``
-    (no exact rule, REACH-4)."""
+    Sigmoid, Pow, Sin, Cos, Round, Floor or Ceil tail may be refused with
+    ``NotImplementedError`` (no exact rule, REACH-4)."""
     model, unsafe = _relu_then(tail, tmp_path)
     result = _reach_tail(model, _case_star("A-feasible"), method, tail)
     if result is None:

@@ -31,6 +31,18 @@ certificates, each checked again for the point at hand.
 :func:`star` reads a computed set's stored arrays through
 ``membership.rows`` and converts every float to the rational it is.
 
+A computed set carries a rounding radius, one number per entry (the module
+docstring of ``membership``): the stored set covers the exact set only once
+it is widened by the box ``[-r, r]``. :func:`star` keeps the radius, read
+through ``membership.radius`` and converted to the rational it is, beside the
+six arrays (:class:`ComputedSet`). The questions of coverage, :func:`member`,
+:class:`Membership`, :func:`meets_box`, and through them :func:`escapes` and
+:func:`straddlers`, ask them of :func:`widened`: the set with one more
+predicate variable in ``[-1, 1]`` per entry whose radius is not 0. The other
+direction, :func:`set_vertices` for :func:`unreached`, reads the six stored
+arrays alone, because the radius promises nothing there. A set written out as
+a plain tuple or list carries no radius and is read as it is.
+
 Discontinuous operations (Sign, Round, Floor, Ceil) have branches that are
 open at an end. A piece records those ends as strict rows, so
 :func:`evaluate` is the function itself at a jump, and a region that only
@@ -484,16 +496,68 @@ def evaluate(pieces, x):
 # --------------------------------------------------------------------------- #
 # Membership in a computed set                                                  #
 # --------------------------------------------------------------------------- #
+class ComputedSet(tuple):
+    """The six arrays ``(c, G, C, d, lb, ub)`` of a computed set as
+    :func:`star` reads them, with the set's rounding radius in ``radius``: a
+    list with one Fraction per entry, or None where the radius is ``+inf``.
+    It unpacks and indexes as the six arrays alone."""
+
+    def __new__(cls, arrays, radius):
+        computed = super().__new__(cls, arrays)
+        computed.radius = radius
+        return computed
+
+
 def star(computed):
     """``(c, G, C, d, lb, ub)`` of a computed set as Fractions, each the exact
     value of the stored float, read by ``membership.rows``: a Star, ImageStar,
     Zono, ImageZono, Box, Hexatope or Octatope. An infinite predicate bound
-    becomes None; a pinned variable has ``lb == ub``."""
-    from tests._oracles.membership import rows
+    becomes None; a pinned variable has ``lb == ub``. The set's rounding
+    radius, read by ``membership.radius`` (which refuses NaN and a negative
+    entry), is kept in ``radius`` as exact rationals, None for ``+inf``
+    (:class:`ComputedSet`)."""
+    from tests._oracles.membership import radius, rows
     c, G, C, d, lb, ub = rows(computed)
     finite = lambda v: None if math.isinf(v) else frac(v)       # noqa: E731
-    return (vector(c), matrix(G), matrix(C), vector(d),
-            [finite(v) for v in lb], [finite(v) for v in ub])
+    return ComputedSet((vector(c), matrix(G), matrix(C), vector(d),
+                        [finite(v) for v in lb], [finite(v) for v in ub]),
+                       [finite(v) for v in radius(computed)])
+
+
+def widened(computed):
+    """The set a computed set promises to cover the exact set with: the
+    stored set widened by the box ``[-r, r]`` of its rounding radius. One
+    more predicate variable in ``[-1, 1]`` for each entry ``i`` whose radius
+    ``r_i`` is not 0, with ``r_i`` in entry ``i`` of its generator and no row
+    on it. A set without a radius, or with the radius 0, is returned as it
+    is. A radius of ``+inf`` (None) raises ``ValueError``: the set makes no
+    bound in that entry, and coverage is not read into it (the module
+    docstring of ``membership``)."""
+    radius = getattr(computed, "radius", None)
+    if radius is None:
+        return computed
+    infinite = [i for i, r in enumerate(radius) if r is None]
+    if infinite:
+        raise ValueError(f"the rounding radius is +inf in entries {infinite}: "
+                         f"the set makes no bound there, and the oracle does "
+                         f"not read that as coverage")
+    c, G, C, d, lb, ub = computed
+    if len(radius) != len(c):
+        raise ValueError(f"the set has {len(c)} entries and a rounding "
+                         f"radius of {len(radius)}")
+    negative = [i for i, r in enumerate(radius) if r < 0]
+    if negative:
+        raise ValueError(f"the rounding radius is negative in entries "
+                         f"{negative}")
+    if not any(radius):
+        return computed
+    wide = [i for i, r in enumerate(radius) if r != 0]
+    zero, one = Fraction(0), Fraction(1)
+    extra = [[radius[i] if i == k else zero for k in wide]
+             for i in range(len(c))]
+    return (c, [list(row) + more for row, more in zip(G, extra)],
+            [list(row) + [zero] * len(wide) for row in C], d,
+            list(lb) + [-one] * len(wide), list(ub) + [one] * len(wide))
 
 
 def interval(lb, ub):
@@ -530,8 +594,10 @@ def _predicate_rows(computed):
 
 
 def member(computed, y):
-    """Is the rational point ``y`` in ``{c + G a : C a <= d, lb <= a <= ub}``?
-    Exact, with no slack."""
+    """Is the rational point ``y`` in ``{c + G a : C a <= d, lb <= a <= ub}``
+    widened by the set's rounding radius (:func:`widened`)? Exact, with no
+    slack beyond the radius."""
+    computed = widened(computed)
     c, G = computed[0], computed[1]
     y = vector(y)
     if len(y) != len(c):
@@ -552,9 +618,11 @@ class Membership:
     ``v >= 0`` and ``u G + v A = 0`` (:func:`decide`); any ``y`` with
     ``u (y - c) + v b < 0`` is then not a member either. Remembered
     certificates are tried first and checked exactly for the point at hand;
-    when none applies the simplex decides."""
+    when none applies the simplex decides. The set is the computed set
+    widened by its rounding radius (:func:`widened`), as for :func:`member`."""
 
     def __init__(self, computed, keep=16):
+        computed = widened(computed)
         self.c, self.G = computed[0], [list(row) for row in computed[1]]
         self.A, self.b = _predicate_rows(computed)
         self._keep = keep
@@ -610,7 +678,9 @@ class Membership:
 
 
 def meets_box(computed, lo, hi):
-    """Does the set have a point in the box ``lo <= y <= hi``? Exact."""
+    """Does the set, widened by its rounding radius (:func:`widened`), have a
+    point in the box ``lo <= y <= hi``? Exact."""
+    computed = widened(computed)
     c, G = computed[0], computed[1]
     lo, hi = vector(lo), vector(hi)
     A, b = _predicate_rows(computed)
@@ -625,7 +695,11 @@ def set_vertices(computed):
     of predicate variables only. An unbounded predicate polytope (a Hexatope
     or Octatope whose rows leave a variable open, a Star without bounds) has
     no such list: ``ValueError``. A set on no predicate variable is its centre,
-    or empty when a row ``0 <= d`` fails."""
+    or empty when a row ``0 <= d`` fails.
+
+    The stored set, without its rounding radius: these points are asked
+    whether they are true outputs (:func:`unreached`), and the radius
+    promises nothing in that direction."""
     c, G = computed[0], computed[1]
     A, b = _predicate_rows(computed)
     if not computed[4]:
@@ -640,16 +714,19 @@ def set_vertices(computed):
 # The two directions of a comparison                                            #
 # --------------------------------------------------------------------------- #
 def escapes(pieces, *computed):
-    """Vertices of the exact image that are in none of the computed sets, as
-    ``(piece index, vertex)``."""
+    """Vertices of the exact image that are in none of the computed sets, each
+    widened by its rounding radius (:func:`member`), as ``(piece index,
+    vertex)``."""
     return [(i, y) for i, piece in enumerate(pieces) for y in piece.image()
             if not any(member(s, y) for s in computed)]
 
 
 def straddlers(pieces, *computed):
-    """Indices of the pieces that no single computed set holds all the
-    vertices of. With :func:`escapes` empty these are the pieces spread over
-    several computed sets, for which the vertex test proves nothing."""
+    """Indices of the pieces that no single computed set, widened by its
+    rounding radius (:func:`member`), holds all the vertices of. A widened
+    set is convex, so one that holds the vertices holds the piece. With
+    :func:`escapes` empty these are the pieces spread over several computed
+    sets, for which the vertex test proves nothing."""
     return [i for i, piece in enumerate(pieces)
             if not any(all(member(s, y) for y in piece.image())
                        for s in computed)]
@@ -665,6 +742,7 @@ def image_contains(pieces, y):
 
 def unreached(pieces, points):
     """The points outside the closure of the image: what a method that claims
-    the exact image must not return. A list of ``(index, point)``."""
+    the exact image must not return. A list of ``(index, point)``. The points
+    are those of the stored sets (:func:`set_vertices`), with no radius."""
     return [(i, tuple(vector(y))) for i, y in enumerate(points)
             if not image_contains(pieces, y)]

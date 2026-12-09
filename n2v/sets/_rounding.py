@@ -138,19 +138,113 @@ def sum_rounding_error(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def _own_rounding(scale: np.ndarray, products: np.ndarray, terms: np.ndarray,
-                  b: Optional[np.ndarray], weight: float) -> np.ndarray:
+                  biased: Optional[np.ndarray], weight: float) -> np.ndarray:
     """What the arithmetic of one map adds to the radius.
 
     `scale` is |W| T + |b| per row, as an upper bound or as a float64 sum of
     those terms (the safety factor of rounded_sum_error covers the rounding
-    of that sum). The two counts say how each row of W was summed.
+    of that sum). The two counts say how each row of W was summed. `biased`
+    is true where the row adds a bias that is not 0, or None.
     """
-    if b is not None:
-        terms = terms + (b != 0.0)
+    if biased is not None:
+        terms = terms + biased
     # A row without a rounded product loses nothing to underflow.
     with np.errstate(invalid='ignore'):
         underflows = np.where(products == 0, 0.0, products * weight)
     return rounded_sum_error(scale, underflows, terms)
+
+
+def radius_after_linear_map(scale: np.ndarray, spread: Optional[np.ndarray], terms, products,
+                            weight: float, biased: Optional[np.ndarray] = None) -> np.ndarray:
+    """The rounding radius of the image of a set under a linear map, with a
+    bias or without, that the caller applied without writing it as a
+    matrix: a convolution, a pool, a scaling by channel.
+
+    The model is that of the affine map (module docstring). Entry i of the
+    result is a sum of products w_ij x_j over the entries j of the set that
+    feed it, plus b_i where there is a bias, computed in float64. The caller
+    applies the operation itself and hands over, per entry i:
+
+        scale_i     sum_j |w_ij| T_j + |b_i|, as a float64 sum or a number
+                    above it, with T the term magnitude of the set
+        spread_i    sum_j |w_ij| r_j as a float64 sum, with r the rounding
+                    radius of the set; the bias does not enter
+        terms_i     how many terms w_ij x_j the sum has at most, the bias
+                    not counted
+        products_i  how many of those terms are products that can round, at
+                    most; a weight of 0, 1 or -1 gives an exact product
+
+    The bound of a rounded sum holds for its terms added in any order, so
+    the caller may let a library choose the order (a blocked or a pairwise
+    sum, the order of a convolution). It does not cover an algorithm that
+    transforms the data first, such as a fast Fourier transform. A count
+    above the true one is safe: the sum can be read as one with more terms,
+    of which the extra ones are an exact 0 that adds no rounding, and the
+    bound grows with each count. Given the counts of the matrix and the sums
+    that radius_after_affine_map computes, the result is that function's to
+    the bit.
+
+    Args:
+        scale: m numbers, as above; +inf where the bound cannot be given
+        spread: m numbers, as above, or None when the radius of the set is
+            0 in every entry. A float64 sum of products can underflow to 0
+            while the radius is not 0, so an array of zeros still pays for
+            the underflow of its products.
+        terms: An integer, or m integers
+        products: An integer, or m integers
+        weight: At least 1 + sum_j max|a_j| over the predicate variables
+            whose bound is finite
+        biased: m booleans, true where entry i adds a bias that is not 0, or
+            None when the map has no bias
+
+    Returns:
+        The radius of the image, m entries.
+    """
+    terms, products = np.asarray(terms), np.asarray(products)
+    if biased is not None:
+        biased = np.asarray(biased, dtype=bool)
+    own = _own_rounding(scale, products, terms, biased, weight)
+    if spread is None:
+        return own
+    return _add_dir(_upper(spread, products, terms), own, 1.0)
+
+
+class AffineMapRounding:
+    """The rounding radius of images under one map x -> W x + b, when the
+    new center and generators are float64 products by W (module docstring).
+
+    What depends on W and b alone (|W|, the counts per row, |b|) is computed
+    once, here, and radius() adds what depends on the set. A layer that maps
+    many sets by the same map prepares it once.
+
+    Args:
+        W: The matrix, (m, n), every entry finite
+        b: The bias, m entries, or None
+    """
+
+    def __init__(self, W: np.ndarray, b: Optional[np.ndarray]):
+        self._abs_W = np.abs(W)
+        self._terms, self._products = _row_counts(W, self._abs_W)
+        self._abs_b = None if b is None else np.abs(b)
+        self._biased = None if b is None else b != 0.0
+
+    def radius(self, magnitude: np.ndarray, weight: float, radius: np.ndarray) -> np.ndarray:
+        """The rounding radius of the image of one set.
+
+        Args:
+            magnitude: The term magnitude of the set, n entries: at least
+                |c| + |V| max|a| per entry
+            weight: At least 1 + sum_j max|a_j| over the predicate variables
+                whose bound is finite
+            radius: The rounding radius of the set, n entries
+
+        Returns:
+            The radius of the image, m entries.
+        """
+        scale = _row_sums(self._abs_W, magnitude, self._abs_b)
+        spread = _row_sums(self._abs_W, radius) if np.any(radius) else None
+        return radius_after_linear_map(scale, spread, self._terms, self._products, weight,
+                                       self._biased)
 
 
 def radius_after_affine_map(W: np.ndarray, b: Optional[np.ndarray], magnitude: np.ndarray,
@@ -171,13 +265,7 @@ def radius_after_affine_map(W: np.ndarray, b: Optional[np.ndarray], magnitude: n
     Returns:
         The radius of the image, m entries.
     """
-    abs_W = np.abs(W)
-    terms, products = _row_counts(W, abs_W)
-    scale = _row_sums(abs_W, magnitude, None if b is None else np.abs(b))
-    own = _own_rounding(scale, products, terms, b, weight)
-    if not np.any(radius):
-        return own
-    return _add_dir(_upper(_row_sums(abs_W, radius), products, terms), own, 1.0)
+    return AffineMapRounding(W, b).radius(magnitude, weight, radius)
 
 
 def radius_after_scaling(factor: np.ndarray, b: Optional[np.ndarray], magnitude: np.ndarray,
@@ -191,7 +279,7 @@ def radius_after_scaling(factor: np.ndarray, b: Optional[np.ndarray], magnitude:
     scale = _mul_dir(size, magnitude, 1.0)
     if b is not None:
         scale = _add_dir(scale, np.abs(b), 1.0)
-    own = _own_rounding(scale, products, terms, b, weight)
+    own = _own_rounding(scale, products, terms, None if b is None else b != 0.0, weight)
     if not np.any(radius):
         return own
     return _add_dir(_mul_dir(size, radius, 1.0), own, 1.0)

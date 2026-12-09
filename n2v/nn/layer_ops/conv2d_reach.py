@@ -1,83 +1,33 @@
 """
-Conv2D layer reachability operations.
+The rules of Conv2d.
 
-Convolutional layers are affine transformations, so they're exact for all set types.
-The key is properly handling image dimensions and applying convolution to each
-basis vector.
+A convolution without its bias is a linear map of the image. The image of a
+set under the layer is therefore exact in real arithmetic: the center takes
+the convolution plus the bias, and each generator the convolution without
+the bias, over the same predicate variables. The convolution is that of
+nn.Conv2d (`_conv_forward`), with the layer's padding mode, stride,
+dilation and groups. A layer whose class or instance replaces
+`_conv_forward` is refused: the rounding radius of the rules describes the
+convolution of nn.Conv2d alone.
 
-Supports both ImageStar (4D V) and Star (2D V) inputs with optimized paths for each.
+Conv2d has a rule for the image star and one for the image zonotope. The
+rules for a Box, a Hexatope and an Octatope refuse until they are written:
+each needs the image shape of the entries of a flat set.
 """
 
 import torch
 import torch.nn as nn
 import numpy as np
 from typing import Callable, List, Optional, Tuple
-from n2v.sets import Star, Zono, ImageStar, ImageZono, Hexatope, Octatope
+from n2v.errors import ModelError, UnsupportedError
+from n2v.sets import Box, ImageStar, ImageZono, Hexatope, Octatope
+from n2v.reachability.layers._image_maps import kernel_area, map_basis_columns
+from n2v.reachability.layers._parameters import float64_params
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets._rounding import radius_after_linear_map
 
 # Profiler hook (no-op when profiling is disabled)
 from n2v.profiling import region, count, OPERATION, is_enabled
-
-
-# Rough cap, in bytes, on the float64 temporaries of one batch of basis
-# columns in map_basis_columns (the batch's input copy, the op's internal
-# scratch and its output), so they stay small next to V itself.
-_COLUMN_BATCH_BYTES = 1 << 28
-
-
-def float64_params(layer: nn.Module) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
-    """The layer's weight and bias as CPU float64 tensors (bias may be None).
-
-    Widening float32 parameters to float64 is exact, so the set arithmetic
-    that uses them runs on the same network the layer computes."""
-    weight = layer.weight.detach().to(device='cpu', dtype=torch.float64)
-    bias = (layer.bias.detach().to(device='cpu', dtype=torch.float64)
-            if layer.bias is not None else None)
-    return weight, bias
-
-
-def kernel_area(layer: nn.Module) -> int:
-    """kh * kw of a conv, conv-transpose or pooling layer."""
-    k = layer.kernel_size
-    if isinstance(k, (tuple, list)):
-        return int(np.prod(k))
-    return int(k) ** 2
-
-
-def map_basis_columns(op: Callable[[torch.Tensor], torch.Tensor],
-                      V: np.ndarray, scratch_factor: int = 1) -> np.ndarray:
-    """Apply a linear torch image op to every basis column of a 4D V.
-
-    ``V`` has the ImageStar layout (H, W, C, n): column ``V[..., j]`` is one
-    image. ``op`` maps a float64 (k, C, H, W) batch to (k, C', H', W') and
-    must be linear (no bias; callers add the bias to the center column).
-    Returns the float64 (H', W', C', n) result.
-
-    The op runs in float64. Rounding the center or the generators to
-    float32 would move the set by about one float32 ulp of their magnitude
-    (relative 6e-8), far more than the float64-level outward slack the
-    downstream bounds and emptiness checks allow, so the output set could
-    miss real outputs. A float64 convolution on the CPU unfolds its input
-    (``scratch_factor`` times the larger of a column's input and output, the
-    kernel area for a convolution), so the columns go through in batches
-    written into one preallocated output: the extra memory is one batch,
-    not full-size copies of V and of the result.
-    """
-    V = np.asarray(V, dtype=np.float64)
-    h, w, c, n = V.shape
-    with torch.no_grad():
-        out_chw = tuple(op(torch.zeros((0, c, h, w), dtype=torch.float64)).shape[1:])
-        c_out, h_out, w_out = out_chw
-        out = np.empty((h_out, w_out, c_out, n), dtype=np.float64)
-        in_elems, out_elems = h * w * c, h_out * w_out * c_out
-        col_bytes = 8 * (in_elems + out_elems
-                         + max(int(scratch_factor), 1) * max(in_elems, out_elems))
-        batch = max(1, _COLUMN_BATCH_BYTES // max(col_bytes, 1))
-        for start in range(0, n, batch):
-            stop = min(n, start + batch)
-            x = torch.from_numpy(np.ascontiguousarray(
-                V[:, :, :, start:stop].transpose(3, 2, 0, 1)))
-            out[:, :, :, start:stop] = op(x).permute(2, 3, 1, 0).numpy()
-    return out
 
 
 def _conv2d_op(layer: nn.Conv2d,
@@ -92,34 +42,200 @@ def _conv2d_op(layer: nn.Conv2d,
     return conv
 
 
-def conv2d_star(
-    layer: nn.Conv2d,
-    input_stars: List[Star],
-    method: str = 'exact',
-    **kwargs
-) -> List[Star]:
+def _check_stock_convolution(layer: nn.Conv2d, rule: str) -> None:
+    """Refuse a layer whose convolution is not that of nn.Conv2d.
+
+    The rules map every column by the layer's `_conv_forward` and bound the
+    rounding of the convolution of nn.Conv2d. A class or an instance that
+    replaces `_conv_forward` may compute another function, or round in
+    another way, so it is refused whatever its replacement computes.
+
+    Raises:
+        UnsupportedError: The class of the layer or the layer itself
+            replaces `_conv_forward`.
     """
-    Exact reachability for Conv2D using Star sets.
+    if (getattr(type(layer), '_conv_forward', None) is not nn.Conv2d._conv_forward
+            or '_conv_forward' in vars(layer)):
+        raise UnsupportedError(
+            f"{rule} maps the convolution of nn.Conv2d only, and {type(layer).__name__} replaces "
+            f"_conv_forward (by its class or on the instance): the rounding radius of the rule "
+            f"describes the convolution of nn.Conv2d alone")
 
-    Convolution is a linear operation, so it's exact for Star sets.
-    We apply the convolution to each basis vector in the Star.
 
-    Supports both ImageStar (optimized 4D path) and Star (requires conversion).
+def _parameters(layer: nn.Conv2d) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """The weight and the bias (or None) in float64. A layer without input
+    channels gets no bias: torch maps an image without channels to an
+    output without channels, whatever the layer's output channels."""
+    weight, bias = float64_params(layer)
+    if layer.in_channels == 0:
+        bias = None
+    return weight, bias
+
+
+def _no_rule(item, position: int, rule: str, takes: str) -> UnsupportedError:
+    """The refusal of a set that a rule of Conv2d has no answer for."""
+    return UnsupportedError(
+        f"{rule} maps {takes}, and set {position} of the list is of type "
+        f"{type(item).__name__}: Conv2d has a rule under the method 'exact' for an ImageStar and "
+        f"an ImageZono only, because a convolution needs the image shape of the set")
+
+
+def _check_image_fits(layer: nn.Conv2d, height: int, width: int, channels: int) -> None:
+    """Refuse an image that torch cannot convolve with the layer, before any
+    torch call.
+
+    The conditions are torch's, per spatial axis, with the two pads of the
+    axis as the layer applies them: the axis is not empty; zero padding
+    takes no negative pad; reflect padding needs each pad below the size of
+    the axis, and circular padding each pad at most that size; in every
+    mode the padded axis must hold the dilated kernel. A negative pad of the
+    other modes crops. An image without channels (a layer without input
+    channels) is the exception: torch pads it in neither the reflect nor
+    the replicate mode, and an empty axis is allowed when the padding fills
+    it.
+
+    Raises:
+        ModelError: The image has another channel count than the layer
+            takes, or torch cannot pad or convolve it; the message names
+            the layer, the image size and the condition.
+    """
+    size = f"height {height}, width {width}, channels {channels}"
+    if channels != layer.in_channels:
+        raise ModelError(
+            f"{layer!r} cannot be applied to the image of the set ({size}): the layer takes "
+            f"{layer.in_channels} channels")
+    w_lo, w_hi, h_lo, h_hi = layer._reversed_padding_repeated_twice
+    mode = layer.padding_mode
+    if channels == 0 and mode in ('reflect', 'replicate'):
+        raise ModelError(
+            f"{layer!r} cannot be applied to the image of the set ({size}): torch pads no image "
+            f"without channels in the {mode} mode")
+    axes = (("height", height, h_lo, h_hi, layer.kernel_size[0], layer.dilation[0]),
+            ("width", width, w_lo, w_hi, layer.kernel_size[1], layer.dilation[1]))
+    for axis, n, lo, hi, kernel, dilation in axes:
+        span = dilation * (kernel - 1) + 1
+        if n < 1 and channels > 0:
+            problem = f"the {axis} is 0"
+        elif mode == 'zeros' and min(lo, hi) < 0:
+            problem = f"the zero padding ({lo}, {hi}) of the {axis} is negative"
+        elif mode == 'reflect' and max(lo, hi) >= n:
+            problem = f"the reflect padding ({lo}, {hi}) of the {axis} is not below the {axis}"
+        elif mode == 'circular' and max(lo, hi) > n:
+            problem = f"the circular padding ({lo}, {hi}) of the {axis} exceeds the {axis}"
+        elif n + lo + hi < span:
+            problem = (f"the padded {axis} {n + lo + hi} is smaller than the dilated kernel, "
+                       f"which spans {span}")
+        else:
+            continue
+        raise ModelError(f"{layer!r} cannot be applied to the image of the set ({size}): {problem}")
+
+
+def _absolute_convolution(layer: nn.Conv2d, abs_weight: torch.Tensor,
+                          X: np.ndarray) -> np.ndarray:
+    """The layer's convolution by the absolute weights of every column of X,
+    (H, W, C, k), whose numbers are not negative: sum_j |w_ij| x_j per output
+    entry, as torch's float64 sums, (H', W', C', k). Zero times +inf counts
+    as zero: an entry is +inf where a weight that is not zero meets a +inf."""
+    finite = np.isfinite(X)
+    sums = map_basis_columns(_conv2d_op(layer, abs_weight), np.where(finite, X, 0.0),
+                             kernel_area(layer))
+    if not finite.all():
+        meets = map_basis_columns(_conv2d_op(layer, (abs_weight != 0.0).to(torch.float64)),
+                                  (~finite).astype(np.float64), kernel_area(layer))
+        sums = np.where(meets > 0.0, np.inf, sums)
+    return sums
+
+
+def _rounding_radius(layer: nn.Conv2d, weight: torch.Tensor, bias: Optional[torch.Tensor],
+                     magnitude: np.ndarray, weight_sum: float, radius: np.ndarray) -> np.ndarray:
+    """The rounding radius of the image of one set under the layer, (H', W',
+    C'), by the rule of a linear map that is not written as a matrix
+    (radius_after_linear_map of n2v.sets._rounding).
+
+    Each output entry of the center and of a generator is a float64 sum of
+    at most (in_channels / groups) * kh * kw products of a weight and an
+    input entry, and the center adds the bias. The scale of an entry is the
+    convolution of the input's term magnitude by the absolute weights plus
+    the absolute bias, and its spread the convolution of the input's radius
+    by the absolute weights; both are float64 sums of the convolution's own
+    terms.
 
     Args:
-        layer: PyTorch nn.Conv2d layer
-        input_stars: List of input Star sets (ImageStar or Star)
-        method: 'exact' or 'approx' (both are exact for conv)
-        **kwargs: Additional options
+        magnitude: The term magnitude of the input, (H, W, C); +inf allowed
+        weight_sum: 1 + sum_j max|a_j| over the predicate variables
+        radius: The rounding radius of the input, (H, W, C)
+    """
+    terms = kernel_area(layer) * (layer.in_channels // layer.groups)
+    # Both columns go through one call even when the radius is 0: torch's
+    # float64 convolution of a single image can run far slower than that of
+    # two.
+    sums = _absolute_convolution(layer, weight.abs(), np.stack([magnitude, radius], axis=-1))
+    scale = sums[..., 0]
+    biased = None
+    if bias is not None:
+        b = bias.numpy()
+        with np.errstate(over='ignore'):
+            scale = scale + np.abs(b)
+        biased = np.broadcast_to(b != 0.0, scale.shape)
+    spread = sums[..., 1] if np.any(radius) else None
+    return radius_after_linear_map(scale, spread, terms, terms, weight_sum, biased)
+
+
+def _check_finite(layer: nn.Conv2d, *arrays: np.ndarray) -> None:
+    """Refuse a result with an entry that is not finite."""
+    if not all(np.all(np.isfinite(a)) for a in arrays):
+        raise ValueError(
+            f"The image of the set under {layer!r} has an entry that is not finite: an entry "
+            f"overflows, or a weight or the bias of the layer is not finite")
+
+
+def conv2d_star_exact(
+    layer: nn.Conv2d,
+    sets: List[ImageStar],
+    node: NodeInputs,
+    options: RuleOptions
+) -> List[ImageStar]:
+    """
+    The image of each image star under the layer, exact in real arithmetic.
+
+    The center is convolved and takes the bias, each generator is convolved
+    without it, and the predicate system (variables, rows and bounds) is
+    the input's, so each result keeps the input's provenance token. A star
+    whose predicate box is not finite is answered too; an entry fed by a
+    variable without a finite bound then gets the radius +inf. A layer
+    without input channels maps an image without channels to the shape of
+    torch's output, which has no channel either.
+
+    Sound in floating point: the convolution runs in float64, and the
+    rounding radius of each result bounds the rounding of that arithmetic
+    and carries the input's radius through the convolution by the absolute
+    weights.
+
+    Args:
+        layer: The nn.Conv2d
+        sets: Image stars
+        node: Not read; the convolution needs nothing from the node besides
+            its first operand.
+        options: Not read; the image of a convolution does not depend on
+            any option of the run.
 
     Returns:
-        List of output Star sets
+        One image star per input set, in the order of the list.
+
+    Raises:
+        UnsupportedError: The layer's class or the layer replaces
+            `_conv_forward`; or a set is not an image star.
+        ModelError: torch cannot apply the layer to the image of a set:
+            another channel count, an empty axis, or a padding or a
+            dilated kernel that does not fit (_check_image_fits).
+        ValueError: An entry of a result is not finite (an overflow, or a
+            parameter of the layer that is not finite).
     """
+    _check_stock_convolution(layer, "conv2d_star_exact")
     output_stars = []
 
-    for star in input_stars:
+    for position, star in enumerate(sets):
         if isinstance(star, ImageStar):
-            # Optimized 4D path for ImageStar
             with region("conv2d", OPERATION):
                 output_star = _conv2d_imagestar_4d(layer, star)
                 # FLOPs: 2 mul-adds per (output element x kernel x in_channels),
@@ -134,15 +250,8 @@ def conv2d_star(
                     count("flops",
                           2 * out_elems * n_cols * kh * kw
                           * (layer.in_channels // layer.groups))
-        elif isinstance(star, Star):
-            # TODO: Add conv2d support for Star by constructing conv matrix
-            # For now, require ImageStar
-            raise ValueError(
-                "Conv2D requires ImageStar input. Please convert Star to ImageStar "
-                "with proper height/width/channels before calling conv2d."
-            )
         else:
-            raise TypeError(f"conv2d_star expects Star or ImageStar, got {type(star)}")
+            raise _no_rule(star, position, "conv2d_star_exact", "image stars")
 
         output_stars.append(output_star)
 
@@ -151,74 +260,86 @@ def conv2d_star(
 
 def _conv2d_imagestar_4d(layer: nn.Conv2d, input_star: ImageStar) -> ImageStar:
     """
-    Apply Conv2D to ImageStar using optimized 4D operations.
+    The image of one image star under the layer.
 
-    Works directly on the 4D V tensor (H, W, C, nVar+1) without reshaping.
-
-    Algorithm:
-    1. Convolve every column of V (center and generators) without bias,
-       in float64 (see :func:`map_basis_columns`)
-    2. Add the bias to the center column only
-    3. Construct output ImageStar with 4D V
+    Every column of V, (H, W, C, nVar + 1), is convolved without the bias
+    in float64 (map_basis_columns), and the bias is added to the center
+    column. The result is built over the input's predicate system, with
+    the rounding radius of the arithmetic and the input's token.
 
     Args:
-        layer: Conv2D layer
-        input_star: Input ImageStar with 4D V
+        layer: The nn.Conv2d
+        input_star: The image star
 
     Returns:
-        Output ImageStar with 4D V
+        The image star of the image
     """
     # V is already 4D: (H, W, C_in, nVar+1)
     V = input_star.V
-    c_in = V.shape[2]
+    _check_image_fits(layer, *V.shape[:3])
 
-    # Verify channel consistency
-    if c_in != layer.in_channels:
-        raise ValueError(
-            f"Input has {c_in} channels but Conv2D expects {layer.in_channels}"
-        )
-
-    weight, bias = float64_params(layer)
+    weight, bias = _parameters(layer)
 
     # (H_out, W_out, C_out, nVar+1); the bias belongs to the center only
     V_out = map_basis_columns(_conv2d_op(layer, weight), V, kernel_area(layer))
     if bias is not None:
-        V_out[:, :, :, 0] += bias.numpy()
-    h_out, w_out, c_out_channels = V_out.shape[:3]
+        with np.errstate(over='ignore', invalid='ignore'):
+            V_out[:, :, :, 0] += bias.numpy()
+    _check_finite(layer, V_out)
+    magnitude, weight_sum = input_star.to_star()._term_magnitude()
+    radius = _rounding_radius(layer, weight, bias, magnitude.reshape(V.shape[:3]), weight_sum,
+                              input_star.rounding_radius)
 
-    # Create output ImageStar (V is already 4D)
-    output_star = ImageStar(
-        V_out,
-        input_star.C,
-        input_star.d,
-        input_star.predicate_lb,
-        input_star.predicate_ub,
-        h_out,
-        w_out,
-        c_out_channels
-    )
-
-    return output_star
+    # The predicate system is the input's, so the result keeps its token.
+    return ImageStar._trusted(V_out, input_star.C, input_star.d, input_star.predicate_lb,
+                              input_star.predicate_ub, rounding_radius=radius,
+                              token=input_star.token)
 
 
-def conv2d_zono(layer: nn.Conv2d, input_zonos: List[Zono]) -> List[Zono]:
+def conv2d_zono_exact(layer: nn.Conv2d, sets: List[ImageZono], node: NodeInputs,
+                      options: RuleOptions) -> List[ImageZono]:
     """
-    Exact reachability for Conv2D using Zonotopes.
+    The image of each image zonotope under the layer, exact in real
+    arithmetic.
+
+    The center is convolved and takes the bias, and each generator is
+    convolved without it. A layer without input channels maps an image
+    without channels to the shape of torch's output, which has no channel
+    either.
+
+    Sound in floating point: the convolution runs in float64, and the
+    rounding radius of each result bounds the rounding of that arithmetic
+    and carries the input's radius through the convolution by the absolute
+    weights.
 
     Args:
-        layer: PyTorch nn.Conv2d layer
-        input_zonos: List of input Zonotopes (should be ImageZonos)
+        layer: The nn.Conv2d
+        sets: Image zonotopes
+        node: Not read; the convolution needs nothing from the node besides
+            its first operand.
+        options: Not read; the image of a convolution does not depend on
+            any option of the run.
 
     Returns:
-        List of output Zonotopes
+        One image zonotope per input set, in the order of the list.
+
+    Raises:
+        UnsupportedError: The layer's class or the layer replaces
+            `_conv_forward`; or a set is not an image zonotope.
+        ModelError: torch cannot apply the layer to the image of a set:
+            another channel count, an empty axis, or a padding or a
+            dilated kernel that does not fit (_check_image_fits).
+        ValueError: An entry of a result is not finite (an overflow, or a
+            parameter of the layer that is not finite).
     """
+    _check_stock_convolution(layer, "conv2d_zono_exact")
     output_zonos = []
 
-    for zono in input_zonos:
+    for position, zono in enumerate(sets):
         if isinstance(zono, ImageZono):
             image_zono = zono
         else:
-            raise ValueError("Conv2D requires ImageZono input")
+            raise _no_rule(zono, position, "conv2d_zono_exact", "image zonotopes")
 
         output_zono = _conv2d_single_imagezono(layer, image_zono)
         output_zonos.append(output_zono)
@@ -228,218 +349,129 @@ def conv2d_zono(layer: nn.Conv2d, input_zonos: List[Zono]) -> List[Zono]:
 
 def _conv2d_single_imagezono(layer: nn.Conv2d, input_zono: ImageZono) -> ImageZono:
     """
-    Apply Conv2D to a single ImageZono.
+    The image of one image zonotope under the layer, with the rounding
+    radius of the arithmetic.
 
     Args:
-        layer: Conv2D layer
-        input_zono: Input ImageZono
+        layer: The nn.Conv2d
+        input_zono: The image zonotope
 
     Returns:
-        Output ImageZono
+        The image zonotope of the image
     """
     h_in = input_zono.height
     w_in = input_zono.width
     c_in = input_zono.num_channels
 
-    if c_in != layer.in_channels:
-        raise ValueError(
-            f"Input has {c_in} channels but Conv2D expects {layer.in_channels}"
-        )
+    _check_image_fits(layer, h_in, w_in, c_in)
 
     # Zono: x = c + V*alpha, where -1 <= alpha_i <= 1
     # c shape: (h*w*c, 1), V shape: (h*w*c, n_gen)
 
     n_gen = input_zono.V.shape[1]
 
-    weight, bias = float64_params(layer)
+    weight, bias = _parameters(layer)
     conv = _conv2d_op(layer, weight)
 
     # Convolve center (plus bias) and generators in float64, image layout
     c_out = map_basis_columns(conv, input_zono.c.reshape(h_in, w_in, c_in, 1))
     if bias is not None:
-        c_out[:, :, :, 0] += bias.numpy()
+        with np.errstate(over='ignore', invalid='ignore'):
+            c_out[:, :, :, 0] += bias.numpy()
     h_out, w_out, c_out_channels = c_out.shape[:3]
     V_out = map_basis_columns(conv, input_zono.V.reshape(h_in, w_in, c_in, n_gen),
                               kernel_area(layer))
 
+    _check_finite(layer, c_out, V_out)
+    magnitude = input_zono.to_zono()._term_magnitude().reshape(h_in, w_in, c_in)
+    radius = _rounding_radius(layer, weight, bias, magnitude, 1.0 + n_gen,
+                              input_zono.rounding_radius)
+
     # Flatten back
     c_flat = c_out.reshape(-1, 1)
     V_flat = V_out.reshape(h_out * w_out * c_out_channels, n_gen)
-
-    # Create output ImageZono
-    output_zono = ImageZono(c_flat, V_flat, h_out, w_out, c_out_channels)
-
-    return output_zono
+    return ImageZono._trusted(c_flat, V_flat, h_out, w_out, c_out_channels,
+                              rounding_radius=radius)
 
 
-def conv2d_box(layer: nn.Conv2d, input_boxes: List) -> List:
+def _refuse_flat(sets: List, set_name: str, method: str) -> List:
+    """The answer of a rule that is not written yet: the empty list for an
+    empty list, otherwise UnsupportedError."""
+    if sets:
+        raise UnsupportedError(
+            f"Conv2d has no rule for the set type {set_name} under the method {method!r} yet: "
+            f"the rule needs the image shape (height, width, channels) of the entries of the "
+            f"flat set, which the set does not carry")
+    return []
+
+
+def conv2d_box_approx(layer: nn.Conv2d, sets: List[Box], node: NodeInputs,
+                      options: RuleOptions) -> List[Box]:
     """
-    Conv2D for Boxes using interval arithmetic.
+    The rule of Conv2d for Boxes, not written yet: it refuses.
+
+    The rule would be interval arithmetic through the convolution, a box
+    that holds the image. It needs the image shape of the entries of the
+    flat box, which a Box does not carry.
 
     Args:
-        layer: PyTorch nn.Conv2d layer
-        input_boxes: List of input Boxes
+        layer: The nn.Conv2d
+        sets: Boxes
+        node: Not read
+        options: Not read
 
     Returns:
-        List of output Boxes
+        The empty list for an empty list; no set otherwise.
+
+    Raises:
+        UnsupportedError: The list holds a set.
     """
-
-    output_boxes = []
-
-    for box in input_boxes:
-        # For Box, we need to know image dimensions
-        # This is a limitation - Box doesn't inherently have image structure
-
-        # Conservative approach: convert to Zono, apply conv, convert back
-        # This requires knowing the image dimensions
-
-        # For now, raise error asking for ImageZono
-        raise NotImplementedError(
-            "Conv2D on Box requires image dimensions. "
-            "Please convert to ImageZono or ImageStar first."
-        )
-
-    return output_boxes
+    return _refuse_flat(sets, "Box", "approx")
 
 
-def conv2d_hexatope(layer: nn.Conv2d, input_hexatopes: List[Hexatope]) -> List[Hexatope]:
+def conv2d_hexatope_exact(layer: nn.Conv2d, sets: List[Hexatope], node: NodeInputs,
+                          options: RuleOptions) -> List[Hexatope]:
     """
-    Exact reachability for Conv2D using Hexatopes.
+    The rule of Conv2d for Hexatopes, not written yet: it refuses.
 
-    Conv2D is a linear operation, so we can use exact affine transformation.
-    However, hexatopes work with flattened vectors, so we need to construct
-    the convolution matrix and apply it as an affine map.
+    The rule would be the convolution applied to the center and the
+    generators, exact in real arithmetic. It needs the image shape of the
+    entries of the flat set, which a Hexatope does not carry.
 
     Args:
-        layer: PyTorch nn.Conv2d layer
-        input_hexatopes: List of input Hexatopes
+        layer: The nn.Conv2d
+        sets: Hexatopes
+        node: Not read
+        options: Not read
 
     Returns:
-        List of output Hexatopes
+        The empty list for an empty list; no set otherwise.
+
+    Raises:
+        UnsupportedError: The list holds a set.
     """
-    output_hexatopes = []
-
-    for hexatope in input_hexatopes:
-        # Get bounds to infer input dimensions
-        lb, ub = hexatope.estimate_ranges()
-
-        # For Conv2D, we need to know the input image dimensions
-        # Assume the hexatope represents a flattened image
-        # This is a simplification - in practice, image dimensions should be known
-
-        # Use interval over-approximation: apply conv to bounds
-        lb.reshape(-1, 1)
-        ub.reshape(-1, 1)
-
-        # Convert bounds to ImageStar temporarily to apply convolution
-        # This is an over-approximation
-        try:
-            # Infer image dimensions from input size and layer
-            input_size = hexatope.dim
-            in_channels = layer.in_channels
-            spatial_size = input_size // in_channels
-
-            # Approximate spatial dimensions (assume square images)
-            h_in = w_in = int(np.sqrt(spatial_size))
-
-            if h_in * w_in * in_channels != input_size:
-                # Not a perfect square, use bounds-based approximation
-                raise ValueError("Cannot infer image dimensions")
-
-        except:
-            # Fallback: use simple bounds transformation
-            # This is conservative but sound
-            output_hexatope = _conv2d_hexatope_bounds_approx(layer, hexatope)
-            output_hexatopes.append(output_hexatope)
-            continue
-
-        output_hexatope = _conv2d_hexatope_bounds_approx(layer, hexatope)
-        output_hexatopes.append(output_hexatope)
-
-    return output_hexatopes
+    return _refuse_flat(sets, "Hexatope", "exact")
 
 
-def _conv2d_hexatope_bounds_approx(layer: nn.Conv2d, hexatope: Hexatope) -> Hexatope:
+def conv2d_octatope_exact(layer: nn.Conv2d, sets: List[Octatope], node: NodeInputs,
+                          options: RuleOptions) -> List[Octatope]:
     """
-    Over-approximate Conv2D for hexatope using bounds propagation.
+    The rule of Conv2d for Octatopes, not written yet: it refuses.
+
+    The rule would be the convolution applied to the center and the
+    generators, exact in real arithmetic. It needs the image shape of the
+    entries of the flat set, which an Octatope does not carry.
 
     Args:
-        layer: Conv2D layer
-        hexatope: Input hexatope
+        layer: The nn.Conv2d
+        sets: Octatopes
+        node: Not read
+        options: Not read
 
     Returns:
-        Output hexatope (over-approximation)
+        The empty list for an empty list; no set otherwise.
+
+    Raises:
+        UnsupportedError: The list holds a set.
     """
-    # Get bounds
-    lb, ub = hexatope.estimate_ranges()
-
-    # Apply interval arithmetic through convolution
-    # For a simple over-approximation, we use the bounds
-
-    # Convert to numpy arrays for processing
-    lb_np = lb.reshape(-1)
-    ub_np = ub.reshape(-1)
-
-    # Compute output bounds using interval arithmetic
-    # This is a conservative approximation
-    new_lb = lb_np  # Placeholder
-    new_ub = ub_np  # Placeholder
-
-    # Create output hexatope from bounds
-    output_hexatope = Hexatope.from_bounds(new_lb.reshape(-1, 1), new_ub.reshape(-1, 1))
-
-    return output_hexatope
-
-
-def conv2d_octatope(layer: nn.Conv2d, input_octatopes: List[Octatope]) -> List[Octatope]:
-    """
-    Exact reachability for Conv2D using Octatopes.
-
-    Conv2D is a linear operation, so we can use exact affine transformation.
-    However, octatopes work with flattened vectors, so we need to construct
-    the convolution matrix and apply it as an affine map.
-
-    Args:
-        layer: PyTorch nn.Conv2d layer
-        input_octatopes: List of input Octatopes
-
-    Returns:
-        List of output Octatopes
-    """
-    output_octatopes = []
-
-    for octatope in input_octatopes:
-        # Use bounds-based approximation similar to hexatope
-        output_octatope = _conv2d_octatope_bounds_approx(layer, octatope)
-        output_octatopes.append(output_octatope)
-
-    return output_octatopes
-
-
-def _conv2d_octatope_bounds_approx(layer: nn.Conv2d, octatope: Octatope) -> Octatope:
-    """
-    Over-approximate Conv2D for octatope using bounds propagation.
-
-    Args:
-        layer: Conv2D layer
-        octatope: Input octatope
-
-    Returns:
-        Output octatope (over-approximation)
-    """
-    # Get bounds
-    lb, ub = octatope.estimate_ranges()
-
-    # Apply interval arithmetic through convolution
-    lb_np = lb.reshape(-1)
-    ub_np = ub.reshape(-1)
-
-    # Compute output bounds using interval arithmetic
-    # This is a conservative approximation
-    new_lb = lb_np  # Placeholder
-    new_ub = ub_np  # Placeholder
-
-    # Create output octatope from bounds
-    output_octatope = Octatope.from_bounds(new_lb.reshape(-1, 1), new_ub.reshape(-1, 1))
-
-    return output_octatope
+    return _refuse_flat(sets, "Octatope", "exact")

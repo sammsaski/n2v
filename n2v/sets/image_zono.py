@@ -116,7 +116,7 @@ class ImageZono(ReachableSet):
     @property
     def generators(self) -> np.ndarray:
         """The generators as images, (height, width, num_channels, m) (a view of V)."""
-        return self.V.reshape(self.height, self.width, self.num_channels, -1)
+        return self.V.reshape(self.height, self.width, self.num_channels, self.V.shape[1])
 
     def __repr__(self) -> str:
         """Return string representation of the ImageZono."""

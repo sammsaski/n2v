@@ -7,22 +7,18 @@ identity on values, which is what n2v returns; a Cast to any other target
 (an integer type, BOOL, FLOAT16) changes the value and must be refused with
 ``NotImplementedError`` where the kernel meets the ``OnnxCast`` module, after
 loading. Each cell passes when the call raises ``NotImplementedError`` or
-every true output is a member of a returned set. Today every lane of the
-dispatcher returns its input whatever the target (the Star, Zono and Box
-lanes, AFFINE-1; the Hexatope and Octatope lanes and the image sets through
-the Star and Zono lanes, AFFINE-2), and so does the interval pre-pass
-(AFFINE-3, marked in ``test_soundness_bounds_prepass.py``).
+every true output is a member of a returned set. The interval pre-pass
+treats every Cast as the identity, whatever the target (marked in
+`test_soundness_bounds_prepass.py`).
 
-Expected failures: one per set type at the model entry, the route that
+Value-changing targets: one per set type at the model entry, the route that
 decides what a user gets (``test_cast_graph_refuses_or_holds_every_
-onnxruntime_output``), each beside a passing FLOAT neighbour on the same data.
-The target is not read by today's code, so one target per set type marks the
-one failing line of its lane; the targets differ from set type to set type
-so that every kind of value change has a cell for the fix to pass (UINT8,
-BOOL, INT64, FLOAT16). Star, Zono and Box under INT32, INT64, BOOL and
-FLOAT16 are marked in ``tests/contracts/test_reach_coverage.py::
+onnxruntime_output``), each beside a FLOAT neighbor on the same data. The
+targets differ from set type to set type so that every kind of value change
+has a cell (UINT8, BOOL, INT64, FLOAT16). Star, Zono and Box under INT32,
+INT64, BOOL and FLOAT16 are cells of ``tests/contracts/test_reach_coverage.py::
 test_cast_refuses_or_is_sound``; only UINT8, which that test does not have, is
-marked here.
+here.
 
 Cells:
 
@@ -81,19 +77,6 @@ from tests.cell_support import (FLAT_KINDS, IMAGE_KINDS, assert_covered,
                                 image_set, pixel_box, reach_model,
                                 reach_one_layer, replay_onnx, replay_torch,
                                 samples, save_onnx, split_cover)
-from tests.known_bugs import known_bug
-
-_AFFINE_1 = known_bug(
-    7, "AFFINE-1: a Cast is reached as the identity whatever the target type "
-       "on a Star, Zono or Box; a Cast to an integer, boolean or "
-       "half-precision type changes the value, so the true outputs are left "
-       "out of the returned set instead of the Cast being refused")
-_AFFINE_2 = known_bug(
-    7, "AFFINE-2: a Cast is reached as the identity whatever the target type "
-       "on a Hexatope, Octatope, ImageStar or ImageZono; a Cast to an "
-       "integer, boolean or half-precision type changes the value, so the "
-       "true outputs are left out of the returned set instead of the Cast "
-       "being refused")
 
 _KEEPING = ("FLOAT", "DOUBLE")
 
@@ -291,14 +274,14 @@ def test_float_cast_behind_an_exact_relu_holds_every_output(tmp_path):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("kind,to", [
     ("Hexatope", "FLOAT"),
-    pytest.param("Hexatope", "BOOL", marks=_AFFINE_2),
+    ("Hexatope", "BOOL"),
     ("Octatope", "FLOAT"),
-    pytest.param("Octatope", "INT64", marks=_AFFINE_2),
+    ("Octatope", "INT64"),
     ("ImageStar", "FLOAT"),
-    pytest.param("ImageStar", "FLOAT16", marks=_AFFINE_2),
+    ("ImageStar", "FLOAT16"),
     ("ImageZono", "FLOAT"),
-    pytest.param("ImageZono", "FLOAT16", marks=_AFFINE_2),
-    pytest.param("Star", "UINT8", marks=_AFFINE_1)])
+    ("ImageZono", "FLOAT16"),
+    ("Star", "UINT8")])
 def test_cast_graph_refuses_or_holds_every_onnxruntime_output(tmp_path, kind,
                                                               to):
     """The graph Cast loaded with ``load_onnx`` and reached with
@@ -307,9 +290,9 @@ def test_cast_graph_refuses_or_holds_every_onnxruntime_output(tmp_path, kind,
     before the call that may refuse: the refusal belongs where the reach
     meets the ``OnnxCast`` module, not at load (the loader removes the INT64
     casts of some benchmark files). Catches a lane, reached from the graph
-    walker, that answers a value-changing Cast as the identity (today's
-    defect, one marked target per set type) and, on FLOAT, one that moves,
-    negates or reshapes the set."""
+    walker, that answers a value-changing Cast as the identity (one target
+    per set type) and, on FLOAT, one that moves, negates or reshapes the
+    set."""
     if kind in IMAGE_KINDS:
         lo, hi = _ILO, _IHI
         shape = [1, _C, _H, _W]
@@ -364,9 +347,10 @@ def test_cast_before_a_relu_with_the_bound_prepass(tmp_path, to, precompute):
     the triangle uses is then too low) or up (the lower end too high, seen
     where the paired rows of W1 and the invertible W2 pin a neuron to its
     lower end), and a Zono Cast that moves the set (the zonotope pass then
-    records wrong bounds). A value-changing target fails through the router
-    of AFFINE-1, marked elsewhere; the pre-pass rule for it is AFFINE-3, whose
-    cell on the recorded bounds is in ``test_soundness_bounds_prepass.py``."""
+    records wrong bounds). A value-changing target is refused by the Cast
+    rule (cells above); the pre-pass rule for it, which treats it as the
+    identity, is marked in `test_soundness_bounds_prepass.py`, with a cell on
+    the recorded bounds."""
     nodes = [helper.make_node("Gemm", ["X", "W1", "b1"], ["A"], transB=1),
              helper.make_node("Cast", ["A"], ["B"], to=getattr(TensorProto, to)),
              helper.make_node("Relu", ["B"], ["R" if to == "DOUBLE" else "Z"])]

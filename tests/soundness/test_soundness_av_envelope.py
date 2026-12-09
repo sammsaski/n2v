@@ -1,4 +1,5 @@
-"""Soundness of the symbolic A @ V envelope (``av_envelope_star``).
+"""Soundness of the symbolic A @ V envelope (``av_envelope_star`` of the ViT
+benchmark driver).
 
 ``O = A @ V`` with ``A`` an interval ``[a_lb, a_ub]`` of attention weights
 (``a_lb >= 0``) of shape (heads, rows, keys) and ``V`` a value Star of shape
@@ -22,9 +23,9 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from n2v.nn.layer_ops.bilinear_matmul_reach import av_envelope_star
+from benchmarks.vit_vnncomp2023.reach import av_envelope_star
 from n2v.sets import Star
-from tests.cell_support import assert_covered, constrained_star
+from tests.cell_support import assert_covered, constrained_star, flat_box
 
 H, M, K, D = 2, 3, 4, 5
 
@@ -68,6 +69,10 @@ def _extreme_outputs(a_lb, a_ub, v_points):
                 outputs.append([float(x) for x in
                                 np.matmul(Aq, V).reshape(-1)])
     return outputs
+
+
+def _fractions(values):
+    return [Fraction(float(v)) for v in np.asarray(values).reshape(-1)]
 
 
 def _value_points(lo, hi, seed, n=12):
@@ -116,3 +121,41 @@ def test_av_envelope_rejects_negative_a_lb():
     a_ub = np.ones((H, M, K))
     with pytest.raises(ValueError):
         av_envelope_star(a_lb, a_ub, v, H, M, K, D)
+
+
+def test_av_envelope_with_a_value_star_without_a_predicate_box():
+    """``av_envelope_star`` on a value Star whose variables are bounded by
+    its rows only (``predicate_lb`` and ``predicate_ub`` are None), cut by a
+    binding row. The old variables get the bounds (-inf, inf) in the output
+    Star; a wrong fill (0, or the upper bound for the lower one) would cut
+    the variables' negative half and leave true outputs out.
+    Reference: ``A @ V`` in fractions at member points of V (corners kept
+    by the cut and points on the cut face) and at the corners of the A box
+    where an output is least or greatest, LP membership against the rows
+    (the envelope's slopes are divisions, so the reference is float64 and
+    the slack is the LP tolerance)."""
+    H, M, K, D = 1, 2, 3, 2
+    lo, hi = flat_box(H * K * D, seed=13, zero_width=True)
+    full, v_points = constrained_star(lo, hi, n=24, seed=5)
+    v_star = Star(full.V, full.C, full.d)
+    rng = np.random.default_rng(14)
+    a_lb = rng.integers(0, 4, size=(H, M, K)) / 8.0
+    a_ub = a_lb + rng.integers(1, 5, size=(H, M, K)) / 8.0
+    out = av_envelope_star(a_lb, a_ub, v_star, H, M, K, D)
+    outputs = []
+    for v in v_points:
+        V = np.array(_fractions(v), dtype=object).reshape(H, K, D)
+        signs = np.asarray(v, dtype=np.float64).reshape(H, K, D) >= 0
+        for m in range(M):
+            for d in range(D):
+                # entry (m, d) is least with a_lb where V >= 0 and a_ub
+                # where V < 0 in its row, greatest the other way round
+                for low in (True, False):
+                    A = np.where(rng.integers(0, 2, size=(H, M, K)) > 0,
+                                 a_lb, a_ub)
+                    A[:, m, :] = np.where(signs[:, :, d] == low,
+                                          a_lb[:, m, :], a_ub[:, m, :])
+                    A = np.array(_fractions(A), dtype=object).reshape(H, M, K)
+                    outputs.append([float(x) for x in
+                                    np.matmul(A, V).reshape(-1)])
+    assert_covered([out], outputs, "A @ V envelope, V without a predicate box")

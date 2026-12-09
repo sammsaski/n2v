@@ -4,9 +4,11 @@ import pytest
 import numpy as np
 import torch
 import torch.nn as nn
+from n2v.errors import ModelError
 from n2v.sets import Star, Zono, Box
 from n2v.nn.layer_ops import leakyrelu_reach
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 class TestLeakyReLUStarExact:
@@ -18,7 +20,7 @@ class TestLeakyReLUStarExact:
         ub = np.array([[2.0], [3.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = leakyrelu_reach.leakyrelu_star_exact([star], gamma=0.1)
+        result = leakyrelu_reach.leakyrelu_star_exact(nn.LeakyReLU(0.1), [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_star_valid(result[0])
@@ -33,7 +35,7 @@ class TestLeakyReLUStarExact:
         star = Star.from_bounds(lb, ub)
         gamma = 0.1
 
-        result = leakyrelu_reach.leakyrelu_star_exact([star], gamma=gamma)
+        result = leakyrelu_reach.leakyrelu_star_exact(nn.LeakyReLU(gamma), [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         out_lb, out_ub = result[0].estimate_ranges()
@@ -46,7 +48,7 @@ class TestLeakyReLUStarExact:
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = leakyrelu_reach.leakyrelu_star_exact([star], gamma=0.1)
+        result = leakyrelu_reach.leakyrelu_star_exact(nn.LeakyReLU(0.1), [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 2
         for s in result:
@@ -69,8 +71,8 @@ class TestLeakyReLUStarExact:
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
 
-        relu_result = relu_reach.relu_star_exact([star])
-        leaky_result = leakyrelu_reach.leakyrelu_star_exact([star], gamma=0.0)
+        relu_result = relu_reach.relu_star_exact(None, [star], NodeInputs(), RuleOptions())
+        leaky_result = leakyrelu_reach.leakyrelu_star_exact(nn.LeakyReLU(0.0), [star], NodeInputs(), RuleOptions())
 
         assert len(relu_result) == len(leaky_result)
 
@@ -84,7 +86,7 @@ class TestLeakyReLUStarApprox:
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = leakyrelu_reach.leakyrelu_star_approx([star], gamma=0.1)
+        result = leakyrelu_reach.leakyrelu_star_approx(nn.LeakyReLU(0.1), [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_star_valid(result[0])
@@ -106,7 +108,7 @@ class TestLeakyReLUZono:
     def test_always_active(self):
         """All-positive Zono: identity."""
         zono = Zono.from_bounds(np.array([[1.0], [2.0]]), np.array([[2.0], [3.0]]))
-        result = leakyrelu_reach.leakyrelu_zono_approx([zono], gamma=0.1)
+        result = leakyrelu_reach.leakyrelu_zono_approx(nn.LeakyReLU(0.1), [zono], NodeInputs(), RuleOptions())
         assert len(result) == 1
         np.testing.assert_allclose(result[0].c, zono.c, atol=1e-6)
 
@@ -119,6 +121,40 @@ class TestLeakyReLUZono:
         pytest.assert_zono_valid(result[0])
 
 
+@pytest.mark.parametrize("slope", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Star", "approx"),
+                                         ("Zono", "approx"), ("Box", "approx")])
+def test_a_slope_that_is_not_finite_is_refused(kind, method, slope):
+    """Unit test of an API: a LeakyReLU whose slope is NaN or infinite is a
+    model n2v cannot analyze; every rule refuses it with `ModelError`
+    naming the slope, before any work, instead of answering with
+    infinite bounds or failing later on the arrays it built."""
+    lb, ub = np.array([[-1.0], [0.5]]), np.array([[1.0], [2.0]])
+    input_set = {"Star": Star.from_bounds, "Zono": Zono.from_bounds, "Box": Box}[kind](lb, ub)
+    with pytest.raises(ModelError, match="slope"):
+        reach_layer(nn.LeakyReLU(negative_slope=slope), [input_set], method)
+
+
+@pytest.mark.parametrize("box", ["infinite", "none", "none, a row bounds it above only"])
+def test_approx_star_refuses_a_neuron_without_finite_bounds(box):
+    """Unit test of an API: the approx Star rule, called directly on a star
+    whose entry 0 has no finite bounds (one predicate variable with no row
+    and an infinite box, or no box; or no box and the one row `a <= 1`, so
+    that only the lower bound is infinite), refuses with `ValueError`,
+    naming the entry and the remedy `with_finite_predicate_box`, since its
+    relaxation needs a finite range. Through `reach_layer` such a star is
+    refused or given a finite box before the rule runs."""
+    bound = np.array([[np.inf]]) if box == "infinite" else None
+    if "row" in box:
+        C, d = np.array([[1.0]]), np.array([[1.0]])
+    else:
+        C, d = np.zeros((0, 1)), np.zeros((0, 1))
+    star = Star(np.array([[0.0, 1.0], [1.0, 0.0]]), C, d,
+                None if bound is None else -bound, bound)
+    with pytest.raises(ValueError, match=r"entry 0.*with_finite_predicate_box"):
+        leakyrelu_reach.leakyrelu_star_approx(nn.LeakyReLU(0.1), [star], NodeInputs(), RuleOptions())
+
+
 class TestLeakyReLUBox:
     """Tests for LeakyReLU with Box."""
 
@@ -129,7 +165,7 @@ class TestLeakyReLUBox:
         box = Box(lb, ub)
         gamma = 0.2
 
-        result = leakyrelu_reach.leakyrelu_box([box], gamma=gamma)
+        result = leakyrelu_reach.leakyrelu_box_exact(nn.LeakyReLU(gamma), [box], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         np.testing.assert_allclose(result[0].lb, np.array([[-0.2], [-0.4], [1.0]]), atol=1e-6)

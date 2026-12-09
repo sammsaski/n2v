@@ -29,6 +29,7 @@ import numpy as np
 
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _lp_pad
 from n2v.utils.verify_specification import verify_specification
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 @dataclass
@@ -203,7 +204,7 @@ def _seq_reach_relu(layers, input_star, splits, relax_factor, lp_solver):
     treats a forced neuron exactly (stable). The undecided-unstable list holds
     exactly the neurons the triangle ReLU relaxes, so a node with none left is
     an exact leaf. Returns (out_star, undecided_unstable_list, empty)."""
-    from n2v.nn.layer_ops.linear_reach import linear_star
+    from n2v.nn.layer_ops.linear_reach import linear_star_exact
     from n2v.nn.layer_ops.relu_reach import relu_star_approx
 
     s = input_star
@@ -212,7 +213,7 @@ def _seq_reach_relu(layers, input_star, splits, relax_factor, lp_solver):
     for layer in layers:
         name = type(layer).__name__
         if name == "Linear":
-            s = linear_star(layer, [s])[0]
+            s = linear_star_exact(layer, [s], NodeInputs(), RuleOptions())[0]
         elif name == "Flatten":
             pass
         elif name == "ReLU":
@@ -259,8 +260,8 @@ def _seq_reach_relu(layers, input_star, splits, relax_factor, lp_solver):
                     ub[n] = min(ub[n], 0.0)
             for n in np.flatnonzero((lb < 0) & (ub > 0)):
                 unstable.append((relu_id, int(n), float(lb[n]), float(ub[n])))
-            out = relu_star_approx([s], relax_factor=relax_factor,
-                                   lp_solver=lp_solver, precomputed_bounds=(lb, ub))
+            out = relu_star_approx(layer, [s], NodeInputs(bounds=(lb, ub)),
+                                   RuleOptions(lp_solver=lp_solver, relax_factor=relax_factor))
             if len(out) != 1:
                 # SOUNDNESS: keeping one star of a split output would drop
                 # reachable states; this search needs one relaxed star.

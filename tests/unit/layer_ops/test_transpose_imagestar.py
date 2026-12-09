@@ -1,10 +1,10 @@
-"""ImageStar-aware OnnxTranspose (task 2.3).
+"""ImageStar-aware OnnxTranspose.
 
 Transpose is a bijection on tensor entries -> exact row permutation of V,
 constraints untouched. The only risk is layout, so entries are pinned
-against torch.permute as ground truth, and flat sets reject any perm
-that could reorder data (full flat support arrives with shape tracking,
-task 2.4) instead of silently permuting rows.
+against torch.permute as ground truth, and a flat set without the tracked
+shape of its node is refused for every perm instead of silently permuting
+rows.
 
 Conventions: ImageStar stores V as (H, W, C, nVar+1) representing the
 NCHW tensor (1, C, H, W); perms include the batch axis and must keep it
@@ -16,11 +16,14 @@ import pytest
 import torch
 import torch.nn as nn
 
+from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import _handle_reshape
-from n2v.sets import Star
+from n2v.reachability.rule import NodeInputs
+from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from tests._oracles.membership import radius, rows
 
 from onnx2torch.node_converters.transpose import OnnxTranspose
 
@@ -88,22 +91,67 @@ class TestImageZonoLayoutPin:
         np.testing.assert_array_equal(got, expect)
 
 
+def _with_radius(kind):
+    """A set of six entries with six different center entries and a rounding
+    radius with six different entries: a (2, 3, 1) image for an image set,
+    a flat set otherwise."""
+    lo = np.arange(6.0)
+    hi = lo + 0.5
+    r = 1e-9 * (1 + np.arange(6.0))
+    if kind == "ImageStar":
+        s = ImageStar.from_bounds(lo, hi, 2, 3, 1)
+        return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                                  rounding_radius=r.reshape(2, 3, 1), token=s.token)
+    if kind == "ImageZono":
+        s = ImageZono.from_bounds(lo, hi, 2, 3, 1)
+        return ImageZono._trusted(s.c, s.V, 2, 3, 1,
+                                  rounding_radius=r.reshape(2, 3, 1))
+    if kind == "Star":
+        s = Star.from_bounds(lo, hi)
+        return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                             rounding_radius=r, token=s.token)
+    s = Zono.from_bounds(lo, hi)
+    return Zono._trusted(s.c, s.V, rounding_radius=r)
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono", "Star", "Zono"])
+def test_transpose_moves_the_rounding_radius_with_the_entries(kind):
+    """Unit test of the API (the rounding radius and the provenance token):
+    the swap of height and width of a (2, 3, 1) image, or of the tracked
+    (1, 1, 2, 3) tensor of a flat set, gives the result the input's radius
+    with its entries moved like the center's, and a star keeps its token
+    (the predicate system is the same)."""
+    s = _with_radius(kind)
+    node = NodeInputs(shapes=((1, 1, 2, 3),)) if kind in ("Star", "Zono") else None
+    result = reach_layer(OnnxTranspose(perm=[0, 1, 3, 2]), [s], 'approx',
+                         node=node)[0]
+    center_in, center_out = rows(s)[0], rows(result)[0]
+    order = [int(np.flatnonzero(center_in == x)[0]) for x in center_out]
+    assert sorted(order) != order, "the perm moves no entry"
+    assert np.array_equal(radius(result), radius(s)[order]), (
+        f"{kind}: radius {radius(result)} after the transpose; the input's "
+        f"{radius(s)} moved like the center is {radius(s)[order]}")
+    if hasattr(s, "token"):
+        assert result.token == s.token, f"{kind}: the transpose gave a new token"
+
+
 class TestFlatSetGuards:
-    """Flat sets have no tensor shape: only perms that provably leave the
-    flat layout unchanged (batch axis moves only) are allowed; anything
-    else raises until shape tracking (2.4) lands. This REPLACES the old
-    silent row-permutation, which mis-read axis indices as row indices."""
+    """Flat sets have no tensor shape: without the tracked shape of the
+    node, neither the rank nor the length of the first axis is known, so
+    every perm is refused, the identity and a move of the batch axis
+    included."""
 
-    def test_identity_noop(self):
+    def test_identity_without_a_shape_is_refused(self):
         star = Star.from_bounds(np.arange(3.0), np.arange(3.0) + 1)
-        out = reach_layer(OnnxTranspose(perm=[0, 1, 2]), [star], 'approx')[0]
-        np.testing.assert_array_equal(out.V, star.V)
+        with pytest.raises(UnsupportedError):
+            reach_layer(OnnxTranspose(perm=[0, 1, 2]), [star], 'approx')
 
-    def test_batch_move_is_flat_identity(self):
-        """(1, N) -> (N, 1): only the size-1 batch axis moves."""
+    def test_batch_move_without_a_shape_is_refused(self):
+        """(1, N) -> (N, 1) keeps the entries in place only if the first
+        axis has length 1, which a flat set does not say."""
         star = Star.from_bounds(np.arange(3.0), np.arange(3.0) + 1)
-        out = reach_layer(OnnxTranspose(perm=[1, 0]), [star], 'approx')[0]
-        np.testing.assert_array_equal(out.V, star.V)
+        with pytest.raises(UnsupportedError):
+            reach_layer(OnnxTranspose(perm=[1, 0]), [star], 'approx')
 
     def test_data_reordering_perm_raises(self):
         star = Star.from_bounds(np.arange(3.0), np.arange(3.0) + 1)

@@ -743,10 +743,8 @@ def test_optimize_linear_is_outward_of_the_exact_optimum(kind, solver):
 # --------------------------------------------------------------------------- #
 # The min-cost-flow query that does not terminate (HEXOCT-10)                   #
 # --------------------------------------------------------------------------- #
-# Seconds. The answering neighbour of the range cell needs milliseconds, that
-# of the ReLU cell about a second (its split solves LPs in the child).
+# Seconds. The answering neighbour of the range cell needs milliseconds.
 _MCF_LIMIT = 3.0
-_MCF_RELU_LIMIT = 6.0
 
 
 def _difference_bound_set(bound):
@@ -804,23 +802,6 @@ def test_octatope_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
     lo, hi = _in_child(lambda: s.get_ranges(solver="mcf"), _MCF_LIMIT)
     _assert_range(lo, hi, exact_lo, exact_hi, 0,
                   f"Octatope.get_ranges(solver='mcf'), y0 - y1 <= {bound}")
-
-
-@pytest.mark.parametrize("bound", [
-    pytest.param(0.25, id="x0-x1<=1/4"),
-    pytest.param(-0.25, id="x0-x1<=-1/4")])
-def test_relu_with_min_cost_flow_phases_answers_and_holds_the_image(bound):
-    """ReLU on the same sets through ``reach_layer`` with ``solver='mcf'``,
-    in a child process with a time limit of 6 s: it answers, and every piece
-    of the exact image is in one returned set, exactly. The reach takes its phases from the
-    certified LP whichever solver is named, so the set on which the flow's
-    own range query does not end (the cell above) is answered here."""
-    s = _difference_bound_set(bound)
-    out = _in_child(lambda: reach_one_layer(
-        nn.ReLU(), [s], "approx", "ReLU with solver='mcf'", solver="mcf"),
-        _MCF_RELU_LIMIT)
-    _assert_image_held(R.relu(_pieces(s)), out,
-                       f"ReLU(solver='mcf') on x0 - x1 <= {bound}")
 
 
 _OCT_BOX_ROWS = [r for i in range(3) for r in ((i, i, 1, 0, 1.0),
@@ -1460,7 +1441,7 @@ def test_relu_split_by_general_rows_holds_the_exact_image(kind, entry):
 def test_relu_with_lp_phases_holds_the_image(kind):
     """Linear then ReLU of the cell above through ``reach_layer``, the ReLU
     with ``solver='lp'``: each neuron's phase then comes from
-    ``get_ranges(solver='lp')`` (in ``_kernel_phase_ranges``) and
+    `get_ranges(solver='lp')` and
     not from the interval estimate. Every piece of the exact image is in one
     returned set, exactly, and 128 member points replayed on
     torch in float64 are covered. Catches an 'lp' range that is too narrow

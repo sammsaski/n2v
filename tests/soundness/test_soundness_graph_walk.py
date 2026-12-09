@@ -68,7 +68,7 @@ from tests.cell_support import (assert_covered, constrained_star, flat_box,
                                 flat_set, image_set, image_split_cover,
                                 pixel_box, reach_model, replay_onnx,
                                 replay_torch, samples, save_onnx, split_cover)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.known_bugs import known_bug
 
 
 # --------------------------------------------------------------------------- #
@@ -723,8 +723,8 @@ def test_join_of_two_branches_with_equal_new_variables(tmp_path, act, join,
     """Sign(W x) - Sign(-W x) (which is 2 Sign(W x)), its Concat, and the
     same with Relu and LeakyRelu, on an input box symmetric about 0: the two
     activations append new predicate variables with equal bounds (for Sign
-    a box-only variable in [-1, 1] on every neuron that crosses 0, with no
-    row, so the two branches' systems are identical). A join that reads the
+    a variable in [-1, 1] on every neuron that crosses 0, tied to its input
+    by rows of opposite sign on the two branches). A join that reads the
     two branches' variables as the same (because the graph was not seen to
     join two nodes, or the new variables were not tagged) collapses the
     difference to 0 and misses the outputs. Catches a join test that needs
@@ -1424,6 +1424,58 @@ def test_transpose_on_a_hexatope_or_octatope_is_refused(tmp_path, kind):
                     f"Transpose on a {kind}", input_shape=_TENSOR)
 
 
+_SELECTION_DROPS_THE_RADIUS = known_bug(
+    "23", "the walk's row selection (the flat Transpose, Gather, Slice and "
+          "Split) rebuilds the set from its rows without the rounding radius "
+          "of those rows, so the real output of a rounded affine map in "
+          "front of it is outside the result")
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
+@pytest.mark.parametrize("perm", [
+    None, pytest.param([0, 2, 1], marks=_SELECTION_DROPS_THE_RADIUS)],
+    ids=["no-transpose", "two-axes-exchanged"])
+def test_transpose_behind_a_rounded_affine_map_holds_the_real_output(
+        tmp_path, kind, perm):
+    """Soundness test of the walk's flat Transpose behind a Gemm whose
+    weights are not dyadic, in a float64 graph, from a set of one point: the
+    output of the network at that point in real arithmetic (fractions of the
+    stored weights) is in the result widened by its rounding radius. The Gemm
+    rounds, and its result says by how much; a Transpose that selects rows
+    must keep that radius with the rows. The same graph without the
+    Transpose node is the passing neighbor."""
+    rng = np.random.default_rng(3)
+    W = np.round(rng.uniform(-1, 1, size=(6, 6)), 3)
+    b = np.round(rng.uniform(-1, 1, size=6), 3)
+    x = np.array([0.1, 0.2, 0.3, 0.7, -0.3, 0.11])
+    path = save_onnx(
+        tmp_path,
+        [helper.make_node("Gemm", ["X", "W", "b"], ["A"], transB=1),
+         helper.make_node("Reshape", ["A", "s1"], ["B"])]
+        + ([] if perm is None else
+           [helper.make_node("Transpose", ["B"], ["T"], perm=perm)])
+        + [helper.make_node("Reshape", ["B" if perm is None else "T", "s2"],
+                            ["Y"])],
+        (1, 6), (1, 6),
+        {"W": W, "b": b, "s1": np.array([1, 2, 3], np.int64),
+         "s2": np.array([1, 6], np.int64)},
+        name="gemm_transpose", in_type=TensorProto.DOUBLE,
+        out_type=TensorProto.DOUBLE)
+    real = [sum(rational.frac(float(w)) * rational.frac(float(v))
+                for w, v in zip(row, x)) + rational.frac(float(c))
+            for row, c in zip(W, b)]
+    order = np.transpose(np.arange(6).reshape(1, 2, 3),
+                         perm or [0, 1, 2]).reshape(-1)
+    what = (f"Gemm, Reshape, {'no Transpose' if perm is None else perm}, "
+            f"Reshape from a point {kind}")
+    out = reach_model(load_onnx(path), flat_set(kind, x, x), "approx", what,
+                      input_shape=(1, 6))
+    assert any(rational.member(rational.star(s), [real[k] for k in order])
+               for s in out), (
+        f"{what}: the real output is in none of the {len(out)} returned "
+        f"sets, each widened by its rounding radius")
+
+
 # --------------------------------------------------------------------------- #
 # 10. BatchNorm fusion, in exact arithmetic                                    #
 # --------------------------------------------------------------------------- #
@@ -1957,18 +2009,9 @@ def test_unknown_keyword_of_a_probabilistic_method_is_refused():
                     "conformal with an unknown keyword", not_an_option=1)
 
 
-_IMAGE_INF_BOX = known_bug(
-    16, "registry REACH-5: the model entry point makes the predicate box of "
-        "a Star finite but not that of an ImageStar, so an ImageStar whose "
-        "box is -inf and +inf reaches the approx ReLU with an infinite box "
-        "and the result holds NaN in its rows, which is not a set (under "
-        "the suite's warnings policy numpy's invalid-value RuntimeWarning "
-        "of that computation is raised first)", raises=RuntimeWarning)
-
-
 @pytest.mark.parametrize("box,method", [
     ("absent", "approx"),
-    pytest.param("infinite", "approx", marks=_IMAGE_INF_BOX)])
+    ("infinite", "approx")])
 def test_input_image_star_given_by_rows_only_holds_every_output(tmp_path, box,
                                                                 method):
     """Conv 1x1 -> Relu -> Reshape -> Gemm on a (2, 3, 5) ImageStar whose
@@ -2714,10 +2757,10 @@ _PAD_AFTER_VIEW = known_bug(
        "convolution by walking past a fixed list of layout-keeping classes, "
        "which names the ONNX Pad modules but not nn.ZeroPad2d or "
        "nn.ConstantPad2d (nor nn.Dropout2d), so a flat set viewed as an "
-       "image in front of torch padding and a convolution stays flat and the "
-       "Pad kernel raises TypeError ('pad_star requires ImageStar', "
-       "'pad_zono requires ImageZono') where the same model is answered on "
-       "an image set", raises=TypeError)
+       "image in front of torch padding and a convolution stays flat and "
+       "reach_layer refuses the flat set at the padding with "
+       "NotImplementedError where the same model is answered on an image "
+       "set", raises=NotImplementedError)
 
 
 @pytest.mark.parametrize("route,kind", [
@@ -2760,14 +2803,6 @@ def test_padding_between_a_reshape_and_a_convolution(tmp_path, route, kind):
     assert_covered(out, outputs, what, out_chw=(2, 4, 5))
 
 
-@known_bug(16, "registry REACH-15: "
-               "reach_pytorch_model reaches a torch model as it is "
-               "given and lists nn.Dropout among the layers it passes "
-               "through whatever the module's training flag, so a model in "
-               "training mode, whose forward drops entries at random and "
-               "scales the rest by 1 / (1 - p), is answered as the identity "
-               "(NeuralNetwork sets eval mode; the entry itself does not)",
-           raises=DID_NOT_RAISE)
 def test_a_dropout_module_in_training_mode_is_refused():
     """``nn.Dropout`` in training mode is random, as ``F.dropout`` with a
     true flag is: the reach must be refused with NotImplementedError, like
@@ -3147,9 +3182,10 @@ _DROPOUT2D_AFTER_VIEW = known_bug(
        "the walk's list of layout-keeping classes, which it looks past "
        "to decide whether a view feeds a convolution, lacks nn.Dropout2d "
        "(as it lacks the torch padding classes), so a flat set viewed as an "
-       "image and passed through an eval-mode Dropout2d stays flat and the "
-       "convolution raises ValueError ('Conv2D requires ImageStar input') "
-       "where the same model is answered on an image set", raises=ValueError)
+       "image and passed through an eval-mode Dropout2d stays flat and "
+       "reach_layer refuses the flat set at the convolution with "
+       "NotImplementedError where the same model is answered on an image "
+       "set", raises=NotImplementedError)
 
 
 @pytest.mark.parametrize("drop,kind", [

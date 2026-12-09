@@ -966,7 +966,7 @@ def test_exact_slice_and_split_return_the_exact_image(tmp_path, cell):
     The Split chunk is followed by ``Neg`` (linear, exact) rather than by a
     second ReLU: a ReLU after a ReLU meets neurons whose LP lower bound is
     exactly 0, which the exact ReLU keeps in one star with a sliver variable
-    about 1e-7 wide by design (``relu_reach._phase_sliver_star``), exact only
+    about 1e-7 wide by design (``phase_sliver_star``), exact only
     up to that sliver; that is the ReLU's cell, not this one."""
     op, axis, args, chunk, select = _EXACT_CELLS[cell]
     pieces, (c_out, h_out, w_out) = _exact_relu_then(

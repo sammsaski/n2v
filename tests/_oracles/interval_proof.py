@@ -48,6 +48,15 @@ the vertices of the first enclosure, or of one in which some outputs are
 replaced by their intervals. Membership is decided in rationals by
 ``rational.Membership``. Nothing here calls n2v.
 
+**The rounding radius.** A computed set read by ``rational.star`` carries
+its rounding radius, and it covers the image only once it is widened by it.
+Both questions :func:`prove` asks are asked of the widened set
+(``rational.widened``): ``rational.Membership`` decides whether a box's
+enclosure is held, and ``rational.meets_box`` whether a witness's value is
+outside every set, and both widen the set they are given. A set written out
+as rows or intervals (``rational.halfspaces``, ``rational.interval``) carries
+no radius.
+
 The same function proves the first-stage check of the protocol, that the
 relaxation polygon of one neuron contains the graph of the activation over
 the neuron's range: ``prove(graph(chain(SIGMOID)), [l], [u], polygon)`` with
@@ -359,7 +368,8 @@ def prove(enclose, lb, ub, *computed, domain=None,
     """Prove that the computed sets contain ``{f(x) : lb <= x <= ub}``.
 
     ``enclose`` is the function, built with :func:`chain`. Each of
-    ``computed`` is a set in the form of ``rational.star``. ``domain``, a pair
+    ``computed`` is a set in the form of ``rational.star``, read widened by
+    its rounding radius (module docstring). ``domain``, a pair
     ``(A, b)``, restricts the input to the part of the box with ``A x <= b``:
     boxes that miss it are skipped, and a box that straddles its boundary is
     treated whole, so the computed set needs a margin there.

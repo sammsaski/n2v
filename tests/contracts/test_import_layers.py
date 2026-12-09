@@ -62,6 +62,7 @@ MOVES = {
     "n2v.utils.lpsolver": "_numerics",
     "n2v.utils.lpsolver_gpu": "_numerics",
     "n2v.utils.ns_certificate": "_numerics",
+    "n2v.sets._rounding": "_numerics",        # the rounding rules; moves to the numerics package with them
     "n2v.utils.load_vnnlib": "specs",
     "n2v.utils.vnnlib2": "specs",
     "n2v.utils.model_loader": "models",
@@ -79,6 +80,7 @@ MOVES = {
     "n2v.nn.neural_network": "models",
     "n2v.nn.reach": "reachability",
     "n2v.nn.layer_ops": "reachability",
+    "n2v.reachability": "reachability",       # already at its target path
     "n2v.nn.relational": "verification",
     "n2v.refine": "refine",
     "n2v.probabilistic": "probabilistic",
@@ -143,6 +145,10 @@ ALLOWED_CYCLES = [
     ({"n2v.utils", "n2v.sets", "n2v.sets.star"},
      "sets/star -> utils.lpsolver, which runs utils/__init__ -> load_vnnlib and falsify -> sets/__init__ -> star: "
      "latent (n2v/__init__ imports the sets first), gone when the LP layer leaves the utils package", "step 24"),
+    ({"n2v.reachability.registry", "n2v.nn", "n2v.nn.layer_ops.dispatcher"},
+     "reachability/registry -> the kernel files of nn/layer_ops, which runs nn/__init__ -> neural_network -> reach -> "
+     "layer_ops/dispatcher -> registry: latent (n2v/__init__ imports nn before anything else reads the table), gone "
+     "when the kernel files move into n2v/reachability/layers", "the move of the kernel files"),
 ]
 
 # Lazy imports that close a cycle, counted per target package of the importer

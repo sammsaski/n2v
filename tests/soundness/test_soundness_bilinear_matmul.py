@@ -18,10 +18,14 @@ The cells:
   once, Stars whose predicate box is not [-1, 1] or that have no predicate
   box, Stars cut by a binding row, a negative scale and a scale of
   magnitude above one, non-dyadic data and
-  points whose products are not float64 numbers, plain, batched and
-  broadcast shapes;
+  points whose products are not float64 numbers, operands symmetric about
+  0, plain, batched and broadcast shapes;
 - the Box kernel on operand ranges whose products overflow or underflow;
-- refusals of unknown options and wrong shapes;
+- refusals of unknown options and wrong shapes, of a set of another class
+  or of a subclass in either operand list, of a Star operand entry without
+  a finite range, and of a Zono operand whose bounds overflow;
+- operands that carry a rounding radius, on either side, and a member of
+  an operand at its full rounding radius;
 - ``bounds='lp'`` on Stars whose cut rows bind the operand ranges, with
   every vertex pair of the two predicate polytopes, each solver;
 - the graph handler through ``reach_pytorch_model`` with onnxruntime replay
@@ -29,8 +33,7 @@ The cells:
   exact): each kernel, the three ways of pairing pieces under ``exact``,
   operands split by two different ReLUs, batched heads, a residual Sub of
   the input after the product, image-set operands, a set set for which no
-  kernel exists, a flat set without a tensor shape, and a torch model;
-- the A @ V envelope on a value Star that has no predicate box.
+  kernel exists, a flat set without a tensor shape, and a torch model.
 """
 
 from fractions import Fraction
@@ -43,12 +46,13 @@ import torch.nn as nn
 from onnx import helper
 
 from n2v.nn.layer_ops.bilinear_matmul_reach import (
-    av_envelope_star,
-    bilinear_matmul_box,
-    bilinear_matmul_star,
-    bilinear_matmul_zono,
+    matmul_box_approx,
+    matmul_star_approx,
+    matmul_zono_approx,
 )
+from n2v.errors import UnsupportedError
 from n2v.nn.reach import reach_pytorch_model
+from n2v.probabilistic import ProbabilisticBox
 from n2v.sets import Box, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
@@ -58,9 +62,10 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 image_set, pixel_box, reach_model,
                                 replay_onnx, replay_torch, samples, save_onnx)
 from tests.known_bugs import known_bug
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
-_KERNEL = {"Box": bilinear_matmul_box, "Zono": bilinear_matmul_zono,
-           "Star": bilinear_matmul_star}
+_KERNEL = {"Box": matmul_box_approx, "Zono": matmul_zono_approx,
+           "Star": matmul_star_approx}
 
 # (left shape, right shape): a plain product with a non-square result, a
 # batched product with a head axis on both sides, and a broadcast one.
@@ -223,6 +228,16 @@ def _operand_pairs(kind, family, lshape, rshape):
         pairs.append((_box_operand(kind, lpt, lpt),
                       _box_operand(kind, rpt, rpt)))
         return pairs, {}
+    if family == "zero-midpoint":
+        # boxes symmetric about 0: the product of the midpoints is 0, and
+        # every product sits in the radius term, whose computed sum
+        # 1 + 1 + 2^-60 rounds down to 2 while the greatest true output is
+        # 2 + 2^-60
+        lhi = np.ones(nl)
+        rhi = np.ones(rshape)
+        rhi[..., -1, :] = 2.0 ** -60
+        return [(_box_operand(kind, -lhi, lhi),
+                 _box_operand(kind, -rhi, rhi))], {}
     if family == "wide-predicate":
         return [(_wide_predicate_operand(nl, 1),
                  _wide_predicate_operand(nr, 2))], {}
@@ -251,7 +266,7 @@ def _kernel_cells():
     cells = []
     for kind in ("Box", "Zono", "Star"):
         families = ["dyadic", "pieces", "non-dyadic", "negative-scale",
-                    "scale-above-one"]
+                    "scale-above-one", "zero-midpoint"]
         if kind == "Star":
             families += ["wide-predicate", "binding-row", "no-predicate-box"]
         for family in families:
@@ -264,10 +279,11 @@ def _kernel_cells():
 
 @pytest.mark.parametrize("kind,family,shape", _kernel_cells())
 def test_bilinear_kernel_holds_the_exact_products(kind, family, shape):
-    """Every exact true product ``scale * (left @ right)`` of member points of
-    each operand pair is a member of a returned set, decided exactly on its
-    rows with zero slack, including the points where an output entry is
-    least or greatest (where the interval product is tight).
+    """Soundness test: every exact true product ``scale * (left @ right)``
+    of member points of each operand pair is a member of a returned set,
+    decided exactly on its rows with zero slack, including the points where
+    an output entry is least or greatest (where the interval product is
+    tight).
 
     Catches: a bound computed from the wrong end of an operand (lower used
     for both ends, the signed midpoint in the radius, a dropped
@@ -278,14 +294,19 @@ def test_bilinear_kernel_holds_the_exact_products(kind, family, shape):
     applied to one end only, a scale applied as its reciprocal
     (``scale-above-one``), a kernel that returns after the first operand
     pair or reuses one pair's bounds for another (``pieces``), Star ranges
-    that assume a [-1, 1] predicate box (``wide-predicate``), and Star
-    ranges taken wrongly from the LP enclosure of a Star that has no
-    predicate box (``no-predicate-box``)."""
+    that assume a [-1, 1] predicate box (``wide-predicate``), Star ranges
+    taken wrongly from the LP enclosure of a Star that has no predicate box
+    (``no-predicate-box``), and an outward term that bounds the rounding of
+    the product of the midpoints but not that of the radius term
+    (`zero-midpoint`: operands symmetric about 0, where the computed radius
+    sum falls short of the greatest true output)."""
     lshape, rshape = _PAIR_SHAPES[shape]
     pairs, options = _operand_pairs(kind, family, lshape, rshape)
     scale = options.get("scale", 1.0)
-    out = _KERNEL[kind]([p[0][0] for p in pairs], [p[1][0] for p in pairs],
-                        lshape, rshape, **options)
+    out = _KERNEL[kind](None, [p[0][0] for p in pairs],
+                        NodeInputs(operands=([p[1][0] for p in pairs],),
+                                   shapes=(lshape, rshape), constants=options),
+                        RuleOptions())
     if not out:
         raise AssertionError(f"{kind} {family} {shape}: no output set")
     holders = [rational.Membership(rational.star(s)) for s in out]
@@ -358,7 +379,10 @@ def test_bilinear_box_kernel_with_overflowing_products_keeps_every_value(case):
     left, right = _OVERFLOW[case]
     llo, lhi = (np.array(v, dtype=np.float64) for v in zip(*left))
     rlo, rhi = (np.array(v, dtype=np.float64) for v in zip(*right))
-    out = bilinear_matmul_box([Box(llo, lhi)], [Box(rlo, rhi)], (1, 2), (2, 1))
+    out = matmul_box_approx(None, [Box(llo, lhi)],
+                            NodeInputs(operands=([Box(rlo, rhi)],),
+                                       shapes=((1, 2), (2, 1))),
+                            RuleOptions())
     if len(out) != 1:
         raise AssertionError(f"{case}: {len(out)} output sets for one pair")
     lb = float(np.asarray(out[0].lb).reshape(-1)[0])
@@ -414,9 +438,218 @@ def test_bilinear_kernel_refuses_unknown_options_and_wrong_shapes(kind, case):
     counts = options.pop("lists", (1, 1))
     lshape = options.pop("left_shape", (2, 3))
     rshape = options.pop("right_shape", (3, 2))
+    mode = {k: v for k, v in options.items() if k == "mode"}
+    ranges = {"ranges": v for k, v in options.items() if k == "bounds"}
     with pytest.raises(error):
-        _KERNEL[kind]([s] * counts[0], [s] * counts[1], lshape, rshape,
-                      **options)
+        _KERNEL[kind](None, [s] * counts[0],
+                      NodeInputs(operands=([s] * counts[1],),
+                                 shapes=(lshape, rshape), arguments=mode),
+                      RuleOptions(**ranges))
+
+
+class _SubBox(Box):
+    """A subclass of Box that adds nothing."""
+
+
+class _SubZono(Zono):
+    """A subclass of Zono that adds nothing."""
+
+
+class _SubStar(Star):
+    """A subclass of Star that adds nothing."""
+
+
+def _six_entry_set(kind):
+    """A set of six entries of class ``kind``, the operand size of a
+    (2, 3) @ (3, 2) product: an image set of one channel, height 2 and
+    width 3, or a flat set. `SubBox`, `SubZono` and `SubStar` are the flat
+    set rebuilt as an instance of a subclass that adds nothing."""
+    if kind in ("ImageStar", "ImageZono"):
+        return image_set(kind, *pixel_box(1, 2, 3, seed=4))
+    lo, hi = flat_box(6, seed=8)
+    if kind == "ProbabilisticBox":
+        return ProbabilisticBox(lo, hi, m=1000, ell=999, epsilon=0.01)
+    if kind == "SubBox":
+        own = flat_set("Box", lo, hi)
+        return _SubBox(own.lb, own.ub)
+    if kind == "SubZono":
+        own = flat_set("Zono", lo, hi)
+        return _SubZono(own.c, own.V)
+    if kind == "SubStar":
+        own = flat_set("Star", lo, hi)
+        return _SubStar(own.V, own.C, own.d, own.predicate_lb,
+                        own.predicate_ub)
+    return flat_set(kind, lo, hi)
+
+
+_FOREIGN = ("Box", "Zono", "Star", "ImageStar", "ImageZono", "Hexatope",
+            "Octatope", "ProbabilisticBox")
+
+
+# per kernel, a class that its arithmetic would read without an error
+_READ_WITHOUT_ERROR = {"Box": "ProbabilisticBox", "Zono": "ImageZono",
+                       "Star": "ImageStar"}
+
+
+def _foreign_cells():
+    """Per kernel: each set class other than the kernel's own as the right
+    operand; one such class as the left operand; two-set lists whose
+    second set is of another class, on the left and on the right; and a
+    subclass of the kernel's own class that adds nothing, on either side."""
+    cells = []
+    for kind in ("Box", "Zono", "Star"):
+        for other in _FOREIGN:
+            if other != kind:
+                cells.append(pytest.param(kind, other, "right", 0,
+                                          id=f"{kind}-right-{other}"))
+        for side in ("left", "right"):
+            cells.append(pytest.param(kind, f"Sub{kind}", side, 0,
+                                      id=f"{kind}-{side}-Sub{kind}"))
+        other = _READ_WITHOUT_ERROR[kind]
+        cells.append(pytest.param(kind, other, "left", 0,
+                                  id=f"{kind}-left-{other}"))
+        for side in ("left", "right"):
+            cells.append(pytest.param(kind, other, side, 1,
+                                      id=f"{kind}-{side}-second-{other}"))
+    return cells
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_bilinear_star_kernel_refuses_an_operand_entry_without_a_finite_range(
+        side):
+    """API unit test: a Star operand whose entry depends on a predicate
+    variable without a lower bound has no finite range, and the interval
+    product needs one. The Star kernel must refuse it with ``ValueError``
+    whose message names the entry and the remedy
+    ``with_finite_predicate_box``, never return a set."""
+    unbounded = Star(np.array([[0.5, 0.0], [0.25, 1.0]]), np.zeros((0, 1)),
+                     np.zeros((0, 1)), np.array([[-np.inf]]), np.ones((1, 1)))
+    bounded = Star.from_bounds(np.ones((2, 1)), 2 * np.ones((2, 1)))
+    left, right = ((unbounded, bounded) if side == "left"
+                   else (bounded, unbounded))
+    with pytest.raises(ValueError,
+                       match=f"entry 1 of the {side} operand.*"
+                             "with_finite_predicate_box"):
+        matmul_star_approx(None, [left],
+                           NodeInputs(operands=([right],),
+                                      shapes=((1, 2), (2, 1))),
+                           RuleOptions())
+
+
+def test_bilinear_zono_kernel_refuses_a_right_operand_whose_bounds_overflow():
+    """API unit test: a Zono right operand whose entry 1 has the center and
+    the generator 1.5e308 has no finite upper bound (the sum overflows), and
+    no zonotope holds an infinite interval. The Zono kernel must refuse it
+    with `ValueError` whose message names entry 1 of the right operand,
+    never return a set. Catches a check that reads the left operand for
+    both sides (its message then names only the product)."""
+    left = Zono.from_bounds(np.ones((2, 1)), 2 * np.ones((2, 1)))
+    right = Zono(np.array([[1.0], [1.5e308]]), np.array([[0.5], [1.5e308]]))
+    with pytest.raises(ValueError, match="entry 1 of the right operand"):
+        matmul_zono_approx(None, [left],
+                           NodeInputs(operands=([right],),
+                                      shapes=((1, 2), (2, 1))),
+                           RuleOptions())
+
+
+@pytest.mark.parametrize("kind,ranges,side", [
+    pytest.param(k, r, s, id=f"{k}-{r}-{s}")
+    for k, r in (("Star", "estimate"), ("Star", "lp"), ("Zono", "estimate"))
+    for s in ("left", "right")])
+def test_bilinear_kernel_holds_the_products_of_an_operand_with_a_rounding_radius(
+        kind, ranges, side):
+    """Soundness test: an operand computed as ``(X + 1e12) - 1e12`` by two
+    affine maps is ``X`` in real arithmetic, but its stored set is shifted
+    by the rounding of the large center and carries a rounding radius that
+    covers the shift. Times the operand 1, as a (1, 1) @ (1, 1) product on
+    either side, every exact output (the ends of ``X``, for three intervals
+    as three operand pairs) must be a member of the returned set, decided
+    exactly on its rows with zero slack. Catches operand ranges read from
+    the stored set without its rounding radius: the interval estimate and
+    the LP ranges of a Star, and the bounds of a Zono."""
+    cls = {"Star": Star, "Zono": Zono}[kind]
+    intervals = ((0.1, 0.3), (0.7, 1.1), (-0.3, 0.2))
+    one = cls.from_bounds(np.ones((1, 1)), np.ones((1, 1)))
+    computed = []
+    for lo, hi in intervals:
+        x = cls.from_bounds(np.array([[lo]]), np.array([[hi]]))
+        computed.append(x.affine_map(np.eye(1), np.array([[1e12]]))
+                        .affine_map(np.eye(1), np.array([[-1e12]])))
+    left, right = ((computed, [one] * 3) if side == "left"
+                   else ([one] * 3, computed))
+    out = _KERNEL[kind](None, left,
+                        NodeInputs(operands=(right,), shapes=((1, 1), (1, 1))),
+                        RuleOptions(ranges=ranges))
+    missed = [(p, end) for p, (lo, hi) in enumerate(intervals)
+              for end in (lo, hi)
+              if not rational.Membership(rational.star(out[p]))([Fraction(end)])]
+    assert not missed, (
+        f"{kind}, ranges {ranges}, the operand with a radius on the {side}: "
+        f"{len(missed)} exact outputs are outside the result, e.g. pair "
+        f"{missed[0][0]}: {missed[0][1]}")
+
+
+def test_bilinear_star_kernel_holds_an_operand_member_at_its_full_rounding_radius():
+    """Soundness test: the Star operand (X + 1e12) - 1e12 of the test above,
+    X in [0.1, 0.3]. The exact set it was computed for may hold any point
+    within its rounding radius of its stored set, so the ends of its stored
+    range moved outward by the full radius are members of it (the rational
+    oracle reads the radius so; the test checks that it does). Times the
+    operand 1, as a (1, 1) @ (1, 1) product, both must be members of the
+    returned set, decided exactly with zero slack. Catches Star operand
+    ranges widened by only a part of the radius, which the test above does
+    not see: the shift of this stored set is far inside its radius."""
+    x = Star.from_bounds(np.array([[0.1]]), np.array([[0.3]]))
+    x = (x.affine_map(np.eye(1), np.array([[1e12]]))
+         .affine_map(np.eye(1), np.array([[-1e12]])))
+    radius = Fraction(float(np.asarray(x.rounding_radius).reshape(-1)[0]))
+    if radius == 0:
+        pytest.fail("the operand as built carries no rounding radius")
+    center = Fraction(float(x.V[0, 0]))
+    terms = [(Fraction(float(g)) * Fraction(float(l)),
+              Fraction(float(g)) * Fraction(float(u)))
+             for g, l, u in zip(x.V[0, 1:], x.predicate_lb.reshape(-1),
+                                x.predicate_ub.reshape(-1))]
+    ends = [center + sum(min(t) for t in terms) - radius,
+            center + sum(max(t) for t in terms) + radius]
+    operand = rational.Membership(rational.star(x))
+    if not all(operand([end]) for end in ends):
+        pytest.fail("the stored ends moved by the radius are not members of "
+                    "the operand")
+    one = Star.from_bounds(np.ones((1, 1)), np.ones((1, 1)))
+    out = matmul_star_approx(None, [x],
+                             NodeInputs(operands=([one],),
+                                        shapes=((1, 1), (1, 1))),
+                             RuleOptions())
+    holder = rational.Membership(rational.star(out[0]))
+    missed = [float(end) for end in ends if not holder([end])]
+    assert not missed, (
+        f"{len(missed)} products of an operand member at the full rounding "
+        f"radius {float(radius)} are outside the result, e.g. {missed[0]}")
+
+
+@pytest.mark.parametrize("kind,other,side,position", _foreign_cells())
+def test_bilinear_kernel_refuses_a_set_of_another_class(kind, other, side,
+                                                         position):
+    """API unit test: each kernel answers sets of its own class only. A set
+    of another flat family, an image set (whose entries are stored in
+    (height, width, channel) order, not the tensor's order), a Hexatope, an
+    Octatope, a probabilistic set or a subclass of the kernel's own class,
+    in either operand list and at any position, must be refused with
+    ``UnsupportedError``, never answered by the rule of another class.
+    Catches a kernel without the check, a check of the right list only, a
+    check of the first set of each list only, and a check by `isinstance`
+    in place of the exact class, which lets a subclass through."""
+    own = _six_entry_set(kind)
+    lists = {"left": [own], "right": [own]}
+    if position == 1:
+        lists = {"left": [own, own], "right": [own, own]}
+    lists[side][position] = _six_entry_set(other)
+    with pytest.raises(UnsupportedError):
+        _KERNEL[kind](None, lists["left"],
+                      NodeInputs(operands=(lists["right"],),
+                                 shapes=((2, 3), (3, 2))),
+                      RuleOptions())
 
 
 # --------------------------------------------------------------------------- #
@@ -474,8 +707,10 @@ def test_bilinear_star_kernel_lp_ranges_hold_the_extreme_members(lp_solver):
     right, right_points = _cut_operand(*_LP_RIGHT)
     if max(p[0] for p in left_points) != Fraction(51, 2):
         pytest.fail("the left cut does not bind the range of x00 as built")
-    out = bilinear_matmul_star([left], [right], (2, 2), (2, 2),
-                               bounds="lp", lp_solver=lp_solver)
+    out = matmul_star_approx(None, [left],
+                             NodeInputs(operands=([right],),
+                                        shapes=((2, 2), (2, 2))),
+                             RuleOptions(lp_solver=lp_solver, ranges="lp"))
     holders = [rational.Membership(rational.star(s)) for s in out]
     missed = []
     for x in left_points:
@@ -717,25 +952,10 @@ def test_set_matmul_with_its_input_subtracted_after_it_holds_every_model_output(
 # --------------------------------------------------------------------------- #
 # Image-set operands                                                            #
 # --------------------------------------------------------------------------- #
-_IMAGE_ZONO_OPERAND = known_bug(
-    7, "a set @ set MatMul hands an ImageZono operand to the Zono kernel, "
-       "which reads its entries in the stored (height, width, channel) order "
-       "as the tensor's (channel, height, width) order: every true output of "
-       "X @ X on a (2, 3, 3) ImageZono lies outside the result")
-_IMAGE_STAR_OPERAND = known_bug(
-    7, "a set @ set MatMul whose left operand is a flat Star and right "
-       "operand an ImageStar runs the Star kernel, which reads the "
-       "ImageStar's entries in the stored (height, width, channel) order as "
-       "the tensor's (channel, height, width) order: every true output lies "
-       "outside the result")
-
-
 @pytest.mark.parametrize("model,kind", [
-    pytest.param("X@X", "ImageZono", id="X@X-ImageZono",
-                 marks=_IMAGE_ZONO_OPERAND),
+    pytest.param("X@X", "ImageZono", id="X@X-ImageZono"),
     pytest.param("X@X", "Zono", id="X@X-Zono"),
-    pytest.param("Reshape(X)@X", "ImageStar", id="Reshape(X)@X-ImageStar",
-                 marks=_IMAGE_STAR_OPERAND),
+    pytest.param("Reshape(X)@X", "ImageStar", id="Reshape(X)@X-ImageStar"),
     pytest.param("Reshape(X)@Reshape(X)", "ImageStar",
                  id="Reshape(X)@Reshape(X)-ImageStar"),
     pytest.param("Reshape(X)@Reshape(X)", "ImageStar-rows-only",
@@ -758,8 +978,8 @@ def test_set_matmul_of_an_image_operand_holds_every_model_output(tmp_path,
     member of a returned set by LP, compared in the order each returned set
     stores (``out_chw``). The promise is a sound answer or a refusal with
     ``NotImplementedError``. Catches an image operand read in its stored
-    order as the tensor's order (marked: the ImageZono reaches the Zono
-    kernel, the ImageStar after a flat Star the Star kernel), and operand
+    order as the tensor's order (the ImageZono reaches the Zono kernel,
+    the ImageStar after a flat Star the Star kernel), and operand
     ranges of a Star without a predicate box taken wrongly from its LP
     enclosure; the flat Zono and the two flat operands are the passing
     neighbours on the same reference and layout code."""
@@ -872,44 +1092,3 @@ def test_set_matmul_in_a_torch_model_is_refused_or_holds_every_output():
         return
     assert_covered(sets, replay_torch(_SelfProduct(), samples(lo, hi), (2, 2)),
                    what)
-
-
-# --------------------------------------------------------------------------- #
-# The A @ V envelope on a value Star with no predicate box                      #
-# --------------------------------------------------------------------------- #
-def test_av_envelope_with_a_value_star_without_a_predicate_box():
-    """``av_envelope_star`` on a value Star whose variables are bounded by
-    its rows only (``predicate_lb`` and ``predicate_ub`` are None), cut by a
-    binding row. The old variables get the bounds (-inf, inf) in the output
-    Star; a wrong fill (0, or the upper bound for the lower one) would cut
-    the variables' negative half and leave true outputs out.
-    Reference: ``A @ V`` in fractions at member points of V (corners kept
-    by the cut and points on the cut face) and at the corners of the A box
-    where an output is least or greatest, LP membership against the rows
-    (the envelope's slopes are divisions, so the reference is float64 and
-    the slack is the LP tolerance)."""
-    H, M, K, D = 1, 2, 3, 2
-    lo, hi = flat_box(H * K * D, seed=13, zero_width=True)
-    full, v_points = constrained_star(lo, hi, n=24, seed=5)
-    v_star = Star(full.V, full.C, full.d)
-    rng = np.random.default_rng(14)
-    a_lb = rng.integers(0, 4, size=(H, M, K)) / 8.0
-    a_ub = a_lb + rng.integers(1, 5, size=(H, M, K)) / 8.0
-    out = av_envelope_star(a_lb, a_ub, v_star, H, M, K, D)
-    outputs = []
-    for v in v_points:
-        V = np.array(_fractions(v), dtype=object).reshape(H, K, D)
-        signs = np.asarray(v, dtype=np.float64).reshape(H, K, D) >= 0
-        for m in range(M):
-            for d in range(D):
-                # entry (m, d) is least with a_lb where V >= 0 and a_ub
-                # where V < 0 in its row, greatest the other way round
-                for low in (True, False):
-                    A = np.where(rng.integers(0, 2, size=(H, M, K)) > 0,
-                                 a_lb, a_ub)
-                    A[:, m, :] = np.where(signs[:, :, d] == low,
-                                          a_lb[:, m, :], a_ub[:, m, :])
-                    A = np.array(_fractions(A), dtype=object).reshape(H, M, K)
-                    outputs.append([float(x) for x in
-                                    np.matmul(A, V).reshape(-1)])
-    assert_covered([out], outputs, "A @ V envelope, V without a predicate box")

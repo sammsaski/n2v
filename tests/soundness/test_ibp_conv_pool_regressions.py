@@ -21,7 +21,7 @@ Each test is derived from a false-UNSAT repro:
   BN, a Sequential or conv subclass with its own forward) or crashed (no
   gamma/beta, no running statistics); every reach that carried lp_solver
   raised at the first MaxPool; the approx MaxPool star started its new
-  variable at the smallest lower bound; pad_star / pad_zono reached any
+  variable at the smallest lower bound; pad_star_exact / pad_zono_exact reached any
   pad (a -inf or non-zero constant, reflect, a channel pad) as zero
   padding, and read onnx2torch's OnnxPadStatic pads in ONNX order.
 
@@ -37,10 +37,12 @@ import torch.nn as nn
 
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.layer_ops import avgpool2d_reach, conv2d_reach, conv_transpose2d_reach
+from n2v.reachability.layers import _image_maps
 from n2v.sets import HalfSpace, ImageZono, Star
 from n2v.sets.image_star import ImageStar
 from n2v.utils import bounds_precomputation as bp
 from n2v.utils.verify_specification import verify_specification
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 # ---------------------------------------------------------------------------
@@ -90,9 +92,9 @@ def _check_image_map_exact(layer, star_fn, zono_fn, H, W, C, scale=1.0,
     ub = lb + rng.uniform(0.0, 0.05 * scale + 1e-3, (H, W, C))
 
     S = ImageStar.from_bounds(lb, ub, height=H, width=W, num_channels=C)
-    out = star_fn(layer, [S])[0]
+    out = star_fn(layer, [S], NodeInputs(), RuleOptions())[0]
     Z = ImageZono.from_bounds(lb, ub, H, W, C)
-    zout = zono_fn(layer, [Z])[0]
+    zout = zono_fn(layer, [Z], NodeInputs(), RuleOptions())[0]
     for _ in range(n_points):
         a = rng.uniform(S.predicate_lb.ravel(), S.predicate_ub.ravel())
         x = S.V[..., 0] + S.V[..., 1:] @ a                  # (H, W, C)
@@ -487,8 +489,8 @@ _POOL_CONFIGS = [
 def test_avgpool_star_and_zono_match_layer(cfg):
     """Star and zono avgpool reach equal the layer's own forward on every
     point of the set (same output shape, float64-level error)."""
-    _check_image_map_exact(nn.AvgPool2d(**cfg), avgpool2d_reach.avgpool2d_star,
-                           avgpool2d_reach.avgpool2d_zono, H=5, W=6, C=2)
+    _check_image_map_exact(nn.AvgPool2d(**cfg), avgpool2d_reach.avgpool2d_star_exact,
+                           avgpool2d_reach.avgpool2d_zono_exact, H=5, W=6, C=2)
 
 
 def test_avgpool_ibp_margin_uses_the_kernel_area():
@@ -544,9 +546,9 @@ def test_ceil_mode_overhang_with_count_include_pad_is_refused():
     S = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=1)
     Z = ImageZono.from_bounds(lb, ub, 3, 3, 1)
     with pytest.raises(NotImplementedError):
-        avgpool2d_reach.avgpool2d_star(pool, [S])
+        avgpool2d_reach.avgpool2d_star_exact(pool, [S], NodeInputs(), RuleOptions())
     with pytest.raises(NotImplementedError):
-        avgpool2d_reach.avgpool2d_zono(pool, [Z])
+        avgpool2d_reach.avgpool2d_zono_exact(pool, [Z], NodeInputs(), RuleOptions())
     with pytest.raises(NotImplementedError):
         bp._ibp_pool(np.full(9, 1.0), np.full(9, 1.01), pool, (1, 3, 3))
     # The graph pass stops trusting the bounds after the pool
@@ -583,15 +585,15 @@ def test_conv_large_center_no_false_unsat(method, precompute):
 def _image_ops():
     torch.manual_seed(0)
     return [
-        (nn.Conv2d(2, 3, 3, stride=1, padding=1), conv2d_reach.conv2d_star,
-         conv2d_reach.conv2d_zono),
+        (nn.Conv2d(2, 3, 3, stride=1, padding=1), conv2d_reach.conv2d_star_exact,
+         conv2d_reach.conv2d_zono_exact),
         (nn.Conv2d(2, 4, 2, stride=2, groups=2, bias=False),
-         conv2d_reach.conv2d_star, conv2d_reach.conv2d_zono),
+         conv2d_reach.conv2d_star_exact, conv2d_reach.conv2d_zono_exact),
         (nn.ConvTranspose2d(2, 3, 3, stride=2, padding=1, output_padding=1),
-         conv_transpose2d_reach.conv_transpose2d_star,
-         conv_transpose2d_reach.conv_transpose2d_zono),
-        (nn.AvgPool2d(2, 2), avgpool2d_reach.avgpool2d_star,
-         avgpool2d_reach.avgpool2d_zono),
+         conv_transpose2d_reach.conv_transpose2d_star_exact,
+         conv_transpose2d_reach.conv_transpose2d_zono_exact),
+        (nn.AvgPool2d(2, 2), avgpool2d_reach.avgpool2d_star_exact,
+         avgpool2d_reach.avgpool2d_zono_exact),
     ]
 
 
@@ -612,8 +614,8 @@ def test_conv_padding_mode_matches_layer(mode):
     a different function."""
     torch.manual_seed(2)
     layer = nn.Conv2d(2, 3, 3, padding=1, padding_mode=mode)
-    _check_image_map_exact(layer, conv2d_reach.conv2d_star,
-                           conv2d_reach.conv2d_zono, H=4, W=5, C=2, atol=1e-12)
+    _check_image_map_exact(layer, conv2d_reach.conv2d_star_exact,
+                           conv2d_reach.conv2d_zono_exact, H=4, W=5, C=2, atol=1e-12)
 
     ref = copy.deepcopy(layer).double()
     rng = np.random.default_rng(2)
@@ -640,11 +642,11 @@ def test_column_batches_match_single_batch(monkeypatch):
     rng = np.random.default_rng(1)
     lb = rng.uniform(0, 1, (4, 5, 2))
     S = ImageStar.from_bounds(lb, lb + 0.1, height=4, width=5, num_channels=2)
-    whole = conv2d_reach.conv2d_star(layer, [S])[0].V
-    monkeypatch.setattr(conv2d_reach, '_COLUMN_BATCH_BYTES', 1)
-    _check_image_map_exact(layer, conv2d_reach.conv2d_star,
-                           conv2d_reach.conv2d_zono, H=4, W=5, C=2, atol=1e-12)
-    batched = conv2d_reach.conv2d_star(layer, [S])[0].V
+    whole = conv2d_reach.conv2d_star_exact(layer, [S], NodeInputs(), RuleOptions())[0].V
+    monkeypatch.setattr(_image_maps, '_COLUMN_BATCH_BYTES', 1)
+    _check_image_map_exact(layer, conv2d_reach.conv2d_star_exact,
+                           conv2d_reach.conv2d_zono_exact, H=4, W=5, C=2, atol=1e-12)
+    batched = conv2d_reach.conv2d_star_exact(layer, [S], NodeInputs(), RuleOptions())[0].V
     np.testing.assert_allclose(batched, whole, rtol=0, atol=1e-12)
 
 
@@ -751,14 +753,16 @@ def test_maxpool_padding_is_never_the_max():
     ys = layer(torch.from_numpy(xs.transpose(0, 3, 1, 2))).numpy().transpose(0, 2, 3, 1)
     ys = ys.reshape(len(xs), -1)
     for method in ('exact', 'approx'):
-        out = maxpool2d_reach.maxpool2d_star(layer, [S], method=method)
+        out = getattr(maxpool2d_reach, f'maxpool2d_star_{method}')(
+            layer, [S], NodeInputs(), RuleOptions())
         lo = np.min([o.estimate_ranges()[0].ravel() for o in out], axis=0)
         hi = np.max([o.estimate_ranges()[1].ravel() for o in out], axis=0)
         assert np.all(ys >= lo - 1e-12) and np.all(ys <= hi + 1e-12), method
         G = np.zeros((1, ys.shape[1]))
         G[0, 0] = 1.0
         assert _verdict(out, G, [-0.5]) != 'UNSAT', method
-    zlo, zhi = maxpool2d_reach.maxpool2d_zono(layer, [Z])[0].get_bounds()
+    zlo, zhi = maxpool2d_reach.maxpool2d_zono_approx(
+        layer, [Z], NodeInputs(), RuleOptions())[0].get_bounds()
     assert np.all(ys >= zlo.ravel() - 1e-12) and np.all(ys <= zhi.ravel() + 1e-12)
 
 
@@ -770,12 +774,13 @@ def test_maxpool_star_refuses_windows_it_does_not_build(kw):
     S = ImageStar.from_bounds(np.zeros((5, 5, 1)), np.ones((5, 5, 1)),
                               height=5, width=5, num_channels=1)
     with pytest.raises(NotImplementedError):
-        maxpool2d_reach.maxpool2d_star(nn.MaxPool2d(2, 2, **kw), [S], method='approx')
+        maxpool2d_reach.maxpool2d_star_approx(nn.MaxPool2d(2, 2, **kw), [S],
+                                              NodeInputs(), RuleOptions())
     if 'ceil_mode' in kw:
         S4 = ImageStar.from_bounds(np.zeros((4, 4, 1)), np.ones((4, 4, 1)),
                                    height=4, width=4, num_channels=1)
-        out = maxpool2d_reach.maxpool2d_star(nn.MaxPool2d(2, 2, **kw), [S4],
-                                             method='approx')
+        out = maxpool2d_reach.maxpool2d_star_approx(nn.MaxPool2d(2, 2, **kw), [S4],
+                                                    NodeInputs(), RuleOptions())
         assert (out[0].height, out[0].width) == (2, 2)
 
 
@@ -979,7 +984,7 @@ def test_maxpool_star_approx_starts_at_the_largest_lower_bound():
     lb = np.array([0.0, 1.0, -5.0, -3.0]).reshape(2, 2, 1)
     ub = np.array([2.0, 1.5, -4.0, 3.0]).reshape(2, 2, 1)
     S = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
-    out = maxpool2d_reach.maxpool2d_star(layer, [S], method='approx')[0]
+    out = maxpool2d_reach.maxpool2d_star_approx(layer, [S], NodeInputs(), RuleOptions())[0]
     lo, hi = out.estimate_ranges()
     # one-sided: the window's max ranges over [1, 3] (tightness is not checked)
     assert float(np.ravel(lo)[0]) <= 1.0 and float(np.ravel(hi)[0]) >= 3.0
@@ -997,7 +1002,7 @@ def test_maxpool_star_approx_starts_at_the_largest_lower_bound():
 
 
 # ---------------------------------------------------------------------------
-# Pad: only zero padding of the spatial axes, onnx2torch pad order
+# Pad: the spatial axes only, a finite constant or a copy mode; onnx2torch pad order
 # ---------------------------------------------------------------------------
 
 def _onnx_pad_static(onnx_pads, mode='constant', value=0.0):
@@ -1017,26 +1022,24 @@ def _onnx_pad_dynamic(onnx_pads, mode='constant'):
 
 @pytest.mark.parametrize('make', [
     lambda: nn.ConstantPad2d((0, 1, 0, 1), float('-inf')),
-    lambda: nn.ConstantPad2d(1, 5.0),
     # the module onnx2torch puts in front of an asymmetrically padded MaxPool
     lambda: _onnx_pad_static([0, 0, 1, 1], value=float('-inf')),
-    lambda: _onnx_pad_static([0, 0, 1, 1, 0, 0, 1, 1], mode='reflect'),
     lambda: _onnx_pad_static([0, 1, 0, 0, 0, 0, 1, 1]),       # channel pad
     lambda: _onnx_pad_static([0, 0, -1, 0, 0, 0, 0, 1]),      # cropping
-    lambda: _onnx_pad_dynamic([0, 0, 1, 1, 0, 0, 1, 1], mode='reflect'),
     lambda: _onnx_pad_dynamic([0, 1, 1, 1, 0, 0, 1, 1])])     # channel pad
-def test_pad_other_than_spatial_zero_padding_is_refused(make):
-    """pad_star / pad_zono pad the spatial axes with zeros. Another value
-    (e.g. -inf in front of a MaxPool made the padding a max candidate), mode,
-    or axis was reached as that zero padding, or gave a wrong shape."""
-    from n2v.nn.layer_ops.pad_reach import pad_star, pad_zono
+def test_pad_with_an_infinite_constant_a_crop_or_a_channel_pad_is_refused(make):
+    """pad_star_exact / pad_zono_exact pad the spatial axes with a finite
+    constant. A -inf constant (in front of a MaxPool it made the padding a
+    max candidate), a crop or a pad of the channel axis was reached as zero
+    padding, or gave a wrong shape."""
+    from n2v.nn.layer_ops.pad_reach import pad_star_exact, pad_zono_exact
     layer = make()
     lb, ub = np.full((3, 3, 2), -2.0), np.full((3, 3, 2), -1.0)
     with pytest.raises(NotImplementedError):
-        pad_star(layer, [ImageStar.from_bounds(lb, ub, height=3, width=3,
-                                               num_channels=2)])
+        pad_star_exact(layer, [ImageStar.from_bounds(lb, ub, height=3, width=3,
+                                               num_channels=2)], NodeInputs(), RuleOptions())
     with pytest.raises(NotImplementedError):
-        pad_zono(layer, [ImageZono.from_bounds(lb, ub, 3, 3, 2)])
+        pad_zono_exact(layer, [ImageZono.from_bounds(lb, ub, 3, 3, 2)], NodeInputs(), RuleOptions())
 
 
 def test_minus_inf_pad_before_maxpool_is_refused_end_to_end():
@@ -1057,6 +1060,6 @@ def test_onnx_pad_static_is_read_in_torch_order(onnx_pads):
     """onnx2torch stores OnnxPadStatic.pads in torch order (last axis first);
     they were read in ONNX order, so the padded image had the wrong shape
     and misplaced entries (and the 4-entry form was refused)."""
-    from n2v.nn.layer_ops.pad_reach import pad_star, pad_zono
-    _check_image_map_exact(_onnx_pad_static(onnx_pads), pad_star, pad_zono,
+    from n2v.nn.layer_ops.pad_reach import pad_star_exact, pad_zono_exact
+    _check_image_map_exact(_onnx_pad_static(onnx_pads), pad_star_exact, pad_zono_exact,
                            H=3, W=4, C=2)

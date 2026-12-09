@@ -24,7 +24,7 @@ from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
 from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.nn.layer_ops.linear_reach import linear_hexatope, linear_octatope
+from n2v.nn.layer_ops.linear_reach import linear_hexatope_exact, linear_octatope_exact
 from n2v.utils.model_preprocessing import fuse_batchnorm, has_batchnorm
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
 from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
@@ -46,15 +46,16 @@ from n2v.nn.layer_ops.batchnorm_reach import (
     _batchnorm_single_box, _bn_fold_mag, _get_bn_params,
 )
 from n2v.nn.layer_ops.bilinear_matmul_reach import (
-    bilinear_matmul_star,
-    bilinear_matmul_zono,
-    bilinear_matmul_box,
+    matmul_star_approx,
+    matmul_zono_approx,
+    matmul_box_approx,
 )
-from n2v.nn.layer_ops.softmax_attention_reach import (
-    softmax_attn_star,
-    softmax_attn_zono,
-    softmax_attn_box,
+from n2v.nn.layer_ops.softmax_reach import (
+    softmax_star_approx,
+    softmax_zono_approx,
+    softmax_box_approx,
 )
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 logger = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ def reach_pytorch_model(
             return []
 
     # Auto-fuse BatchNorm layers if present. A Box reach keeps BatchNorm
-    # unfused: batchnorm_box rounds its own folding outward, while the rounding
+    # unfused: batchnorm_box_exact rounds its own folding outward, while the rounding
     # of a pre-fused layer's parameters would escape the Box's outward bounds.
     if has_batchnorm(model) and not isinstance(input_set, Box):
         model = fuse_batchnorm(model)
@@ -715,7 +716,11 @@ def _handle_graphmodule(
                         _add_resize_scale_kwargs(graph_module, node, layer_kwargs)
                     if on_layer_input is not None:
                         on_layer_input(node.name, module, input_sets_op)
-                    output_sets = reach_layer(module, input_sets_op, method, **layer_kwargs)
+                    # An empty list is an input proven empty: the walk stops and returns it.
+                    if not input_sets_op:
+                        return input_sets_op
+                    layer_node, layer_options = _layer_call_inputs(layer_kwargs)
+                    output_sets = reach_layer(module, input_sets_op, method, node=layer_node, options=layer_options)
                     node_values[node.name] = output_sets
                     current_sets = output_sets
 
@@ -784,9 +789,13 @@ def _handle_graphmodule(
 
                     if on_layer_input is not None:
                         on_layer_input(node.name, equiv_module, input_sets_op)
+                    # An empty list is an input proven empty: the walk stops and returns it.
+                    if not input_sets_op:
+                        return input_sets_op
+                    layer_node, layer_options = _layer_call_inputs(layer_kwargs)
                     output_sets = reach_layer(
                         equiv_module, input_sets_op,
-                        method, **layer_kwargs,
+                        method, node=layer_node, options=layer_options,
                     )
                     node_values[node.name] = output_sets
                     current_sets = output_sets
@@ -843,9 +852,13 @@ def _handle_graphmodule(
 
                 layer_kwargs = dict(kwargs)
                 layer_kwargs.pop('precomputed_bounds', None)
+                # An empty list is an input proven empty: the walk stops and returns it.
+                if not input_sets_op:
+                    return input_sets_op
+                layer_node, layer_options = _layer_call_inputs(layer_kwargs)
                 output_sets = reach_layer(
                     equiv_module, input_sets_op,
-                    method, **layer_kwargs,
+                    method, node=layer_node, options=layer_options,
                 )
                 node_values[node.name] = output_sets
                 current_sets = output_sets
@@ -1066,8 +1079,8 @@ def _tag_new_predicates(node: fx.Node, node_values: Dict[str, List]) -> None:
     variables. That holds for variables that come from the same node, but
     two nodes can append variables with identical rows and bounds for
     different functions: a box-only variable (Sin and Cos over a range
-    holding an extremum both give ``z in [-1, 1]``; Sign across 0; an odd
-    Pow across 0; a ReLU neuron kept whole within the LP pad of 0), or rows
+    holding an extremum both give ``z in [-1, 1]``; an odd Pow across 0; a
+    ReLU neuron kept whole within the LP pad of 0), or rows
     that do not pin the function (Round(x) and Floor(x + 0.5) both give
     ``z - x in [-1/2, 1/2]``). Sharing them made Sin(X) - Cos(X) a single
     point, a false UNSAT.
@@ -1361,6 +1374,19 @@ def _get_parameter(graph_module: fx.GraphModule, node: Any) -> torch.Tensor:
     call_module, or a constant SUBGRAPH (ops applied only to constants,
     e.g. Transpose of a weight) — folded recursively."""
     return _const_eval(graph_module, node, {})
+
+
+def _layer_call_inputs(layer_kwargs: dict) -> Tuple[NodeInputs, RuleOptions]:
+    """The node inputs and the rule options of a reach_layer call, from the
+    keywords of the walk: the bounds of the bounds pass and the two constants
+    of a Resize describe the node; the options of the run go to the rules."""
+    constants = {name: layer_kwargs[key] for name, key in (('sizes', 'resize_sizes'), ('scales', 'resize_scales'))
+                 if layer_kwargs.get(key) is not None}
+    node = NodeInputs(constants=constants, bounds=layer_kwargs.get('precomputed_bounds'))
+    options = RuleOptions(**{name: layer_kwargs[name] for name in (
+        'lp_solver', 'parallel', 'n_workers', 'relax_factor', 'relax_method', 'solver', 'verbose',
+    ) if name in layer_kwargs})
+    return node, options
 
 
 def _add_resize_scale_kwargs(graph_module: fx.GraphModule, node: Any,
@@ -1879,7 +1905,7 @@ def _handle_onnx_binary_op(
     # Apply translation based on set type
     if set_type in (Hexatope, Octatope):
         # Apply via dummy linear layer with identity + bias
-        linear_fn = linear_hexatope if set_type == Hexatope else linear_octatope
+        linear_fn = linear_hexatope_exact if set_type == Hexatope else linear_octatope_exact
 
         output_sets = []
         # float64: a float32 layer would round the constant.
@@ -1889,7 +1915,7 @@ def _handle_onnx_binary_op(
             dummy_linear = nn.Linear(s.dim, s.dim, bias=True, dtype=torch.float64)
             dummy_linear.weight.data = torch.eye(s.dim, dtype=torch.float64)
             dummy_linear.bias.data = bias_tensor
-            result = linear_fn(dummy_linear, [s])
+            result = linear_fn(dummy_linear, [s], NodeInputs(), RuleOptions())
             output_sets.extend(result)
 
         return output_sets
@@ -2048,11 +2074,15 @@ def _handle_onnx_pow(
     lp_solver = kwargs.get('lp_solver')
     first = sets[0]
     if isinstance(first, (Star, ImageStar)):
-        return pow_reach.pow_star(sets, p, lp_solver=lp_solver)
+        return pow_reach.pow_star_approx(
+            module, sets, NodeInputs(constants={'exponent': p}),
+            RuleOptions(lp_solver=lp_solver))
     if isinstance(first, (Zono, ImageZono)):
-        return pow_reach.pow_zono(sets, p)
+        return pow_reach.pow_zono_approx(
+            module, sets, NodeInputs(constants={'exponent': p}), RuleOptions())
     if isinstance(first, Box):
-        return pow_reach.pow_box(sets, p)
+        return pow_reach.pow_box_exact(
+            module, sets, NodeInputs(constants={'exponent': p}), RuleOptions())
     raise NotImplementedError(
         f"Pow not supported for {type(first).__name__}")
 
@@ -2096,14 +2126,23 @@ def _handle_bilinear_matmul(
     right_sets = [p[1] for p in pairs]
     first = left_sets[0]
     if isinstance(first, Star):
-        return bilinear_matmul_star(
-            left_sets, right_sets, left_shape, right_shape)
+        return matmul_star_approx(
+            None, left_sets,
+            NodeInputs(operands=(right_sets,),
+                       shapes=(left_shape, right_shape)),
+            RuleOptions())
     if isinstance(first, (Zono, ImageZono)):
-        return bilinear_matmul_zono(
-            left_sets, right_sets, left_shape, right_shape)
+        return matmul_zono_approx(
+            None, left_sets,
+            NodeInputs(operands=(right_sets,),
+                       shapes=(left_shape, right_shape)),
+            RuleOptions())
     if isinstance(first, Box):
-        return bilinear_matmul_box(
-            left_sets, right_sets, left_shape, right_shape)
+        return matmul_box_approx(
+            None, left_sets,
+            NodeInputs(operands=(right_sets,),
+                       shapes=(left_shape, right_shape)),
+            RuleOptions())
     raise NotImplementedError(
         f"set@set MatMul not supported for set type {type(first).__name__}")
 
@@ -2241,14 +2280,14 @@ def _handle_onnx_matmul(
         return output_sets
 
     elif set_type in (Hexatope, Octatope):
-        linear_fn = linear_hexatope if set_type == Hexatope else linear_octatope
+        linear_fn = linear_hexatope_exact if set_type == Hexatope else linear_octatope_exact
 
         output_sets = []
         for s in input_sets_op:
             dummy_linear = nn.Linear(s.dim, weight_matrix.shape[0], bias=False,
                                      dtype=torch.float64)
             dummy_linear.weight.data = torch.tensor(weight_matrix.T, dtype=torch.float64)
-            result = linear_fn(dummy_linear, [s])
+            result = linear_fn(dummy_linear, [s], NodeInputs(), RuleOptions())
             output_sets.extend(result)
 
         return output_sets
@@ -3464,7 +3503,7 @@ def _handle_batchnorm_flat(
     full_scale = _expand(scale)
     full_shift = _expand(shift)
     # A Box takes the elementwise map with the rounding margin of
-    # batchnorm_box, which also covers the rounding of the folded scale and
+    # batchnorm_box_exact, which also covers the rounding of the folded scale and
     # shift against the real-number layer (affine_map is rigorous only for
     # the already-rounded ones).
     full_fold_mag = (_expand(_bn_fold_mag(module, scale))
@@ -3490,11 +3529,10 @@ def _handle_softmax_flat(
 ) -> Optional[List]:
     """Shape-aware Softmax for FLAT sets (the transformer attention softmax).
 
-    The generic ``softmax_star`` only handles softmax over the last axis of a
-    flat ``(1, N)`` tensor (one global softmax). The attention weights are a
-    batched ``(..., L, L)`` softmax over a single axis, so route to the sound
-    correlated row-softmax bound (``softmax_attn_*``) with the right shape and
-    axis. Handles both the opset<=11 ONNX semantics (softmax over the flattened
+    Without a shape, the Softmax rule reads a flat set as one softmax over
+    the last axis of a `(1, N)` tensor. The attention weights are a batched
+    `(..., L, L)` softmax over a single axis, so the rule is given the tensor
+    shape and the axis. Handles both the opset<=11 ONNX semantics (softmax over the flattened
     tail ``[axis, end)``) and the single-axis torch / opset>=13 semantics.
 
     Returns ``None`` (defer to the generic dispatcher) for ImageStar/ImageZono,
@@ -3538,11 +3576,20 @@ def _handle_softmax_flat(
         # torch / opset>=13 Softmax: single-axis.
         sm_shape, sm_axis = shape, a
     if isinstance(first, Star):
-        return softmax_attn_star(input_sets, sm_shape, axis=sm_axis)
+        return softmax_star_approx(
+            module, input_sets,
+            NodeInputs(shapes=(sm_shape,), arguments={'axis': sm_axis}),
+            RuleOptions())
     if isinstance(first, Zono):
-        return softmax_attn_zono(input_sets, sm_shape, axis=sm_axis)
+        return softmax_zono_approx(
+            module, input_sets,
+            NodeInputs(shapes=(sm_shape,), arguments={'axis': sm_axis}),
+            RuleOptions())
     if isinstance(first, Box):
-        return softmax_attn_box(input_sets, sm_shape, axis=sm_axis)
+        return softmax_box_approx(
+            module, input_sets,
+            NodeInputs(shapes=(sm_shape,), arguments={'axis': sm_axis}),
+            RuleOptions())
     return None
 
 

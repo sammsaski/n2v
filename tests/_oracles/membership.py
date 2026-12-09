@@ -38,10 +38,35 @@ set is called.
 Image sets are read in the layout they store, height by width by channel, so
 the caller passes the point in that layout (:func:`hwc`).
 
+The rounding radius
+-------------------
+Every set type but ``Box`` carries ``rounding_radius``: one number ``r_i``
+per entry such that every point of the exact set has a point of the stored
+set within ``r_i`` in every entry ``i`` (a ``Box`` has its bounds rounded
+outward instead). :func:`radius` reads it, flattened in the order of
+:func:`rows`, so an image set's radius is read height by width by channel
+like its center. The stored set promises to cover the exact set only once it
+is widened by the box ``[-r, r]``, so a coverage question is asked of
+:func:`widened_rows`: :func:`rows` with one more predicate variable in
+``[-1, 1]`` for each entry whose radius is not 0, with ``r_i`` as its
+generator in entry ``i``. A set with the radius 0 is read exactly as
+:func:`rows` reads it. :func:`distance`, and so :func:`uncovered`, answer
+for the widened set, the set the library's own membership test answers for.
+The radius promises nothing in the other direction (that a stored point is a
+true output), so a question in that direction reads the stored arrays of
+:func:`rows` alone, as ``rational.set_vertices`` does.
+
+A radius that holds NaN or a negative entry, or that does not have the shape
+of one point of the set, is refused with ``ValueError`` wherever it is read.
+The library writes ``+inf`` where it cannot bound the rounding of an entry,
+and its own membership test then accepts every value of that entry; an oracle
+that did the same would pass any true output in that entry, so a coverage
+question about such a set is refused with ``ValueError`` instead.
+
 The distance
 ------------
 For a point ``y``, :func:`distance` returns the infinity-norm distance to the
-set, the optimum of
+set widened by its radius (:func:`widened_rows`), the optimum of
 
     min t   subject to   -t <= c + G a - y <= t,  C a <= d,  lb <= a <= ub,
 
@@ -86,7 +111,7 @@ optimum raise ``RuntimeError``; a set or point holding NaN, or an infinite
 centre, generator or row coefficient, raises ``ValueError``.
 
 The only slack :func:`uncovered` adds is :data:`LP_TOL`, relative to the size
-of the point.
+of the point, beyond the radius the set carries.
 """
 
 import math
@@ -221,14 +246,69 @@ def _index(i, p):
     return i
 
 
+def radius(s):
+    """The rounding radius of a computed set as a flat float64 vector, one
+    number per entry in the order :func:`rows` reads the entries: height by
+    width by channel for an image set. A ``Box`` carries none and gets zeros.
+    ``+inf`` is returned as stored; NaN, a negative entry or a radius that
+    does not have the shape of one point of the set raises ``ValueError``;
+    any other object raises ``TypeError``."""
+    if isinstance(s, Box):
+        return np.zeros(np.asarray(s.lb).size)
+    if isinstance(s, (ImageStar, ImageZono)):
+        shape = (s.height, s.width, s.num_channels)
+    elif isinstance(s, (Star, Zono, Hexatope, Octatope)):
+        shape = (rows(s)[0].size,)
+    else:
+        raise TypeError(f"no radius reader for {type(s).__name__}")
+    stored = np.asarray(s.rounding_radius, dtype=np.float64)
+    if stored.shape != shape:
+        raise ValueError(f"{type(s).__name__} stores a rounding radius of "
+                         f"shape {stored.shape}; one point has shape {shape}")
+    flat = stored.reshape(-1)
+    if np.isnan(flat).any():
+        raise ValueError(f"the rounding radius of {type(s).__name__} holds NaN")
+    if np.any(flat < 0):
+        raise ValueError(f"the rounding radius of {type(s).__name__} holds a "
+                         f"negative entry")
+    return flat
+
+
+def widened_rows(s):
+    """``(c, G, C, d, lb, ub)`` of the stored set widened by its rounding
+    radius: :func:`rows` with one more predicate variable in ``[-1, 1]`` for
+    every entry ``i`` whose radius ``r_i`` is not 0, with ``r_i`` in entry
+    ``i`` of its generator and no row on it. This is the set the computed set
+    promises to cover the exact set with, so coverage reads it; with the
+    radius 0 it is :func:`rows` itself. A radius of ``+inf`` raises
+    ``ValueError`` (module docstring)."""
+    c, G, C, d, lb, ub = rows(s)
+    r = radius(s)
+    if np.isposinf(r).any():
+        raise ValueError(
+            f"the rounding radius of {type(s).__name__} is +inf in entries "
+            f"{np.flatnonzero(np.isposinf(r)).tolist()}: the set makes no "
+            f"bound there, and the oracle does not read that as coverage")
+    wide = np.flatnonzero(r)
+    if not wide.size:
+        return c, G, C, d, lb, ub
+    extra = np.zeros((c.size, wide.size))
+    extra[wide, np.arange(wide.size)] = r[wide]
+    return (c, np.hstack([G, extra]),
+            np.hstack([C, np.zeros((C.shape[0], wide.size))]), d,
+            np.concatenate([lb, -np.ones(wide.size)]),
+            np.concatenate([ub, np.ones(wide.size)]))
+
+
 # --------------------------------------------------------------------------- #
 # The distance                                                                  #
 # --------------------------------------------------------------------------- #
 def distance(s, y):
-    """Infinity-norm distance from the point ``y`` to the set ``s``; ``inf``
-    when the set is empty. The distance is attained by a predicate point the
-    oracle checked itself (module docstring); a point with the wrong number of
-    entries is an ``AssertionError``."""
+    """Infinity-norm distance from the point ``y`` to the set ``s`` widened by
+    its rounding radius (:func:`widened_rows`), so 0 for a point the set
+    covers; ``inf`` when the set is empty. The distance is attained by a
+    predicate point the oracle checked itself (module docstring); a point with
+    the wrong number of entries is an ``AssertionError``."""
     y = np.asarray(y, dtype=np.float64).reshape(-1)
     if not np.all(np.isfinite(y)):
         raise ValueError("the point holds NaN or inf")
@@ -240,17 +320,22 @@ def distance(s, y):
             raise ValueError("the box holds NaN")
         return float(max(0.0, np.max(lb - y, initial=0.0),
                          np.max(y - ub, initial=0.0)))
-    c, G, C, d, lb, ub = rows(s)
+    c, G, C, d, lb, ub = widened_rows(s)
     _same_dim(c.size, y.size, s)
     return _distance(c, G, C, d, lb, ub, y)
 
 
 def _pow2_scale(x):
-    """A power of two ``p`` with ``p * x`` in ``[0.5, 1)``; 1 when ``x`` is 0.
-    Multiplying by it is exact."""
+    """A power of two ``p`` with ``p * x`` in ``[0.5, 1)``; 1 when ``x`` is 0,
+    or below ``2**-1024``, where that power is beyond float64 (a rounding
+    radius of a few subnormal units is the one such generator met: it is no
+    scale to normalize to). Multiplying by it is exact."""
     if not x > 0 or not math.isfinite(x):
         return 1.0
-    return math.ldexp(1.0, -math.frexp(x)[1])
+    exponent = -math.frexp(x)[1]
+    if exponent > 1023:
+        return 1.0
+    return math.ldexp(1.0, exponent)
 
 
 def _distance(c, G, C, d, lb, ub, y):
@@ -364,7 +449,8 @@ def _same_dim(set_dim, point_dim, s):
 def uncovered(sets, points, tol=LP_TOL):
     """The points that are members of none of ``sets``: a list of
     ``(index, distance to the nearest set)``. A point counts as a member when
-    its distance is at most ``tol * max(1, |y|)``."""
+    its distance to a set widened by the set's rounding radius
+    (:func:`distance`) is at most ``tol * max(1, |y|)``."""
     missed = []
     for i, y in enumerate(points):
         y = np.asarray(y, dtype=np.float64).reshape(-1)

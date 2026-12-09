@@ -321,19 +321,8 @@ def test_flat_reshape_without_a_spatial_consumer_stays_flat(tmp_path,
     assert_covered(out, replay_onnx(path, points, (1, _N)), what)
 
 
-_IMAGE_SOFTMAX_DEFECT = (
-    "A Softmax over the last axis of an image set's tensor is computed as one "
-    "softmax over all H*W*C entries (registry ACT-1). A Reshape of an "
-    "ImageStar to a 3-D target builds an ImageStar whatever the keep-flat "
-    "decision (_reshape_imagestar never reads it), so Reshape (1, 5, 2, 3) "
-    "then Softmax(axis=-1) on a (2, 3, 5) ImageStar leaves 128 of 128 "
-    "onnxruntime outputs outside, where the same model on a flat Star is "
-    "answered soundly")
-
-
 @pytest.mark.parametrize("consumer,kind", [
-    pytest.param("softmax-last-axis", "ImageStar",
-                 marks=known_bug(7, _IMAGE_SOFTMAX_DEFECT)),
+    ("softmax-last-axis", "ImageStar"),
     ("softmax-last-axis", "ImageZono"),
     ("matmul", "ImageStar"), ("matmul", "ImageZono")])
 def test_image_reshape_without_a_spatial_consumer_refuses_or_holds_every_output(
@@ -341,9 +330,8 @@ def test_image_reshape_without_a_spatial_consumer_refuses_or_holds_every_output(
     """Reshape of a (2, 3, 5) image set to (1, 5, 2, 3) followed by a
     Softmax over the last axis or a MatMul over the last axis, then Gemm: no
     convolution reads the value. The library must refuse
-    (NotImplementedError) or hold every onnxruntime output. Today the
-    ImageZono and the MatMul consumer are refused and the ImageStar Softmax
-    is answered wrongly (ACT-1 reached through the 3-D image reshape); the
+    (NotImplementedError) or hold every onnxruntime output. Today every
+    image set is refused by the Softmax and by the MatMul consumer; the
     flat Star of the same tensor
     (``test_flat_reshape_without_a_spatial_consumer_stays_flat[softmax-last-axis-Star-box]``)
     is the passing neighbour with the same reference and check. Catches an
@@ -362,17 +350,7 @@ def test_image_reshape_without_a_spatial_consumer_refuses_or_holds_every_output(
     assert_covered(out, replay_onnx(path, samples(lo, hi), _SHAPE), what)
 
 
-_TWO_CONSUMERS_DEFECT = (
-    "A Reshape whose value feeds both a convolution and a Softmax over the "
-    "last axis is made an ImageStar for both consumers (the keep-flat walk "
-    "finds the convolution), and the Softmax of an ImageStar is one softmax "
-    "over all entries (registry ACT-1): on a flat Star 10 of 128 onnxruntime "
-    "outputs lie outside (largest distance 0.537)")
-
-
-@pytest.mark.parametrize("second", [
-    pytest.param("softmax", marks=known_bug(7, _TWO_CONSUMERS_DEFECT)),
-    "relu"])
+@pytest.mark.parametrize("second", ["softmax", "relu"])
 def test_reshape_feeding_a_convolution_and_another_layer_refuses_or_holds_every_output(
         tmp_path, second):
     """A flat Star reshaped to (1, 5, 2, 3) whose value feeds a Conv and a

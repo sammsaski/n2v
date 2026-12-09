@@ -3,7 +3,7 @@
 Cells:
 
 - Transpose of an ImageStar or ImageZono through ``reach_layer``
-  (``_transpose_sets_star``, ``_transpose_sets_zono``): the identity, a swap
+  (transpose_star_exact, transpose_zono_exact): the identity, a swap
   of two axes and the two rotations of channel, height and width (the
   rotations are not their own inverse), on one set, on several sets at once,
   on an ImageStar with a binding row and on sets with more generators than
@@ -11,10 +11,11 @@ Cells:
   perm, which reverses all axes; a perm that moves the batch axis; a perm of
   the wrong rank or an empty one), which must be refused or answered soundly.
 - Transpose of a flat Star, Zono, Box, Hexatope or Octatope through
-  ``reach_layer`` (``_flat_perm_is_identity``): a flat set carries no tensor
-  shape, so only a perm that moves nothing but the size-1 batch axis leaves
-  its entries in place; every other perm, the default one included, must be
-  refused (or answered soundly for the tensor the set stands for).
+  `reach_layer`: a flat set carries no tensor shape, so without the
+  tracked shape of its node every perm must be refused (or answered soundly
+  for the tensor the set stands for); with the tracked shape in
+  `node.shapes` the flat Star, Zono and Box are answered with their rows
+  permuted.
 - The chain affine, Transpose, affine through ``reach_pytorch_model``: Conv,
   Transpose, Conv on image sets, where the second Conv reads the stored image
   shape; Mul, Add, Transpose, Mul on a flat set with a known tensor shape
@@ -43,12 +44,10 @@ store exactly that height, width and channel count: a result whose rows are
 right and whose stored height and width are swapped fails here, as it would
 for the next spatial layer.
 
-Defects marked here: a flat set with no tracked tensor shape whose Transpose
-falls to the dispatcher's identity test, which takes axis 0 for a size-1
-batch axis and accepts a perm of any length (registry GRAPH-29); the
-default perm on a flat set reached without ``input_shape`` (registry
-SHAPE-2); a model object whose Transpose module kept the default perm that
-an earlier reach resolved for the wrong rank (SHAPE-9).
+Defects marked here: the default perm on a flat set reached without
+``input_shape`` (registry SHAPE-2); a model object whose Transpose module
+kept the default perm that an earlier reach resolved for the wrong rank
+(SHAPE-9).
 """
 
 import numpy as np
@@ -58,7 +57,10 @@ import torch.nn as nn
 from onnx import helper
 from onnx2torch.node_converters.transpose import OnnxTranspose
 
+from n2v.errors import UnsupportedError
+from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import reach_pytorch_model
+from n2v.reachability.rule import NodeInputs
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -70,7 +72,7 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 flat_box, flat_set, hwc_index, image_set,
                                 pixel_box, reach_model, reach_one_layer,
                                 replay_onnx, replay_torch, samples, save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.known_bugs import known_bug
 
 _C, _H, _W = 2, 3, 5
 _ILO, _IHI = pixel_box(_C, _H, _W, seed=7)
@@ -239,21 +241,15 @@ def test_transpose_of_the_wrong_rank_on_an_image_set_is_refused(kind, perm):
 
 @pytest.mark.parametrize("kind", [
     "ImageStar",
-    pytest.param("Star", marks=known_bug(
-        7, "A Transpose with an empty perm, which torch and onnxruntime "
-        "reject for a tensor of any rank, is answered on a flat set: the "
-        "dispatcher's identity test (_flat_perm_is_identity) finds no "
-        "non-batch axis out of order and returns the set as it is",
-        raises=DID_NOT_RAISE)),
+    "Star",
 ])
 def test_transpose_with_an_empty_perm_is_refused(kind):
     """``perm=[]`` is a value, not an absent perm: torch's ``permute([])``
     and onnxruntime raise for a tensor of rank 1 or more, while the default
     (no perm) reverses all axes. So the reach must raise, on an image set and
     on a flat set (whatever tensor the flat set stands for, its rank is at
-    least 1). Catches an empty perm read as the default or as the identity.
-    The flat set is answered today (strict expected failure); the image set
-    is the passing neighbour."""
+    least 1). Catches an empty perm read as the default or as the identity,
+    on an image set and on a flat set."""
     input_set = (image_set(kind, _ILO, _IHI) if kind == "ImageStar"
                  else flat_set(kind, _ILO.reshape(-1), _IHI.reshape(-1)))
     with pytest.raises(_REFUSALS):
@@ -265,11 +261,11 @@ def test_transpose_with_an_empty_perm_is_refused(kind):
 # Flat sets through reach_layer                                                 #
 # --------------------------------------------------------------------------- #
 # The tensor a flat set of 6 or 12 entries stands for. A perm that only moves
-# the size-1 batch axis leaves the entries in place; the identity test is
-# perm-independent on that path, so one such perm is kept. Of the perms that
-# reorder, kept are: no perm; the batch axis in the middle with the others
-# swapped; an ascending pair before a swapped one; a swapped pair before an
-# ascending one; all axes reversed with the batch axis last.
+# the size-1 batch axis leaves the entries in place; without a tracked
+# shape it is refused like every other perm, so one such perm is kept. Of the
+# perms that reorder, kept are: no perm; the batch axis in the middle with the
+# others swapped; an ascending pair before a swapped one; a swapped pair
+# before an ascending one; all axes reversed with the batch axis last.
 _FLAT_SHAPES = {3: (1, 2, 3), 4: (1, 2, 2, 3)}
 _KEEPS = [1, 2, 3, 0]
 _REORDERS = ((None, 3), ([2, 0, 1], 3), ([0, 1, 3, 2], 4), ([0, 2, 1, 3], 4),
@@ -342,6 +338,55 @@ def test_transpose_that_reorders_a_flat_set_is_refused(kind, perm, rank):
                                  "approx", what)
         assert_covered(result, replay_torch(OnnxTranspose(perm=perm),
                                             samples(lo, hi), list(shape)), what)
+
+
+# The tensor shape of the input and the perm: a swap of the last two axes, no
+# perm (all axes reversed), a rotation of three axes, the swap of a (2, 3)
+# tensor whose first axis is not a batch axis of size 1 (the tensor after a
+# Squeeze of the batch axis), and a move of the size-1 batch axis only.
+_SHAPED = (((1, 2, 3), [0, 2, 1]), ((1, 2, 3), None), ((1, 2, 2, 3), [0, 3, 1, 2]),
+           ((2, 3), [1, 0]), ((1, 6), [1, 0]))
+
+
+@pytest.mark.parametrize("shape,perm", _SHAPED,
+                         ids=["123-021", "123-default", "1223-0312", "23-10",
+                              "16-10"])
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
+def test_transpose_of_a_flat_set_with_a_tracked_shape_is_the_exact_image(
+        kind, shape, perm):
+    """Soundness test. Transpose of a flat Star, Zono or Box through
+    `reach_layer` with the tensor shape of its input in `node.shapes`,
+    the box scaled by 8 with one coordinate of zero width: every true output
+    (torch, float64) is a member of the result, and the result is the input
+    with its rows in the order that numpy's transpose of the row numbers
+    gives, to the bit (center, generators, constraint rows, bounds). Catches
+    the identity answer for a perm that moves an axis 0 longer than 1 (the
+    (2, 3) tensor), a row order built from the inverse perm (the rotation), a
+    missing perm read as anything but the reverse of all axes, and a refusal
+    where the shape makes the answer known."""
+    n = int(np.prod(shape))
+    lo, hi = flat_box(n, seed=n + 2, zero_width=True)
+    lo, hi = 8 * lo, 8 * hi
+    what = f"Transpose({perm}) on {kind} (tensor {shape} tracked)"
+    input_set = flat_set(kind, lo, hi)
+    result = reach_layer(OnnxTranspose(perm=perm), [input_set], "approx",
+                         node=NodeInputs(shapes=(shape,)))
+    assert_covered(result, replay_torch(OnnxTranspose(perm=perm),
+                                        samples(lo, hi), list(shape)), what)
+    axes = list(range(len(shape)))[::-1] if perm is None else perm
+    order = np.transpose(np.arange(n).reshape(shape), axes).reshape(-1)
+    assert len(result) == 1, f"{what}: {len(result)} sets returned for one"
+    got, want = rows(result[0]), rows(input_set)
+    # (c, G, C, d, lb, ub): a Box keeps its entries in lb and ub, a star or
+    # a zonotope in c and G over a predicate system that stays as it is.
+    moved = (4, 5) if kind == "Box" else (0, 1)
+    for k, name in enumerate(("center", "generators", "constraint rows",
+                              "right-hand sides", "lower bounds",
+                              "upper bounds")):
+        expected = want[k][order] if k in moved else want[k]
+        assert np.array_equal(got[k], expected), (
+            f"{what}: the {name} of the result are not those of the input"
+            f"{' in the permuted order' if k in moved else ''}")
 
 
 # --------------------------------------------------------------------------- #
@@ -730,13 +775,7 @@ def _no_shape_model(tmp_path, case):
 @pytest.mark.parametrize("case", [
     "reorder",
     "squeeze-swap-flatten-axis1",
-    pytest.param("squeeze-swap-flatten-axis0", marks=known_bug(
-        7, "With no tensor shape tracked (an ONNX Flatten with axis 0 makes "
-        "the shape pass fail, SHAPE-8), the Transpose of a flat set falls to "
-        "the dispatcher's identity test, which takes axis 0 for a size-1 "
-        "batch axis: after a Squeeze of the batch axis, perm [1, 0] swaps a "
-        "(2, 3) tensor and the set is returned unchanged; every output "
-        "escapes")),
+    "squeeze-swap-flatten-axis0",
     "default-perm-input-shape",
     pytest.param("default-perm-no-input-shape", marks=known_bug(
         12, "SHAPE-2: a flat set reached without input_shape on a model "
@@ -751,10 +790,9 @@ def test_transpose_of_a_flat_set_with_no_tracked_shape_refuses_or_holds_every_ou
     box scaled by 8. Promise: refuse (``NotImplementedError``), or hold
     every onnxruntime output with the output's number of entries. Catches a
     handler that answers a reordering perm without a shape (returns the set,
-    or guesses the shape) and the dispatcher's identity test taking a
-    non-batch axis 0 for the batch axis; ``reorder``, the Flatten with axis 1
-    and the default perm with ``input_shape`` are the passing neighbours of
-    the two marked cases."""
+    or guesses the shape) and a Transpose rule taking a non-batch axis 0 for
+    the batch axis; ``reorder``, the Flatten with axis 1 and the default perm
+    with ``input_shape`` are the passing neighbors of the marked case."""
     path, input_shape = _no_shape_model(tmp_path, case)
     lo, hi = flat_box(6, seed=7)
     lo, hi = 8 * lo, 8 * hi
@@ -777,8 +815,9 @@ def test_transpose_of_a_flat_set_with_no_tracked_shape_refuses_or_holds_every_ou
         "and leaves perm [1, 0] in the model. A later reach of the same model "
         "object with input_shape then records no shape (the rank-2 perm "
         "cannot run on the (1, 2, 3) placeholder, the (2, 3) one fails at the "
-        "Mul), and the dispatcher's identity test accepts the stored [1, 0]: "
-        "the set is returned unpermuted and every output escapes")),
+        "Mul), and the Transpose rule, which has no tensor shape, refuses the "
+        "flat set where a freshly loaded model is answered",
+        raises=UnsupportedError)),
 ])
 def test_a_model_reached_again_with_input_shape_holds_every_output(tmp_path,
                                                                    history):
@@ -786,12 +825,12 @@ def test_a_model_reached_again_with_input_shape_holds_every_output(tmp_path,
     Star of a (1, 2, 3) tensor reached with ``input_shape``, box scaled by 8:
     on a freshly loaded model, and on the same model object after one reach
     without ``input_shape`` (whose own answer is not checked here: that is
-    the identity test marked above, on SHAPE-2's route). Catches a reach that
+    the default perm marked above, on SHAPE-2's route). Catches a reach that
     changes the model it is given so that a later, correct reach of it cannot
     track shapes and reads another network; the fresh model is the passing
-    neighbour. A fix of the identity test alone turns the marked case into a
-    refusal, which this case still reports (the promise is the answer a fresh
-    model gets)."""
+    neighbour. The Transpose rule refuses a flat set without a tracked shape,
+    so the marked case is a refusal, which this case still reports (the
+    promise is the answer a fresh model gets)."""
     c = ((np.arange(6) % 3 + 1) / 4).reshape(3, 2, 1).astype(np.float32)
     path = save_onnx(tmp_path, [helper.make_node("Transpose", ["X"], ["T"]),
                                 helper.make_node("Mul", ["T", "c"], ["Y"])],

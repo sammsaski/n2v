@@ -887,3 +887,54 @@ def test_a_result_reads_as_what_happened():
     assert str(undecided) == (
         f"undecided: {count} box(es) failed below the minimum width, "
         "the first at [-2, -1.75]")
+
+
+# --------------------------------------------------------------------------- #
+# The rounding radius of a computed set                                         #
+# --------------------------------------------------------------------------- #
+# The square of each coordinate of [1, 3] x [1, 2] is [1, 9] x [1, 4]. The
+# stored box ends at 35/4 and 7/2, short of the image by exactly the radius
+# (1/4, 1/2) it carries; the radius differs per entry, so read for the wrong
+# entry it leaves one end uncovered.
+SQUARES = P.chain(P.power(2))
+STORED_LOW, STORED_HIGH = [F(1), F(1)], [F(35, 4), F(7, 2)]
+ROUNDING = [F(1, 4), F(1, 2)]
+
+
+def _with_radius(low, high, radius):
+    """The box in the form of ``rational.star``, carrying a rounding radius
+    as a computed set does."""
+    return R.ComputedSet(R.interval(low, high), list(radius))
+
+
+def test_a_set_short_of_the_image_by_its_radius_is_proved():
+    computed = _with_radius(STORED_LOW, STORED_HIGH, ROUNDING)
+    result = P.prove(SQUARES, [1, 1], [3, 2], computed)
+    assert result.proved, result
+    # The stored box alone is short at both upper ends.
+    result = P.prove(SQUARES, [1, 1], [3, 2], tuple(computed))
+    x = result.refuted
+    assert x is not None and (x[0] == 3 or x[1] == 2), result
+
+
+@pytest.mark.parametrize("entry", [0, 1])
+def test_a_set_short_by_more_than_its_radius_is_refuted(entry):
+    """Each upper end moved in by one part in 2^40 beyond the radius: the
+    witness is at that end, and its value is outside the widened set."""
+    high = list(STORED_HIGH)
+    high[entry] -= F(1, 2 ** 40)
+    computed = _with_radius(STORED_LOW, high, ROUNDING)
+    result = P.prove(SQUARES, [1, 1], [3, 2], computed)
+    x = result.refuted
+    assert x is not None and x[entry] == (3, 2)[entry], result
+    value = [v * v for v in x]
+    assert not R.member(computed, value)
+    assert not R.meets_box(computed, value, value)
+
+
+def test_a_set_with_the_radius_zero_is_read_as_it_is():
+    computed = _with_radius([F(1), F(1)], [F(9), F(4)], [F(0), F(0)])
+    assert R.widened(computed) is computed
+    assert P.prove(SQUARES, [1, 1], [3, 2], computed).proved
+    short = _with_radius([F(1), F(1)], [F(9) - 8 * ULP, F(4)], [F(0), F(0)])
+    assert P.prove(SQUARES, [1, 1], [3, 2], short).refuted == [3, 1]

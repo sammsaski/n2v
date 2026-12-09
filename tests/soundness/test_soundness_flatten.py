@@ -4,7 +4,8 @@
 other axis as the converter's ``OnnxFlatten``), ``torch.flatten`` and the
 tensor method ``x.flatten`` all reach the kernels of
 ``n2v/nn/layer_ops/flatten_reach.py`` through the dispatcher. No kernel reads
-``start_dim``, ``end_dim``, ``axis`` or the method: an ImageStar becomes the
+the method, and ``start_dim``, ``end_dim`` and ``axis`` are read only to
+refuse axes the image's tensor does not have: an ImageStar becomes the
 flat Star of ``ImageStar.flatten_to_star``, an ImageZono the flat Zono of
 ``ImageZono.flatten_to_zono``, both in the network's (channel, height, width)
 order, and every flat set comes back as it is. Flatten only reorders
@@ -51,20 +52,18 @@ methods.
 Rows that refuse: ``method='exact'`` on a Zono, ImageZono, Box, Hexatope or
 Octatope is refused by the model entry (``ValueError`` today).
 
-Defects of today's library marked here (strict expected failures):
+One defect of today's library is marked here (a strict expected failure):
 
 - AFFINE-6 (the row also holds the missing
   check on a Linear route): ONNX Flatten with axis 2 then Flatten(axis=1)
   then a Gemm over all 30 entries, which onnxruntime rejects, is answered.
-- REACH-6, on Flatten a wrong answer and not a crash: a ``reach_layer`` list
-  whose second set is an image set of another family than the first comes
-  back with that image set unflattened, in its stored order.
-- SHAPE-8, through a second trigger: an ONNX Flatten with axis 0 makes the
-  shape pass drop every tensor shape, and a Reduce on either side then reads
-  axis 1 of a flat set as every entry.
 
-Marked elsewhere: ``Flatten(start_dim=4)`` handed to an image set (registry
-AFFINE-5) in ``tests/contracts/test_layer_refusals.py``.
+The cells of an ONNX Flatten with axis 0 or axis 1 between two reductions
+carry no marker: the library must refuse that network or hold every
+onnxruntime output.
+
+Checked elsewhere: the refusal of Flatten axes that the image's tensor does
+not have, in ``tests/contracts/test_layer_refusals.py``.
 """
 
 import copy
@@ -78,7 +77,13 @@ from onnx2torch.node_converters.flatten import OnnxFlatten
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
 
 from n2v.nn import NeuralNetwork
-from n2v.sets import ImageStar, ImageZono
+from n2v.nn.layer_ops.flatten_reach import (flatten_box_exact,
+                                            flatten_hexatope_exact,
+                                            flatten_octatope_exact,
+                                            flatten_star_exact,
+                                            flatten_zono_exact)
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import ImageStar, ImageZono, Star
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
 from tests.known_bugs import DID_NOT_RAISE, known_bug
@@ -281,6 +286,7 @@ def test_flatten_of_a_dense_image_set_holds_every_output(kind, method, family):
     pytest.param(nn.Flatten(0), id="start0"),
     pytest.param(nn.Flatten(-3, -1), id="start-3"),
     pytest.param(nn.Flatten(-1), id="start-1"),
+    pytest.param(nn.Flatten(-4, 3), id="start-4-end3"),
     pytest.param(OnnxFlatten(axis=2), id="onnx-axis2"),
 ])
 @pytest.mark.parametrize("kind,method", _IMAGE_PATHS)
@@ -288,12 +294,13 @@ def test_flatten_with_other_axes_keeps_the_row_major_order(kind, method,
                                                           layer):
     """``start_dim``, ``end_dim`` and the ONNX ``axis`` change only the shape
     of the output tensor, never the row-major order of its entries: the flat
-    result must hold the torch output read row-major. No kernel reads them,
-    so every spelling (0, 1, -1, an inner axis, a negative start, the
+    result must hold the torch output read row-major. A kernel reads them
+    only to refuse axes the tensor does not have, so every legal spelling
+    (0, 1, -1, an inner axis, a negative start, the full range -4 to 3, the
     converter's module) must keep the promise; ``Flatten(-1)`` leaves the
     image tensor as it is. Catches a kernel or dispatcher that reads an axis
-    as a layout instruction, and ``OnnxFlatten`` routed anywhere but the
-    Flatten kernel."""
+    as a layout instruction, a check of the axes that refuses a legal
+    spelling, and ``OnnxFlatten`` routed anywhere but the Flatten kernel."""
     sets, pieces, points = _image_family(kind, "several")
     what = f"{layer} of a sparse {kind} ({method})"
     result = reach_one_layer(layer, sets, method, what)
@@ -323,6 +330,95 @@ def test_flatten_of_a_flat_set_returns_the_same_sets(kind, method, family):
     result = reach_one_layer(nn.Flatten(), sets, method, what)
     _assert_holds_exact_image(result, pieces, what, exact=True)
     assert_covered(result, points, what)
+
+
+# --------------------------------------------------------------------------- #
+# The rounding radius moves with the entries                                  #
+# --------------------------------------------------------------------------- #
+# An image of height 2, width 3 and 2 channels. Its stored (height, width,
+# channel) order differs from torch's (channel, height, width) order, the
+# reorder between the two is not its own inverse, and reading height and
+# width the other way gives a third order. The radius differs between
+# entries; data and radius in stored order.
+_RADIUS_HWC = (2, 3, 2)
+_RADIUS = np.array([1.0, 2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0, 19.0, 23.0,
+                    29.0, 31.0]) * 1e-6
+_RADIUS_V = np.array([[1 / 3, 1 / 3, -1 / 7],
+                      [-2 / 7, 2 / 7, 1 / 3],
+                      [5 / 3, -1 / 3, 2 / 3],
+                      [3 / 7, 1 / 7, 4 / 7],
+                      [-4 / 3, 2 / 7, 1 / 11],
+                      [2 / 11, -5 / 7, 1 / 3],
+                      [1 / 7, 4 / 11, -2 / 3],
+                      [-5 / 11, 1 / 3, 3 / 7],
+                      [7 / 3, -3 / 11, 2 / 7],
+                      [-1 / 11, 5 / 3, -4 / 7],
+                      [6 / 7, -2 / 3, 5 / 11],
+                      [-3 / 7, 1 / 11, 7 / 3]])
+_RADIUS_BOX = ([-1.0, -0.5], [1.0, 2.0])
+
+
+def _radius_input(kind):
+    """The set of `kind` with center and generators `_RADIUS_V` and the
+    rounding radius `_RADIUS`: an ImageStar or a flat Star over the
+    predicate box `_RADIUS_BOX`, or an ImageZono."""
+    H, W, C = _RADIUS_HWC
+    lb, ub = (np.array(v).reshape(-1, 1) for v in _RADIUS_BOX)
+    no_rows = (np.zeros((0, 2)), np.zeros((0, 1)))
+    if kind == "ImageZono":
+        z = ImageZono(_RADIUS_V[:, :1], _RADIUS_V[:, 1:], H, W, C)
+        return ImageZono._trusted(z.c, z.V, H, W, C,
+                                  rounding_radius=_RADIUS.reshape(H, W, C))
+    if kind == "ImageStar":
+        s = ImageStar(_RADIUS_V.reshape(H, W, C, 3), *no_rows, lb, ub, H, W, C)
+        return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb,
+                                  s.predicate_ub,
+                                  rounding_radius=_RADIUS.reshape(H, W, C),
+                                  token=s.token)
+    s = Star(_RADIUS_V, *no_rows, lb, ub)
+    return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                         rounding_radius=_RADIUS.copy(), token=s.token)
+
+
+def _radius_true_output(s):
+    """The stored point of `s` at the upper corner of its predicate box,
+    moved by its rounding radius in every entry, in Fractions and in the
+    order of the flattened tensor: a point of the set that `s` promises to
+    cover the exact input with, so its image under Flatten is a true output.
+    An image set is read in torch's (channel, height, width) order; a flat
+    Star keeps its own order."""
+    computed = R.star(s)
+    c, G, _, _, _, ub = computed
+    point = [ci + R.dot(g, ub) + ri
+             for ci, g, ri in zip(c, G, computed.radius)]
+    if isinstance(s, (ImageStar, ImageZono)):
+        # Entry j of the tensor is entry stored[j] of the stored vector.
+        stored = np.argsort(hwc_index(s.num_channels, s.height, s.width))
+        point = [point[k] for k in stored]
+    return point
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono", "Star"])
+def test_flatten_result_holds_every_point_within_the_input_radius(kind):
+    """Soundness test. Flatten through `reach_layer` on an ImageStar and an
+    ImageZono of height 2, width 3 and 2 channels and on a flat Star of
+    twelve entries, with non-dyadic data and a rounding radius that differs
+    between entries. The stored input point at the upper corner of the
+    predicate box, moved by the input's radius in every entry and read in
+    torch's order, is a true output; it must be in the result widened by the
+    result's own radius, by exact membership with no other slack. Catches a
+    flattened ImageStar or ImageZono whose radius is dropped, left in the
+    stored (height, width, channel) order, read with height and width the
+    other way or reordered by the inverse of the channel-first reorder, and
+    a flat Star passed on without its radius."""
+    s = _radius_input(kind)
+    what = f"Flatten of the {kind} with a rounding radius"
+    result = reach_one_layer(nn.Flatten(), [s], "exact", what)
+    assert len(result) == 1, f"{what}: {len(result)} sets for one"
+    output = _radius_true_output(s)
+    assert R.member(R.star(result[0]), output), (
+        f"{what}: the true output {[float(v) for v in output]} is outside "
+        f"the result widened by its radius")
 
 
 # --------------------------------------------------------------------------- #
@@ -447,7 +543,9 @@ def _onnx_flatten_gemm(tmp_path, axes, name):
                                   pytest.param((0,), id="axis0"),
                                   pytest.param((-3,), id="axis-3"),
                                   pytest.param((2, 0), id="axis2-then-axis0"),
-                                  pytest.param((-1, 0), id="axis-1-then-axis0")])
+                                  pytest.param((-1, 0), id="axis-1-then-axis0"),
+                                  pytest.param((4, 0), id="axis4-then-axis0"),
+                                  pytest.param((-4,), id="axis-4")])
 @pytest.mark.parametrize("kind,method", _IMAGE_PATHS)
 def test_onnx_flatten_then_gemm_reads_the_right_pixels(tmp_path, kind, method,
                                                        axes):
@@ -455,16 +553,17 @@ def test_onnx_flatten_then_gemm_reads_the_right_pixels(tmp_path, kind, method,
     converter's OnnxFlatten module, both routed to the Flatten kernel), then
     Gemm, loaded with ``load_onnx`` and replayed on onnxruntime. Every chain
     ends in the (1, 30) tensor the Gemm needs: ONNX Flatten(axis=k) makes the
-    2-D tensor (prod(shape[:k]), prod(shape[k:])), so axis 0 and axis -3 give
-    (1, 30) at once, and axis 2 or -1 give (2, 15) or (6, 5), which a
-    second Flatten(axis=0) turns into (1, 30). (The converter's module for
-    axis 0 raises in torch, so the shape pass records no tensor shape for
-    this graph; nothing in it reads one, and onnxruntime is the reference.
-    Where a node does read one, see
+    2-D tensor (prod(shape[:k]), prod(shape[k:])), so axis 0, axis -3 and
+    axis -4 give (1, 30) at once, and axis 2, -1 or 4 give (2, 15), (6, 5)
+    or (30, 1), which a second Flatten(axis=0) turns into (1, 30). (The
+    converter's module for axis 0, -4 and 4 raises in torch, so the shape
+    pass records no tensor shape for this graph; nothing in it reads one,
+    and onnxruntime is the reference. Where a node does read one, see
     ``test_onnx_flatten_between_two_reductions_refuses_or_holds_every_output``.)
     Catches a Flatten kernel or graph walk that reads the axis as a layout
-    instruction (an order other than row-major) and a node loop that hands
-    the Gemm the image set instead of the flattened one."""
+    instruction (an order other than row-major), a check of the axis that
+    refuses one ONNX takes (-4 to 4 on a rank-4 tensor), and a node loop
+    that hands the Gemm the image set instead of the flattened one."""
     path, linear = _onnx_flatten_gemm(
         tmp_path, axes, "flat_" + "_".join(map(str, axes)).replace("-", "m"))
     sets, pieces, points = _image_family(kind, "several")
@@ -734,19 +833,8 @@ def test_flatten_of_a_flat_set_in_a_model_holds_every_output(tmp_path, kind,
 # --------------------------------------------------------------------------- #
 # A list of two set families handed to reach_layer                            #
 # --------------------------------------------------------------------------- #
-_MIXED_FAMILIES = known_bug(
-    7, "reach_layer chooses the Flatten kernel by the first set of the list "
-       "and checks no other: an ImageZono after an ImageStar or a Star, an "
-       "ImageStar after a Zono or an ImageZono, and any image set after a "
-       "Box, Hexatope or Octatope comes back unflattened, in its stored "
-       "(height, width, channel) order, and the Linear after it reads every "
-       "entry at the wrong pixel (registry REACH-6, the dispatcher defect that "
-       "crashes other kernels; on Flatten it is a wrong answer)")
-
-
 @pytest.mark.parametrize("first", [
-    pytest.param("ImageStar", marks=_MIXED_FAMILIES,
-                 id="imagestar-then-imagezono"),
+    pytest.param("ImageStar", id="imagestar-then-imagezono"),
     pytest.param("Zono", id="zono-then-imagezono")])
 def test_flatten_of_a_list_mixing_set_families_refuses_or_holds_every_output(
         first):
@@ -756,8 +844,7 @@ def test_flatten_of_a_list_mixing_set_families_refuses_or_holds_every_output(
     (``NotImplementedError`` or ``ValueError``) or hold the true outputs of
     both inputs, the Linear's result those of Flatten then Linear and the
     Flatten's result those of Flatten, read row-major. Only a direct call
-    builds such a list. The passing neighbour leads with a Zono, whose lane
-    flattens the same ImageZono."""
+    builds such a list. The second order leads with a Zono."""
     lo, hi = pixel_box(_C, _H, _W, seed=0)
     lo2, hi2 = pixel_box(_C, _H, _W, seed=3)
     lo2, hi2 = lo2 + 3.0, hi2 + 3.0
@@ -777,21 +864,44 @@ def test_flatten_of_a_list_mixing_set_families_refuses_or_holds_every_output(
     assert_covered(flat, replay_torch(nn.Flatten(), points, _SHAPE), what)
 
 
+_RULES = {"star": flatten_star_exact, "zono": flatten_zono_exact,
+          "box": flatten_box_exact, "hexatope": flatten_hexatope_exact,
+          "octatope": flatten_octatope_exact}
+
+
+@pytest.mark.parametrize("rule,kind", [
+    pytest.param(rule, kind, id=f"{rule}-{kind}")
+    for rule, kinds in (("star", ("ImageZono",)), ("zono", ("ImageStar",)),
+                        ("box", ("ImageStar", "ImageZono")),
+                        ("hexatope", ("ImageStar", "ImageZono")),
+                        ("octatope", ("ImageStar", "ImageZono")))
+    for kind in kinds])
+def test_a_flatten_rule_handed_an_image_set_it_is_not_for_refuses_or_holds_every_output(
+        rule, kind):
+    """Soundness test. A direct call of a Flatten rule on an image set of a
+    class the rule does not take (an ImageZono for the star rule, an
+    ImageStar for the zonotope rule, either for the Box, Hexatope and
+    Octatope rules) must refuse (``NotImplementedError`` or ``ValueError``)
+    or return flat sets that hold every true output read row-major. Only a
+    direct call can hand a rule such a set: ``reach_layer`` picks the rule by
+    the set's class. Catches a rule that passes the image set on
+    unflattened, in its stored (height, width, channel) order."""
+    lo, hi = pixel_box(_C, _H, _W, seed=0)
+    what = f"flatten_{rule}_exact on an {kind}"
+    try:
+        result = _RULES[rule](nn.Flatten(), [image_set(kind, lo, hi)],
+                              NodeInputs(), RuleOptions())
+    except _REFUSALS:
+        return
+    assert_covered(result, replay_torch(nn.Flatten(), samples(lo, hi, 64),
+                                        _SHAPE), what)
+
+
 # --------------------------------------------------------------------------- #
 # ONNX Flatten with axis 0 between two reductions                             #
 # --------------------------------------------------------------------------- #
-_SHAPE_RECORD_DROPPED = known_bug(
-    12, "ONNX Flatten with axis 0 loads as the converter's OnnxFlatten, whose "
-        "forward raises in torch on a rank-4 input; the shape pass then "
-        "records no tensor shape for any node of the graph, and the "
-        "ReduceMean and ReduceSum around the Flatten read axis 1 of the flat "
-        "set as every entry, so the reach answers the mean of all 30 entries "
-        "where the network gives half their sum (registry SHAPE-8, the dropped "
-        "shape record, here triggered by the Flatten converter)")
-
-
 @pytest.mark.parametrize("axis", [
-    pytest.param(0, marks=_SHAPE_RECORD_DROPPED, id="axis0"),
+    pytest.param(0, id="axis0"),
     pytest.param(1, id="axis1")])
 def test_onnx_flatten_between_two_reductions_refuses_or_holds_every_output(
         tmp_path, axis):

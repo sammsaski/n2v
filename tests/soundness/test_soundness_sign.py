@@ -2,9 +2,9 @@
 
 Sign is reached as the module ``load_onnx`` builds for an ONNX Sign node
 (onnx2torch's ``OnnxFunction`` wrapping ``torch.sign``): the Star lane of the
-dispatcher calls ``sign_star`` (exact split or approx relaxation, an
-ImageStar processed flat and converted back), the Zono lane ``sign_zono``
-and the Box lane ``sign_box`` (interval rules that do not read the method);
+dispatcher calls ``sign_star_exact`` or ``sign_star_approx`` (an
+ImageStar processed flat and converted back), the Zono lane ``sign_zono_approx``
+and the Box lane ``sign_box_approx`` (interval rules that do not read the method);
 the Hexatope and Octatope lanes have no Sign rule and refuse. A torch model
 that calls ``torch.sign`` is refused by the graph walk.
 """
@@ -43,8 +43,6 @@ from n2v.sets import Star, Zono
 # of Sign is a finite set of points). Sample points (dyadic, with 0 on the     #
 # grid) replayed in float64 are checked by one LP on the set's own rows as     #
 # well. Layout: a network tensor is (C, H, W); an image set stores (H, W, C).  #
-# Sign on an ImageZono is left to tests/contracts/test_reach_coverage.py,      #
-# which marks it (registry ACT-3).                                             #
 # =========================================================================== #
 from fractions import Fraction
 from itertools import product as _cartesian
@@ -54,8 +52,13 @@ from onnx import helper
 from onnx2torch.node_converters.functions import OnnxFunction
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.nn.layer_ops.sign_reach import sign_star_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import HalfSpace
+from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
+from n2v.utils.verify_specification import verify_specification
 from tests._oracles import rational as R
 from tests.cell_support import (N_SAMPLES, assert_covered, flat_set,
                                 image_set, image_split_cover, reach_model,
@@ -464,9 +467,9 @@ def test_sign_on_a_coupled_set_holds_the_exact_image(family, method):
     well beyond [-1, 1]. Exact image in fractions. Catches a split child
     given the wrong sign or the wrong half-space, a neuron that the LP range
     decides inside a child split anyway or given the wrong side, a row that
-    ties a free output variable to the input (the secant coupling of the
-    old C2 bug), a Zono bound that leaves out generator columns, and the
-    outputs of one input set dropped."""
+    ties an output variable to the input by the chord through (l, -1) and
+    (u, 1), which cuts true outputs, a Zono bound that leaves out generator
+    columns, and the outputs of one input set dropped."""
     sets, points = _family(family)
     what = f"Sign on {family}, {method}"
     out = reach_one_layer(_sign_layer(), sets, method, what)
@@ -641,16 +644,7 @@ def test_sign_exact_on_a_zono_or_a_box_refuses_or_is_the_image(kind,
     _assert_no_point_without_preimage(pieces, out, what)
 
 
-_DIMENSION_ZERO_DROPPED = known_bug(
-    7, "the Sign Star kernels skip a Star of dimension 0 and return no set "
-       "for it (sign_reach._sign_star_approx and _sign_star_exact), although "
-       "its one member, the empty vector, has the empty output: the result "
-       "says the input is empty (registry EMPTY-6)")
-
-
-@pytest.mark.parametrize("method", [
-    pytest.param(m, marks=_DIMENSION_ZERO_DROPPED) for m in ("approx",
-                                                             "exact")])
+@pytest.mark.parametrize("method", ["approx", "exact"])
 def test_sign_on_a_star_of_dimension_zero_is_not_dropped(method):
     """A Star of dimension 0 over a non-empty predicate polytope is not
     empty (torch.sign maps a tensor of 0 elements to a tensor of 0
@@ -671,6 +665,221 @@ def test_sign_on_a_star_of_dimension_zero_is_not_dropped(method):
     assert len(out) >= 1, (
         f"Sign {method} on a Star of dimension 0: no set returned for a "
         f"non-empty input")
+
+
+# --------------------------------------------------------------------------- #
+# The rounding radius of the input set                                          #
+# --------------------------------------------------------------------------- #
+def _linear(weight, bias):
+    """Linear(n, 1) in float64 with these weights and this bias."""
+    layer = nn.Linear(len(weight), 1).double()
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([weight], dtype=torch.float64))
+        layer.bias.copy_(torch.tensor([bias], dtype=torch.float64))
+    return layer
+
+
+@pytest.mark.parametrize("kind,method", [
+    ("Star", "approx"), ("Star", "exact"), ("Zono", "approx"),
+    ("Box", "approx")])
+def test_sign_behind_a_rounded_affine_map_holds_the_real_output(kind,
+                                                                method):
+    """Soundness test. Linear(2, 1) in float64 with weights (0.35, 0.15)
+    and bias -0.15 on the point input (0.3, 0.3), then Sign, both through
+    `reach_layer`. In exact arithmetic on the stored float64 numbers the
+    pre-activation is about -8.3e-18, so the real output is -1; the float64
+    map stores 0.0 and a rounding radius of about 4e-16. The result must
+    hold -1 (in fractions, with no slack beyond the radius), and the unsafe
+    region y <= -1/2 must not be answered UNSAT. Catches a sign decided on
+    bounds that leave out the radius (the interval bound of a Zono, the
+    interval estimate of a Star) and an entry with no generator decided as
+    its center while its radius is not 0. The Box lane, whose map rounds
+    outward, is the passing neighbor."""
+    x = np.array([0.3, 0.3])
+    layer = _linear([0.35, 0.15], -0.15)
+    w = layer.weight.detach().numpy().reshape(-1)
+    b = float(layer.bias.detach().numpy()[0])
+    real = sum(Fraction(v) * Fraction(u) for v, u in zip(w, x)) + Fraction(b)
+    if not real < 0:
+        pytest.fail(f"the pre-activation {real} is not negative")
+    what = f"Linear then Sign on a {kind} point, {method}"
+    hidden = reach_one_layer(layer, [flat_set(kind, x, x)], method, what)
+    out = reach_one_layer(_sign_layer(), hidden, method, what)
+    holders = [R.Membership(R.star(s)) for s in out]
+    assert any(h((Fraction(-1),)) for h in holders), (
+        f"{what}: the real output -1 is in none of the {len(out)} returned "
+        f"sets")
+    unsafe = HalfSpace(np.array([[1.0]]), np.array([[-0.5]]))
+    verdict = verify_specification(out, unsafe).verdict
+    assert verdict != "UNSAT", (
+        f"{what}: y <= -1/2 holds the real output -1, but the answer is "
+        f"{verdict}")
+
+
+def _crossing_through_the_radius(kind, entries):
+    """A set of two entries, each taking -1, 0 and 1 in the exact set
+    whatever the other does, where the stored values of an entry stay on
+    one side of 0 and only its rounding radius takes it across.
+
+    - radius below the LP pad: entry 0 is 2^-60 + 2^-60 a0 and entry 1 is
+      -2^-60 - 2^-60 a1, a in [0, 1]^2, each with the radius 2^-58, far
+      below the pad of an LP range;
+    - radius above the LP pad: entry 0 is a0 in [-1, 1] with the radius 0,
+      which a split cuts at 0, and entry 1 is 1 + a1, a1 in [0, 1], with the
+      radius 2, above the pad of an LP range: its sign is then read on the
+      pieces of entry 0 as well."""
+    if entries == "radius below the LP pad":
+        t = 2.0 ** -60
+        c, G = np.array([t, -t]), np.diag([t, -t])
+        r = np.full(2, 2.0 ** -58)
+        lb, ub = np.zeros((2, 1)), np.ones((2, 1))
+    else:
+        c, G, r = np.array([0.0, 1.0]), np.eye(2), np.array([0.0, 2.0])
+        lb, ub = np.array([[-1.0], [0.0]]), np.ones((2, 1))
+    if kind == "Zono":
+        mid, half = (lb + ub) / 2, (ub - lb) / 2
+        return Zono._trusted((c + G @ mid.reshape(-1)).reshape(-1, 1),
+                             G * half.reshape(-1), rounding_radius=r)
+    n = len(lb)
+    return Star._trusted(np.hstack([c[:, None], G]),
+                         np.vstack([np.eye(n), -np.eye(n)]),
+                         np.vstack([ub, -lb]), lb, ub, rounding_radius=r,
+                         token=next_token())
+
+
+@pytest.mark.parametrize("entries", ["radius below the LP pad",
+                                     "radius above the LP pad"])
+@pytest.mark.parametrize("kind,method", [
+    ("Star", "approx"), ("Star", "exact"), ("Zono", "approx")])
+def test_sign_of_an_entry_that_crosses_zero_only_through_the_radius(
+        kind, method, entries):
+    """Soundness test. Sign on a set whose stored entries stay on one side
+    of 0 while their rounding radius takes them across
+    (`_crossing_through_the_radius`): each of the nine sign vectors of
+    {-1, 0, 1}^2 is an output of the exact set, and each must lie in some
+    returned set (in fractions, with no slack beyond the radius). Catches a
+    sign decided on bounds that leave out the radius (the interval bound,
+    and with the radius above the LP pad the padded LP range as well), and,
+    for 'exact', a split whose cut rows leave out the radius (the pieces on
+    the far side of 0 are then cut to the empty set) or whose pieces lose
+    the radius before the next entry is decided on them."""
+    input_set = _crossing_through_the_radius(kind, entries)
+    what = (f"Sign on a {kind} ({entries}) that crosses 0 through its "
+            f"radius, {method}")
+    out = reach_one_layer(_sign_layer(), [input_set], method, what)
+    holders = [R.Membership(R.star(s)) for s in out]
+    missed = [y for y in _cartesian(*[(-1, 0, 1)] * input_set.dim)
+              if not any(h(tuple(Fraction(v) for v in y)) for h in holders)]
+    assert not missed, (
+        f"{what}: the outputs {missed} are in none of the {len(out)} returned "
+        f"sets")
+
+
+@pytest.mark.parametrize("radius", [0.0, 0.25])
+def test_sign_approx_rows_hold_every_graph_point(radius):
+    """Soundness test. The approximate rule keeps the input's predicate
+    variables a and adds one variable y per entry whose sign is open, with
+    rows that may tie y to a. On x0 in [-1, 1], x1 in [-1, 0] and x2 in
+    [0, 1] (a Star from bounds; with the radius 0 entry 1 has its upper
+    bound and entry 2 its lower bound exactly at 0) with the rounding
+    radius 0 or 1/4: for every a of a grid of step 1/4 and every e in
+    {-r, 0, r}, the point (a, y) with y = sign(x(a) + e) must satisfy every
+    row and every predicate bound of the result, in fractions with no slack.
+    Catches a row with x negated, the two rows flipped (y <= -1 + 2x/u and
+    y >= 1 - 2x/l), a chord through (l, -1) and (u, 1), and rows that leave
+    out the radius."""
+    base = Star.from_bounds(np.array([[-1.0], [-1.0], [0.0]]),
+                            np.array([[1.0], [0.0], [1.0]]))
+    S = Star._trusted(base.V, base.C, base.d, base.predicate_lb,
+                      base.predicate_ub, rounding_radius=np.full(3, radius),
+                      token=next_token())
+    what = f"approx Sign on three entries with the radius {radius}"
+    out = reach_one_layer(_sign_layer(), [S], "approx", what)
+    assert len(out) == 1, f"{what}: {len(out)} sets"
+    c_in, G_in, C_in = R.star(S)[0], R.star(S)[1], R.star(S)[2]
+    c, G, C, d, lb, ub = (R.star(out[0])[k] for k in range(6))
+    n = len(G_in[0])
+    assert all(C[k][:n] == C_in[k] and not any(C[k][n:])
+               for k in range(len(C_in))), (
+        f"{what}: the rows of the input are not kept over its variables")
+    columns = {}
+    for i, row in enumerate(G):
+        used = [j for j, v in enumerate(row) if v != 0]
+        assert all(j >= n for j in used) and len(used) == 1, (
+            f"{what}: entry {i} is not one new variable: {row}")
+        columns[i] = used[0]
+    r = Fraction(radius)
+    step = [Fraction(k, 4) for k in range(-4, 5)]
+    for a in _cartesian(*[step] * n):
+        x = [ci + R.dot(g, a) for ci, g in zip(c_in, G_in)]
+        for e in (-r, Fraction(0), r):
+            p = list(a) + [Fraction(0)] * (len(lb) - n)
+            for i, j in columns.items():
+                p[j] = (Fraction((x[i] + e > 0) - (x[i] + e < 0)) - c[i]) / G[i][j]
+            cut = [k for k, (row, rhs) in enumerate(zip(C, d))
+                   if R.dot(row, p) > rhs]
+            out_of_box = [j for j, v in enumerate(p)
+                          if (lb[j] is not None and v < lb[j])
+                          or (ub[j] is not None and v > ub[j])]
+            assert not cut and not out_of_box, (
+                f"{what}: the graph point a = {[str(v) for v in a]}, e = {e}, "
+                f"y = {[str(p[j]) for j in columns.values()]} violates the "
+                f"rows {cut} and the bounds of the variables {out_of_box}")
+
+
+def test_sign_approx_ties_each_open_entry_with_its_own_radius():
+    """Soundness test. Approx Sign through `reach_layer` on a Star of four
+    entries over one predicate variable a in [-1, 1]: the constants 5 and 7
+    (signs decided, radius 0), then 0.1 + a with the rounding radius 1/2
+    and a with the radius 0, so the entries whose sign is open come after
+    decided ones and carry different radii. Every sign vector
+    (1, 1, s2, s3) with s2 and s3 in {-1, 0, 1} is an output of the exact
+    set (at a = 1/4 with the error -1/2 on entry 2 it is (1, 1, -1, 1)),
+    and each must lie in a returned set, in fractions with no slack.
+    Catches tie rows that write an open entry with the radius of another
+    entry (the radius of the first entries), which cut the outputs of
+    entry 2 that only its radius reaches."""
+    V = np.array([[5.0, 0.0], [7.0, 0.0], [0.1, 1.0], [0.0, 1.0]])
+    S = Star._trusted(V, np.array([[1.0], [-1.0]]), np.ones((2, 1)),
+                      -np.ones((1, 1)), np.ones((1, 1)),
+                      rounding_radius=np.array([0.0, 0.0, 0.5, 0.0]),
+                      token=next_token())
+    what = "approx Sign on open entries after decided ones, with their radii"
+    out = reach_one_layer(_sign_layer(), [S], "approx", what)
+    holders = [R.Membership(R.star(s)) for s in out]
+    missed = [y for y in _cartesian((1,), (1,), (-1, 0, 1), (-1, 0, 1))
+              if not any(h(tuple(Fraction(v) for v in y)) for h in holders)]
+    assert not missed, (
+        f"{what}: the outputs {missed} are in none of the {len(out)} returned "
+        f"sets")
+
+
+def test_sign_approx_on_a_star_without_a_predicate_box_keeps_its_rows_finite():
+    """Soundness test. A direct call of `sign_star_approx` (which
+    `reach_layer` reaches only with a finite predicate box) on a Star of one
+    entry x = a with the one row a <= 1 and no predicate bounds: the LP
+    minimum is unbounded, so the rule's range of x is (-inf, inf) and x is
+    tied to its new variable by no row. The result must be a star whose
+    rows and right-hand sides are finite and which holds the true outputs
+    -1, 0 and 1, in fractions with no slack. Catches a tie row kept when
+    its bound is not finite: its coefficient -inf and its right-hand side
+    inf leave a star that describes no set."""
+    star = Star._trusted(np.array([[0.0, 1.0]]), np.array([[1.0]]),
+                         np.array([[1.0]]), None, None,
+                         rounding_radius=np.zeros(1), token=next_token())
+    what = "direct approx Sign on a Star without a predicate box"
+    out = sign_star_approx(None, [star], NodeInputs(), RuleOptions())
+    assert len(out) == 1, f"{what}: {len(out)} sets"
+    C, d = out[0].C, out[0].d
+    assert np.all(np.isfinite(C)) and np.all(np.isfinite(d)), (
+        f"{what}: rows {C.tolist()} <= {d.reshape(-1).tolist()} are not "
+        f"finite")
+    holders = [R.Membership(R.star(s)) for s in out]
+    missed = [v for v in (-1, 0, 1)
+              if not any(h((Fraction(v),)) for h in holders)]
+    assert not missed, (
+        f"{what}: the outputs {missed} are in none of the {len(out)} returned "
+        f"sets")
 
 
 # --------------------------------------------------------------------------- #
@@ -702,13 +911,13 @@ def _sign_chain(tmp_path):
 def test_sign_between_two_affine_layers_holds_the_exact_image(tmp_path,
                                                               kind, method):
     """Gemm, Sign, Gemm loaded with ``load_onnx`` and reached through
-    ``reach_pytorch_model``: the free output variables Sign adds are consumed
+    ``reach_pytorch_model``: the output variables Sign adds are consumed
     by the next layer. Hidden neuron 1 is 0 on a line through the input box
     and the grid of samples meets it. Exact image in fractions (both
     directions for 'exact'; no hidden range here ends exactly at 0) and
-    onnxruntime samples by LP. Catches a relaxation
-    that ties the sign to its input, a constant output written to the wrong
-    row, and a split child dropped inside a graph."""
+    onnxruntime samples by LP. Catches a row
+    that ties the sign to its input and cuts true outputs, a constant output
+    written to the wrong row, and a split child dropped inside a graph."""
     path = _sign_chain(tmp_path)
     if kind == "Star with a binding row":
         rows = [(np.array([1.0, 1.0]), 1.5)]
@@ -765,7 +974,9 @@ def test_sign_between_two_convolutions_covers_onnxruntime(tmp_path):
 # 1x1 convolution, hidden pixel (0, 0) of channel 0 crosses 0 (it is 0 at
 # input value -1/4, on the sample grid) and hidden pixel (1, 0) of channel 1
 # has upper bound exactly 0 (reached at input value 1/2); hidden pixel (0, 2)
-# of channel 1 is the point 0. Six exact pieces at most.
+# of channel 1 is the point 0. Within the rounding radius of the convolution
+# each of these three hidden pixels can take every sign, so the exact rule
+# splits each three ways: 27 exact pieces at most.
 _EX_LO = np.array([[[-0.5, 0.25, 1.0], [0.5, -0.75, 0.0]],
                    [[0.5, -1.0, 0.5], [0.25, 0.5, 1.0]]])
 _EX_HI = np.array([[[0.5, 0.25, 1.0], [0.75, -0.75, 0.0]],
@@ -795,8 +1006,8 @@ def test_sign_exact_between_two_convolutions_covers_onnxruntime(tmp_path):
     what = "Conv, Sign, Conv on ImageStar, exact"
     out = reach_model(load_onnx(path), image_set("ImageStar", _EX_LO, _EX_HI),
                       "exact", what)
-    if len(out) > 6:
-        pytest.fail(f"{what}: {len(out)} sets; the input has at most 6 "
+    if len(out) > 27:
+        pytest.fail(f"{what}: {len(out)} sets; the input has at most 27 "
                     f"exact pieces")
     assert_covered(out, replay_onnx(path, samples(_EX_LO, _EX_HI), shape),
                    what, out_chw=(1, 1, 3))

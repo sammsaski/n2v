@@ -44,6 +44,7 @@ from onnx import helper
 from onnx2torch.node_converters.global_average_pool import \
     OnnxGlobalAveragePool
 
+from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational
@@ -334,6 +335,284 @@ def test_global_avgpool_holds_the_exact_image_of_the_stored_image_zono(dtype):
 
 
 # --------------------------------------------------------------------------- #
+# The rounding of the mean, carried on the rounding radius                       #
+# --------------------------------------------------------------------------- #
+# (C, H, W) of the images; one image of a single pixel, where the mean is the
+# pixel itself and the input's radius must pass on unchanged.
+_GP_ROUNDING_SHAPES = [(2, 1, 1), (3, 2, 3), (2, 4, 5)]
+
+
+def _gp_rounding_arrays(chw, n_terms, entries, rng):
+    """(H, W, C, n_terms) numbers: non-dyadic of mixed magnitude, 1e-8 to
+    1e8 with either sign, or small multiples of the smallest subnormal."""
+    C, H, W = chw
+    shape = (H, W, C, n_terms)
+    if entries == "subnormal":
+        return rng.integers(-7, 8, size=shape) * 2.0 ** -1074
+    size = 10.0 ** rng.uniform(-8.0, 8.0, size=shape)
+    return rng.choice([-1.0, 1.0], size=shape) * size * (1.0 + rng.random(shape) / 3.0)
+
+
+def _gp_rounding_sets(kind, entries, radius, seed):
+    """Image sets for the rounding check: each shape with one and two
+    predicate variables (an ImageStar over the box [-3, 5] x [-1/2, 2], no
+    rows) or one and two generators (an ImageZono), and an ImageZono with no
+    generator. With `radius` each set is first scaled by 3 entry by entry,
+    a public operation that gives it a rounding radius."""
+    rng = np.random.default_rng(seed)
+    sets = []
+    for chw in _GP_ROUNDING_SHAPES:
+        C, H, W = chw
+        if entries == "subnormal" and H * W < 2:
+            continue
+        for n_vars in ((1, 2) if kind == "ImageStar" else (0, 1, 2)):
+            V = _gp_rounding_arrays(chw, n_vars + 1, entries, rng)
+            if kind == "ImageStar":
+                s = ImageStar(V, np.zeros((0, n_vars)), np.zeros((0, 1)),
+                              np.array([[-3.0], [-0.5]])[:n_vars],
+                              np.array([[5.0], [2.0]])[:n_vars], H, W, C)
+                if radius:
+                    s = s.affine_map(np.full(s.dim, 3.0))
+            else:
+                s = ImageZono(V[..., 0].reshape(-1, 1),
+                              V[..., 1:].reshape(H * W * C, n_vars), H, W, C)
+                if radius:
+                    s = s.to_zono().affine_map(3.0 * np.eye(s.dim)) \
+                        .to_image_zono(H, W, C)
+            if radius and not np.any(s.rounding_radius):
+                pytest.fail("test setup: scaling by 3 gave no rounding radius")
+            sets.append(s)
+    return sets
+
+
+def _gp_corners(s):
+    """The predicate points at which the stored points are compared: the
+    corners of the predicate box (an ImageStar without rows) or the signs of
+    the generators (an ImageZono)."""
+    if isinstance(s, ImageZono):
+        n = s.V.shape[1]
+        lb, ub = [-1.0] * n, [1.0] * n
+    else:
+        lb, ub = s.predicate_lb.reshape(-1), s.predicate_ub.reshape(-1)
+    points = [[]]
+    for lo, hi in zip(lb, ub):
+        points = [p + [Fraction(v)] for p in points for v in (lo, hi)]
+    return points
+
+
+def _gp_basis(s):
+    """The stored center and generators as an (H, W, C, 1 + n) array."""
+    if isinstance(s, ImageZono):
+        return np.concatenate([s.center[..., None], s.generators], axis=3)
+    return s.V
+
+
+@pytest.mark.parametrize("kind,method", [("ImageStar", "exact"),
+                                         ("ImageZono", "exact")])
+@pytest.mark.parametrize("entries,radius", [
+    ("mixed", False), ("mixed", True), ("subnormal", False)],
+    ids=["mixed", "mixed-with-radius", "subnormal"])
+def test_global_avgpool_radius_holds_the_rounding_of_the_mean(kind, method,
+                                                               entries,
+                                                               radius):
+    """Soundness test, against exact arithmetic: for every predicate point
+    of the check (the corners of the predicate box, the signs of the
+    generators) and every channel, the exact mean of the input's stored
+    point, moved by the exact mean of the input's rounding radius, is within
+    the result's radius of the result's stored point, in rationals with no
+    other slack. Inputs: images of 1, 6 and 20 pixels, non-dyadic entries
+    from 1e-8 to 1e8 or small multiples of the smallest subnormal, an
+    ImageZono with no generator, and sets that carry a radius from a public
+    operation. Catches a result with radius 0, the input's radius dropped,
+    the generators left out of the term magnitude, and the underflow of the
+    division left out."""
+    short, pairs = [], 0
+    for k, s in enumerate(_gp_rounding_sets(kind, entries, radius, seed=7)):
+        what = (f"global average pool, {kind} {k} of {s.height}x{s.width}x"
+                f"{s.num_channels}, {entries}")
+        out = reach_one_layer(nn.AdaptiveAvgPool2d(1), [s], method, what)
+        if len(out) != 1 or out[0].get_image_shape() != (1, 1, s.num_channels):
+            pytest.fail(f"{what}: expected one 1x1 image of "
+                        f"{s.num_channels} channels, got {out}")
+        n = s.height * s.width
+        V_in, V_out = _gp_basis(s), _gp_basis(out[0])
+        r_in = s.rounding_radius.reshape(n, s.num_channels)
+        r_out = out[0].rounding_radius.reshape(-1)
+        for a in _gp_corners(s):
+            weights = [Fraction(1)] + a
+            for c in range(s.num_channels):
+                exact = sum(sum(Fraction(float(v)) * w for v, w in
+                                zip(V_in.reshape(n, s.num_channels, -1)[p, c],
+                                    weights))
+                            for p in range(n)) / n
+                stored = sum(Fraction(float(v)) * w
+                             for v, w in zip(V_out[0, 0, c], weights))
+                carried = sum(Fraction(float(r)) for r in r_in[:, c]) / n
+                pairs += 1
+                if abs(exact - stored) + carried > Fraction(float(r_out[c])):
+                    short.append((what, c, float(abs(exact - stored) + carried),
+                                  float(r_out[c])))
+    assert not short, (f"{len(short)} of {pairs} (point, channel) pairs lie "
+                       f"beyond the result's radius; first {short[0]}")
+
+
+def _gp_radius_on_one_row():
+    """A 2 x 3 ImageZono of 2 channels, one point (no generator), whose
+    radius is not 0 on the first row of pixels only. A public affine map
+    with a bias writes those entries as (v - 2^20) + 2^20, exactly v, with a
+    rounding bound near 2e-9; the second row is selected as it is and keeps
+    the radius 0."""
+    H, W, C = 2, 3, 2
+    dim = H * W * C
+    values = (np.arange(dim) % 7 - 3) / 8.0 + 0.25
+    shift = np.zeros((H, W, C))
+    shift[0] = 2.0 ** 20
+    shift = shift.reshape(-1)
+    z = ImageZono((values - shift).reshape(-1, 1), np.zeros((dim, 0)), H, W, C)
+    z = z.to_zono().affine_map(np.eye(dim), shift).to_image_zono(H, W, C)
+    if not (np.all(z.rounding_radius[0] > 1e-12)
+            and not np.any(z.rounding_radius[1])):
+        pytest.fail(f"test setup: the radius is not on the first row only: "
+                    f"{z.rounding_radius}")
+    return z
+
+
+def _gp_one_row_of_pixels():
+    """A 1 x 6 ImageZono of one channel, one point of six tenths, whose
+    float64 mean rounds."""
+    center = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.7])
+    return ImageZono(center.reshape(-1, 1), np.zeros((6, 0)), 1, 6, 1)
+
+
+def _gp_channels_of_unequal_size():
+    """A 7 x 1 ImageZono of 3 channels, one point: channel 0 is near 1e5 on
+    pixels 3 to 6 and 1e-3 / 3 elsewhere, channels 1 and 2 are 1e-3 / 3.
+    Read channel first, the seven entries of channel 0 would be the stored
+    entries 0 to 6 (pixels 0 and 1, and channel 0 of pixel 2), all small."""
+    H, W, C = 7, 1, 3
+    center = np.full((H, W, C), 1e-3 / 3.0)
+    center[3:, 0, 0] = np.array([1e5, 2e5, 3e5, 4e5]) / 3.0
+    return ImageZono(center.reshape(-1, 1), np.zeros((H * W * C, 0)), H, W, C)
+
+
+def _gp_wide_predicate_box():
+    """A 3 x 4 ImageStar of 2 channels and two predicate variables over the
+    box [-1000, 1000] x [-1000, 1000], no rows, entries of either sign from
+    1e-3 to 1e3: a term at a corner is a thousand times its stored
+    generator."""
+    rng = np.random.default_rng(77)
+    H, W, C, n = 3, 4, 2, 2
+    shape = (H, W, C, n + 1)
+    V = (rng.choice([-1.0, 1.0], size=shape)
+         * 10.0 ** rng.uniform(-3, 3, size=shape)
+         * (1 + rng.random(shape) / 3))
+    return ImageStar(V, np.zeros((0, n)), np.zeros((0, 1)),
+                     -1000.0 * np.ones((n, 1)), 1000.0 * np.ones((n, 1)),
+                     H, W, C)
+
+
+def _gp_subnormal_wide_predicate_box():
+    """A 1 x 2 ImageStar of one channel and one predicate variable over
+    [-1000, 1000], center 0 and generator (e, 4 e), with e the smallest
+    subnormal number: the mean 2.5 e of the generator is stored as 2 e, so
+    a corner misses the stored set by 500 e, which only the underflow part
+    of the bound covers, and only when it is scaled by the size of the
+    predicate box."""
+    e = 2.0 ** -1074
+    V = np.zeros((1, 2, 1, 2))
+    V[0, :, 0, 1] = [e, 4 * e]
+    return ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)),
+                     np.array([[-1000.0]]), np.array([[1000.0]]), 1, 2, 1)
+
+
+_GP_FARTHEST = {"radius-on-one-row": _gp_radius_on_one_row,
+                "one-row-of-pixels": _gp_one_row_of_pixels,
+                "channels-of-unequal-size": _gp_channels_of_unequal_size,
+                "wide-predicate-box": _gp_wide_predicate_box,
+                "subnormal-wide-predicate-box":
+                    _gp_subnormal_wide_predicate_box}
+
+
+@pytest.mark.parametrize("case", list(_GP_FARTHEST))
+def test_global_avgpool_holds_the_farthest_true_outputs(case):
+    """Soundness test, against exact arithmetic: at every corner of the
+    predicate box (an ImageStar) or of the generators (an ImageZono), the
+    exact mean of the input's stored point, moved in each channel by the
+    exact mean of the input's radius in either direction, is a true output,
+    and each must be in the result widened by its radius (rational.member,
+    no other slack). Catches, on radius-on-one-row, the input's radius
+    dropped on an image of more than one pixel, taken as its smallest entry
+    in place of its mean, or kept only when every entry has one; on
+    one-row-of-pixels, the pixel count taken as the height; on
+    channels-of-unequal-size, the term magnitude of a zonotope read in
+    channel-first order; on wide-predicate-box, the term magnitude of a
+    star taken without its predicate box; on subnormal-wide-predicate-box,
+    the underflow part of the bound not scaled by the predicate box."""
+    s = _GP_FARTHEST[case]()
+    out = reach_one_layer(nn.AdaptiveAvgPool2d(1), [s], "exact", case)
+    if len(out) != 1 or out[0].get_image_shape() != (1, 1, s.num_channels):
+        pytest.fail(f"{case}: expected one 1x1 image of {s.num_channels} "
+                    f"channels, got {out}")
+    n, C = s.height * s.width, s.num_channels
+    V = _gp_basis(s).reshape(n, C, -1)
+    r = s.rounding_radius.reshape(n, C)
+    carried = [sum(Fraction(float(v)) for v in r[:, c]) / n for c in range(C)]
+    signs = [[1] * C]
+    if any(carried):
+        signs = [[]]
+        for _ in range(C):
+            signs = [p + [d] for p in signs for d in (-1, 1)]
+    computed = rational.star(out[0])
+    outside, total = [], 0
+    for a in _gp_corners(s):
+        weights = [Fraction(1)] + a
+        mean = [sum(sum(Fraction(float(v)) * w
+                        for v, w in zip(V[p, c], weights))
+                    for p in range(n)) / n for c in range(C)]
+        for sign in signs:
+            y = [m + d * k for m, d, k in zip(mean, sign, carried)]
+            total += 1
+            if not rational.member(computed, y):
+                outside.append((a, sign, [float(v) for v in y]))
+    assert not outside, (f"{case}: {len(outside)} of {total} true outputs are "
+                         f"outside the result widened by its radius "
+                         f"{out[0].rounding_radius.reshape(-1)}; first "
+                         f"{outside[0]}")
+
+
+def test_global_avgpool_zono_radius_holds_the_underflow_of_every_generator():
+    """Soundness test, against exact arithmetic: a 1 x 2 ImageZono of one
+    channel, radius 0, center 0 and 17 equal generators (e, 4 e), with e the
+    smallest subnormal number. The mean 2.5 e of each generator is stored as
+    2 e, so where every generator is at 1 (or every one at -1) the true
+    output, the exact mean of the stored point, lies 8.5 e beyond the stored
+    set; both must be in the result widened by its radius (rational.member,
+    no other slack). These two are the farthest true outputs; the 2^17
+    corners are too many for the test above. Catches the underflow part of
+    the bound counted for one term in place of the center and every
+    generator."""
+    e, k = 2.0 ** -1074, 17
+    z = ImageZono(np.zeros((2, 1)), np.tile([[e], [4 * e]], (1, k)), 1, 2, 1)
+    if np.any(z.rounding_radius):
+        pytest.fail(f"test setup: the input has a radius {z.rounding_radius}")
+    what = f"global average pool of {k} subnormal generators"
+    out = reach_one_layer(nn.AdaptiveAvgPool2d(1), [z], "exact", what)
+    if len(out) != 1 or out[0].get_image_shape() != (1, 1, 1):
+        pytest.fail(f"{what}: expected one 1x1 image of 1 channel, got {out}")
+    computed = rational.star(out[0])
+    outside = []
+    for a in (1, -1):
+        y = [sum(Fraction(float(p[0])) + a * sum(Fraction(float(v))
+                                                 for v in p[1:])
+                 for p in _gp_basis(z).reshape(2, -1)) / 2]
+        if not rational.member(computed, y):
+            outside.append(float(y[0]))
+    assert not outside, (f"{what}: the true outputs {outside} are outside the "
+                         f"result widened by its radius "
+                         f"{out[0].rounding_radius.reshape(-1)}")
+
+
+# --------------------------------------------------------------------------- #
 # Composition: affine, global pool, affine through the model entry points      #
 # --------------------------------------------------------------------------- #
 _GP_COMP_CHW = (2, 2, 5)          # a 1x2 convolution makes it (2, 2, 4)
@@ -425,10 +704,9 @@ def test_global_avgpool_in_a_torch_chain_is_the_exact_image(kind):
 # POOL-3: a wrong-sized AdaptiveAvgPool2d hidden by a later global pool         #
 # --------------------------------------------------------------------------- #
 _GP_POOL3 = known_bug(
-    7, "POOL-3: AdaptiveAvgPool2d(2) is computed as a global average pool "
-       "(POOL-1); behind ReLU and AdaptiveAvgPool2d(1) the result has the "
-       "right size and leaves out the true outputs, because the ReLU sees "
-       "the mean of the whole image instead of the mean of each block")
+    7, "AdaptiveAvgPool2d(2) has no rule yet: it is refused with "
+       "UnsupportedError where average pooling over equal blocks is due",
+    raises=UnsupportedError)
 
 
 def _gp_halves_box(chw):
@@ -513,19 +791,8 @@ def test_global_avgpool_model_on_a_set_type_without_a_rule_is_refused(kind,
                     f"global pool model on {kind}, {method}", **options)
 
 
-_GP_FLAT = known_bug(
-    23, "global average pooling on a flat Star or Zono raises TypeError "
-        "('GlobalAvgPool requires ImageStar/ImageZono input') instead of the "
-        "declared refusal (NotImplementedError, later UnsupportedError); "
-        "POOL-6",
-    raises=TypeError)
-
-
 @pytest.mark.parametrize("kind,entry", [
-    pytest.param("Star", "layer", marks=_GP_FLAT),
-    pytest.param("Star", "model", marks=_GP_FLAT),
-    pytest.param("Zono", "layer", marks=_GP_FLAT),
-    pytest.param("Zono", "model", marks=_GP_FLAT)])
+    ("Star", "layer"), ("Star", "model"), ("Zono", "layer"), ("Zono", "model")])
 def test_global_avgpool_on_a_flat_star_or_zono_is_refused(kind, entry):
     """A flat Star or Zono has no image shape for the kernel: a direct
     ``reach_layer`` call must refuse with NotImplementedError. Through the
@@ -562,8 +829,9 @@ _GP_RESHAPED = known_bug(
         "flat: the walker's list of spatial consumers (_SPATIAL_CONSUMERS) "
         "names OnnxGlobalAveragePool, which load_onnx never builds, and not "
         "OnnxGlobalAveragePoolWithKnownInputShape, which it always builds, "
-        "so the pool gets a flat Star and raises TypeError where the torch "
-        "network (view, then AdaptiveAvgPool2d) is answered", raises=TypeError)
+        "so the pool gets a flat Star, which reach_layer refuses with "
+        "NotImplementedError, where the torch network (view, then "
+        "AdaptiveAvgPool2d) is answered", raises=NotImplementedError)
 
 
 class _ViewThenPool(nn.Module):

@@ -7,6 +7,7 @@ import torch.nn as nn
 from n2v.sets import Star, Zono, Box
 from n2v.nn.layer_ops import tanh_reach
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 class TestTanhStarApprox:
@@ -18,7 +19,7 @@ class TestTanhStarApprox:
         ub = np.array([[2.0], [3.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = tanh_reach.tanh_star_approx([star])
+        result = tanh_reach.tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_star_valid(result[0])
@@ -32,7 +33,7 @@ class TestTanhStarApprox:
         ub = np.array([[-0.5], [-0.5]])
         star = Star.from_bounds(lb, ub)
 
-        result = tanh_reach.tanh_star_approx([star])
+        result = tanh_reach.tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         out_lb, out_ub = result[0].estimate_ranges()
@@ -45,7 +46,7 @@ class TestTanhStarApprox:
         ub = np.array([[2.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = tanh_reach.tanh_star_approx([star])
+        result = tanh_reach.tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         out_lb, out_ub = result[0].estimate_ranges()
@@ -60,7 +61,7 @@ class TestTanhStarApprox:
         ub = np.array([[val]])
         star = Star.from_bounds(lb, ub)
 
-        result = tanh_reach.tanh_star_approx([star])
+        result = tanh_reach.tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         out_lb, out_ub = result[0].estimate_ranges()
@@ -74,6 +75,19 @@ class TestTanhStarApprox:
         layer = nn.Tanh()
         result = reach_layer(layer, [star], method='approx')
         assert len(result) == 1
+
+    @pytest.mark.parametrize("given", ["empty list", "Star of dimension 0"])
+    def test_unknown_lp_solver_is_refused(self, given):
+        """Unit test of an API. A direct call with an LP solver name that is
+        no solver raises ValueError before any set is read, also where no LP
+        would run: on an empty list and on a Star of dimension 0. Catches a
+        rule that hands the name on unchecked."""
+        sets = [] if given == "empty list" else [
+            Star(np.zeros((0, 2)), np.array([[1.0], [-1.0]]), np.ones((2, 1)),
+                 -np.ones((1, 1)), np.ones((1, 1)))]
+        with pytest.raises(ValueError, match="no-such-solver"):
+            tanh_reach.tanh_star_approx(
+                None, sets, NodeInputs(), RuleOptions(lp_solver="no-such-solver"))
 
     # What method="exact" does on Tanh is stated by
     # tests/contracts/test_reach_coverage.py::test_exact_refuses_a_layer_with_no_exact_rule.
@@ -89,7 +103,7 @@ class TestTanhZono:
         ub = np.array([[1.0], [3.0]])
         zono = Zono.from_bounds(lb, ub)
 
-        result = tanh_reach.tanh_zono_approx([zono])
+        result = tanh_reach.tanh_zono_approx(None, [zono], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_zono_valid(result[0])
@@ -114,7 +128,7 @@ class TestTanhBox:
         ub = np.array([[1.0], [3.0], [5.0]])
         box = Box(lb, ub)
 
-        result = tanh_reach.tanh_box([box])
+        result = tanh_reach.tanh_box_exact(None, [box], NodeInputs(), RuleOptions())
 
         np.testing.assert_allclose(result[0].lb, np.tanh(lb), atol=1e-10)
         np.testing.assert_allclose(result[0].ub, np.tanh(ub), atol=1e-10)

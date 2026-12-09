@@ -4,14 +4,14 @@ function they wrap.
 onnx2torch converts the ONNX nodes Abs, Acos, Asin, Atan, Cos, Exp, Log,
 Sign, Sin, Tan and Tanh to one module class, ``OnnxFunction``, which holds
 the torch function it applies; Sigmoid becomes ``nn.Sigmoid``. The
-dispatcher (``n2v/nn/layer_ops/dispatcher.py``) tells the function nodes
-apart by the wrapped function, in its Star, Zono and Box lanes:
-``_is_sigmoid_layer`` (nn.Sigmoid or an ``OnnxFunction`` wrapping
+table of rules (layer_word in n2v/reachability/registry.py) tells
+the function nodes apart by the wrapped function, with rules for a Star, a
+Zono and a Box: Sigmoid (nn.Sigmoid or an OnnxFunction wrapping
 torch.sigmoid, a form no converter makes and a hand-built module does),
-``_is_tanh_layer`` (nn.Tanh or torch.tanh), ``_trig_kind`` (torch.sin,
-torch.cos) and ``_is_sign_layer`` (torch.sign). The Hexatope and Octatope
-lanes have no function branch. Every other function node falls through to
-the refusal of its lane, ``NotImplementedError``. The kernels behind the
+Tanh (nn.Tanh or torch.tanh), Sin and Cos (torch.sin, torch.cos) and Sign
+(torch.sign). A Hexatope and an Octatope have no rule for a function
+node. Every other function node gets the refusal of the entry,
+NotImplementedError. The kernels behind the
 branches have their own files (Sign, Sin and Cos, Sigmoid, Tanh); the cells
 here check the routing: each node reaches its own kernel with every input
 set, and a node with no kernel, or on a set type with no rule, is refused.
@@ -93,16 +93,6 @@ _HI = np.array([1.25, 0.75, -2.5, 0.0, 1.5])
 _N = _LO.size
 
 _C, _H, _W = 2, 3, 5
-
-
-def _image_shape(name, kind):
-    """(C, H, W) of the image cell. Sign on an ImageZono returns a flat Zono
-    in the stored (height, width, channel) order, a known defect with its own
-    marked test (registry ACT-3,
-    ``contracts/test_reach_coverage.py::test_rounding_op_on_an_image_set_keeps_the_pixel_order``);
-    that cell uses one channel, for which the stored order is the tensor's,
-    so it checks the routing without depending on that defect."""
-    return (1, _H, _W) if (name, kind) == ("Sign", "ImageZono") else (_C, _H, _W)
 
 
 _TORCH = {"Sign": torch.sign, "Tanh": torch.tanh, "Sin": torch.sin,
@@ -225,7 +215,7 @@ def test_routed_function_node_layer_refuses_or_holds_every_output(
     that passes on only the first of several input sets, a Hexatope or
     Octatope lane that answers a function node (as the identity, say), and a
     supported node that is no longer routed (refused)."""
-    chw = _image_shape(name, kind) if kind in IMAGE_KINDS else None
+    chw = (_C, _H, _W) if kind in IMAGE_KINDS else None
     what = f"{name} on {inputs} of {kind} through reach_layer ({method})"
     if chw is not None:
         lo, hi = pixel_box(*chw, seed=31)
@@ -260,7 +250,7 @@ def test_routed_function_node_in_a_chain_refuses_or_holds_every_output(
     walker, a walker that passes a function node through or applies it to
     another node's sets, and a relaxation whose rows are wrong while its box
     is right."""
-    chw = _image_shape(name, kind) if kind in IMAGE_KINDS else None
+    chw = (_C, _H, _W) if kind in IMAGE_KINDS else None
     nodes, inits, in_shape, out_shape = _chain(name, chw)
     path = save_onnx(tmp_path, nodes, in_shape, out_shape, name=f"m_{name}",
                      inits={k: v.astype(np.float32) for k, v in inits.items()})

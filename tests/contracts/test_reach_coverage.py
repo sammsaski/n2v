@@ -5,7 +5,12 @@ This file holds the known gaps: cells that answer wrongly today, or answer
 where DESIGN says refuse. Each is written to the promise and carries a strict
 xfail naming the PLAN step that fixes it. The neighbouring cells that are right
 today run unmarked, so each test's reference and layout are checked on a
-passing case. The table of every supported cell arrives with PLAN step 14.
+passing case.
+
+The last section holds the support table: every layer word on every set
+class, with the methods that have a rule there. A cell of the table
+answers; any other cell is refused with UnsupportedError. A change of what
+n2v supports changes that table.
 
 It also holds the refusals that no operation's own cells hold: an operation
 for which n2v has no rule at all (ONNX Clip, which ``load_onnx`` turns into
@@ -28,10 +33,24 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from onnx import TensorProto, helper
+from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.functions import OnnxFunction
+from onnx2torch.node_converters.neg import OnnxNeg
+from onnx2torch.node_converters.reduce import (OnnxReduceStaticAxes,
+                                               OnnxReduceSumStaticAxes)
+from onnx2torch.node_converters.roundings import OnnxRound
+from onnx2torch.node_converters.squeeze import OnnxSqueezeStaticAxes
+from onnx2torch.node_converters.transpose import OnnxTranspose
+from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
 
+from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import reach_pytorch_model
-from n2v.sets import Star
+from n2v.reachability.registry import RULES, support_table
+from n2v.reachability.rule import NodeInputs
+from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.sets.image_star import ImageStar
+from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
 from tests._oracles.membership import hwc
 from tests.cell_support import (assert_covered, flat_set, image_set, pixel_box,
@@ -44,14 +63,9 @@ from tests.known_bugs import DID_NOT_RAISE, known_bug
 # --------------------------------------------------------------------------- #
 _C, _H, _W = 2, 3, 5                    # an asymmetric image: 30 entries
 
-_SOFTMAX_AS_ONE_VECTOR = known_bug(
-    7, "Softmax on an ImageStar is computed over all H*W*C entries as one "
-       "vector, whatever the axis; model outputs escape the result")
-
-
 @pytest.mark.parametrize("kind,axis", [
-    pytest.param("ImageStar", 1, marks=_SOFTMAX_AS_ONE_VECTOR),
-    pytest.param("ImageStar", -1, marks=_SOFTMAX_AS_ONE_VECTOR),
+    ("ImageStar", 1),
+    ("ImageStar", -1),
     ("ImageStar", 3),
     ("ImageZono", 1),
     ("ImageZono", -1),
@@ -59,8 +73,8 @@ _SOFTMAX_AS_ONE_VECTOR = known_bug(
 def test_softmax_on_an_image_set_refuses_or_is_sound(tmp_path, kind, axis):
     """Softmax over the channels (axis 1), the width (axis -1 and 3) of a
     (1, 2, 3, 5) tensor, then Flatten. No rule computes a softmax along one
-    axis of an image set, so the cell refuses until one exists. The ImageStar
-    result today, one softmax over all 30 entries, misses all 128 model
+    axis of an image set, so the cell refuses until one exists. An ImageStar
+    result that is one softmax over all 30 entries misses all 128 model
     outputs (largest distance 0.93 over axis 1, 0.71 over axis -1). The graph
     is float64, so the replay is a float64 reference and the only slack is
     the LP tolerance."""
@@ -79,12 +93,7 @@ def test_softmax_on_an_image_set_refuses_or_is_sound(tmp_path, kind, axis):
                    what)
 
 
-@pytest.mark.parametrize("kind", [
-    pytest.param("ImageStar", marks=known_bug(
-        7, "the Softmax layer on an ImageStar returns a flat Star computed "
-           "over all H*W*C entries", raises=DID_NOT_RAISE)),
-    "ImageZono",
-])
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 @pytest.mark.parametrize("dim", [1, -1])
 def test_softmax_layer_on_an_image_set_is_refused(kind, dim):
     lo, hi = pixel_box(_C, _H, _W)
@@ -95,17 +104,9 @@ def test_softmax_layer_on_an_image_set_is_refused(kind, dim):
 # --------------------------------------------------------------------------- #
 # Rounding operations on an image set, read by a later Flatten                  #
 # --------------------------------------------------------------------------- #
-_FLAT_ZONO_IN_HWC = known_bug(
-    7, "Round, Floor, Ceil and Sign on an ImageZono return a flat Zono in "
-       "height-width-channel order, which the next Flatten reads as "
-       "channel-height-width")
-
-
-@pytest.mark.parametrize("kind", [
-    pytest.param("ImageZono", marks=_FLAT_ZONO_IN_HWC),
-    "ImageStar",
-])
-@pytest.mark.parametrize("op", ["Round", "Floor", "Ceil", "Sign"])
+@pytest.mark.parametrize("op,kind", [
+    (op, kind) for op in ("Round", "Floor", "Ceil", "Sign")
+    for kind in ("ImageZono", "ImageStar")])
 def test_rounding_op_on_an_image_set_keeps_the_pixel_order(tmp_path, op, kind):
     """op, Flatten, then an affine layer whose output i reads pixels i and
     i + 7 of the flattened tensor, so a permuted pixel order moves the
@@ -129,8 +130,9 @@ def test_rounding_op_on_an_image_set_keeps_the_pixel_order(tmp_path, op, kind):
 # AdaptiveAvgPool2d with an output larger than one pixel                        #
 # --------------------------------------------------------------------------- #
 _POOLED_AS_GLOBAL = known_bug(
-    7, "AdaptiveAvgPool2d never reads output_size: every size is computed as "
-       "global pooling to one pixel")
+    7, "AdaptiveAvgPool2d with an output larger than one pixel has no rule "
+       "yet: it is refused with UnsupportedError where average pooling over "
+       "equal blocks is due", raises=UnsupportedError)
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -166,8 +168,6 @@ def test_adaptive_average_pooling_reads_its_output_size(kind, shape,
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-@known_bug(7, "AdaptiveAvgPool2d with an output size that does not divide "
-              "the input is computed as global pooling", raises=DID_NOT_RAISE)
 def test_adaptive_average_pooling_refuses_uneven_blocks(kind):
     """4x4 to 3x3 pools over overlapping blocks of unequal size; no rule."""
     lo, hi = pixel_box(2, 4, 4)
@@ -177,9 +177,6 @@ def test_adaptive_average_pooling_refuses_uneven_blocks(kind):
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-@known_bug(7, "AdaptiveAvgPool2d never reads output_size (POOL-1): an output "
-              "size of 0, which torch answers with an empty tensor, comes "
-              "back as a pool to one pixel of C entries")
 def test_adaptive_average_pooling_to_an_empty_output_refuses_or_has_no_entries(
         kind):
     """``AdaptiveAvgPool2d(0)``: 0 is a size, not an absent one (a fix that
@@ -199,9 +196,6 @@ def test_adaptive_average_pooling_to_an_empty_output_refuses_or_has_no_entries(
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-@known_bug(7, "AdaptiveAvgPool2d never reads output_size (POOL-1): "
-              "AdaptiveAvgPool2d(None), whose torch forward raises TypeError, "
-              "is answered as a pool to one pixel", raises=DID_NOT_RAISE)
 def test_adaptive_average_pooling_without_an_output_size_is_refused(kind):
     """``AdaptiveAvgPool2d(None)`` is no layer torch can apply (its forward
     raises ``TypeError``); an answer is the image of some other function."""
@@ -314,10 +308,6 @@ def test_nearest_upsample_by_two(tmp_path, roi, kind):
 # --------------------------------------------------------------------------- #
 # Cast to a type that changes the value                                         #
 # --------------------------------------------------------------------------- #
-_CAST_IS_IDENTITY = known_bug(
-    7, "Cast is reached as the identity whatever the target type; a cast to "
-       "an integer, boolean or half-precision type changes the value")
-
 # x0 crosses zero, x1 lies strictly between two integers, and x2 lies
 # strictly between two neighbouring half-precision values.
 _CAST_LO = np.array([-1.5, 0.25, 1 + 2.0 ** -12])
@@ -326,10 +316,10 @@ _CAST_HI = np.array([1.5, 0.75, 1 + 2.0 ** -11])
 
 @pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
 @pytest.mark.parametrize("to", [
-    pytest.param("INT32", marks=_CAST_IS_IDENTITY),
-    pytest.param("INT64", marks=_CAST_IS_IDENTITY),
-    pytest.param("BOOL", marks=_CAST_IS_IDENTITY),
-    pytest.param("FLOAT16", marks=_CAST_IS_IDENTITY),
+    "INT32",
+    "INT64",
+    "BOOL",
+    "FLOAT16",
     "DOUBLE",
     "FLOAT",
 ])
@@ -542,3 +532,247 @@ def test_a_torch_function_without_a_reach_rule_refuses_or_is_sound(
     _refuses_or_covers(
         lambda: reach_model(model, _kink_set(kind), method, what, **options),
         outputs, kind, what)
+
+
+# --------------------------------------------------------------------------- #
+# The support table                                                             #
+# --------------------------------------------------------------------------- #
+_TABLE_SETS = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope)
+
+# What n2v answers, cell by cell: a layer word on a set class, with the
+# methods that have a rule of their own there. "E" is a rule of the exact
+# method (the image of the set in real arithmetic), "A" a rule of the approx
+# method (a set that holds the image), "EA" both, "-" no rule: the cell is
+# refused. The columns are Star, ImageStar, Zono, ImageZono, Box, Hexatope and
+# Octatope.
+_SUPPORT = {
+    "Linear":          "E  -  E  -  A  E  E",
+    "ReLU":            "EA EA A  A  E  A  A",
+    "LeakyReLU":       "EA EA A  A  E  -  -",
+    "Sigmoid":         "A  A  A  A  E  -  -",
+    "Tanh":            "A  A  A  A  E  -  -",
+    "Sin":             "A  A  A  A  E  -  -",
+    "Cos":             "A  A  A  A  E  -  -",
+    "Softmax":         "A  -  -  -  A  -  -",
+    "Conv2d":          "-  E  -  E  -  -  -",
+    "Conv1d":          "E  -  E  -  A  -  -",
+    "ConvTranspose2d": "-  E  -  E  -  -  -",
+    "MaxPool2d":       "-  EA -  A  -  -  -",
+    "AvgPool2d":       "-  E  -  E  -  -  -",
+    "GlobalAvgPool":   "-  E  -  E  -  -  -",
+    "Flatten":         "E  E  E  E  E  E  E",
+    "BatchNorm":       "E  E  E  E  E  E  E",
+    "Pad":             "-  E  -  E  -  -  -",
+    "ReduceSum":       "E  E  E  E  E  -  -",
+    "ReduceMean":      "E  E  E  E  E  -  -",
+    "ReduceMax":       "E  E  E  E  E  -  -",
+    "ReduceMin":       "E  E  E  E  E  -  -",
+    "ReduceProd":      "E  E  E  E  E  -  -",
+    "ReduceLogSumExp": "E  E  E  E  E  -  -",
+    "Upsample":        "-  E  -  E  -  -  -",
+    "Neg":             "E  E  E  E  E  E  E",
+    "Round":           "A  A  A  A  A  -  -",
+    "Floor":           "A  A  A  A  A  -  -",
+    "Ceil":            "A  A  A  A  A  -  -",
+    "Cast":            "E  E  E  E  E  E  E",
+    "Transpose":       "E  E  E  E  E  -  -",
+    "Sign":            "EA EA A  A  A  -  -",
+    "Squeeze":         "E  -  E  -  E  E  E",
+    "Unsqueeze":       "E  -  E  -  E  E  E",
+    "Identity":        "E  E  E  E  E  E  E",
+    "Dropout":         "E  E  E  E  E  E  E",
+}
+
+_TH, _TW, _TC = 2, 4, 2                 # the image of the table's cells
+_TN = _TH * _TW * _TC
+_IMAGE_SETS = (ImageStar, ImageZono)
+
+
+def _table_set(set_class):
+    """A set of the class over a box of 16 entries, 14 of them in
+    [1/4, 3/4] and two in [-1/2, 3/4], so that a rule that splits makes few
+    pieces; an image set is a 2 x 4 image of 2 channels."""
+    lo, hi = np.full(_TN, 0.25), np.full(_TN, 0.75)
+    lo[[3, 8]] = -0.5
+    if set_class in _IMAGE_SETS:
+        shape = (_TH, _TW, _TC)
+        return set_class.from_bounds(lo.reshape(shape), hi.reshape(shape),
+                                     *shape)
+    if set_class is Box:
+        return Box(lo, hi)
+    return set_class.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
+
+
+def _table_layer(word, set_class):
+    """A layer of the word that fits the set of `_table_set`, in evaluation
+    mode, and what the walk would hand its rule: the tracked shape of the
+    tensor, for the words whose rule reads it."""
+    image = set_class in _IMAGE_SETS
+    shape = (1, _TC, _TH, _TW) if image else (1, _TN)
+    tracked = NodeInputs(shapes=(shape,))
+    if word in ("Sin", "Cos", "Sign"):
+        return OnnxFunction(word), None
+    if word in ("Round", "Floor", "Ceil"):
+        return OnnxRound(word), None
+    if word == "ReduceSum":
+        return OnnxReduceSumStaticAxes([0], 1), tracked
+    if word.startswith("Reduce"):
+        return OnnxReduceStaticAxes(word, [0], 1), tracked
+    if word == "Transpose":
+        return OnnxTranspose([0, 1, 3, 2] if image else [1, 0]), tracked
+    layers = {
+        "Linear": lambda: nn.Linear(_TN, 3),
+        "ReLU": nn.ReLU,
+        "LeakyReLU": lambda: nn.LeakyReLU(0.25),
+        "Sigmoid": nn.Sigmoid,
+        "Tanh": nn.Tanh,
+        "Softmax": lambda: nn.Softmax(dim=-1),
+        "Conv2d": lambda: nn.Conv2d(_TC, 2, 3, padding=1),
+        "Conv1d": lambda: nn.Conv1d(_TC, 2, 3, padding=1),
+        "ConvTranspose2d": lambda: nn.ConvTranspose2d(_TC, 2, 2),
+        "MaxPool2d": lambda: nn.MaxPool2d(2),
+        "AvgPool2d": lambda: nn.AvgPool2d(2),
+        "GlobalAvgPool": lambda: nn.AdaptiveAvgPool2d(1),
+        "Flatten": nn.Flatten,
+        "BatchNorm": lambda: (nn.BatchNorm2d(_TC) if image
+                              else nn.BatchNorm1d(_TN)),
+        "Pad": lambda: nn.ZeroPad2d(1),
+        "Upsample": lambda: nn.Upsample(scale_factor=2, mode="nearest"),
+        "Neg": OnnxNeg,
+        "Cast": lambda: OnnxCast(TensorProto.FLOAT),
+        "Squeeze": lambda: OnnxSqueezeStaticAxes([0]),
+        "Unsqueeze": lambda: OnnxUnsqueezeStaticAxes([0]),
+        "Identity": nn.Identity,
+        "Dropout": nn.Dropout,
+    }
+    return layers[word]().eval(), None
+
+
+_METHODS = {"E": ("exact",), "A": ("approx",), "EA": ("exact", "approx"),
+            "-": ()}
+
+
+def _recorded_cells():
+    return {(word, set_class): token
+            for word, row in _SUPPORT.items()
+            for set_class, token in zip(_TABLE_SETS, row.split())}
+
+
+def _reach_cell(word, set_class, method):
+    layer, node = _table_layer(word, set_class)
+    input_set = _table_set(set_class)
+    return input_set, reach_layer(layer, [input_set], method, node=node)
+
+
+def test_the_support_table_is_the_recorded_one():
+    """Unit test of `support_table`: its cells, with the methods of each, are
+    the ones written out above. Catches a rule that was added, dropped or
+    filed under another method without the table being changed with it."""
+    found = {(cell.layer, cell.set_class):
+             "".join(method[0].upper() for method in cell.methods)
+             for cell in support_table()}
+    assert all(set(cell.methods) <= {"exact", "approx"}
+               for cell in support_table())
+    recorded = {cell: token for cell, token in _recorded_cells().items()
+                if token != "-"}
+
+    def lines(cells):
+        return {f"{w} on {c.__name__}: {cells[w, c]}" for w, c in cells}
+
+    assert found == recorded, (
+        f"only in support_table(): {sorted(lines(found) - lines(recorded))}; "
+        f"only in the recorded table: "
+        f"{sorted(lines(recorded) - lines(found))}")
+
+
+def test_every_rule_is_filed_under_its_own_name():
+    """Unit test of the table of rules: a rule is named
+    `<layer>_<set>_<method>`, and it is filed under that method, under a set
+    class of that set word, and with the rules that share its layer part.
+    Catches a row of the table that points at the rule of another layer
+    word, of another set type or of the other method."""
+    set_words = {Star: "star", ImageStar: "star", Zono: "zono",
+                 ImageZono: "zono", Box: "box", Hexatope: "hexatope",
+                 Octatope: "octatope"}
+    layer_parts = {}
+    for (word, set_class, method), rule in RULES.items():
+        layer_part, set_word, method_word = rule.__name__.rsplit("_", 2)
+        filed = f"{rule.__name__} under ({word}, {set_class.__name__}, {method})"
+        assert method_word == method, filed
+        assert set_word == set_words[set_class], filed
+        layer_parts.setdefault(word, set()).add(layer_part)
+    shared = {word: parts for word, parts in layer_parts.items()
+              if len(parts) != 1}
+    assert not shared, f"layer words whose rules differ in name: {shared}"
+    owners = {}
+    for word, parts in layer_parts.items():
+        owners.setdefault(next(iter(parts)), []).append(word)
+    assert all(len(words) == 1 for words in owners.values()), owners
+
+
+@pytest.mark.parametrize("word,set_class", list(_recorded_cells()), ids=[
+    f"{word}-{set_class.__name__}" for word, set_class in _recorded_cells()])
+def test_a_cell_answers_exactly_when_the_support_table_holds_it(word,
+                                                                set_class):
+    """Unit test of `reach_layer` against the support table, on one layer of
+    each word and one set of each class. A cell of the table returns sets
+    under every method the table gives it. A layer word and a set class
+    that form no cell are refused with `UnsupportedError` under both method
+    names. Catches a row of the table whose rule answers no set of its
+    class, and a cell without a rule that crashes in place of refusing."""
+    methods = _METHODS[_recorded_cells()[word, set_class]]
+    for method in methods:
+        _, out = _reach_cell(word, set_class, method)
+        assert out and all(isinstance(s, _TABLE_SETS) for s in out), (
+            f"{word} on a {set_class.__name__} under {method!r} "
+            f"returned {out!r}")
+    if not methods:
+        for method in ("exact", "approx"):
+            with pytest.raises(UnsupportedError):
+                _reach_cell(word, set_class, method)
+
+
+def _same_predicates(a, b):
+    return (a.nVar == b.nVar and np.array_equal(a.C, b.C)
+            and np.array_equal(a.d, b.d)
+            and np.array_equal(a.predicate_lb, b.predicate_lb)
+            and np.array_equal(a.predicate_ub, b.predicate_ub))
+
+
+@pytest.mark.parametrize("word,set_class", [
+    cell for cell, token in _recorded_cells().items()
+    if token != "-" and cell[1] in (Star, ImageStar)], ids=lambda v: (
+        v if isinstance(v, str) else v.__name__))
+def test_a_star_keeps_its_token_exactly_when_its_predicates_are_kept(
+        word, set_class):
+    """Unit test of the provenance token of a star, on every rule of the
+    table that takes one: a returned star over the predicate variables, rows
+    and bounds of its input carries the input's token, and a returned star
+    over another system carries another token. Catches a rule that draws a
+    new token for an unchanged system, and one that hands the input's token
+    to a star with a new variable, a new row or a cut."""
+    for method in _METHODS[_recorded_cells()[word, set_class]]:
+        given, out = _reach_cell(word, set_class, method)
+        for position, s in enumerate(out):
+            if not isinstance(s, Star):
+                continue
+            kept = s.token == given.token
+            assert kept == _same_predicates(s, given), (
+                f"{word} on a {set_class.__name__} under {method!r}, "
+                f"set {position}: the token is "
+                f"{'the input one' if kept else 'a new one'} and the "
+                f"predicates are "
+                f"{'the same' if _same_predicates(s, given) else 'others'}")
+
+
+def test_a_layer_with_a_forward_on_the_instance_is_refused():
+    """Unit test of the entry's check of the layer: a layer that carries a
+    forward of its own on the instance computes another function than the
+    rule of its class models, so `reach_layer` refuses it with
+    `UnsupportedError` and a message that names the forward. Catches an
+    entry that hands such a layer to the rule of its class."""
+    layer = nn.ReLU()
+    layer.forward = lambda x: -x
+    for method in ("exact", "approx"):
+        with pytest.raises(UnsupportedError, match="forward of its own"):
+            reach_layer(layer, [_table_set(Star)], method)

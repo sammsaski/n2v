@@ -52,6 +52,7 @@ from onnx import TensorProto, helper, numpy_helper
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import reach_pytorch_model
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -618,6 +619,21 @@ def reach_model(model, input_sets, method, what, **options):
     return out
 
 
+def _node_and_options(options):
+    """The node inputs and the rule options of a ``reach_layer`` call from
+    the keywords a test gives: ``precomputed_bounds`` and the constants of a
+    Resize (``resize_sizes``, ``resize_scales``) describe the node, every
+    other keyword is a field of ``RuleOptions``."""
+    options = dict(options)
+    bounds = options.pop("precomputed_bounds", None)
+    sizes = options.pop("resize_sizes", None)
+    scales = options.pop("resize_scales", None)
+    constants = {name: value for name, value in (("sizes", sizes),
+                                                 ("scales", scales))
+                 if value is not None}
+    return NodeInputs(constants=constants, bounds=bounds), RuleOptions(**options)
+
+
 def reach_one_layer(layer, input_sets, method, what, **options):
     """Reach sets of one layer through
     ``n2v.nn.layer_ops.dispatcher.reach_layer``, which takes the whole list of
@@ -628,7 +644,8 @@ def reach_one_layer(layer, input_sets, method, what, **options):
     they were given, as in :func:`reach_model`."""
     sets = _as_list(input_sets)
     before = [_set_contents(input_set) for input_set in sets]
-    result = reach_layer(layer, sets, method, **options)
+    node, rule_options = _node_and_options(options)
+    result = reach_layer(layer, sets, method, node=node, options=rule_options)
     _assert_unchanged(before, sets, what)
     if result is None or len(result) == 0:
         raise AssertionError(f"{what}: reach_layer returned no sets for "

@@ -45,12 +45,10 @@ when its exact map differs from block replication in height or in width
 checks that the rule gives exactly the X cells of the table in
 ``verify/resize.md`` section 7. A nearest defect is marked once per code path
 of the reach rule (``scales`` or ``sizes``, initializer or Constant node,
-ImageStar or ImageZono), not once per rounding rule or scale: n2v reads
-neither attribute, so every rule takes the same path. RESIZE-1 likewise: the
-mode, the coordinate rule and the cubic attributes are not read on the path
-of graph scales, so one linear file per spelling and set type is marked,
-and one cubic file per set type. Files whose roi input
-is an empty name (legal from opset 13; what current exporters write) are
+ImageStar or ImageZono), not once per rounding rule or scale: the walk
+hands neither attribute to the reach rule, so every rule takes the same
+path (the rule's own reading of them is checked by direct calls). Files
+whose roi input is an empty name (legal from opset 13; what current exporters write) are
 refused today and are not marked: they guard against a fix that starts
 reading the keyword scales or sizes without checking the mode and the
 rounding rule (DESIGN section 17, row "Nearest-upsample exports at opset 13
@@ -72,9 +70,12 @@ import numpy as np
 import pytest
 import torch
 from onnx import helper, numpy_helper
+from onnx2torch.node_converters.resize import OnnxResize
 from scipy.optimize import linprog
 
+from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.neural_network import NeuralNetwork
+from n2v.reachability.rule import NodeInputs
 from n2v.sets import HalfSpace
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -86,6 +87,8 @@ from tests.cell_support import (IMAGE_KINDS, assert_covered,
                                 image_set, pixel_box, reach_model,
                                 replay_onnx, samples, save_onnx)
 from tests.known_bugs import known_bug
+from tests.soundness.test_soundness_conv2d import (_assert_exact_image,
+                                                   _few_var_inputs, _piece)
 
 # onnx2torch's Resize converter warns for every attribute value its torch
 # module does not reproduce (third_party/onnx2torch/.../resize.py). The cells
@@ -117,19 +120,9 @@ ORT_AGREEMENT = 2.0 ** -16
 HALF = Fraction(1, 2)
 
 _DEFECT = {
-    "RESIZE-1": "ONNX Resize in linear or cubic mode is reached as nearest "
-                "neighbour block replication, because the graph's scales are "
-                "used before the only mode check: a set of the right size "
-                "that leaves out the true outputs (false UNSAT)",
-    "RESIZE-2": "the opset 7 and 9 Upsample operator in linear mode is "
-                "upgraded by the loader to a Resize with positional scales "
-                "and reached as block replication: the true outputs escape",
     "RESIZE-3": "ONNX Resize in nearest mode with a rounding rule whose index "
                 "map is not a block copy is reached as a block copy: a set of "
                 "the right size that leaves out the true outputs (false UNSAT)",
-    "RESIZE-4": "a nearest Resize by sizes that changes the channel or the "
-                "batch entry is answered with the input's channel and batch "
-                "count: a result with the wrong number of entries",
     "RESIZE-5": "tf_crop_and_resize is answered with the region of interest "
                 "ignored: with a real crop the true outputs escape",
 }
@@ -158,6 +151,8 @@ def _x_original(ctm, x, scale, n_in, roi):
         return (x + HALF) / scale - HALF if length > 1 else -HALF
     if ctm == "asymmetric":
         return Fraction(x) / scale
+    if ctm == "tf_half_pixel_for_nn":
+        return (x + HALF) / scale
     if ctm == "align_corners":
         return Fraction(x * (n_in - 1)) / (length - 1) if length > 1 else Fraction(0)
     if ctm == "tf_crop_and_resize":
@@ -707,9 +702,10 @@ def _marks(spec, defect):
     return ()
 
 
-def _kinds(spec, defect):
+def _kinds(spec, defect=None):
     return [pytest.param(spec, kind, id=f"{spec.label()}-{kind}",
-                         marks=_marks(spec, defect)) for kind in IMAGE_KINDS]
+                         marks=_marks(spec, defect) if defect else ())
+            for kind in IMAGE_KINDS]
 
 
 # --------------------------------------------------------------------------- #
@@ -877,11 +873,12 @@ def test_the_block_pairs_are_block_copies_at_every_integer_scale():
 def _nearest_cells():
     """One cell per code path of the reach rule, plus each supported pair.
 
-    n2v reads neither ``coordinate_transformation_mode`` nor
-    ``nearest_mode``: every nearest file takes the same path, chosen by the
-    spelling (``scales`` or ``sizes``, positional or keyword) and the set
-    type (``upsample_star`` or ``upsample_zono``). Opsets 11 and 13 share one
-    converter function, so opset 11 keeps one file; the formula is checked
+    The walk hands neither ``coordinate_transformation_mode`` nor
+    ``nearest_mode`` to the reach rule: every nearest file takes the same
+    path, chosen by the spelling (``scales`` or ``sizes``, positional or
+    keyword) and the set type (``upsample_star_exact`` or
+    ``upsample_zono_exact``). Opsets 11 and 13 share one converter
+    function, so opset 11 keeps one file; the formula is checked
     against onnxruntime for all 16 pairs at both opsets by
     ``test_formula_index_map_matches_onnxruntime``. Factors (2, 3) differ
     between height and width, so a swap of the two shows."""
@@ -946,27 +943,99 @@ def test_nearest_resize_of_a_wide_box_holds_every_onnxruntime_output(
                              f"{spec.label()} exact")
 
 
+def _attribute_cells():
+    """The 16 pairs of ``CTMS`` and ``NEAREST_MODES``, and
+    ``tf_half_pixel_for_nn`` (opset 11 only) with each nearest mode, by
+    scales (2, 3); and asymmetric with round_prefer_ceil by scales (2, 2),
+    where every odd output index sits halfway between two input pixels and
+    the tie rounds up, so the map is not the block copy."""
+    for ctm in CTMS:
+        for nearest_mode in NEAREST_MODES:
+            yield Rz(ctm=ctm, nearest_mode=nearest_mode, **_scaled((2, 3)))
+    for nearest_mode in NEAREST_MODES:
+        yield Rz(opset=11, ctm="tf_half_pixel_for_nn",
+                 nearest_mode=nearest_mode, **_scaled((2, 3)))
+    yield Rz(ctm="asymmetric", nearest_mode="round_prefer_ceil", **_scaled((2, 2)))
+
+
+def _direct_cell(build, spec, kind, must_answer, arguments=None):
+    """The reach rule called directly on an ``OnnxResize`` in nearest mode,
+    built as the converter builds the file's node, with the scales as graph
+    constants and ``coordinate_transformation_mode`` and ``nearest_mode`` as
+    arguments of the node (or the ``arguments`` given). The input is a set
+    on three predicate variables over (C, H, W) = (2, 3, 4), dense over
+    every pixel. The truth is the
+    formula (``_resize_matrix``), checked first against onnxruntime on a
+    label image. The call refuses (not allowed with ``must_answer``), or
+    every vertex of the exact image is in a returned set, in rationals with
+    no slack."""
+    path = build(spec)
+    channels, height, width = spec.chw
+    matrix = _resize_matrix(spec)
+    label = np.arange(channels * height * width, dtype=np.float64).reshape(spec.chw)
+    read = replay_onnx(path, [label], (1,) + tuple(spec.chw))[0]
+    expected = [float(next(iter(row))) for row in matrix]
+    if read.tolist() != expected:
+        pytest.fail(f"{spec.label()}: onnxruntime reads {read.astype(int).tolist()}, "
+                    f"the formula {[int(v) for v in expected]}")
+    out_chw = tuple(_resize_shape(spec)[1:])
+
+    def f(x):
+        return [sum(w * x[i] for i, w in row.items()) for row in matrix], out_chw
+    star, zono, c, G, star_rows, zono_rows = _few_var_inputs(spec.chw, seed=5, count=1)[0]
+    s, predicate = (star, star_rows) if kind == "ImageStar" else (zono, zono_rows)
+    piece, _ = _piece(f, c, G, predicate)
+    if arguments is None:
+        arguments = {"coordinate_transformation_mode": spec.ctm,
+                     "nearest_mode": spec.nearest_mode}
+    node = NodeInputs(constants={"scales": [float(v) for v in spec.scales]},
+                      arguments=arguments)
+    layer = OnnxResize(mode="nearest",
+                       ignore_roi=spec.ctm != "tf_crop_and_resize")
+    what = f"OnnxResize handed {arguments} on {kind}"
+    try:
+        result = reach_layer(layer, [s], "approx", node=node)
+    except NotImplementedError:
+        if must_answer:
+            raise AssertionError(f"{what}: refused, but the map is a block copy")
+        return
+    _assert_exact_image([piece], result, what, exact=False, out_chw=out_chw)
+
+
+@pytest.mark.parametrize("kind", IMAGE_KINDS)
+@pytest.mark.parametrize("spec", [pytest.param(s, id=s.label())
+                                  for s in _attribute_cells()])
+def test_nearest_rule_handed_the_rounding_attributes_refuses_or_holds_the_exact_image(
+        build, spec, kind):
+    """Soundness test, by direct calls of the reach rule (``_direct_cell``),
+    scales (1, 1, 2, 3) and one cell at (1, 1, 2, 2): every pair of rules
+    refuses or holds the exact image, and a pair whose map is the block copy
+    must answer (``tf_half_pixel_for_nn`` at opset 11, the last opset that
+    has it). Catches the attributes not read (the block copy answered for a
+    rule that reads other pixels), a list of accepted pairs that admits one
+    whose map is not the block copy, one that refuses a block copy, and a
+    tie of round_prefer_ceil rounded down."""
+    _direct_cell(build, spec, kind, must_answer=_is_block(spec))
+
+
 # --------------------------------------------------------------------------- #
 # RESIZE-1: linear and cubic                                                    #
 # --------------------------------------------------------------------------- #
 def _smooth_cells():
     """One cell per code path of the reach rule, as for nearest mode.
 
-    n2v reads neither the mode nor ``coordinate_transformation_mode`` nor
-    the cubic attributes on the path of graph scales or sizes
-    (``_resolve_scale_factors``): every linear and cubic file by scales or
-    by sizes takes the block copy of ``upsample_star`` or ``upsample_zono``,
-    and opsets 11 and 13 share one converter function. So RESIZE-1 is marked
-    once per spelling (scales, sizes) and set type, with half_pixel, the rule
-    for which the converted module agrees with onnxruntime (a load-time
-    comparison, PLAN 12b, would not catch these files), and once for cubic
-    mode (a fix of the mode check that refuses only 'linear' leaves cubic
-    marked). Factors (2, 3) differ between height and width."""
-    marked = (Rz(mode="linear", ctm="half_pixel", **_scaled((2, 3))),
-              Rz(mode="linear", ctm="half_pixel", sizes=(1, 2, 6, 12)),
-              Rz(mode="cubic", ctm="half_pixel", **_scaled((2, 3))))
+    Opsets 11 and 13 share one converter function. One linear file per
+    spelling (scales, sizes) and set type, with half_pixel, the rule for
+    which the converted module agrees with onnxruntime (a load-time
+    comparison, PLAN 12b, would not catch these files), and one cubic file
+    per set type (a mode check that refuses only 'linear' leaves cubic
+    answered as a block copy). Factors (2, 3) differ between height and
+    width."""
+    interpolating = (Rz(mode="linear", ctm="half_pixel", **_scaled((2, 3))),
+                     Rz(mode="linear", ctm="half_pixel", sizes=(1, 2, 6, 12)),
+                     Rz(mode="cubic", ctm="half_pixel", **_scaled((2, 3))))
     # The roi input spelled as an empty name: refused today at the mode check
-    # of _get_scale_factors (the walker reads no keyword inputs, RESIZE-6).
+    # of the reach rule (the walker reads no keyword inputs, RESIZE-6).
     keyword = (Rz(mode="linear", ctm="half_pixel", keyword=True,
                   **_scaled((2, 3))),
                Rz(mode="linear", ctm="half_pixel", keyword=True,
@@ -983,15 +1052,15 @@ def _smooth_cells():
                      sizes=(1, 2, 3, 4)),
                   Rz(mode="cubic", ctm="align_corners", chw=(2, 1, 4),
                      **_scaled((3, 1))))
-    for spec in marked + keyword + neighbours:
-        yield from _kinds(spec, "RESIZE-1")
+    for spec in interpolating + keyword + neighbours:
+        yield from _kinds(spec)
 
 
 @pytest.mark.parametrize("spec, kind", list(_smooth_cells()))
 def test_linear_and_cubic_resize_hold_every_onnxruntime_output(build, spec, kind):
     """Linear and cubic Resize on (2, 3, 4) by scales (2, 3) or sizes
     (6, 12): the block copy applied to an interpolating resize (RESIZE-1,
-    marked once per spelling and set type, and once in cubic mode). The roi
+    once per spelling and set type, and once in cubic mode). The roi
     spelled as an empty name (keyword scales and keyword sizes, refused
     today) catches a fix of RESIZE-6 that reads the keyword inputs without
     checking the mode.
@@ -1013,12 +1082,12 @@ def _upsample_cells():
                 if mode == "nearest" and factors == (2, 2):
                     continue    # (2, 3) takes the same path and shows a swap
                 if mode == "linear" and (opset, factors) != (9, (2, 3)):
-                    # RESIZE-2 is one failing path (the upgrade to a Resize
-                    # with positional scales, then the block copy): marked
-                    # once per set type, at the opset of the cgan files.
+                    # Linear mode takes one path (the upgrade to a Resize
+                    # with positional scales, then the reach rule): one
+                    # file per set type, at the opset of the cgan files.
                     continue
                 yield from _kinds(Rz(op="Upsample", opset=opset, mode=mode,
-                                     **_scaled(factors)), "RESIZE-2")
+                                     **_scaled(factors)))
 
 
 @pytest.mark.parametrize("spec, kind", list(_upsample_cells()))
@@ -1047,10 +1116,10 @@ def _const_cells():
                  Rz(opset=11, const=True, ctm="asymmetric",
                     nearest_mode="ceil", **_scaled((2, 3)))):
         yield from _kinds(spec, "RESIZE-3")
-    # Linear: RESIZE-1 through the Constant nodes, marked once per set type
+    # Linear: RESIZE-1 through the Constant nodes, once per set type
     # (opset 11; the Constant converter of opsets 9 to 13 is one function).
     yield from _kinds(Rz(opset=11, const=True, mode="linear",
-                         ctm="half_pixel", **_scaled((2, 2))), "RESIZE-1")
+                         ctm="half_pixel", **_scaled((2, 2))))
 
 
 @pytest.mark.parametrize("spec, kind", list(_const_cells()))
@@ -1061,10 +1130,11 @@ def test_resize_with_constant_node_inputs_holds_every_onnxruntime_output(
     files write them, rather than as initializers: the graph value the reach
     driver reads is a constant module, not a stored tensor. The nearest
     block-copy files (by scales and by sizes, opset 11) must answer with
-    every true output a member; asymmetric with ceil (RESIZE-3) and linear
-    (RESIZE-1) are marked from the formula. Catches the scales or sizes of a
-    Constant node not read (a supported benchmark file refused) or misread
-    (pixels in the wrong place, a wrong scale on one axis)."""
+    every true output a member; asymmetric with ceil (RESIZE-3) is marked
+    from the formula, and linear (RESIZE-1) must be refused or right.
+    Catches the scales or sizes of a Constant node not read (a supported
+    benchmark file refused) or misread (pixels in the wrong place, a wrong
+    scale on one axis)."""
     _grid_cell(build, spec, kind, must_answer=_must_answer(spec))
 
 
@@ -1074,12 +1144,10 @@ def test_resize_with_constant_node_inputs_holds_every_onnxruntime_output(
 def _sizes_cells():
     floor = dict(ctm="asymmetric", nearest_mode="floor")
     for opset in (13,):
-        for sizes, marked in (((1, 2, 6, 8), False), ((1, 4, 6, 8), True),
-                              ((2, 2, 6, 8), True)):
+        for sizes in ((1, 2, 6, 8), (1, 4, 6, 8), (2, 2, 6, 8)):
             spec = Rz(opset=opset, sizes=sizes, **floor)
             for kind in IMAGE_KINDS:
-                yield pytest.param(spec, kind, id=f"{spec.label()}-{kind}",
-                                   marks=(_bug("RESIZE-4"),) if marked else ())
+                yield pytest.param(spec, kind, id=f"{spec.label()}-{kind}")
     for scales in ((1, 2, 2, 2), (2, 1, 2, 2)):
         spec = Rz(scales=scales, **floor)
         for kind in IMAGE_KINDS:
@@ -1090,12 +1158,12 @@ def _sizes_cells():
 def test_resize_of_the_channel_or_batch_axis_is_refused_or_right(build, spec, kind):
     """Nearest Resize (asymmetric, floor) by ``sizes`` (1, 2C, 2H, 2W) and
     (2, C, 2H, 2W): onnxruntime copies channels or images, so the true output
-    has twice the entries; n2v answers with the input's channel and batch
-    count (RESIZE-4, one marked file for the channel entry and one for the
-    batch entry). The neighbour sizes (1, C, 2H, 2W) is a supported block copy
-    and must answer; the same channel or batch request by ``scales`` is
-    refused today. The truth is onnxruntime's output (copies of dyadic
-    inputs, exact). Catches a result of the wrong size, and a check of the
+    has twice the entries, which an answer with the input's channel and
+    batch count misses (RESIZE-4, one file for the channel entry and one for
+    the batch entry). The neighbour sizes (1, C, 2H, 2W) is a supported
+    block copy and must answer; the same channel or batch request by
+    ``scales`` is refused today. The truth is onnxruntime's output (copies
+    of dyadic inputs, exact). Catches a result of the wrong size, and a check of the
     batch and channel entries of ``scales`` that is dropped or stops early."""
     path = build(spec)
     lo, hi, points, outputs, shape = _grid_truth(spec, path)
@@ -1123,11 +1191,11 @@ def _crop_cells():
     for how in (_scaled((2, 3)), {"sizes": (1, 2, 6, 12)}):
         yield from _kinds(Rz(mode="nearest", ctm="tf_crop_and_resize",
                              roi=_CROP_HW, **how), "RESIZE-5")
-    # Linear mode with tf_crop_and_resize takes the same failing path (n2v
-    # reads neither the mode nor the roi): RESIZE-5 is marked by the nearest
-    # cells above and RESIZE-1 by test_linear_and_cubic_resize_hold_every_*.
+    # Linear mode with tf_crop_and_resize meets the mode check of
+    # test_linear_and_cubic_resize_hold_every_*; RESIZE-5 is marked by the
+    # nearest cells above.
     yield from _kinds(Rz(mode="nearest", ctm="tf_crop_and_resize", roi=_WHOLE,
-                         chw=(2, 4, 4), **_scaled((2, 2))), "RESIZE-1")
+                         chw=(2, 4, 4), **_scaled((2, 2))))
 
 
 @pytest.mark.parametrize("spec, kind", list(_crop_cells()))
@@ -1138,11 +1206,29 @@ def test_tf_crop_and_resize_holds_every_onnxruntime_output(build, spec, kind):
     crop or the factor of the other axis gives another map. With the whole
     image as the region, nearest at scale 2 passes by coincidence: output
     index x sits at 3x/7, which rounds (halves down) to x // 2 for every x in
-    0..7, so the formula is a block copy. Linear mode takes the same path
-    (the roi and the mode are not read) and is marked as RESIZE-1 in the
-    linear grid. Catches the region of interest ignored, or read for the
-    wrong axis."""
+    0..7, so the formula is a block copy. Linear mode meets the mode check
+    of the linear grid. Catches the region of interest ignored, or read for
+    the wrong axis."""
     _grid_cell(build, spec, kind)
+
+
+@pytest.mark.parametrize("kind", IMAGE_KINDS)
+@pytest.mark.parametrize("with_nearest_mode", [True, False],
+                         ids=["both-attributes", "coordinate-rule-alone"])
+def test_crop_rule_handed_its_attribute_refuses_or_holds_the_exact_image(
+        build, with_nearest_mode, kind):
+    """Soundness test, by a direct call of the reach rule (``_direct_cell``):
+    ``tf_crop_and_resize`` with the region [0, 1/2] in height and [1/4, 1] in
+    width, by scales (1, 1, 2, 3), handed as an argument of the node, with
+    ``nearest_mode`` or without it. The region itself is no input of the
+    rule, so it cannot answer from it. Catches the attribute not read (the
+    block copy answered for a crop), also when the nearest rule is unknown."""
+    spec = Rz(ctm="tf_crop_and_resize", nearest_mode="round_prefer_floor",
+              roi=_CROP_HW, **_scaled((2, 3)))
+    arguments = {"coordinate_transformation_mode": spec.ctm}
+    if with_nearest_mode:
+        arguments["nearest_mode"] = spec.nearest_mode
+    _direct_cell(build, spec, kind, must_answer=False, arguments=arguments)
 
 
 # --------------------------------------------------------------------------- #
@@ -1189,7 +1275,7 @@ def test_flat_sets_on_a_resize_model_are_refused_or_right(build, kind, shaped):
     channel, height, width order; dyadic bounds, so the Hexatope and the
     Octatope are exact) given to a nearest Resize model by (2, 3), with and
     without ``input_shape``. Refused today with ``NotImplementedError``
-    (``upsample_star`` and ``upsample_zono`` for a flat Star and Zono, the
+    (``upsample_star_exact`` and ``upsample_zono_exact`` for a flat Star and Zono, the
     dispatcher's Box, Hexatope and Octatope lanes, which have no Resize
     branch); any other exception fails. Catches a flat set answered with the
     input's entry count (a lane that takes Resize for a shape identity) or
@@ -1217,7 +1303,7 @@ def test_exact_method_on_a_set_with_no_exact_rule_is_refused(build, kind):
     ``NotImplementedError`` is the right type is decided in
     ``tests/contracts/test_reach_coverage.py``, so either passes here).
     Catches the method check of the model entry dropped or narrowed, so that
-    ``exact`` on an ImageZono is answered by ``upsample_zono``, which never
+    ``exact`` on an ImageZono is answered by ``upsample_zono_exact``, which never
     reads the method."""
     spec = Rz(ctm="asymmetric", nearest_mode="floor", **_scaled((2, 3)))
     path = build(spec)
@@ -1341,13 +1427,13 @@ _EXACT_ONLY = (("ImageStar", "reach_pytorch_model", "exact"),)
 # are marked once in the grid, sizes and crop cells. RESIZE-1 likewise
 # (NeuralNetwork.reach calls reach_pytorch_model, and the kernel does not
 # read the method): one linear file under the exact method, the evidence of
-# the exact ImageStar row; the approx grid holds the other marks.
+# the exact ImageStar row; the approx grid holds the other cells.
 _ENTRY_SPECS = [
     (Rz(ctm="half_pixel", nearest_mode="round_prefer_floor", **_scaled((2, 3))),
      None, _ALL_ENTRIES[:2] + _ALL_ENTRIES[3:]),
     (Rz(**_FLOOR, sizes=(1, 2, 6, 8)), None, _EXACT_ONLY),
     (Rz(op="Upsample", opset=9, **_scaled((2, 3))), None, _EXACT_ONLY),
-    (Rz(mode="linear", ctm="half_pixel", **_scaled((2, 2))), "RESIZE-1",
+    (Rz(mode="linear", ctm="half_pixel", **_scaled((2, 2))), None,
      _EXACT_ONLY),
 ]
 
@@ -1386,8 +1472,8 @@ def test_resize_through_both_entry_points_and_the_exact_method(build, spec,
 # Composition, several input sets, a binding row, a zero-width pixel            #
 # --------------------------------------------------------------------------- #
 def _chain_cells():
-    # RESIZE-1 in a chain takes the failing path of the linear grid's marked
-    # cells; only the supported nearest files are chained.
+    # RESIZE-1 in a chain takes the path of the linear grid's cells; only the
+    # supported nearest files are chained.
     for spec, defect in (
             (Rz(ctm="half_pixel", nearest_mode="round_prefer_floor",
                 wrap="chain", **_scaled((2, 3))), None),
@@ -1416,13 +1502,13 @@ def test_nearest_resize_then_relu_with_precomputed_bounds_holds_every_output(
     Relu, then a 1x1 Conv, on an ImageStar, approx, with ``precompute_bounds``
     False (the Relu computes its own bounds), ``"ibp"`` (the interval
     pre-pass has no Resize rule and stops trusting bounds after it) and
-    ``"zono"`` (the zonotope pre-pass runs ``upsample_zono`` on the ImageZono
+    ``"zono"`` (the zonotope pre-pass runs ``upsample_zono_exact`` on the ImageZono
     of the box, and its sets give the bounds the Relu of the ImageStar reach
     intersects with its own). Every pixel interval contains [-1/4, 1/4] and
     has ends of its own: the Relu drops pre-pass bounds that miss its own
     enclosure anywhere, so only bounds that overlap everywhere can do harm,
     and here bounds of other pixels always overlap and clip the triangle of
-    a crossing neuron. Catches a wrong ``upsample_zono`` (pixels misplaced)
+    a crossing neuron. Catches a wrong ``upsample_zono_exact`` (pixels misplaced)
     that only the bounds of the next layer read under the ImageStar row, and
     a bound rule for Resize that hands the Relu bounds of other pixels."""
     spec = Rz(ctm="asymmetric", nearest_mode="floor", wrap="relu_conv",
@@ -1439,19 +1525,17 @@ def test_nearest_resize_then_relu_with_precomputed_bounds_holds_every_output(
     _assert_holds(sets, outputs, shape, what)
 
 
-@_bug("RESIZE-1")
 def test_linear_resize_then_relu_with_zonotope_bounds_holds_every_output(build):
     """A linear Resize (half_pixel, scales (2, 3)), then a Relu, then a 1x1
     Conv, on an ImageStar, approx, with ``precompute_bounds="zono"``: the
-    zonotope pre-pass runs ``upsample_zono`` on the ImageZono of the box and
+    zonotope pre-pass runs ``upsample_zono_exact`` on the ImageZono of the box and
     hands its bounds to the Relu of the ImageStar reach. The box is the one
     of the nearest cell above (every pixel interval holds [-1/4, 1/4] and has
     ends of its own, so pre-pass bounds of other pixels overlap the Relu's
     own and clip its triangles). The promise: refused, or every true output a
-    member. Marked RESIZE-1 today (the ImageStar kernel is itself the block
-    copy). Catches, once RESIZE-1 is fixed in ``upsample_star`` alone, the
-    block copy left in ``upsample_zono`` whose bounds the pre-pass brings
-    into the ImageStar row: with ``upsample_star`` replaced by the exact
+    member. Catches, once RESIZE-1 is answered in ``upsample_star_exact``
+    alone, the block copy left in ``upsample_zono_exact`` whose bounds the pre-pass brings
+    into the ImageStar row: with ``upsample_star_exact`` replaced by the exact
     linear map of this file, the cell holds every output under
     ``precompute_bounds=False`` and ``"ibp"`` and misses most of them under
     ``"zono"``."""

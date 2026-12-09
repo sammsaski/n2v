@@ -4,7 +4,8 @@ import pytest
 import numpy as np
 import torch
 import torch.nn as nn
-from n2v.sets import Star, Zono, Box, ImageStar, ImageZono
+from n2v.errors import ModelError
+from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope
 from n2v.nn.layer_ops.dispatcher import reach_layer
 
 
@@ -183,6 +184,68 @@ class TestBatchNormBox:
             f"Box lb not sound: max diff = {(out.lb - true_lb).max()}"
         assert np.all(out.ub >= true_ub - tol), \
             f"Box ub not sound: max diff = {(true_ub - out.ub).max()}"
+
+
+@pytest.mark.parametrize("kind", ["Box", "Star", "Zono", "Hexatope", "Octatope",
+                                  "ImageStar", "ImageZono"])
+def test_batchnorm_whose_feature_count_does_not_fit_the_set_is_refused(kind):
+    """API unit test (a refusal). BatchNorm1d(4) on a flat set of 6 entries
+    with no tensor shape (6 is no multiple of 4, so no (N, 4, ...) tensor
+    has these entries), and BatchNorm2d(3) on an image set of 2 channels:
+    torch refuses both. `reach_layer` must raise `ModelError` on every
+    set type. Catches an answer that reads the parameters of the wrong
+    channel, a crash, and the error of a set operation in place of the
+    refusal."""
+    lb, ub = np.zeros(6), np.ones(6)
+    image = (np.zeros((1, 3, 2)), np.ones((1, 3, 2)))
+    sets = {
+        "Box": lambda: Box(lb, ub),
+        "Star": lambda: Star.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1)),
+        "Zono": lambda: Zono.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1)),
+        "Hexatope": lambda: Hexatope.from_bounds(lb, ub),
+        "Octatope": lambda: Octatope.from_bounds(lb, ub),
+        "ImageStar": lambda: ImageStar.from_bounds(*image, height=1, width=3,
+                                                   num_channels=2),
+        "ImageZono": lambda: ImageZono.from_bounds(*image, height=1, width=3,
+                                                   num_channels=2),
+    }
+    bn = _make_bn2d(3) if kind.startswith("Image") else _make_bn1d(4)
+    with pytest.raises(ModelError):
+        reach_layer(bn, [sets[kind]()], method='exact')
+
+
+def test_batchnorm1d_on_a_flat_star_shorter_than_its_features_is_refused():
+    """API unit test (a refusal). BatchNorm1d(3) on a flat Star of 2 entries
+    with no tensor shape: torch refuses every tensor these entries could
+    stand for, (2,), (1, 2) and (2, 1), so `reach_layer` must raise
+    `ModelError`. Catches an answer that puts the entries of a flat set
+    shorter than the feature count into some of the channels."""
+    star = Star.from_bounds(np.zeros((2, 1)), np.ones((2, 1)))
+    with pytest.raises(ModelError):
+        reach_layer(_make_bn1d(3), [star], method='exact')
+
+
+@pytest.mark.parametrize("kind", ["Box", "Star", "Zono", "Hexatope", "Octatope"])
+def test_batchnorm_on_a_flat_set_of_no_entries_is_answered(kind):
+    """API unit test (a shape). A flat set of 0 entries with no tensor shape
+    stands for a tensor with no entries, such as (0, 3) under BatchNorm1d(3)
+    or (0, 3, 2, 2) under BatchNorm2d(3), which torch answers with a tensor
+    of the same shape. BatchNorm1d(3) and BatchNorm2d(3) must answer it with
+    one set of the input's type and dimension 0. Catches a refusal of a set
+    of dimension 0, and a set of another dimension."""
+    empty = np.zeros((0, 1))
+    sets = {
+        "Box": lambda: Box(empty, empty),
+        "Star": lambda: Star.from_bounds(empty, empty),
+        "Zono": lambda: Zono.from_bounds(empty, empty),
+        "Hexatope": lambda: Hexatope.from_bounds(empty.reshape(-1), empty.reshape(-1)),
+        "Octatope": lambda: Octatope.from_bounds(empty.reshape(-1), empty.reshape(-1)),
+    }
+    for bn in (_make_bn1d(3), _make_bn2d(3)):
+        out = reach_layer(bn, [sets[kind]()], method='exact')
+        assert [(type(s).__name__, s.dim) for s in out] == [(kind, 0)], (
+            f"{type(bn).__name__}(3) on a {kind} of dimension 0 gave "
+            f"{[(type(s).__name__, s.dim) for s in out]}")
 
 
 class TestBatchNormAutoFuse:

@@ -32,7 +32,7 @@ Each test pins one measured failure mode with a minimal reproduction:
     softmax, set-by-set MatMul) built it with Star.from_bounds, whose system
     equals the input star's; and two nodes can append variables with
     identical rows and bounds for different functions (a box-only Sin and
-    Cos, Sign or an odd Pow across 0; Round(x) and Floor(x + 1/2)). Sub and
+    Cos, or an odd Pow across 0; Round(x) and Floor(x + 1/2)). Sub and
     Concat then cancelled unrelated values: false UNSATs. Every placeholder
     of a two-input graph was bound to the one input set.
 """
@@ -59,6 +59,7 @@ from n2v.utils.verify_specification import verify_specification
 from tests._oracles import rational
 from tests._oracles.membership import hwc
 from tests.cell_support import assert_covered, samples
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 # ---------------------------------------------------------------------------
@@ -617,7 +618,7 @@ def test_div_keeps_every_piece_of_a_split_numerator():
     # The quotient is a relaxation, so the operands are built here and
     # divided directly; the graph is not run under method='exact'.
     X = Star.from_bounds(-np.ones(2), np.ones(2))
-    numerator = relu_star_exact([X])
+    numerator = relu_star_exact(None, [X], NodeInputs(), RuleOptions())
     assert len(numerator) == 4
     denominator = X.affine_map(np.eye(2), 3.0 * np.ones((2, 1)))
     out = _div_sets(numerator, [denominator])
@@ -907,8 +908,8 @@ _HALF = np.array([[0.5]], dtype=np.float32)
 # different functions, and the Sub or Concat read them as one variable
 # (reach [0, 0], verdict UNSAT).
 _APPEND_CASES = {
-    # Sign across 0 appends a box-only variable in [-1, 1] on both
-    # branches: y = 2 at x = 0.25.
+    # Sign across 0 appends a variable in [-1, 1] on both branches, with
+    # rows that tie it to the branch's own input: y = 2 at x = 0.25.
     'sign': (
         [helper.make_node('Sign', ['X'], ['A']),
          helper.make_node('Sub', ['X', 'h'], ['Xs']),

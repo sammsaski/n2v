@@ -419,3 +419,14 @@ class TestImageStarSharedMethods:
         # every pixel is at least 0, so their sum cannot be -100
         cut = image.intersect_half_space(np.ones((1, 12)), np.array([-100.0]))
         assert cut.is_empty() is True and cut.to_star().is_empty() is True
+
+
+def test_an_image_zono_of_dimension_zero_gives_its_generators_as_images():
+    """Unit test of `ImageZono.generators` and `flatten_to_zono` on an image
+    with no entry (height 0): the generators keep their count, and the flat
+    zonotope has dimension 0. Catches a reshape that reads the number of
+    generators from the entries."""
+    image = ImageZono(np.zeros((0, 1)), np.zeros((0, 2)), 0, 3, 2)
+    assert image.generators.shape == (0, 3, 2, 2)
+    flat = image.flatten_to_zono()
+    assert flat.dim == 0 and flat.V.shape == (0, 2)

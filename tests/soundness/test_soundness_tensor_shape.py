@@ -588,7 +588,7 @@ _RECORDS = {
         "float32", "ImageStar", {}, True, []),
     "ImageZono-no-input_shape": (
         _IMG, 11, _chain(("ReduceMean", [3], 0), ("ReduceSum", [1], 0)),
-        "float32", "ImageZono", {}, True, [_SHAPE_3]),
+        "float32", "ImageZono", {}, True, []),
     "ImageZono-input_shape": (
         _IMG, 11, _chain(("ReduceMean", [3], 0), ("ReduceSum", [1], 0)),
         "float32", "ImageZono", {"input_shape": _IMG[1:]}, True, []),
@@ -1074,15 +1074,15 @@ _SN = ("ImageStar", "reach_pytorch_model", False)
 # a linear map of the image.
 _IMAGE_GRAPHS = {
     "mean-width-then-sum-channel": (_IMG, 11, _chain(
-        ("ReduceMean", [3], 0), ("ReduceSum", [1], 0)), True,
+        ("ReduceMean", [3], 0), ("ReduceSum", [1], 0)), False,
         (_ZN, _ZI, _SN)),
     "mean-width-mean-channel-sum": (_IMG, 11, _chain(
         ("ReduceMean", [3], 0), ("ReduceMean", [1], 0),
-        ("ReduceSum", [1], 0)), True, (_ZN, _ZI, _SN)),
+        ("ReduceSum", [1], 0)), False, (_ZN, _ZI, _SN)),
     "gather-axis1": (_IMG, 13, _gather(1), True, (_ZN, _ZNN, _ZI, _SN)),
     "gather-axis-2": (_IMG, 13, _gather(-2), True, (_ZN, _ZNN, _ZI, _SN)),
     "gather-axis2": (_IMG, 13, _gather(2), False, (_ZN, _ZI, _SN)),
-    "flatten2-then-sum": (_IMG, 11, _flatten_then_sum(2), True,
+    "flatten2-then-sum": (_IMG, 11, _flatten_then_sum(2), False,
                           (_ZN, _ZI, _SN)),
     "flatten1-then-sum": (_IMG, 11, _flatten_then_sum(1), False,
                           (_ZN, _ZI, _SN)),
@@ -1128,7 +1128,7 @@ def test_an_image_set_without_input_shape_holds_every_output(models, key,
 
 
 @pytest.mark.parametrize("kind,entry,given", [
-    pytest.param("ImageZono", "reach_pytorch_model", False, marks=_SHAPE_3,
+    pytest.param("ImageZono", "reach_pytorch_model", False,
                  id="ImageZono-reach_pytorch_model-no_input_shape"),
     pytest.param("ImageZono", "reach_pytorch_model", True,
                  id="ImageZono-reach_pytorch_model-input_shape"),
@@ -1194,7 +1194,7 @@ _FLAT_RANK = {
     "x-minus-mean-axis1": ((1, 3, 4), 13, _x_minus_mean([1]), True, True,
                            (_B_NO, _S_NO, _Z_NO) + _GIVEN),
     "mean-axis1-then-sum-axis1": ((1, 3, 4), 11, _chain(
-        ("ReduceMean", [1], 0), ("ReduceSum", [1], 0)), True, True,
+        ("ReduceMean", [1], 0), ("ReduceSum", [1], 0)), False, True,
         (_B_NO, _S_NO, _Z_NO) + _GIVEN),
     "relu-slice-reversed-axis2": (_IMG, 13, _relu_slice_reversed(2), True,
                                   False, (_B_NO,) + _GIVEN),

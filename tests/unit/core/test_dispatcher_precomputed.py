@@ -4,6 +4,7 @@ import numpy as np
 import torch.nn as nn
 from n2v.sets import Star
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import NodeInputs
 
 
 class TestDispatcherPrecomputedBounds:
@@ -18,7 +19,7 @@ class TestDispatcherPrecomputedBounds:
         # Should not raise
         result = reach_layer(
             layer, [star], method='exact',
-            precomputed_bounds=(lb, ub),
+            node=NodeInputs(bounds=(lb, ub)),
         )
         assert len(result) >= 1
 
@@ -31,7 +32,7 @@ class TestDispatcherPrecomputedBounds:
 
         result = reach_layer(
             layer, [star], method='approx',
-            precomputed_bounds=(lb, ub),
+            node=NodeInputs(bounds=(lb, ub)),
         )
         assert len(result) >= 1
 
@@ -44,7 +45,7 @@ class TestDispatcherPrecomputedBounds:
 
         result = reach_layer(
             layer, [star], method='exact',
-            precomputed_bounds=(lb, ub),
+            node=NodeInputs(bounds=(lb, ub)),
         )
         assert len(result) >= 1
 
@@ -59,7 +60,7 @@ class TestDispatcherPrecomputedBounds:
         # Should not raise -- precomputed_bounds is just ignored for Linear
         result = reach_layer(
             layer, [star], method='exact',
-            precomputed_bounds=(lb, ub),
+            node=NodeInputs(bounds=(lb, ub)),
         )
         assert len(result) >= 1
 
@@ -92,7 +93,7 @@ def test_handed_bounds_decide_a_neurons_phase(layer, slope, method):
     given = (np.array([[-1.0], [0.5]]), np.array([[-0.5], [1.5]]))
     expected = slope * np.asarray(star.V)[0]
     with_bounds = reach_layer(layer, [star], method=method,
-                              precomputed_bounds=given)
+                              node=NodeInputs(bounds=given))
     assert with_bounds
     for row in _rows_of_neuron_zero(with_bounds):
         assert np.array_equal(row[:expected.size], expected), row

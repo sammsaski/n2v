@@ -43,6 +43,7 @@ from scipy.stats import beta as beta_distribution
 from scipy.stats import binom, norm
 
 from n2v.nn import NeuralNetwork
+from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.probabilistic import FlowReachConfig, conformal_reach, flow_reach
 from n2v.probabilistic import ConformalReachConfig
 from n2v.probabilistic.flow.importance_sampling import (
@@ -418,14 +419,26 @@ def test_the_probabilistic_sets_are_told_apart_from_the_sound_sets():
     assert not is_probabilistic(Box([0.0], [1.0]).to_star())
 
 
+# The sound entries, each with what its refusal names: the model entry names
+# the type, the layer entry says that the set is a probabilistic one.
+_SOUND_ENTRIES = {
+    "NeuralNetwork.reach": (lambda box, method: NeuralNetwork(
+        _small_network()).reach(box, method=method), "ProbabilisticBox"),
+    "reach_layer": (lambda box, method: reach_layer(nn.ReLU(), [box], method),
+                    "probabilistic"),
+}
+
+
+@pytest.mark.parametrize("entry", _SOUND_ENTRIES)
 @pytest.mark.parametrize("method", ["approx", "exact"])
-def test_sound_reach_refuses_a_probabilistic_box(method):
+def test_sound_reach_refuses_a_probabilistic_box(method, entry):
     """A probabilistic box that went through a sound reach would come out as
     a sound set: the layers would map its bounds and drop its statement. The
-    entry refuses it and names its type."""
-    network = NeuralNetwork(_small_network())
-    with pytest.raises(TypeError, match="ProbabilisticBox"):
-        network.reach(_probabilistic_box(), method=method)
+    entry refuses it, the model entry with a message naming its type and
+    reach_layer with one saying that it is a probabilistic set."""
+    run, match = _SOUND_ENTRIES[entry]
+    with pytest.raises(TypeError, match=match):
+        run(_probabilistic_box(), method)
 
 
 _PROBABILISTIC_BOX_ROUTES = {

@@ -2,10 +2,9 @@
 
 Rows: (method, set type) for the seven set types and the two methods. The
 kernels read no option and run the same code for both methods. ImageStar and
-ImageZono answer; a flat Star or Zono is refused with ``ValueError`` (marked:
-the settled refusal is ``NotImplementedError``) unless a Reshape in front of
-the layer turns it into an image first; Box, Hexatope and Octatope have no
-rule in the dispatcher and are refused with ``NotImplementedError``.
+ImageZono answer; a flat Star, Zono, Box, Hexatope or Octatope has no rule
+and is refused with ``NotImplementedError`` unless a Reshape in front of the
+layer turns it into an image first.
 
 What is covered: the layer through ``reach_layer`` on ImageStar (exact and
 approx) and ImageZono, on several input sets at once and on an ImageStar
@@ -19,9 +18,14 @@ attribute given, every attribute left out, ``output_shape``, ``auto_pad``
 SAME_UPPER, a latent vector reshaped into the layer); a subclass with its
 own forward; the refusals (a flat set, a Box, Hexatope and Octatope, the
 wrong channel count, padding that leaves no output, asymmetric ONNX pads, a
-list of two set families). Every layer has stride, padding, output padding
-and dilation that differ between height and width, and a kernel with
-distinct entries.
+list of two set families); the two rules called directly with the
+``output_size`` of a call, and on a float64 layer whose arithmetic rounds,
+against their rounding radius (also on a star with an unbounded predicate
+variable). Every layer has stride, padding, output padding and dilation
+that differ between height and width, and a kernel with distinct entries,
+except two layers of one channel for the rounding radius: kernel 2 and
+stride 2, where one tap reaches each output entry, under an unbounded
+predicate variable, and a 1 x 1 kernel whose products underflow.
 
 Oracles: torch in float64 on member points (corners and grid points) or
 onnxruntime for the ONNX graphs, with membership decided by one LP on the
@@ -37,14 +41,22 @@ comparison converts explicitly (``out_chw`` of ``assert_covered``, and
 images, and every output has height different from width.
 """
 
+import copy
+import itertools
+
 import numpy as np
 import pytest
 import torch
 import torch.nn as nn
 from onnx import helper
 
+from n2v.nn.layer_ops.conv_transpose2d_reach import (
+    conv_transpose2d_star_exact, conv_transpose2d_zono_exact)
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import ImageStar
+from n2v.sets.base import next_token
+from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
 from tests.cell_support import (assert_covered, constrained_image_star,
@@ -87,12 +99,15 @@ def _out_chw(module, chw):
         return tuple(module(torch.zeros((1,) + tuple(chw))).shape[1:])
 
 
-def _exact_convt(layer, chw):
+def _exact_convt(layer, chw, out_hw=None):
     """``f(x) -> (y, (O, Ho, Wo))``: nn.ConvTranspose2d by its definition on
     a flat (C, H, W) list of Fractions. Input entry (c, h, w) adds
     ``weight[c, o', p, q] * x`` to output (g * O/groups + o', h * sh - ph +
     p * dh, w * sw - pw + q * dw), g the group of c; output height
-    (H - 1) sh - 2 ph + dh (kh - 1) + oph + 1, and the same for the width."""
+    (H - 1) sh - 2 ph + dh (kh - 1) + oph + 1, and the same for the width.
+    ``out_hw`` gives the output's height and width instead, as a call with
+    ``output_size`` does: the same sums, kept for 0 <= i < Ho and
+    0 <= j < Wo."""
     C, H, W = chw
     w = [[[[R.frac(v) for v in row] for row in o] for o in c]
          for c in layer.weight.detach().double().numpy()]
@@ -104,6 +119,8 @@ def _exact_convt(layer, chw):
     (dh, dw), (oph, opw) = layer.dilation, layer.output_padding
     Ho = (H - 1) * sh - 2 * ph + dh * (kh - 1) + oph + 1
     Wo = (W - 1) * sw - 2 * pw + dw * (kw - 1) + opw + 1
+    if out_hw is not None:
+        Ho, Wo = out_hw
     O = og * layer.groups
 
     def f(x):
@@ -306,14 +323,14 @@ def test_conv_transpose2d_in_several_column_batches_is_the_exact_image_in_ration
     both directions for the exact method. Catches a batch read from or
     written to the wrong columns, a shorter last batch left out or written
     in another order, and a lost set."""
-    from n2v.nn.layer_ops import conv2d_reach
+    from n2v.reachability.layers import _image_maps
     layer, chw = _make_convt("stride-pad-outpad-dilation", seed=1, bits=20)
     out_chw = _out_chw(layer, chw)
     n_in, n_out = int(np.prod(chw)), int(np.prod(out_chw))
     area = int(np.prod(layer.kernel_size))
     column = 8 * (n_in + n_out + area * max(n_in, n_out))
     per_batch = 1 if batches == "one-column" else 3
-    monkeypatch.setattr(conv2d_reach, "_COLUMN_BATCH_BYTES",
+    monkeypatch.setattr(_image_maps, "_COLUMN_BATCH_BYTES",
                         per_batch * column)
     calls = _spy_on_column_batches(monkeypatch)
     f = _exact_convt(layer, chw)
@@ -338,6 +355,231 @@ def test_conv_transpose2d_in_several_column_batches_is_the_exact_image_in_ration
                     f"{batches}")
     _assert_exact_image(pieces, result, what, exact=(method == "exact"),
                         out_chw=out_chw)
+
+
+def _rounding_layer(seed=12):
+    """The layer of ``_CONVT["stride-pad-outpad-dilation"]`` in float64,
+    with weights and bias that are not dyadic (normal(0, 1)) and the bias of
+    output channel 0 near 1e8."""
+    chw, kwargs = _CONVT["stride-pad-outpad-dilation"]
+    layer = nn.ConvTranspose2d(chw[0], **kwargs).double()
+    rng = np.random.default_rng(seed)
+    with torch.no_grad():
+        layer.weight.copy_(torch.as_tensor(
+            rng.normal(size=tuple(layer.weight.shape))))
+        bias = rng.normal(size=layer.bias.shape[0])
+        bias[0] = 1e8 * (1.0 + 0.1 * bias[0])
+        layer.bias.copy_(torch.as_tensor(bias))
+    return layer, chw
+
+
+def _rounding_input(kind, chw, carried, seed=13):
+    """``(set, c, G, radius)``: an ImageStar on the predicate box [-1, 1]^3,
+    or the ImageZono with the same center and three generators; ``c`` and
+    ``G`` in (C, H, W) order, ``radius`` stored (H, W, C). Input rows 0 and
+    1, the only rows that reach output rows 0 to 2 of this layer, hold a
+    center and generators of about 1e-8, so there the rounding of the bias
+    near 1e8 of output channel 0 is all the error; row 2 holds a center of
+    about 1e-8 and generators near 1e8, so the outputs it reaches carry the
+    rounding of the generator images. With ``carried`` the set has a
+    rounding radius between 1e-3 and 2e-3 per entry, as a set operation
+    leaves it (built with the trusted constructor); with `carried` equal
+    to `"some-entries"` that radius is 0 in every other entry of the
+    stored order, the first among them."""
+    C, H, W = chw
+    k = 3
+    rng = np.random.default_rng(seed)
+    c = rng.normal(size=(C, H, W)) * 1e-8
+    G = rng.normal(size=(C, H, W, k)) * 1e-8
+    G[:, 2] = rng.normal(size=(C, W, k)) * 1e8
+    c, G = c.reshape(-1), G.reshape(-1, k)
+    order = hwc_index(C, H, W)
+    radius = (1e-3 * (1.0 + rng.random((H, W, C))) if carried
+              else np.zeros((H, W, C)))
+    if carried == "some-entries":
+        radius.flat[::2] = 0.0
+    if kind == "ImageStar":
+        V = np.hstack([c[order][:, None], G[order]]).reshape(H, W, C, k + 1)
+        s = ImageStar._trusted(V, np.vstack([np.eye(k), -np.eye(k)]),
+                               np.ones((2 * k, 1)), -np.ones((k, 1)),
+                               np.ones((k, 1)), rounding_radius=radius,
+                               token=next_token())
+    else:
+        s = ImageZono._trusted(c[order].reshape(-1, 1), G[order].copy(),
+                               H, W, C, rounding_radius=radius)
+    return s, c, G, radius
+
+
+@pytest.mark.parametrize("carried", [False, True, "some-entries"],
+                         ids=["no-input-radius", "input-radius",
+                              "input-radius-in-some-entries"])
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_conv_transpose2d_rule_stays_within_its_rounding_radius(kind, carried):
+    """Soundness test. The rule on a float64 layer whose weights and bias
+    are not dyadic, so the float64 arrays of the result round: at every
+    vertex ``a`` of the predicate box and every output entry, the exact
+    output of every exact input point, ``T(c + G a + delta) + b`` with
+    ``|delta| <= r`` (the input's radius), lies within the result's
+    rounding radius of the stored point ``c' + G' a``, in rationals with no
+    slack beyond the radius. The worst ``delta`` for an entry ``e`` is
+    ``r`` times the signs of row ``e`` of the bias-free operation ``T``; it
+    moves the entry by ``|T|_e r``, computed exactly with the absolute
+    weights. Catches a result without a radius, a radius that drops the
+    input's, one that carries the input's only when its first entry is not
+    0 (seen on the input radius that is 0 in some entries, the first among
+    them), one that leaves the bias out of the size of the terms, and one
+    that leaves the generators out of it."""
+    layer, chw = _rounding_layer()
+    s, c, G, radius = _rounding_input(kind, chw, carried)
+    rule = (conv_transpose2d_star_exact if kind == "ImageStar"
+            else conv_transpose2d_zono_exact)
+    (out,) = rule(layer, [s], NodeInputs(), RuleOptions())
+    f = _exact_convt(layer, chw)
+    absolute = copy.deepcopy(layer)
+    with torch.no_grad():
+        absolute.weight.abs_()
+    absolute.bias = None
+    r_chw = np.zeros(radius.size)
+    r_chw[hwc_index(*chw)] = radius.reshape(-1)
+    spread, out_chw = _exact_convt(absolute, chw)([R.frac(v) for v in r_chw])
+    computed = R.star(out)
+    c_out, G_out = computed[0], computed[1]
+    allowed = computed.radius
+    if any(v is None for v in allowed):
+        pytest.fail(f"{kind}: the rounding radius is +inf in some entry")
+    misses = []
+    for a in itertools.product((-1, 1), repeat=G.shape[1]):
+        x = [R.frac(ci) + sum(R.frac(g) * aj for g, aj in zip(gi, a))
+             for ci, gi in zip(c, G)]
+        y, _ = f(x)
+        for p, e in enumerate(hwc_index(*out_chw)):
+            stored = c_out[p] + sum(g * aj for g, aj in zip(G_out[p], a))
+            excess = abs(y[e] - stored) + spread[e] - allowed[p]
+            if excess > 0:
+                misses.append((a, p, float(excess)))
+    assert not misses, (
+        f"ConvTranspose2d on {kind} ({'with' if carried else 'without'} an "
+        f"input radius): {len(misses)} of {8 * len(c_out)} (vertex, entry) "
+        f"pairs lie beyond the result's rounding radius, the largest by "
+        f"{max(m[2] for m in misses):.3g}, first {misses[0]}")
+
+
+def test_conv_transpose2d_rule_on_an_unbounded_variable_stays_within_its_rounding_radius():
+    """Soundness test. The ImageStar rule called directly, past the entry
+    that would give the star a finite predicate box, on a star with one
+    predicate variable and no bound and no row: its generator, near 1 and
+    not dyadic, sits on input row 2, the center is about 1e-8. At the
+    predicate values 0, 1 and plus and minus 2^40 the exact output
+    ``T(c + G a) + b`` lies within the result's rounding radius of the
+    stored point ``c' + G' a``, in rationals with no slack beyond the
+    radius. The rounding of the generator image grows with ``|a|``, so the
+    entries the variable reaches need a radius of +inf. Catches a radius
+    that counts an unbounded term as 0."""
+    layer, (C, H, W) = _rounding_layer()
+    rng = np.random.default_rng(14)
+    c = rng.normal(size=(C, H, W)) * 1e-8
+    G = np.zeros((C, H, W))
+    G[:, 2] = 1.0 + rng.random((C, W))
+    c, G = c.reshape(-1), G.reshape(-1)
+    order = hwc_index(C, H, W)
+    V = np.stack([c[order], G[order]], axis=-1).reshape(H, W, C, 2)
+    star = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), None, None,
+                     height=H, width=W, num_channels=C)
+    (out,) = conv_transpose2d_star_exact(layer, [star], NodeInputs(),
+                                         RuleOptions())
+    f = _exact_convt(layer, (C, H, W))
+    computed = R.star(out)
+    c_out, G_out, allowed = computed[0], computed[1], computed.radius
+    misses = []
+    for a in (R.frac(0.0), R.frac(1.0), R.frac(2.0 ** 40), R.frac(-2.0 ** 40)):
+        y, out_chw = f([R.frac(ci) + R.frac(gi) * a for ci, gi in zip(c, G)])
+        for p, e in enumerate(hwc_index(*out_chw)):
+            gap = abs(y[e] - (c_out[p] + G_out[p][0] * a))
+            if allowed[p] is not None and gap > allowed[p]:
+                misses.append((float(a), p, float(gap - allowed[p])))
+    assert not misses, (
+        f"ConvTranspose2d on an ImageStar with an unbounded variable: "
+        f"{len(misses)} (value, entry) pairs lie beyond the result's rounding "
+        f"radius, the largest by {max(m[2] for m in misses):.3g}, first "
+        f"{misses[0]}")
+
+
+def test_conv_transpose2d_rule_on_an_unbounded_variable_reaching_entries_by_one_tap_stays_within_its_rounding_radius():
+    """Soundness test. The ImageStar rule called directly, past the entry
+    that would give the star a finite predicate box, on a 2 x 2 image of
+    one channel with center 1e-3 and one predicate variable with no bound
+    and no row, whose generator 1.1 sits on pixel (0, 0) only, through a
+    float64 ConvTranspose2d of one channel, kernel 2 and stride 2 with
+    weights 0.7, -1.3, 2.1, 0.3 and bias 0.1: each of the four output
+    entries the variable reaches gets it through exactly one tap. At the
+    predicate values 0, 1 and plus and minus 2^40 the exact output
+    T(c + G a) + b lies within the result's rounding radius of the stored
+    point c' + G' a in every entry where that radius is finite, in
+    rationals with no slack beyond the radius. Catches a radius that is
+    +inf only in the entries where two or more taps meet the unbounded
+    term, so that an entry reached by one tap keeps a finite radius while
+    the rounding of its generator image grows with the size of a."""
+    C, H, W = 1, 2, 2
+    layer = nn.ConvTranspose2d(C, 1, 2, stride=2).double()
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[[[0.7, -1.3], [2.1, 0.3]]]],
+                                        dtype=torch.float64))
+        layer.bias.fill_(0.1)
+    c = np.full(C * H * W, 1e-3)
+    G = np.zeros(C * H * W)
+    G[0] = 1.1
+    order = hwc_index(C, H, W)
+    V = np.stack([c[order], G[order]], axis=-1).reshape(H, W, C, 2)
+    star = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), None, None,
+                     height=H, width=W, num_channels=C)
+    (out,) = conv_transpose2d_star_exact(layer, [star], NodeInputs(),
+                                         RuleOptions())
+    f = _exact_convt(layer, (C, H, W))
+    computed = R.star(out)
+    c_out, G_out, allowed = computed[0], computed[1], computed.radius
+    misses = []
+    for a in (R.frac(0.0), R.frac(1.0), R.frac(2.0 ** 40), R.frac(-2.0 ** 40)):
+        y, out_chw = f([R.frac(ci) + R.frac(gi) * a for ci, gi in zip(c, G)])
+        for p, e in enumerate(hwc_index(*out_chw)):
+            gap = abs(y[e] - (c_out[p] + G_out[p][0] * a))
+            if allowed[p] is not None and gap > allowed[p]:
+                misses.append((float(a), p, float(gap - allowed[p])))
+    assert not misses, (
+        f"ConvTranspose2d of one tap per entry on an ImageStar with an "
+        f"unbounded variable: {len(misses)} (value, entry) pairs lie beyond "
+        f"the result's rounding radius, the largest by "
+        f"{max(m[2] for m in misses):.3g}, first {misses[0]}")
+
+
+def test_conv_transpose2d_rule_on_products_that_underflow_covers_the_exact_image():
+    """Soundness test. The ImageZono rule called directly on a 1 x 1 image
+    of one channel with center 1.3e-160 and one generator 7e-161, through a
+    float64 ConvTranspose2d of one channel with a 1 x 1 kernel of weight
+    1.1e-160 and no bias: both products lie in the subnormal range, where a
+    product rounds by an absolute error of up to half the smallest positive
+    float64, an error that no bound relative to the size of the terms
+    covers. The
+    exact image of each vertex of the input, T(c + g a) for a = -1 and 1,
+    is a member of the result widened by its rounding radius, decided in
+    rationals with no slack. Catches a radius that leaves out the
+    underflow of the products: the rounded generator image is shorter than
+    the exact one by more than the center moves, so both ends of the
+    stored segment fall short."""
+    layer = nn.ConvTranspose2d(1, 1, 1, bias=False).double()
+    with torch.no_grad():
+        layer.weight.fill_(1.1e-160)
+    c, g = 1.3e-160, 7e-161
+    zono = ImageZono(np.array([[c]]), np.array([[g]]), 1, 1, 1)
+    (out,) = conv_transpose2d_zono_exact(layer, [zono], NodeInputs(),
+                                         RuleOptions())
+    f = _exact_convt(layer, (1, 1, 1))
+    computed = R.star(out)
+    escaped = [a for a in (-1, 1)
+               if not R.member(computed, f([R.frac(c) + R.frac(g) * a])[0])]
+    assert not escaped, (
+        f"ConvTranspose2d with products that underflow on an ImageZono: the "
+        f"exact image of the vertices a = {escaped} lies outside the result "
+        f"widened by its rounding radius {out.rounding_radius.ravel()[0]!r}")
 
 
 # --------------------------------------------------------------------------- #
@@ -505,6 +747,66 @@ def test_conv_transpose2d_called_with_an_output_size_holds_every_torch_output(
     result = reach_model(model, image_set("ImageStar", lo, hi), "exact", what)
     assert_covered(result, replay_torch(model, samples(lo, hi), (1,) + chw),
                    what, out_chw=_out_chw(model, chw))
+
+
+# id: (keyword arguments of nn.ConvTranspose2d besides in_channels, the
+# output_size of the call) on a (2, 3, 5) input. The first adds a row and a
+# column that hold only the bias (no padding; default 6 x 11); the second
+# adds a row and a column that hold products the default size crops
+# (padding 1; default 4 x 9), given in the four-entry form of a tensor's
+# size; the third asks for the size without the layer's output padding
+# (default 5 x 9).
+_OUTPUT_SIZE = {
+    "bias-only-row-and-column": (
+        dict(out_channels=3, kernel_size=(2, 3), stride=2), [7, 12]),
+    "padded-row-and-column": (
+        dict(out_channels=3, kernel_size=(2, 3), stride=2, padding=1),
+        torch.Size([1, 3, 5, 10])),
+    "output-padding-replaced": (
+        _CONVT["stride-pad-outpad-dilation"][1], (4, 9)),
+}
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+@pytest.mark.parametrize("cfg", list(_OUTPUT_SIZE))
+def test_conv_transpose2d_rule_with_an_output_size_is_the_exact_image_in_rationals(
+        cfg, kind):
+    """Soundness test. The rule called directly with the ``output_size``
+    of the call in ``node.arguments``, on two input sets of three predicate
+    variables each (the ImageStar with a binding row, the second on an
+    asymmetric predicate box), with weights, bias, center and generators of
+    about 20 significant bits, so the float64 arrays are exact. The exact
+    image is the definition of the transposed convolution in rationals at
+    the requested height and width, with no slack, both directions for the
+    ImageStar. Catches an output size that is not read (the result has the
+    default size), an output padding derived from it and added to the
+    layer's instead of replacing it, and rows or columns of the larger size
+    filled with the bias instead of the sums that land there."""
+    chw = (2, 3, 5)
+    kwargs, size = _OUTPUT_SIZE[cfg]
+    layer = _set_params(nn.ConvTranspose2d(chw[0], **kwargs),
+                        np.random.default_rng(1), bits=20)
+    out_hw = tuple(size)[-2:]
+    with torch.no_grad():
+        torch_hw = tuple(layer(torch.zeros((1,) + chw),
+                               output_size=list(size)).shape[2:])
+    if torch_hw != out_hw or torch_hw == _out_chw(layer, chw)[1:]:
+        pytest.fail(f"test setup: torch answers {torch_hw} for output_size "
+                    f"{size}, the default is {_out_chw(layer, chw)[1:]}")
+    f = _exact_convt(layer, chw, out_hw=out_hw)
+    sets, pieces = [], []
+    for star, zono, c, G, star_rows, zono_rows in _few_var_inputs(chw, seed=2):
+        sets.append(star if kind == "ImageStar" else zono)
+        piece, out_chw = _piece(f, c, G, star_rows if kind == "ImageStar"
+                                else zono_rows)
+        pieces.append(piece)
+    rule = (conv_transpose2d_star_exact if kind == "ImageStar"
+            else conv_transpose2d_zono_exact)
+    what = f"ConvTranspose2d {cfg} with output_size {size} on {kind}"
+    result = rule(layer, sets, NodeInputs(arguments={"output_size": size}),
+                  RuleOptions())
+    _assert_exact_image(pieces, result, what, exact=(kind == "ImageStar"),
+                        out_chw=out_chw)
 
 
 # --------------------------------------------------------------------------- #
@@ -698,17 +1000,8 @@ def test_onnx_conv_transpose_with_asymmetric_pads_is_refused(tmp_path):
 # --------------------------------------------------------------------------- #
 # Refusals                                                                      #
 # --------------------------------------------------------------------------- #
-_FLAT_REFUSED_BY_VALUE_ERROR = known_bug(
-    23, "ConvTranspose2d on a flat Star or Zono raises ValueError instead of "
-        "the refusal of an unsupported combination (NotImplementedError, "
-        "which UnsupportedError will subclass), so a caller that tries the "
-        "next method on a refusal stops instead", raises=ValueError)
-
-
 @pytest.mark.parametrize("kind", [
-    pytest.param("Star", marks=_FLAT_REFUSED_BY_VALUE_ERROR),
-    pytest.param("Zono", marks=_FLAT_REFUSED_BY_VALUE_ERROR),
-    "Box", "Hexatope", "Octatope"])
+    "Star", "Zono", "Box", "Hexatope", "Octatope"])
 def test_conv_transpose2d_on_a_flat_set_is_refused(kind):
     """A flat set carries no height, width or channel count and no rule
     reaches ConvTranspose2d on it: ``reach_layer`` must refuse."""
@@ -722,8 +1015,7 @@ def test_conv_transpose2d_on_a_flat_set_is_refused(kind):
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 def test_conv_transpose2d_with_the_wrong_channel_count_is_refused(kind):
     """A 3-channel ConvTranspose2d on a 2-channel image: torch itself raises,
-    so the reach must raise too (ValueError, or a refusal). The passing
-    neighbour of the marked case below."""
+    so the reach must raise too (ValueError, or a refusal)."""
     lo, hi = pixel_box(2, 3, 5)
     layer = _set_params(nn.ConvTranspose2d(3, 2, (2, 3), stride=(2, 1)),
                         np.random.default_rng(0))
@@ -731,11 +1023,6 @@ def test_conv_transpose2d_with_the_wrong_channel_count_is_refused(kind):
         reach_layer(layer, [image_set(kind, lo, hi)], "approx")
 
 
-@known_bug(23, "a ConvTranspose2d whose padding leaves no output lets "
-               "torch's RuntimeError escape from the probe in "
-               "map_basis_columns instead of a refusal (CONV-3, also for "
-               "Conv2d, AvgPool2d and MaxPool2d kernels larger than the "
-               "image; the same probe)", raises=RuntimeError)
 def test_conv_transpose2d_whose_padding_leaves_no_output_is_refused():
     """A ConvTranspose2d with a (2, 2) kernel and padding 3 on the height of
     a (2, 3, 5) image: the output height would be -2, and torch raises. The
@@ -799,19 +1086,10 @@ class _NamedConvTranspose2d(nn.ConvTranspose2d):
     role = "decoder"
 
 
-_OWN_FORWARD = known_bug(
-    7, "reach_layer matches a ConvTranspose2d subclass by isinstance and "
-       "maps the set with the stock transposed convolution, so a subclass "
-       "whose forward is not the stock one (here twice the map) is answered "
-       "for another function and every true output lies outside (REACH-9; "
-       "the model entry traces into the "
-       "subclass and refuses its functional call)")
-
-
 @pytest.mark.parametrize("kind,subclass", [
-    pytest.param("ImageStar", _DoubledConvTranspose2d, marks=_OWN_FORWARD,
+    pytest.param("ImageStar", _DoubledConvTranspose2d,
                  id="ImageStar-own-forward"),
-    pytest.param("ImageZono", _DoubledConvTranspose2d, marks=_OWN_FORWARD,
+    pytest.param("ImageZono", _DoubledConvTranspose2d,
                  id="ImageZono-own-forward"),
     pytest.param("ImageStar", _NamedConvTranspose2d,
                  id="ImageStar-stock-forward")])
@@ -820,10 +1098,9 @@ def test_conv_transpose2d_subclass_refuses_or_holds_every_torch_output(
     """A ConvTranspose2d subclass handed to ``reach_layer`` on a (2, 3, 5)
     pixel box: the reach must refuse it (``NotImplementedError``) or hold
     every output of the subclass's own forward (torch in float64 on 128
-    corners and grid points, membership by LP on the rows). The Star lane
-    and the Zono lane match the layer type in separate branches, so each
-    has a marked case; a subclass that keeps the stock forward is answered
-    and is the passing neighbour."""
+    corners and grid points, membership by LP on the rows), on the star and
+    on the zono; a subclass that keeps the stock forward is answered and is
+    the passing neighbour."""
     chw, kwargs = _CONVT["stride-pad-outpad-dilation"]
     layer = _set_params(subclass(chw[0], **kwargs), np.random.default_rng(0))
     lo, hi = pixel_box(*chw, seed=26)

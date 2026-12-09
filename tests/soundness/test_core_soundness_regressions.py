@@ -52,6 +52,7 @@ from n2v.utils.verify_specification import (_verify_specification_star,
 from tests._oracles.rational import (Membership, dot, matrix, star, vector,
                                     vertices)
 from tests.cell_support import assert_covered
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 # ---------------------------------------------------------------------------
@@ -583,7 +584,7 @@ def test_zono_relu_keeps_small_error_generator():
     c = np.array([[0.0], [1.0]])
     V = np.array([[1e-10, 0.0], [0.0, 1.0]])
     Z = Zono(c, V)
-    R = relu_zono_approx([Z])[0]
+    R = relu_zono_approx(None, [Z], NodeInputs(), RuleOptions())[0]
     # neuron 0 must own a NEW nonzero generator (neuron 1, whose exact lower
     # bound is 0, may legitimately get one too under the outward enclosure)
     assert R.V.shape[1] >= Z.V.shape[1] + 1, "error generator was dropped"

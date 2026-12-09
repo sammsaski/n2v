@@ -69,6 +69,7 @@ from onnx import TensorProto, helper, numpy_helper
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import reach_pytorch_model
+from n2v.reachability.rule import RuleOptions
 from n2v.sets import Box, HalfSpace, Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -599,8 +600,8 @@ def test_a_kernel_after_get_ranges_holds_every_output(name, method, cached):
     run: nothing is left out), because their relaxation slope is moved
     outward by 2**-50, far more than the cache's error, and a pixel whose
     range touches zero has a generator as large as its centre, so its cached
-    end is not rounded inward. By code reading only MaxPool2d
-    (``_window_bounds_4d``) and ``Star.sample`` read the cache."""
+    end is not rounded inward. By code reading only ``Star.sample`` reads
+    the cache."""
     make_layer, function = _CACHE_LAYERS[name]
     image = _cache_image()
     if cached:
@@ -775,34 +776,21 @@ def _exact_softmax_output(w, b, point):
 
 def _softmax_verdict_cells():
     """Every route and set type with the unsaturated neighbour; the saturated
-    case once per kernel that computes the bound: ``softmax_box`` and
-    ``softmax_star`` (``reach_layer``) and ``softmax_attn_box``, ``_zono``
-    and ``_star`` (every model entry, here ``reach_pytorch_model`` of the
-    ``nn.Sequential``; ``NeuralNetwork.reach`` and the ONNX graphs at opsets
-    13 and 11 reach the same three). ``reach_layer`` refuses a Zono."""
+    cases on two routes, `reach_layer` and `reach_pytorch_model` of the
+    `nn.Sequential` (`NeuralNetwork.reach` and the ONNX graphs at opsets 13
+    and 11 reach the same rules). `reach_layer` refuses a Zono."""
     cells = []
     for route in ("reach_layer", "Sequential", "NeuralNetwork", "onnx13",
                   "onnx11"):
         for kind in ("Box", "Zono", "Star"):
             for case in _SOFTMAX_VERDICT_CASES:
                 refused = route == "reach_layer" and kind == "Zono"
-                marked = case != "unsaturated" and not refused
-                if marked and route not in ("reach_layer", "Sequential"):
+                saturated = case != "unsaturated" and not refused
+                if saturated and route not in ("reach_layer", "Sequential"):
                     continue
-                cells.append(pytest.param(
-                    route, kind, case,
-                    marks=_SOFTMAX_UNROUNDED if marked else (),
-                    id=f"{route}-{kind}-{case}"))
+                cells.append(pytest.param(route, kind, case,
+                                          id=f"{route}-{kind}-{case}"))
     return cells
-
-
-_SOFTMAX_UNROUNDED = known_bug(
-    7, "the Softmax bounds are exp and division by round-to-nearest with no "
-       "outward step (softmax_reach._softmax_bounds for reach_layer, "
-       "correlated_row_softmax_bounds for every model reach of a Softmax "
-       "node): on saturated logits the least value 1 - 4.2e-18 of p0 becomes "
-       "1.0, so y = w p0 - w gets the range [0, 0] and the verdict is a false "
-       "UNSAT although the exact output at (40, 0) is -0.4248")
 
 
 @pytest.mark.parametrize("route,kind,case", _softmax_verdict_cells())
@@ -1197,7 +1185,7 @@ _SMOOTH = {"Sigmoid": (nn.Sigmoid, proof.SIGMOID),
 
 # One cell without a box per kernel that reads the ranges: the LeakyReLU
 # kernel and the S-curve kernel that Sigmoid and Tanh share
-# (``_s_curve_single_star_approx``); the Tanh cell without a box was removed
+# (``s_curve_star``); the Tanh cell without a box was removed
 # as a duplicate of the same path. Tanh keeps its neighbours.
 @pytest.mark.parametrize("layer,variant", [
     pytest.param(layer, variant, id=f"{layer}-{variant}")
@@ -1407,7 +1395,8 @@ def test_a_kernel_given_a_cvxpy_solver_holds_every_output(layer, solver):
     for seed in (1, 2):
         s = _scaled_set("cols9", seed, "Star", "finite")
         c, G, C, d, _, _ = rational.star(s)
-        sets = reach_layer(module(), [s], "approx", lp_solver=solver)
+        sets = reach_layer(module(), [s], "approx",
+                           options=RuleOptions(lp_solver=solver))
         holders = holders_of(sets)
         for a in rational.vertices(C, d):
             x = [ci + rational.dot(row, a) for ci, row in zip(c, G)]
@@ -1417,11 +1406,9 @@ def test_a_kernel_given_a_cvxpy_solver_holds_every_output(layer, solver):
                 f"{len(sets)} sets")
 
 
-# 5d. A predicate box of minus and plus infinity through the approx ReLU and
-# LeakyReLU kernels (REACH-5): the ReLU result holds NaN in its rows, the
-# LeakyReLU result a right-hand side of +inf. The promise: finite rows that
-# hold every true output, or a refusal. Neighbours: the same rows with no
-# predicate box, and the exact method.
+# 5d. A predicate box of minus and plus infinity through ReLU and LeakyReLU.
+# The promise: finite rows that hold every true output, or a refusal.
+# Neighbours: the same rows with no predicate box, and the exact method.
 def _infinite_box_star(box):
     V, C, d, _ = _scaled_rows("well", 1)
     V = V.copy()
@@ -1431,30 +1418,8 @@ def _infinite_box_star(box):
     return Star(V, C, d)
 
 
-_INFINITE_BOX_TEXT = (
-    "registry REACH-5: the approx ReLU and LeakyReLU kernels accept a Star "
-    "whose predicate box is -inf and +inf and compute with it, and "
-    "reach_layer neither makes the box finite nor refuses: ")
-_NAN_ROWS_FOR_AN_INFINITE_BOX = known_bug(
-    16, _INFINITE_BOX_TEXT + "ReLU computes rows holding NaN, and numpy's "
-        "invalid-value RuntimeWarning of that computation is raised first "
-        "under the suite's warnings policy", raises=RuntimeWarning)
-_INF_ROWS_FOR_AN_INFINITE_BOX = known_bug(
-    16, _INFINITE_BOX_TEXT + "LeakyReLU returns rows with a +inf right-hand "
-        "side")
-
-
-def _infinite_box_marks(layer, method, box):
-    if box != "infinite" or method != "approx":
-        return ()
-    return (_NAN_ROWS_FOR_AN_INFINITE_BOX if layer == "ReLU"
-            else _INF_ROWS_FOR_AN_INFINITE_BOX)
-
-
 @pytest.mark.parametrize("layer,method,box", [
-    pytest.param(layer, method, box,
-                 marks=_infinite_box_marks(layer, method, box),
-                 id=f"{layer}-{method}-{box}")
+    pytest.param(layer, method, box, id=f"{layer}-{method}-{box}")
     for layer in ("ReLU", "LeakyReLU") for method in ("approx", "exact")
     for box in ("infinite", "none")])
 def test_a_star_with_an_infinite_box_gives_a_set_or_a_refusal(layer, method,
@@ -1515,20 +1480,10 @@ def _slope_stars(seed=7, count=10):
 
 _SLOPES = {"float32_0.1": float(np.float32(0.1)), "0.125": 0.125,
            "0.25": 0.25}
-_SLOPE_PRODUCT_TO_NEAREST = known_bug(
-    "7b", "LeakyReLU multiplies the centre and the generators of a negative "
-          "neuron by the slope with round-to-nearest (the slope product), so "
-          "with a slope that is not dyadic the true output s x of a vertex "
-          "is not in the returned set (one unit in the last place)")
 
 
-# One marked cell per kernel (approx and exact) with the slope float32(0.1);
-# the slope 0.3 ran the same products and its two marked cells were removed
-# as excess expected failures.
 @pytest.mark.parametrize("slope,method", [
-    pytest.param(slope, method, marks=_SLOPE_PRODUCT_TO_NEAREST
-                 if slope == "float32_0.1" else (),
-                 id=f"{slope}-{method}")
+    pytest.param(slope, method, id=f"{slope}-{method}")
     for slope in _SLOPES for method in ("approx", "exact")])
 def test_leakyrelu_holds_the_exact_slope_product(slope, method):
     """Catches the slope product of LeakyReLU rounded to nearest (registry

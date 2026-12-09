@@ -35,12 +35,11 @@ relaxation is built and the output is ``f`` of the constant. The second test
 gives every operation such inputs. A point is the right answer only where the
 function's value is a float64 number (``f(0)``, a power of a dyadic number).
 
-Each marked cell has a passing neighbour with the same operation, set type,
-entry and reference, on inputs where today's kernel holds the function
+Each cell has a neighbour with the same operation, set type, entry and
+reference, on inputs where a kernel that rounds to nearest also holds the function
 (ranges and values whose bounds are float64 numbers, or whose rows have a
 margin), so a kernel that fails for another reason than the rounding is
-seen. Softmax keeps one marked cell per kernel that computes its bound and
-every route keeps its neighbours. The last test is a case of ROUND-13 (Sin
+seen. The Softmax cells are listed where they are built. The last test is a case of ROUND-13 (Sin
 far from 0 on less than a period).
 """
 
@@ -52,15 +51,16 @@ import onnx
 import pytest
 import torch.nn as nn
 from onnx import TensorProto, helper, numpy_helper
+from onnx2torch.node_converters.functions import OnnxFunction
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets import Box, Star, Zono
+from n2v.sets.base import next_token
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import interval_proof as proof
 from tests._oracles import rational
-from tests.known_bugs import known_bug
 
 # A failing test names this many ranges and stops; one is enough to fail it.
 SHOWN = 3
@@ -121,21 +121,6 @@ _CONSTANTS = {
     "Pow3": [0.1, 1 / 3, -0.7, 1.9, 2.0],
 }
 
-_STAR_ROW_AT_ITS_COMPUTED_VALUE = known_bug(
-    7, "the Sigmoid and Tanh star relaxation pads the neuron's range and "
-       "leaves each row at its float64 value: where the padded range gives "
-       "the row no margin (an end at the inflection point, a range in "
-       "saturation, a range of a few thousandths) the row cuts into the "
-       "graph or touches it")
-_INTERVAL_AT_ITS_COMPUTED_VALUES = known_bug(
-    7, "the interval is [f(lb), f(ub)] (with the extrema inside the range "
-       "for Sin and Cos) as float64 computes them, not rounded outward, so "
-       "an end can lie inside the function's range")
-_CONSTANT_AT_ITS_COMPUTED_VALUE = known_bug(
-    7, "a neuron whose input is one value gets f of it as float64 computes "
-       "it: a point, which is not the function's value unless that value is a "
-       "float64 number")
-
 
 def _model(tmp_path, op):
     """A float32 opset-13 graph with the one node, [1, 1] to [1, 1]."""
@@ -182,11 +167,14 @@ def _ends(input_set):
 
 def _with_its_input(input_star, output_star):
     """The set of (x, y) over the predicate variables of ``output_star``, in
-    the form of ``rational.star``. The output star must keep its input's
-    predicate system in front; if it does not, the pairing means nothing and
-    the test stops with an error no ``xfail`` absorbs."""
-    c_in, G_in, C_in, d_in, lb_in, ub_in = rational.star(input_star)
-    c, G, C, d, lb, ub = rational.star(output_star)
+    the form of `rational.star`, with the rounding radius of both. The
+    output star must keep its input's predicate system in front; if it does
+    not, the pairing means nothing and the test stops with an error no
+    `xfail` absorbs."""
+    computed_in = rational.star(input_star)
+    computed = rational.star(output_star)
+    c_in, G_in, C_in, d_in, lb_in, ub_in = computed_in
+    c, G, C, d, lb, ub = computed
     n, m = len(lb_in), len(C_in)
     if not (lb[:n] == lb_in and ub[:n] == ub_in and d[:m] == d_in
             and [row[:n] for row in C[:m]] == C_in
@@ -195,7 +183,8 @@ def _with_its_input(input_star, output_star):
                     "variables and rows in front, so it cannot be read "
                     "together with its input")
     G_in = [row + [Fraction(0)] * (len(lb) - n) for row in G_in]
-    return (c_in + c, G_in + G, C, d, lb, ub)
+    return rational.ComputedSet((c_in + c, G_in + G, C, d, lb, ub),
+                                computed_in.radius + computed.radius)
 
 
 def unproved(model, op, kind, ranges, limit=SHOWN):
@@ -237,24 +226,24 @@ def unproved(model, op, kind, ranges, limit=SHOWN):
 
 
 @pytest.mark.parametrize("op,kind", [
-    pytest.param("Sigmoid", "Star", marks=_STAR_ROW_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Sigmoid", "Zono", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
+    ("Sigmoid", "Star"),
+    ("Sigmoid", "Zono"),
     ("Sigmoid", "Box"),
-    pytest.param("Tanh", "Star", marks=_STAR_ROW_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Tanh", "Zono", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
+    ("Tanh", "Star"),
+    ("Tanh", "Zono"),
     ("Tanh", "Box"),
     ("Sin", "Star"),
-    pytest.param("Sin", "Zono", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
-    pytest.param("Sin", "Box", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
+    ("Sin", "Zono"),
+    ("Sin", "Box"),
     ("Cos", "Star"),
-    pytest.param("Cos", "Zono", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
-    pytest.param("Cos", "Box", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
+    ("Cos", "Zono"),
+    ("Cos", "Box"),
     ("Pow2", "Star"),
-    pytest.param("Pow2", "Zono", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
-    pytest.param("Pow2", "Box", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
+    ("Pow2", "Zono"),
+    ("Pow2", "Box"),
     ("Pow3", "Star"),
-    pytest.param("Pow3", "Zono", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
-    pytest.param("Pow3", "Box", marks=_INTERVAL_AT_ITS_COMPUTED_VALUES),
+    ("Pow3", "Zono"),
+    ("Pow3", "Box"),
 ])
 def test_a_smooth_operation_encloses_its_function_on_every_range(
         tmp_path, op, kind):
@@ -264,9 +253,9 @@ def test_a_smooth_operation_encloses_its_function_on_every_range(
     for the intervals of the Zono and Box rules), and a bound placed at the
     wrong end, a missed extremum or a row with the wrong slope, on the
     family of ranges of each operation, through ``reach_pytorch_model`` of a
-    one-node ONNX graph. Sigmoid and Tanh on a Box move their bounds outward
-    and pass. The Star rules for Sin, Cos and Pow pass because the padded
-    range leaves every row a margin far above its rounding error."""
+    one-node ONNX graph. Sigmoid and Tanh on a Box, and Pow, move their
+    bounds outward and pass. The Star rules for Sin and Cos move every row
+    outward by a bound on its rounding."""
     found = unproved(_model(tmp_path, op), op, kind, _RANGES[op])
     assert not found, (
         f"{op} on {kind}: not proved on these ranges (the search stops at "
@@ -274,24 +263,24 @@ def test_a_smooth_operation_encloses_its_function_on_every_range(
 
 
 @pytest.mark.parametrize("op,kind", [
-    pytest.param("Sigmoid", "Star", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Sigmoid", "Zono", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
+    ("Sigmoid", "Star"),
+    ("Sigmoid", "Zono"),
     ("Sigmoid", "Box"),
-    pytest.param("Tanh", "Star", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Tanh", "Zono", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
+    ("Tanh", "Star"),
+    ("Tanh", "Zono"),
     ("Tanh", "Box"),
-    pytest.param("Sin", "Star", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Sin", "Zono", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Sin", "Box", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Cos", "Star", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Cos", "Zono", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Cos", "Box", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Pow2", "Star", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Pow2", "Zono", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Pow2", "Box", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Pow3", "Star", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Pow3", "Zono", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
-    pytest.param("Pow3", "Box", marks=_CONSTANT_AT_ITS_COMPUTED_VALUE),
+    ("Sin", "Star"),
+    ("Sin", "Zono"),
+    ("Sin", "Box"),
+    ("Cos", "Star"),
+    ("Cos", "Zono"),
+    ("Cos", "Box"),
+    ("Pow2", "Star"),
+    ("Pow2", "Zono"),
+    ("Pow2", "Box"),
+    ("Pow3", "Star"),
+    ("Pow3", "Zono"),
+    ("Pow3", "Box"),
 ])
 def test_a_smooth_operation_on_one_value_holds_the_functions_value(
         tmp_path, op, kind):
@@ -306,15 +295,15 @@ def test_a_smooth_operation_on_one_value_holds_the_functions_value(
         f"{SHOWN}):\n  " + "\n  ".join(found))
 
 
-# The neighbours of the marked cells above: the same operations, set types,
-# entry and reference, on inputs where today's kernels hold the function.
+# The neighbours of the cells above: the same operations, set types, entry
+# and reference, on inputs where a kernel that rounds to nearest also holds
+# the function.
 # On one value: values whose image is a float64 number (f(0) for Sigmoid,
 # Tanh, Sin and Cos; the powers of 2 and -1/2). On a range: for a Zono or a
 # Box, ranges whose bounds are float64 numbers (Sigmoid from 0, where 1/2 is
 # exact, into saturation, where the computed 1 is the asymptote; Tanh
 # saturated at both ends; Sin and Cos over both of their extrema; powers of
-# dyadic ends; Sigmoid below about -709 overflows the exp of the branch it
-# discards, a RuntimeWarning that the suite raises); for a Star, ranges
+# dyadic ends); for a Star, ranges
 # whose relaxation rows have a margin (none of the three regimes of
 # ROUND-1).
 _FLOAT_IMAGE_VALUES = {"Sigmoid": [0.0], "Tanh": [0.0], "Sin": [0.0],
@@ -337,7 +326,7 @@ for _op in ("Pow2", "Pow3"):
 @pytest.mark.parametrize("op,kind", sorted(_HELD_RANGES))
 def test_a_smooth_operation_encloses_its_function_where_today_it_holds(
         tmp_path, op, kind):
-    """The passing neighbour of each marked cell of
+    """The neighbour of each cell of
     ``test_a_smooth_operation_encloses_its_function_on_every_range``.
     Catches an interval or a relaxation row that leaves the function out by
     more than rounding: a bound at the wrong end, a centre or a radius
@@ -349,12 +338,33 @@ def test_a_smooth_operation_encloses_its_function_where_today_it_holds(
     assert not found, (f"{op} on {kind}: not proved:\n  " + "\n  ".join(found))
 
 
+# Ranges from 1 to several thousand: the pad of the range is relative to its
+# ends, so at the lower end it is about 2e-7, and the tangent row there meets
+# the curve within about (2e-7)**2 of x = 1, while its right-hand side, a sum
+# of terms as large as the slope at 1 times the centre, rounds by more.
+_WIDE_POWER = [(1.0, 5001.0), (1.0, 50001.0), (1.0, 100001.0),
+               (1.0, 150001.0)]
+
+
+@pytest.mark.parametrize("op", ["Pow2", "Pow3"])
+def test_a_power_on_a_star_encloses_its_graph_on_wide_ranges(tmp_path, op):
+    """Soundness test. The square and the cube on a Star over ranges from 1
+    to several thousand, through the one-node graph of the file: every
+    range must be proved (`unproved`, an exact interval proof with no
+    slack). Catches a tangent row whose right-hand side is stored as
+    float64 computes it, where the row has no margin to absorb its own
+    rounding."""
+    found = unproved(_model(tmp_path, op), op, "Star", _WIDE_POWER,
+                     limit=None)
+    assert not found, (f"{op} on Star: not proved:\n  " + "\n  ".join(found))
+
+
 @pytest.mark.parametrize("op,kind", [
     (op, kind) for op in _OPS for kind in ("Star", "Zono", "Box")
     if not (op in ("Sigmoid", "Tanh") and kind == "Box")])
 def test_a_smooth_operation_on_one_value_with_a_float_image_holds_it(
         tmp_path, op, kind):
-    """The passing neighbour of each marked cell of
+    """The neighbour of each cell of
     ``test_a_smooth_operation_on_one_value_holds_the_functions_value``, on
     values whose image is a float64 number, so the rounding of ROUND-3 does
     not show. Catches a constant neuron that is given its input instead of
@@ -373,8 +383,7 @@ def test_a_smooth_operation_on_one_value_with_a_float_image_holds_it(
 # image is not a float64 number; the neighbour x = 0, whose image 1/2 (Sigmoid)
 # or 0 (Tanh) is.
 @pytest.mark.parametrize("op,value", [
-    pytest.param(op, value, id=f"{op}-{value}",
-                 marks=_CONSTANT_AT_ITS_COMPUTED_VALUE if value else ())
+    pytest.param(op, value, id=f"{op}-{value}")
     for op in ("Sigmoid", "Tanh") for value in (0.0, 0.5)])
 def test_a_constant_neuron_beside_a_varying_one_holds_the_functions_value(
         op, value):
@@ -406,24 +415,14 @@ def test_a_constant_neuron_beside_a_varying_one_holds_the_functions_value(
             f"{[float(v) for v in low]} is in none of the {len(sets)} sets")
 
 
-# Sin and Cos place their critical points at offset + k * float64(pi), which
-# drifts from the true extremum by about k * 1.2e-16 (registry ROUND-13).
-# Far from 0 an interval narrower than a period that holds an extremum gets
-# a bound short of it. The case of ``test_soundness_trig.py`` is 8 wide,
-# more than 2 pi, so a fix that gives every interval of 2 pi or more the
-# range [-1, 1] passes it; this one is 3 wide.
-_ROUND13_SHORT_OF_THE_EXTREMUM = known_bug(
-    7, "_grid_in places the critical points of Sin at offset + k * "
-       "float64(pi), which drifts from the true extremum by about k times "
-       "1.2e-16, and _trig_range takes the value at the computed point as "
-       "the extremum: on an interval of width 3 near 1e14 that holds a "
-       "maximum of Sin the upper bound is short of 1 by about 1e-6 on a Box "
-       "and on a Zono")
-
-
+# The extrema of Sin far from 0: a critical point computed as
+# offset + k * float64(pi) drifts from the true extremum by about
+# k * 1.2e-16, so near 1e14 the function at the computed point is short of 1
+# by about 1e-6. The case of `test_soundness_trig.py` is 8 wide, more than
+# 2 pi, so a rule that gives every interval of 2 pi or more the range [-1, 1]
+# passes it; this one is 3 wide.
 @pytest.mark.parametrize("kind,start", [
-    pytest.param(kind, start, id=f"{kind}-{start:g}",
-                 marks=_ROUND13_SHORT_OF_THE_EXTREMUM if start > 1e7 else ())
+    pytest.param(kind, start, id=f"{kind}-{start:g}")
     for kind in ("Box", "Zono") for start in (1e14, 1e6)])
 def test_sin_far_from_zero_on_less_than_a_period_holds_its_maximum(
         tmp_path, kind, start):
@@ -455,6 +454,64 @@ def test_sin_far_from_zero_on_less_than_a_period_holds_its_maximum(
         f"of the {len(sets)} returned sets")
 
 
+# Ranges that start a little above an inflection point (k pi for Sin, pi/2 +
+# k pi for Cos). The range the Star rule pads stays clear of that point, so
+# the neuron gets two tangent rows and a chord, and the tangent at the lower
+# end meets a curve that is almost straight there: a row left at its float64
+# value cuts into the graph.
+_NEAR_AN_INFLECTION_POINT = {
+    "Sin": [(3.1416930677490584, 3.4416930677490583),
+            (6.283286035498117, 6.983286035498117),
+            (34.55753274523965, 34.857532745239645)],
+    "Cos": [(1.5708965838745292, 2.270896583874529),
+            (32.98672726136512, 33.286727261365115),
+            (315.7300943587804, 316.43009435878037)],
+}
+
+
+@pytest.mark.parametrize("op", ["Sin", "Cos"])
+def test_sin_and_cos_rows_next_to_an_inflection_point_hold_the_function(
+        tmp_path, op):
+    """Soundness: Sin and Cos on a Star through `reach_pytorch_model` of
+    the one-node graph, on ranges that start a little above an inflection
+    point, proved as in the cells above. Catches a tangent or chord row of
+    the Star rule that is stored at its float64 value, with no margin for
+    the rounding of the function's values, of the slope and of the row's
+    own arithmetic."""
+    found = unproved(_model(tmp_path, op), op, "Star",
+                     _NEAR_AN_INFLECTION_POINT[op], limit=None)
+    assert not found, (f"{op} on Star: not proved:\n  " + "\n  ".join(found))
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
+@pytest.mark.parametrize("op", ["Sin", "Cos"])
+def test_sin_and_cos_carry_the_rounding_radius_of_their_input(op, kind):
+    """Soundness: a Star and a Zono of the interval [1/4, 5/4] with the
+    rounding radius r = 1e-5 stand for an exact set that can reach 1/4 - r
+    and 5/4 + r (r read as the fraction of its float). Sin and Cos are
+    monotone there, so the true outputs reach f(1/4 - r) and f(5/4 + r).
+    The bounds of the result of `reach_layer`, which are widened by the
+    result's rounding radius, must hold the 100-bit enclosure of both, with
+    no slack. Catches a rule that drops the radius of its input."""
+    r = 1e-5
+    if kind == "Star":
+        input_set = Star._trusted(
+            np.array([[0.75, 0.5]]), np.zeros((0, 1)), np.zeros((0, 1)),
+            -np.ones((1, 1)), np.ones((1, 1)), rounding_radius=np.array([r]),
+            token=next_token())
+    else:
+        input_set = Zono._trusted(np.array([[0.75]]), np.array([[0.5]]),
+                                  rounding_radius=np.array([r]))
+    sets = reach_layer(OnnxFunction(op), [input_set], "approx")
+    low, high = sets[0].bounds()
+    low, high = Fraction(float(low.ravel()[0])), Fraction(float(high.ravel()[0]))
+    for x in (Fraction(1, 4) - Fraction(r), Fraction(5, 4) + Fraction(r)):
+        ends = proof.value(proof.chain(_OPS[op][2]), [x])
+        assert low <= ends[0][0] and ends[1][0] <= high, (
+            f"{op} on a {kind} of radius {r}: the bounds [{float(low)!r}, "
+            f"{float(high)!r}] miss {op}({float(x)!r}) = {float(ends[0][0])!r}")
+
+
 # --------------------------------------------------------------------------- #
 # Softmax                                                                       #
 # --------------------------------------------------------------------------- #
@@ -473,8 +530,10 @@ def test_sin_far_from_zero_on_less_than_a_period_holds_its_maximum(
 # widths from 1e-6 to 1 (a bound computed by round-to-nearest lands inside
 # about half the time); saturated logits, where float64 gives 1.0 for a value
 # below 1 on every IEEE machine; one point, where no input range is padded;
-# and equal logits, where every value is 1/n, a float64 number, so a correct
-# kernel returns it exactly (the neighbour that shows the reference right).
+# far logits, whose differences leave the range of exp, so that a value lies
+# below the smallest normal number or rounds to 0; and equal logits, where
+# every value is 1/n, a float64 number, so a correct kernel returns it
+# exactly (the neighbour that shows the reference right).
 def _softmax(xs):
     """Softmax of a list of intervals in the proof's interval arithmetic:
     entry i is 1 / sum_j exp(x_j - x_i)."""
@@ -504,6 +563,11 @@ def _softmax_boxes(family):
         rng = np.random.default_rng(20261114)
         points = [rng.uniform(-4.0, 4.0, int(n)) for n in (2, 3, 4, 3)]
         return [(x, x.copy()) for x in points]
+    if family == "far":
+        return [(np.array(lo), np.array(hi)) for lo, hi in (
+            ([-1000.0, 0.0], [-1000.0, 0.0]),
+            ([709.5, 709.5, 709.5, 0.0], [709.5, 709.5, 709.5, 0.0]),
+            ([-500.0, -500.0], [500.0, 500.0]))]
     if family == "equal":
         return [(np.zeros(2), np.zeros(2)), (np.full(4, 0.75), np.full(4, 0.75)),
                 (np.full(4, -2.5), np.full(4, -2.5))]
@@ -579,43 +643,28 @@ def softmax_misses(tmp_path, route, kind, family, limit=SHOWN):
     return found if answered else None
 
 
-_SOFTMAX_BOUND_AT_ITS_COMPUTED_VALUE = known_bug(
-    7, "the Softmax bounds are computed from exp and division by "
-       "round-to-nearest with no outward step (softmax_reach._softmax_bounds "
-       "for reach_layer on a Box and on a Star, correlated_row_softmax_bounds "
-       "for every model reach of a Softmax node), so a bound can lie inside "
-       "the exact least or greatest value of its entry by up to 2.75e-16: "
-       "about half the bounds on random boxes, and on saturated logits the "
-       "least value of the leading entry, which float64 rounds to 1.0")
-
 _SOFTMAX_CELLS = []
 for _route in ("reach_layer", "Sequential", "NeuralNetwork", "onnx11",
                "onnx13"):
     for _kind in ("Box", "Zono", "Star"):
-        for _family in ("random", "saturated", "point", "equal"):
-            # Passing today: equal logits everywhere (exact values); the
-            # dispatcher's Star kernel on random boxes, whose input ranges it
-            # pads by 1e-7 before the bounds; reach_layer on a Zono, which
-            # refuses.
-            sound = (_family == "equal"
-                     or (_route == "reach_layer" and _kind == "Zono")
-                     or (_route == "reach_layer" and _kind == "Star"
-                         and _family == "random"))
-            # One marked cell per kernel that computes the bound, on the
-            # saturated family (inside on every IEEE machine): softmax_box
-            # and softmax_star through reach_layer, softmax_attn_box, _zono
-            # and _star through the ONNX graph at opset 13. The other routes
-            # reach the same three kernels, and the random and point
-            # families run the same lines; their marked cells were removed
-            # as excess expected failures, and every route keeps its
-            # neighbours.
-            if not sound and not (_family == "saturated"
-                                  and _route in ("reach_layer", "onnx13")):
-                continue
-            _SOFTMAX_CELLS.append(pytest.param(
-                _route, _kind, _family,
-                marks=() if sound else _SOFTMAX_BOUND_AT_ITS_COMPUTED_VALUE,
-                id=f"{_route}-{_kind}-{_family}"))
+        for _family in ("random", "saturated", "point", "equal", "far"):
+            # Every route on equal logits (exact values, the neighbour that
+            # shows the reference right); reach_layer on random boxes for a
+            # Zono (refused) and a Star; and the saturated and far families,
+            # where a bound by round-to-nearest lies inside on every IEEE
+            # machine, on the two entries of the rule: reach_layer (no tensor
+            # shape) and the ONNX graph at opset 13. The other routes reach
+            # the same rule, and the random and point families run the same
+            # lines.
+            kept = (_family == "equal"
+                    or (_route == "reach_layer" and _kind == "Zono")
+                    or (_route == "reach_layer" and _kind == "Star"
+                        and _family == "random")
+                    or (_family in ("saturated", "far")
+                        and _route in ("reach_layer", "onnx13")))
+            if kept:
+                _SOFTMAX_CELLS.append(pytest.param(
+                    _route, _kind, _family, id=f"{_route}-{_kind}-{_family}"))
 
 
 @pytest.mark.parametrize("route,kind,family", _SOFTMAX_CELLS)

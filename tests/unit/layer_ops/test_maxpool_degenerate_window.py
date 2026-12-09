@@ -19,6 +19,7 @@ import torch.nn as nn
 
 from n2v.sets import ImageStar
 from n2v.nn.layer_ops import maxpool2d_reach
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _sparse_image_star(H, W, C, base_value, perturbed, eps):
@@ -40,7 +41,7 @@ def test_all_equal_window_adds_no_predicate():
     assert istar.nVar == 0
 
     layer = nn.MaxPool2d(2, 2)
-    out = maxpool2d_reach.maxpool2d_star(layer, [istar], method="approx")
+    out = maxpool2d_reach.maxpool2d_star_approx(layer, [istar], NodeInputs(), RuleOptions())
 
     assert len(out) == 1
     # Constant input -> constant output -> still zero predicates (no blowup).
@@ -57,7 +58,7 @@ def test_sparse_perturbation_adds_few_predicates():
     assert istar.nVar == 1
 
     layer = nn.MaxPool2d(2, 2)
-    out = maxpool2d_reach.maxpool2d_star(layer, [istar], method="approx")
+    out = maxpool2d_reach.maxpool2d_star_approx(layer, [istar], NodeInputs(), RuleOptions())
 
     # nVar must stay tiny: 1 input predicate + at most a handful of windows
     # that genuinely straddle the max (here: a single window over one channel).
@@ -74,7 +75,7 @@ def test_maxpool_approx_is_sound_over_samples():
                                eps=0.4)
 
     layer = nn.MaxPool2d(2, 2)
-    out = maxpool2d_reach.maxpool2d_star(layer, [istar], method="approx")[0]
+    out = maxpool2d_reach.maxpool2d_star_approx(layer, [istar], NodeInputs(), RuleOptions())[0]
     rl, ru = out.estimate_ranges()
     rl = np.asarray(rl).flatten()
     ru = np.asarray(ru).flatten()

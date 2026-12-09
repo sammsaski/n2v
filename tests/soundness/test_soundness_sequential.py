@@ -43,15 +43,6 @@ Layout. Flat sets are in the tensor's row-major order. Image inputs are
 (height, width, channel) order by the set; an image output (AvgPool2d alone)
 is compared with ``out_chw`` and its exact pieces are permuted to the stored
 order.
-
-Defects of today's library marked here (strict expected failures):
-
-- REACH-9 (PLAN step 7) on the Sequential branch of every router: a subclass
-  of ``nn.Sequential`` whose forward is not the stock one is walked as if it
-  were; ``test_a_sequential_subclass_refuses_or_holds_every_output``.
-- REACH-10 (PLAN step 7): ``precomputed_bounds`` given for a Sequential reach
-  every child, and a second ReLU reads them as its own;
-  ``test_precomputed_bounds_given_to_a_sequential_refuse_or_hold_every_output``.
 """
 
 import numpy as np
@@ -65,7 +56,6 @@ from tests._oracles import rational as R
 from tests.cell_support import (assert_covered, flat_box, flat_set,
                                 hwc_index, reach_model, reach_one_layer,
                                 replay_torch, samples)
-from tests.known_bugs import known_bug
 from tests.soundness.test_soundness_flatten import _SHAPE, _picking_linear
 from tests.soundness.test_soundness_identity_ops import (_flat_inputs,
                                                          _image_inputs)
@@ -229,14 +219,6 @@ def test_relax_factor_zero_reaches_the_relu_inside_a_sequential():
     assert_covered(result, replay_torch(model, points, (1, _N_IN)), what)
 
 
-_BOUNDS_HANDED_TO_EVERY_CHILD = known_bug(
-    7, "reach_layer of an nn.Sequential hands the precomputed_bounds option "
-       "to every child: a second ReLU reads the bounds of the Sequential's "
-       "input as its own pre-activation bounds, a neuron whose real range "
-       "reaches above 0 is taken as inactive and set to 0, and true outputs "
-       "lie outside the result")
-
-
 def _bounds_cell(children):
     """``(model, lo, hi)``: the box x0 in [-1, 1], x1 in [-2, -1/2], and the
     Sequential ``ReLU`` or ``ReLU, Linear, ReLU`` whose Linear maps
@@ -256,10 +238,8 @@ def _bounds_cell(children):
 @pytest.mark.parametrize("children,method", [
     pytest.param("ReLU", "approx", id="one-relu-approx"),
     pytest.param("ReLU", "exact", id="one-relu-exact"),
-    pytest.param("ReLU-Linear-ReLU", "approx", id="two-relus-approx",
-                 marks=_BOUNDS_HANDED_TO_EVERY_CHILD),
-    pytest.param("ReLU-Linear-ReLU", "exact", id="two-relus-exact",
-                 marks=_BOUNDS_HANDED_TO_EVERY_CHILD)])
+    pytest.param("ReLU-Linear-ReLU", "approx", id="two-relus-approx"),
+    pytest.param("ReLU-Linear-ReLU", "exact", id="two-relus-exact")])
 def test_precomputed_bounds_given_to_a_sequential_refuse_or_hold_every_output(
         children, method):
     """``reach_layer(nn.Sequential(...), [star], method,
@@ -301,13 +281,6 @@ class _Block(nn.Sequential):
     """A subclass of ``nn.Sequential`` that keeps the stock forward."""
 
 
-_SUBCLASS_FORWARD_IGNORED = known_bug(
-    7, "reach_layer matches a subclass of nn.Sequential by isinstance and "
-       "walks its children whatever its own forward computes: a residual "
-       "block x + children(x) is answered as children(x), and the true "
-       "outputs lie outside the result")
-
-
 def _small_linear(seed):
     """Linear(4, 4) with a bias and dyadic weights in [-1/4, 1/4], steps of
     1/16: the children move the input by little, so in the residual block
@@ -321,8 +294,7 @@ def _small_linear(seed):
 def _subclass_cells():
     cells = []
     for kind in _ROUTER_KINDS:
-        cells.append(pytest.param(kind, "own", id=f"{kind}-own-forward",
-                                  marks=_SUBCLASS_FORWARD_IGNORED))
+        cells.append(pytest.param(kind, "own", id=f"{kind}-own-forward"))
         cells.append(pytest.param(kind, "stock", id=f"{kind}-stock-forward"))
     return cells
 

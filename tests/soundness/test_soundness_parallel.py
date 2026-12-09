@@ -18,6 +18,7 @@ import numpy as np
 import n2v
 from n2v.sets import Star, Box, Hexatope, Octatope
 from n2v.config import config_context, set_parallel
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 class TestParallelLPSoundness:
@@ -543,6 +544,6 @@ def test_parallel_exact_relu_never_drops_a_star_whose_job_fails(n_workers):
                            bad.predicate_ub)
     with pytest.raises(RuntimeError, match="injected"):
         reach_layer_out = _relu_reach.relu_star_exact(
-            sets, parallel=True, n_workers=n_workers)
+            None, sets, NodeInputs(), RuleOptions(parallel=True, n_workers=n_workers))
         pytest.fail(f"returned {len(reach_layer_out)} sets although the "
                     f"ReLU of one input star failed")

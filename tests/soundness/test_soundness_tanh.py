@@ -2,15 +2,16 @@
 the input set is a member of a returned set.
 
 Tanh has no exact rule. The approx rules are a relaxation by tangent and
-secant rows on a Star and an ImageStar (``_s_curve_single_star_approx`` of
-``sigmoid_reach.py``, which Sigmoid shares), the interval [f(lb), f(ub)] on a
-Zono and an ImageZono, and the interval of the end values moved outward on a
-Box. Hexatope and Octatope have no rule and must refuse. An ONNX Tanh node is
-an ``OnnxFunction`` wrapping ``torch.tanh``, which the dispatcher routes by
-the function it wraps. The cells below say which of these each one checks
-and which bug it catches; the references are described above them. One-ulp
-rounding of the bounds is held by ``tests/contracts/test_smooth_rounding.py``,
-``method="exact"`` on a Star by
+secant rows on a Star and an ImageStar (``s_curve_star``, which Sigmoid
+shares), on a Zono and an ImageZono the input times the smallest slope on
+each entry's range plus a band (``s_curve_zono``), and the interval of the
+end values moved outward on a Box. Hexatope and Octatope have no rule and
+must refuse. An ONNX Tanh node is an ``OnnxFunction`` wrapping
+``torch.tanh``, which the dispatcher routes by the function it wraps. The
+cells below say which of these each one checks and which bug it catches;
+the references are described above them. One-ulp rounding of the bounds
+is held by ``tests/contracts/test_smooth_rounding.py``, ``method="exact"``
+on a Star by
 ``tests/contracts/test_reach_coverage.py::test_exact_refuses_a_layer_with_no_exact_rule``.
 """
 
@@ -45,11 +46,16 @@ from n2v.nn.layer_ops.dispatcher import reach_layer
 # image results are compared after the conversion ``assert_covered`` makes     #
 # with ``out_chw``.                                                            #
 # =========================================================================== #
+from fractions import Fraction
 from itertools import product as _cartesian
 
 import pytest
+from mpmath import mpf
 from onnx import helper
 
+from n2v.nn.layer_ops.tanh_reach import TANH, tanh_star_approx, tanh_zono_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -131,18 +137,13 @@ def test_tanh_on_a_set_of_constants_covers_float64(kind):
                    what)
 
 
-@known_bug(
-    7, "the Tanh Star kernel returns no set for a Star of dimension 0 (its "
-       "one member, the empty vector, has the empty output), so the result "
-       "says the input is empty (registry EMPTY-6)")
 def test_tanh_on_a_star_of_dimension_zero_is_not_dropped():
     """A Star of dimension 0 over a non-empty predicate polytope is not empty,
     so ``reach_layer`` must return a set for it, or refuse it with
     ``ValueError``; no sets at all is the answer "empty", which a
-    specification check reads as a proof. Today the shared Star kernel
-    returns None for it and ``tanh_star_approx`` drops it. Catches a kernel
-    that drops an input set it has not certified empty. Neighbour that
-    passes today: ``test_tanh_on_a_set_of_constants_covers_float64[Star]``."""
+    specification check reads as a proof. Catches a kernel that drops an
+    input set it has not certified empty. Neighbour:
+    ``test_tanh_on_a_set_of_constants_covers_float64[Star]``."""
     star = Star(np.zeros((0, 2)), np.array([[1.0], [-1.0]]), np.ones((2, 1)),
                 -np.ones((1, 1)), np.ones((1, 1)))
     if star.dim != 0:
@@ -418,3 +419,180 @@ def test_tanh_between_two_affine_layers_holds_every_output(tmp_path, entry,
         result = _prove([P.linear(_W1, _B1), P.TANH, P.linear(_W2, _B2)],
                         input_set, what)(out)
         assert result.proved, f"{what}: {result}"
+
+
+# --------------------------------------------------------------------------- #
+# Direct calls of the rules                                                     #
+#                                                                              #
+# The reference is the 100-bit enclosure of tanh at chosen exact inputs        #
+# (interval_proof.value). Every corner of it must be a member of the returned  #
+# set read with its rounding radius (rational.Membership), decided in          #
+# rationals with no slack.                                                     #
+# --------------------------------------------------------------------------- #
+_RULES = {"Star": tanh_star_approx, "Zono": tanh_zono_approx}
+
+
+def _missed(out, inputs):
+    """The exact inputs (lists of Fractions) of which a corner of the
+    enclosure of the output is not in the one returned set."""
+    if len(out) != 1:
+        pytest.fail(f"{len(out)} sets returned for one input set")
+    holder = R.Membership(R.star(out[0]))
+    enclose = P.chain(P.TANH)
+    missed = []
+    for x in inputs:
+        low, high = P.value(enclose, x)
+        corners = _cartesian(*[sorted({a, b}) for a, b in zip(low, high)])
+        if not all(holder(list(c)) for c in corners):
+            missed.append([float(v) for v in x])
+    return missed
+
+
+def _without_finite_bounds(kind):
+    """A set with an entry that has no finite bound, and exact inputs of it.
+    The Star: entry 0 is a predicate variable a with no bound and no row,
+    entry 1 the constant 1/2, entry 2 a variable b in [-1, 1]. The Zono:
+    entry 0 is 1e308 + 1e308 e, whose upper bound overflows to +inf, and
+    entry 1 is e' in [-1, 1]."""
+    if kind == "Star":
+        star = Star(np.array([[0.0, 1.0, 0.0], [0.5, 0.0, 0.0],
+                              [0.0, 0.0, 1.0]]),
+                    np.array([[0.0, 1.0], [0.0, -1.0]]), np.ones((2, 1)),
+                    np.array([[-np.inf], [-1.0]]), np.array([[np.inf], [1.0]]))
+        return star, [[Fraction(a), Fraction(1, 2), Fraction(b)]
+                      for a in (-800, -30, 0, 30, 800) for b in (-1, 0, 1)]
+    zono = Zono(np.array([[1e308], [0.0]]),
+                np.array([[1e308, 0.0], [0.0, 1.0]]))
+    return zono, [[Fraction(1e308) * (1 + e), Fraction(b)]
+                  for e in (-1, 0, Fraction(1, 2)) for b in (-1, 1)]
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
+def test_tanh_on_an_entry_without_finite_bounds_holds_its_range(kind):
+    """Soundness test. The rule called directly on a set with an entry that
+    has no finite bound (a Star over a predicate variable with no bound and
+    no row; a Zono whose bound overflows), beside a constant entry and an
+    entry over a bounded variable: the returned set must hold the true
+    outputs at inputs from -800 to 800 in the unbounded entry. Catches
+    rows written from the function and its slope at an infinite end (NaN
+    rows, which the Star constructor refuses) and an unbounded entry given
+    a range narrower than the function's."""
+    input_set, inputs = _without_finite_bounds(kind)
+    out = _RULES[kind](None, [input_set], NodeInputs(), RuleOptions())
+    missed = _missed(out, inputs)
+    assert not missed, (f"Tanh on a {kind} with an unbounded entry: the "
+                        f"true output is not held at the inputs {missed}")
+
+
+def _with_a_radius(kind):
+    """A set built by the trusted constructor with a rounding radius, and
+    points of the exact set it stands for. Three entries over one variable
+    a in [-1, 1]: entry 0 is a with radius 1e-3 (across 0), entry 1 the
+    constant 1 with radius 1e-3, entry 2 is 3/2 + a/2 with radius 1/2 (on
+    [1, 2], so the exact inputs reach [1/2, 5/2], where the slope is
+    larger than anywhere on [1, 2]). The points are the stored points at
+    a = -1, 0, 1, each moved by plus or minus the radius in every entry."""
+    radius = np.array([1e-3, 1e-3, 0.5])
+    c = np.array([0.0, 1.0, 1.5])
+    g = np.array([1.0, 0.0, 0.5])
+    if kind == "Star":
+        input_set = Star._trusted(
+            np.column_stack([c, g]), np.array([[1.0], [-1.0]]),
+            np.ones((2, 1)), -np.ones((1, 1)), np.ones((1, 1)),
+            rounding_radius=radius, token=next_token())
+    else:
+        input_set = Zono._trusted(c.reshape(-1, 1), g.reshape(-1, 1),
+                                  rounding_radius=radius)
+    F = [Fraction(v) for v in radius]
+    inputs = [[Fraction(ci) + Fraction(gi) * a + s * r
+               for ci, gi, s, r in zip(c, g, signs, F)]
+              for a in (-1, 0, 1) for signs in _cartesian((-1, 1), repeat=3)]
+    return input_set, inputs
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
+def test_tanh_on_a_set_with_a_rounding_radius_holds_the_exact_inputs(kind):
+    """Soundness test. The rule called directly on a Star and a Zono that
+    carry a rounding radius: tanh of every point within the radius of a
+    stored point must be in the result read with its own radius. Catches
+    the input's radius dropped, a radius multiplied by the slope on the
+    stored range instead of the range that holds the radius, and a
+    constant entry whose radius covers only the rounding of its value."""
+    input_set, inputs = _with_a_radius(kind)
+    out = _RULES[kind](None, [input_set], NodeInputs(), RuleOptions())
+    missed = _missed(out, inputs)
+    assert not missed, (f"Tanh on a {kind} with a rounding radius: the "
+                        f"true output is not held at the inputs {missed}")
+
+
+def test_tanh_on_a_narrow_star_above_zero_holds_its_value():
+    """Soundness test. The Star rule called directly on one entry
+    x = c + r a, a in [-1, 1], with c = 11.250096013955245 and
+    r = 0.011250096013955246: above 0, where tanh is concave and within
+    4e-10 of 1, so the chord row below the graph lies within float64
+    rounding of it at the lower end. tanh(x) at a = -1, 0, 1 must be in the
+    result, decided in rationals with no slack. Catches that chord row
+    anchored at the upper end of the enclosure of tanh(l), l the lower end
+    of the range, instead of its lower end: the row then lies above
+    tanh(c - r) by a few units in the last place."""
+    c, r = 11.250096013955245, 0.011250096013955246
+    star = Star(np.array([[c, r]]), np.array([[1.0], [-1.0]]),
+                np.ones((2, 1)), -np.ones((1, 1)), np.ones((1, 1)))
+    out = tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
+    missed = _missed(out, [[Fraction(c) + Fraction(r) * a]
+                           for a in (-1, 0, 1)])
+    assert not missed, ("Tanh on a narrow Star above 0: the true output is "
+                        f"not held at the inputs {missed}")
+
+
+@pytest.mark.parametrize("lo,hi", [(-1.0, 1.0), (-1.0, 2.0), (3.0, 8.0),
+                                   (10.0, 15.0), (-0.001, 0.001)])
+def test_tanh_on_a_zono_holds_entries_that_share_a_generator(lo, hi):
+    """Soundness test of the Zono rule, which keeps the input's generators.
+    Two entries x and 2 x over one generator, x on [lo, hi]: the true
+    output (tanh(x), tanh(2 x)) at the ends and at seven inner points must
+    be in the result. Catches a slope above the smallest slope on an
+    entry's range (the line through the output then leaves the graph at
+    one end) and outputs tied to the wrong generator."""
+    c, g = (lo + hi) / 2, (hi - lo) / 2
+    zono = Zono(np.array([[c], [2 * c]]), np.array([[g], [2 * g]]))
+    out = tanh_zono_approx(None, [zono], NodeInputs(), RuleOptions())
+    inputs = [[x, 2 * x] for x in (Fraction(c) + Fraction(g) * Fraction(k, 4)
+                                   for k in range(-4, 5))]
+    missed = _missed(out, inputs)
+    assert not missed, (f"Tanh on a Zono of x and 2 x over [{lo}, {hi}]: "
+                        f"the true output is not held at the inputs {missed}")
+
+
+def _exact_slope(x):
+    """An interval (oracle precision) around the slope of tanh at the float
+    x: 4 e / (1 + e)^2 with e = exp(-2 |x|), with no cancellation."""
+    e = P.IV.exp(-2 * abs(P.IV.mpf(x)))
+    return 4 * e / (1 + e) ** 2
+
+
+@pytest.mark.parametrize("x", [
+    0.0, 1e-8, 0.5, 1.0, 10.0, 15.0, 18.0, 18.5, 19.0, 20.0, 30.0, 100.0,
+    800.0])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_tanh_bounds_of_the_value_and_the_slope_hold_the_exact_ones(x, sign):
+    """Soundness test of TANH, the function as the rules read it: its
+    bounds of the value and of the slope at a float64 point must hold the
+    exact tanh and its slope there (interval arithmetic of the oracle),
+    from 0 into saturation. Catches a slope computed as 1 - t^2 from the
+    float64 value t, which falls below the true slope near x = 18 and is 0
+    from x = 19."""
+    x = sign * x
+    (low,), (high,) = P.value(P.chain(P.TANH), [Fraction(x)])
+    lo, hi = TANH.enclosure(np.array([x]))
+    assert Fraction(lo[0]) <= low and high <= Fraction(hi[0]), (
+        f"tanh({x!r}) is about {float(low)!r}, outside the bounds "
+        f"[{lo[0]!r}, {hi[0]!r}]")
+    exact = _exact_slope(x)
+    # The slope is at most 1, its value at 0; the oracle's interval
+    # does not resolve that within 2^-100 of 0.
+    upper = min(exact.b, mpf(1))
+    lo, hi = TANH.slope(np.array([x]))
+    assert mpf(lo[0]) <= exact.a and upper <= mpf(hi[0]), (
+        f"the slope at {x!r} is about {float(exact.a)!r}, outside the "
+        f"bounds [{lo[0]!r}, {hi[0]!r}]")

@@ -424,10 +424,21 @@ class TestMonteCarloUnitValues:
 
     @pytest.mark.parametrize('method', ['exact', 'mc'])
     def test_empty_star_has_volume_zero(self, method):
-        """``Star()`` holds no point. Catches an empty-star test that looks
-        only for ``V is None`` (the empty constructor stores a 0 x 0
-        array)."""
-        v = star_volume(Star(), method=method, n_samples=100)
+        """A star whose rows ask a_1 <= -1 and a_1 >= 1 holds no point,
+        although its V is an ordinary 2 x 3 matrix and its predicate box is
+        finite. Catches an empty-star test that looks only at V."""
+        star = Star(np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+                    np.array([[1.0, 0.0], [-1.0, 0.0]]), np.array([[-1.0], [-1.0]]),
+                    -2.0 * np.ones((2, 1)), 2.0 * np.ones((2, 1)))
+        v = star_volume(star, method=method, n_samples=100)
+        assert v.mean == 0.0 and v.ci_high == 0.0, v
+
+    @pytest.mark.parametrize('method', ['exact', 'mc'])
+    def test_star_of_dimension_zero_has_volume_zero(self, method):
+        """Unit test of star_volume: a star with no entry (V is 0 x 1) has
+        volume 0. Catches a volume that reads the first entry of a star
+        that has none."""
+        v = star_volume(Star(np.zeros((0, 1))), method=method, n_samples=100)
         assert v.mean == 0.0 and v.ci_high == 0.0, v
 
 

@@ -214,10 +214,6 @@ _SATURATED = {
     "Tanh": (nn.Tanh, proof.TANH, 20.0, 40.0),
     "Sigmoid": (nn.Sigmoid, proof.SIGMOID, 40.0, 80.0),
 }
-_SATURATED_INTERVAL_IS_A_POINT = known_bug(
-    7, "the Zono rule for Sigmoid and Tanh stores [f(lb), f(ub)] as float64 "
-       "computes them: on a saturated range both are 1.0, the reach set is "
-       "the point 1, and the next layer maps it to the point 0")
 _CONSTANT_NEURON_IS_A_POINT = known_bug(
     7, "a neuron whose input is one value gets f of it as float64 computes "
        "it: 1.0 here, which the next layer maps to the point 0")
@@ -226,7 +222,7 @@ _CONSTANT_NEURON_IS_A_POINT = known_bug(
 @pytest.mark.parametrize("activation", sorted(_SATURATED))
 @pytest.mark.parametrize("inputs,kind", [
     ("range", "Star"),
-    pytest.param("range", "Zono", marks=_SATURATED_INTERVAL_IS_A_POINT),
+    ("range", "Zono"),
     ("range", "Box"),
     pytest.param("point", "Star", marks=_CONSTANT_NEURON_IS_A_POINT),
     pytest.param("point", "Zono", marks=_CONSTANT_NEURON_IS_A_POINT),

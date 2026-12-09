@@ -2,23 +2,24 @@
 
 What the file covers. Softmax reaches n2v in two ways.
 
-- The torch layer ``nn.Softmax`` through the dispatcher (``reach_layer``)
-  runs ``softmax_star`` or ``softmax_box`` (``n2v/nn/layer_ops/
-  softmax_reach.py``): one softmax over the whole flat vector, for ``dim``
-  -1, 1 or None; another axis is refused, and so are Zono, Hexatope and
-  Octatope. Cells: Star, Box and a Star with a binding row that is not a box
+- The torch layer `nn.Softmax` through the dispatcher (`reach_layer`)
+  runs `softmax_star_approx` or `softmax_box_approx`
+  (`n2v/nn/layer_ops/softmax_reach.py`) on a set without a tensor shape:
+  one softmax over the whole flat vector, for `dim` -1, 1 or None; another
+  axis is refused, and so are Zono, Hexatope, Octatope and image sets.
+  Cells: Star, Box and a Star with a binding row that is not a box
   row; one input set and three at once; every accepted ``dim``; logits far
   apart (the box times 8) and a Star with more predicate variables than
-  entries; the LP solver of the range LPs on a badly scaled Star; an
-  ImageStar of one pixel (whose stored order is the channel order); Linear,
-  Softmax, Linear as one ``nn.Sequential``; the refusals, among them
-  ``method='exact'`` on a Box (strict expected failure).
+  entries; the LP solver of the range LPs on a badly scaled Star; Linear,
+  Softmax, Linear as one ``nn.Sequential``; the refusals, among them an
+  ImageStar of one pixel and ``method='exact'`` on a Box (strict expected
+  failure).
 - A Softmax node of a model (ONNX Softmax of opset 13, ONNX Softmax of
   opset 11, ``nn.Softmax`` in a traced torch model) on a flat set whose
   tensor shape is known goes to ``_handle_softmax_flat`` in
   ``n2v/nn/reach.py``. It bounds a softmax over one axis (opset 13 and
   torch) or over the flattened tail from the axis on (opset 11 and earlier)
-  with ``softmax_attn_star``, ``softmax_attn_zono`` or ``softmax_attn_box``.
+  with the same rules, given the tensor shape and the axis.
   Cells: shapes (1, 6), (1, 2, 3), (1, 3, 2) and (1, 2, 3, 2); the last
   axis, an earlier one, the batch axis, negative axes and the default axis
   of each opset (every case on a Star, the cases that reach another line of
@@ -52,7 +53,7 @@ unit in the last place (registry row ROUND-6, marked in
 ``tests/contracts/test_smooth_rounding.py`` and
 ``test_soundness_range_rounding.py``); a model input without a batch axis
 (registry row SHAPE-1, ``test_soundness_tensor_shape.py``); the outward pad
-of the range LPs of ``softmax_star`` (no
+of the range LPs of the Star rule (no
 point and slack of these cells can see a pad of 1e-7, a rounding-size check
 of the ROUND-6 family once ROUND-6 is fixed).
 
@@ -81,6 +82,7 @@ apart in the stored (height, width, channel) order of the input set.
 """
 
 import itertools
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -90,9 +92,16 @@ import torch.nn.functional as F
 from onnx import helper
 from scipy.optimize import linprog
 
+from n2v.errors import UnsupportedError
+from n2v.nn.layer_ops.softmax_reach import (softmax_star_approx,
+                                            softmax_zono_approx)
+from n2v.nn.reach import reach_pytorch_model
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
+from tests._oracles import interval_proof as proof
+from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_set,
                                 image_set, image_split_cover, pixel_box,
@@ -300,15 +309,16 @@ def _scaled_star(seed=93, scale=1e4):
 
 @pytest.mark.parametrize("lp_solver", [None, "highs", "SCS"])
 def test_softmax_layer_on_a_badly_scaled_star_under_each_lp_solver(lp_solver):
-    """The range LPs of ``softmax_star`` are bounds: they must run on HiGHS
-    whatever ``lp_solver`` asks for. On this star the first-order solver SCS
+    """The range LPs of the Star rule (`ranges='lp'`) are bounds: they must
+    run on HiGHS whatever `lp_solver` asks for. On this star the first-order solver SCS
     misses the ends of the logit ranges by up to 0.5 (measured against
     scipy's HiGHS), so a kernel that hands the caller's solver to its range
     LPs loses the outputs of the extreme points the replay includes. The
     outward pad of those ranges is not seen here: the extreme points are
     pulled inward by one part in a million, more than the pad."""
     star, points = _scaled_star()
-    options = {} if lp_solver is None else {"lp_solver": lp_solver}
+    options = {"ranges": "lp"} if lp_solver is None else {
+        "ranges": "lp", "lp_solver": lp_solver}
     what = f"Softmax on a badly scaled Star, lp_solver={lp_solver}"
     out = reach_one_layer(nn.Softmax(dim=-1), [star], "approx", what,
                           **options)
@@ -318,21 +328,19 @@ def test_softmax_layer_on_a_badly_scaled_star_under_each_lp_solver(lp_solver):
 
 @pytest.mark.parametrize("parts", [1, 3], ids=["one set", "three sets"])
 def test_softmax_layer_on_a_one_pixel_image_star(parts):
-    """An ImageStar of one pixel and four channels: its stored (height,
-    width, channel) order is the channel order, so the softmax over the
-    channels (``dim=1`` of a (1, 4, 1, 1) tensor) is one softmax over the
-    stored vector, which the kernel computes after ``to_star``. Catches a
-    conversion of the ImageStar that loses or reorders entries, and a loop
-    over several ImageStars that stops after the first. The neighbour of the
-    marked cells for larger images in ``test_reach_coverage.py``."""
+    """API unit test: Softmax has no rule for an image set, so an ImageStar
+    is refused with ``UnsupportedError``, even one of one pixel and four
+    channels, whose stored (height, width, channel) order is the channel
+    order. A softmax over the stored vector would be right for this image
+    over the channels and wrong over the width (``dim=-1``, where every
+    output is 1), so the pixel count cannot decide the refusal. Catches an
+    ImageStar read as its flat star, alone or in a list of three."""
     lo, hi = pixel_box(4, 1, 1, seed=3)
     sets = ([image_set("ImageStar", lo, hi)] if parts == 1
             else image_split_cover("ImageStar", lo, hi, parts))
-    what = f"Softmax(dim=1) on {parts} one-pixel ImageStar"
-    out = reach_one_layer(nn.Softmax(dim=1), sets, "approx", what)
-    points = _points(lo.reshape(-1), hi.reshape(-1))
-    assert_covered(out, replay_torch(nn.Softmax(dim=1), points, [1, 4, 1, 1]),
-                   what)
+    with pytest.raises(UnsupportedError):
+        reach_one_layer(nn.Softmax(dim=1), sets, "approx",
+                        f"Softmax(dim=1) on {parts} one-pixel ImageStar")
 
 
 # Linear (3 -> 6), Softmax, Linear (6 -> 6, invertible, so it hides nothing).
@@ -385,11 +393,11 @@ _CHAIN_LAYER_CELLS = [
     for kind, parts, entry in _CHAIN_LAYER_CELLS])
 def test_softmax_layer_between_two_linear_layers(kind, parts, entry):
     """Linear, Softmax, Linear as one torch model, through the dispatcher
-    (which walks the ``nn.Sequential`` and runs ``softmax_star`` or
-    ``softmax_box``) and through the model entry (which traces the model and
-    sends the Softmax to ``_handle_softmax_flat``). The logits share the
-    input's predicate variables, so the range LPs of ``softmax_star`` read
-    the binding row, and the second Linear consumes the Softmax result.
+    (which walks the `nn.Sequential` and runs the Softmax rule on a set
+    without a tensor shape) and through the model entry (which traces the
+    model and sends the Softmax to `_handle_softmax_flat`). The logits share
+    the input's predicate variables, and the second Linear consumes the
+    Softmax result.
     Catches a Softmax result that the next layer cannot hold the outputs in
     (a bound that uses the wrong logit, a box over the wrong entries), the
     sets of one node handed to another, and a loop over the input sets that
@@ -463,7 +471,7 @@ def test_softmax_layer_refuses_another_axis(kind, dim):
     is the softmax of the feature axis of a (1, N) tensor only. A softmax
     over the batch axis or over an axis the flat vector does not have must
     be refused, not answered as a softmax over the wrong group. The Box
-    kernel calls the axis check on its own (``softmax_box``)."""
+    rule calls the axis check on its own."""
     with pytest.raises(NotImplementedError):
         reach_one_layer(nn.Softmax(dim=dim), [flat_set(kind, _LO, _HI)],
                         "approx", f"Softmax(dim={dim}) on {kind}")
@@ -565,6 +573,172 @@ def test_exact_softmax_model_on_a_set_with_no_exact_method_is_refused(kind):
 
 
 # --------------------------------------------------------------------------- #
+# The ranges of the logits: rounding radius, unbounded and empty stars          #
+# --------------------------------------------------------------------------- #
+def _radius_star():
+    """The stored set x0 in [-2**-10, 2**-10], x1 = 0, with the rounding
+    radius 0.5 in each entry: the set it stands for holds every point within
+    0.5 of the stored set, among them (0.5 + 2**-10, -0.5)."""
+    return Star._trusted(np.array([[0.0, 2.0 ** -10], [0.0, 0.0]]),
+                         np.array([[1.0], [-1.0]]), np.array([[1.0], [1.0]]),
+                         np.array([[-1.0]]), np.array([[1.0]]),
+                         rounding_radius=np.full(2, 0.5), token=0)
+
+
+def _group_softmax(n):
+    """The softmax over consecutive groups of n entries, in the oracle's
+    interval arithmetic: entry i of a group is 1 / sum_j exp(x_j - x_i)."""
+    def f(xs):
+        out = []
+        for k in range(0, len(xs), n):
+            group = xs[k:k + n]
+            out += [1 / sum(proof.IV.exp(xj - xi) for xj in group)
+                    for xi in group]
+        return out
+    return f
+
+
+def _missed(out, logits, n, before=()):
+    """The logit vectors (exact rationals) whose exact softmax over groups of
+    n entries, after the stages ``before``, enclosed at 100 bits, meets none
+    of the returned sets, decided in rationals on their rows."""
+    enclose = proof.chain(*before, proof.function(_group_softmax(n)))
+    computed = [rational.star(s) for s in out]
+    return [[float(v) for v in x] for x in logits
+            if not any(rational.meets_box(c, *proof.value(enclose, x))
+                       for c in computed)]
+
+
+@pytest.mark.parametrize("ranges", ["estimate", "lp"])
+def test_softmax_layer_holds_a_member_within_the_rounding_radius(ranges):
+    """Soundness test: the exact softmax of (0.5 + 2**-10, -0.5), a member of
+    the set that a star with the rounding radius 0.5 stands for, must meet
+    the returned set, with the logit ranges by interval estimate and by LP.
+    Catches ranges read from the stored set alone: its softmax lies within
+    3e-4 of 1/2, the member's first entry is 0.73."""
+    what = f"Softmax on a star with a rounding radius, {ranges} ranges"
+    out = reach_one_layer(nn.Softmax(dim=-1), [_radius_star()], "approx",
+                          what, ranges=ranges)
+    missed = _missed(out, [[0.5 + 2.0 ** -10, -0.5]], 2)
+    assert not missed, f"{what}: the exact softmax at {missed[0]} is outside"
+
+
+def test_softmax_zono_rule_holds_a_member_within_the_rounding_radius():
+    """Soundness test, a direct call of the Zono rule: the zonotope x0 in
+    [-2**-10, 2**-10], x1 = 0 with the rounding radius 0.5 in each entry
+    stands for a set that holds (0.5 + 2**-10, -0.5), whose exact softmax
+    must meet the returned set. Catches the bounds of the zonotope widened
+    by less than its full radius: with half the radius the upper bound of
+    the first entry is 0.62, the member's first entry is 0.73."""
+    zono = Zono._trusted(np.zeros((2, 1)), np.array([[2.0 ** -10], [0.0]]),
+                         rounding_radius=np.full(2, 0.5))
+    out = softmax_zono_approx(nn.Softmax(dim=-1), [zono], NodeInputs(),
+                              RuleOptions())
+    missed = _missed(out, [[0.5 + 2.0 ** -10, -0.5]], 2)
+    assert not missed, (f"Softmax on a Zono with a rounding radius: the exact "
+                        f"softmax at {missed[0]} is outside")
+
+
+# Linear(3, 2) in float64 whose outputs at x are sums of large terms, so the
+# Linear rule gives its result a rounding radius; the softmax of the two
+# outputs is near (0.57, 0.43).
+_RADIUS_W = np.array([[1234.5678, -987.6543, 456.789],
+                      [1234.5679, -987.6542, 456.7891]])
+_RADIUS_B = np.array([0.1, -0.2])
+_RADIUS_X = np.array([0.3, 0.7, -0.11])
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
+def test_softmax_after_a_linear_layer_holds_the_exact_output(kind):
+    """Soundness test: Linear then Softmax through ``reach_pytorch_model`` on
+    one input point; the exact output, enclosed at 100 bits by the oracle's
+    interval arithmetic, must meet the returned set, decided in rationals on
+    its rows (``rational.meets_box``). The Linear outputs carry a rounding
+    radius near 1e-13, which moves the softmax by about 1e-14, more than its
+    own outward rounding. Catches a Softmax rule that drops the radius of
+    its input."""
+    linear = nn.Linear(3, 2).double()
+    with torch.no_grad():
+        linear.weight.copy_(torch.tensor(_RADIUS_W))
+        linear.bias.copy_(torch.tensor(_RADIUS_B))
+    model = nn.Sequential(linear, nn.Softmax(dim=-1)).eval()
+    out = reach_pytorch_model(model, flat_set(kind, _RADIUS_X, _RADIUS_X),
+                              method="approx")
+    missed = _missed(out, [_RADIUS_X.tolist()], 2, before=(
+        proof.linear(_RADIUS_W.tolist(), _RADIUS_B.tolist()),))
+    assert not missed, (f"Linear then Softmax on a {kind} point: the exact "
+                        f"output is in none of the {len(out)} returned sets")
+
+
+def _open_star(empty=False, box=None):
+    """x0 = alpha, x1 = 0.5 over alpha >= 0, with no predicate box unless
+    ``box`` gives one: the first logit has no upper bound. ``empty`` adds
+    the row alpha <= -1, which leaves no alpha."""
+    V = np.array([[0.0, 1.0], [0.5, 0.0]])
+    C, d = np.array([[-1.0]]), np.array([[0.0]])
+    if empty:
+        C, d = np.array([[-1.0], [1.0]]), np.array([[0.0], [-1.0]])
+    lb, ub = (None, None) if box is None else (np.array([[box[0]]]),
+                                               np.array([[box[1]]]))
+    return Star(V, C, d, lb, ub)
+
+
+@pytest.mark.parametrize("ranges", ["estimate", "lp"])
+def test_softmax_rule_on_a_star_with_an_unbounded_logit_holds_every_member(
+        ranges):
+    """Soundness test, a direct call of the rule (``reach_layer`` gives every
+    star a finite predicate box first): the first logit has no upper bound;
+    the softmax of the members alpha = 0 to 1e6 must be in the returned set
+    (tolerance 0). Catches ranges that raise, or bounds that are NaN, where
+    a logit is unbounded."""
+    out = softmax_star_approx(nn.Softmax(dim=-1), [_open_star()], NodeInputs(),
+                              RuleOptions(ranges=ranges))
+    missed = _missed(out, [[a, 0.5] for a in (0.0, 0.5, 1.0, 10.0, 100.0,
+                                              1e3, 1e6)], 2)
+    assert not missed, (f"Softmax of an unbounded logit, {ranges}: the exact "
+                        f"softmax at {missed[0]} is outside")
+
+
+def test_softmax_rule_on_a_star_with_infinite_predicate_bounds_holds_every_member():  # noqa: E501
+    """Soundness test, a direct call of the rule over the rows of a (2, 3)
+    tensor: the rows of the star bound its three variables to [-1, 1], its
+    predicate box is infinite, so the interval estimate of every logit is
+    unbounded. The exact softmax of members must meet the returned set.
+    Catches NaN bounds from an infinite logit range."""
+    rng = np.random.default_rng(1)
+    V = np.hstack([rng.normal(size=(6, 1)), rng.normal(size=(6, 3))])
+    star = Star(V, np.vstack([np.eye(3), -np.eye(3)]), np.ones((6, 1)),
+                np.full((3, 1), -np.inf), np.full((3, 1), np.inf))
+    out = softmax_star_approx(
+        None, [star], NodeInputs(shapes=((2, 3),), arguments={"axis": -1}),
+        RuleOptions())
+    logits = [[Fraction(c) + sum(Fraction(g) * Fraction(a)
+                                 for g, a in zip(row, alpha))
+               for c, row in zip(V[:, 0], V[:, 1:])]
+              for alpha in rng.uniform(-1.0, 1.0, size=(16, 3))]
+    missed = _missed(out, logits, 3)
+    assert not missed, (f"Softmax of a star with infinite predicate bounds: "
+                        f"the exact softmax at {missed[0]} is outside")
+
+
+@pytest.mark.parametrize("ranges", ["estimate", "lp"])
+@pytest.mark.parametrize("box", [None, (-2.0, 2.0), (2.0, -2.0)],
+                         ids=["no predicate box", "predicate box",
+                              "inverted predicate box"])
+def test_softmax_rule_on_an_empty_star_returns_one_set(box, ranges):
+    """API unit test: an empty star is passed on, one set of two entries for
+    it and no error, without a predicate box, with the box [-2, 2] (the case
+    ``reach_layer`` hands to the rule) and with an inverted box. Catches a
+    rule that raises on a range LP with no solution or on crossed ranges."""
+    out = softmax_star_approx(nn.Softmax(dim=-1),
+                              [_open_star(empty=True, box=box)], NodeInputs(),
+                              RuleOptions(ranges=ranges))
+    assert len(out) == 1 and out[0].dim == 2, (
+        f"{len(out)} sets of dimensions {[s.dim for s in out]} for one empty "
+        f"star of two entries")
+
+
+# --------------------------------------------------------------------------- #
 # The graph operation: _handle_softmax_flat                                     #
 # --------------------------------------------------------------------------- #
 def _softmax_graph(tmp_path, shape, axis, opset, op="Softmax",
@@ -660,7 +834,7 @@ def test_softmax_on_an_input_of_another_shape_holds_every_output(
     near 0 and 1), and the shape a relaxation leaves, a Zono with more
     generators than entries and a Star with more predicate variables than
     entries, one of them tied to the first entry's variable by a binding
-    row. Through ``reach_layer`` (``softmax_star``, ``softmax_box``) and
+    row. Through `reach_layer` (no tensor shape) and
     through an opset-13 Softmax over axis 1 of (1, 2, 3) (the handler).
     Catches a bound helper that cuts the exponent differences (the box
     cells spread at most 4.5), a kernel that reads an entry's range from the
@@ -926,9 +1100,9 @@ def test_onnx_softmax_with_no_shape_record_refuses_or_holds_every_output(
     """A Softmax over the last axis of a (1, 2, 6) tensor in a model whose
     tensor-shape record is lost (SHAPE-8), reached with ``input_shape``: the
     handler has no shape and leaves the node to the dispatcher. It must
-    refuse, or every output must be covered. Today the generic rule of the
-    Star and the Box (``softmax_star``, ``softmax_box``) bounds one softmax
-    over all twelve entries; the Zono has no generic rule and is refused,
+    refuse, or every output must be covered. Today the rule of the Star and
+    the Box without a tensor shape bounds one softmax over all twelve
+    entries; the Zono has no generic rule and is refused,
     and with Flatten axis 1 the shape is recorded and the cell is sound:
     the passing neighbours."""
     path = _lost_shape_graph(tmp_path, flatten_axis)

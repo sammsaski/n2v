@@ -1,174 +1,271 @@
 """
-Pad layer reachability operations.
+Pad: the image in a frame of new rows and columns.
 
-Zero-padding is a linear operation: it adds zeros around the spatial
-dimensions of the image. The V tensor (and Zono center/generators) are
-padded with zeros along the spatial axes.
+A pad of the two spatial axes moves every entry of the image to a new place
+and fills the frame around it: with a constant (the mode 'constant'), or
+with copies of entries of the image (the modes 'reflect', 'replicate' and
+'circular', as torch.nn.functional.pad defines them). Each output entry is
+therefore either the constant or one input entry, so the image of an image
+star or an image zonotope is the set with the same predicate system whose
+center and generators are moved in the same way: the rules are exact.
 
-Only zero padding of the two spatial axes is reached. A pad with another
-constant (e.g. the -inf padding onnx2torch puts in front of an
-asymmetrically padded MaxPool) or another mode (reflect, replicate), a
-negative pad (cropping), and a pad of the batch or channel axis raise
-NotImplementedError rather than being reached as zero padding.
+The rules answer nn.ZeroPad2d, nn.ConstantPad2d, nn.ReflectionPad2d,
+nn.ReplicationPad2d, nn.CircularPad2d and the two Pad modules that
+onnx2torch builds (OnnxPadStatic, and OnnxPadDynamic with the pads that the
+graph walk resolved and stored on it). Which input entry each output entry
+copies is found by torch itself: the layer's pad runs on a tensor of the
+stored indices. A constant that is not finite (the -inf that onnx2torch puts
+in front of an asymmetrically padded MaxPool), a negative amount (torch
+crops), and a pad of the channel or batch axis have no rule. A constant that
+is not a float32 number (0.1) has no rule either: a float32 network writes
+its float32 rounding in the frame, a float64 network the constant itself,
+and the rules do not know the network's number type.
 """
 
-import numpy as np
-import torch.nn as nn
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from onnx2torch.node_converters.pad import OnnxPadDynamic, OnnxPadStatic
+
+from n2v.errors import ModelError, UnsupportedError
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 
-# ONNX Pad types (onnx2torch is a required dependency)
-from onnx2torch.node_converters.pad import OnnxPadDynamic, OnnxPadStatic
+# The pad classes that the rules answer.
+_PAD_TYPES = (nn.ZeroPad2d, nn.ConstantPad2d, nn.ReflectionPad2d, nn.ReplicationPad2d, nn.CircularPad2d,
+              OnnxPadDynamic, OnnxPadStatic)
+
+# The mode of each torch pad class (nn.ZeroPad2d is a subclass of nn.ConstantPad2d).
+_TORCH_MODES = ((nn.ConstantPad2d, 'constant'), (nn.ReflectionPad2d, 'reflect'),
+                (nn.ReplicationPad2d, 'replicate'), (nn.CircularPad2d, 'circular'))
+
+# The modes of torch.nn.functional.pad.
+_MODES = ('constant', 'reflect', 'replicate', 'circular')
 
 
-def _require_zero_padding(layer: nn.Module, mode: str, value: float) -> None:
-    """Raise unless the layer pads with the constant 0."""
-    if mode != 'constant':
-        raise NotImplementedError(
-            f"{type(layer).__name__} with mode '{mode}' is not supported "
-            f"(only zero padding)")
-    if value != 0:
-        raise NotImplementedError(
-            f"{type(layer).__name__} with constant value {value} is not "
-            f"supported (only zero padding)")
-
-
-def _extract_padding(layer: nn.Module) -> Tuple[int, int, int, int]:
-    """
-    Extract (left, right, top, bottom) padding from various layer types.
-
-    Returns:
-        Tuple (left, right, top, bottom)
+def _node_constant(node: NodeInputs) -> float:
+    """The constant of a Pad node whose constant is an input of the node:
+    node.constants['value'], or 0 when the key is absent, which is the ONNX
+    default for a node without that input.
 
     Raises:
-        NotImplementedError: if the layer does not zero-pad only the two
-            spatial axes by nonnegative amounts.
+        ModelError: The value is not one number.
     """
-    if isinstance(layer, (nn.ZeroPad2d, nn.ConstantPad2d)):
-        _require_zero_padding(layer, 'constant', getattr(layer, 'value', 0))
-        p = layer.padding
-        # nn.ZeroPad2d / nn.ConstantPad2d store (left, right, top, bottom)
-        pads = (p, p, p, p) if isinstance(p, int) else tuple(p)
+    value = node.constants.get('value')
+    if value is None:
+        return 0.0
+    value = np.asarray(value, dtype=np.float64)
+    if value.size != 1:
+        raise ModelError(f"The constant of a Pad node must be one number, got an array of shape {value.shape}")
+    return float(value.reshape(-1)[0])
 
+
+def _extract_padding(layer: nn.Module, node: NodeInputs) -> Tuple[List[int], str, Optional[float]]:
+    """
+    The arguments of torch.nn.functional.pad that the layer applies to its
+    input tensor: the amounts in torch's order (last axis first: left,
+    right, top, bottom, then the channel and the batch axis), the mode, and
+    the constant (None where the layer gives none).
+
+    Raises:
+        UnsupportedError: The layer has no rule: a mode that torch does not
+            have, a pad of the channel or batch axis or of more than four
+            axes, an odd number of amounts, a negative amount, a constant
+            that is not finite or not a float32 number under the mode
+            'constant', or an
+            OnnxPadDynamic whose pads were not resolved to the eight
+            amounts of an (N, C, H, W) tensor.
+        ModelError: The constant of the node is not one number.
+        TypeError: The layer is not a pad (possible only on a direct call).
+    """
+    name = type(layer).__name__
+    torch_mode = next((mode for cls, mode in _TORCH_MODES if isinstance(layer, cls)), None)
+    if torch_mode is not None:
+        pads, mode = [int(v) for v in layer.padding], torch_mode
+        value = float(layer.value) if mode == 'constant' else None
     elif isinstance(layer, OnnxPadStatic):
-        _require_zero_padding(layer, layer.mode, layer.constant_value)
-        # onnx2torch stores these pads in torch.nn.functional.pad order, last
-        # axis first: (left, right, top, bottom, channel begin, channel end,
-        # batch begin, batch end). The module it puts in front of an
-        # asymmetrically padded conv holds only the first four.
-        pads = [int(v) for v in layer.pads]
-        if len(pads) % 2 or len(pads) > 8 or any(pads[4:]):
-            raise NotImplementedError(
-                f"OnnxPadStatic pads {list(layer.pads)} pad more than the "
-                f"two spatial axes of an (N, C, H, W) tensor")
-        pads = tuple((pads + [0] * 4)[:4])
-
+        # onnx2torch stores these pads in torch's order already. The module
+        # it puts in front of an asymmetrically padded Conv1d holds two.
+        pads, mode, value = [int(v) for v in layer.pads], layer.mode, float(layer.constant_value)
     elif isinstance(layer, OnnxPadDynamic):
-        # The constant value is a runtime input; the graph reach checks it
-        # when it resolves the pads (n2v.nn.reach).
-        _require_zero_padding(layer, layer.mode, 0)
-        # ONNX order, all begins then all ends: for (N, C, H, W)
-        # [N_begin, C_begin, top, left, N_end, C_end, bottom, right].
-        pads = getattr(layer, 'pads', None)
-        if pads is None or len(pads) != 8:
-            # No resolvable pads: fail loud rather than silently apply zero
-            # padding (which would produce a wrong, smaller output).
-            raise NotImplementedError(
-                f"Cannot extract pad amounts from {type(layer).__name__}; "
-                f"the pads input was not resolved to the 8 entries of an "
-                f"(N, C, H, W) pad")
-        pads = [int(v) for v in pads]
-        if any(pads[i] for i in (0, 1, 4, 5)):
-            raise NotImplementedError(
-                f"OnnxPadDynamic pads {pads} pad the batch or channel axis")
-        pads = (pads[3], pads[7], pads[2], pads[6])
-
+        onnx_pads = getattr(layer, 'pads', None)
+        if onnx_pads is None or len(onnx_pads) != 8:
+            raise UnsupportedError(
+                f"Cannot extract pad amounts from {name}; the pads input was not resolved to the 8 "
+                f"entries of an (N, C, H, W) pad")
+        # ONNX order, all begins then all ends: [N, C, top, left] then
+        # [N, C, bottom, right]. The module hands torch the reverse order and,
+        # in the modes reflect and replicate, drops the amounts of the channel
+        # and batch axis when they are 0, as its forward does.
+        begins, ends = [int(v) for v in onnx_pads[:4]], [int(v) for v in onnx_pads[4:]]
+        pads = [amount for pair in zip(begins[::-1], ends[::-1]) for amount in pair]
+        mode = layer.mode
+        if mode in ('reflect', 'replicate') and not any(pads[4:]):
+            pads = pads[:4]
+        value = _node_constant(node)
     else:
-        raise TypeError(f"Cannot extract padding from {type(layer).__name__}")
+        raise TypeError(f"Cannot extract padding from {name}")
 
+    if mode not in _MODES:
+        raise UnsupportedError(
+            f"{name} with mode {mode!r} has no rule; the modes are {', '.join(repr(m) for m in _MODES)}")
+    if len(pads) % 2 or len(pads) > 8 or any(pads[4:]):
+        raise UnsupportedError(
+            f"{name} pads {pads} pad more than the two spatial axes of an (N, C, H, W) tensor")
     if any(v < 0 for v in pads):
-        raise NotImplementedError(
-            f"Negative padding (cropping) is not supported: {pads}")
-    return tuple(int(v) for v in pads)
+        raise UnsupportedError(f"{name} pads {pads} crop the image (a negative amount), which has no rule")
+    if mode == 'constant' and not np.isfinite(value):
+        raise UnsupportedError(f"{name} pads with the constant {value}, which no set can hold")
+    if mode == 'constant':
+        with np.errstate(over='ignore'):
+            as_float32 = float(np.float32(value))
+        if as_float32 != value:
+            raise UnsupportedError(
+                f"{name} pads with the constant {value!r}, which is not a float32 number: a float32 "
+                f"network writes {as_float32!r} in its place, and the rule does not know the network's "
+                f"number type")
+    return pads, mode, value
 
 
-# Tuple of supported pad types for isinstance checks
-_PAD_TYPES = (nn.ZeroPad2d, nn.ConstantPad2d, OnnxPadDynamic, OnnxPadStatic)
+def _source_entries(pads: List[int], mode: str, value: Optional[float], height: int, width: int,
+                    channels: int) -> Tuple[np.ndarray, Tuple[int, int, int]]:
+    """For each entry of the padded image, in the stored order (height,
+    width, channel), the stored index of the input entry it copies, or -1
+    where the pad writes its constant; and the padded (height, width,
+    channel) shape. torch.nn.functional.pad runs with the layer's arguments
+    on a float64 tensor of the stored indices, so the map is torch's own
+    definition of the mode; under the mode 'constant' it writes -1 in place
+    of the constant.
 
-
-def pad_star(layer: nn.Module, input_sets: List) -> List:
+    Raises:
+        ModelError: torch refuses the pad on an image of this shape.
     """
-    Zero-padding reachability for ImageStar sets.
+    index = torch.arange(height * width * channels, dtype=torch.float64)
+    index = index.reshape(height, width, channels).permute(2, 0, 1)[None]
+    try:
+        padded = F.pad(index, pads, mode=mode, value=-1.0 if mode == 'constant' else value)
+    except (RuntimeError, NotImplementedError, ValueError) as exc:
+        raise ModelError(
+            f"torch refuses the pad {pads} in mode {mode!r} on an image of height {height}, width "
+            f"{width} and {channels} channels: {exc}") from exc
+    image = padded[0].permute(1, 2, 0)
+    return image.reshape(-1).numpy().astype(np.int64), tuple(image.shape)
 
-    Pads the V tensor with zeros along spatial dimensions.
+
+def _moved(rows: np.ndarray, source: np.ndarray, fill: float) -> np.ndarray:
+    """The rows of a two-dimensional array in the order that source names
+    them; a row whose source is -1 holds fill in every column."""
+    new = source < 0
+    if rows.shape[0] == 0:
+        return np.full((source.size, rows.shape[1]), fill)
+    out = rows[np.where(new, 0, source)]
+    out[new] = fill
+    return out
+
+
+def pad_star_exact(layer: nn.Module, sets: List, node: NodeInputs,
+                   options: RuleOptions) -> List:
     """
-    left, right, top, bottom = _extract_padding(layer)
+    The image of each image star under a pad of its two spatial axes.
+
+    Each entry of the result is the input entry that the pad copies to its
+    place (the center and every generator, stored as (height, width,
+    channel)), or, in the frame of the mode 'constant', the constant in the
+    center and 0 in every generator. The predicate system and the provenance
+    token are the input's. The result is the exact image: the pad is a map
+    that moves entries and writes a constant. No arithmetic is done, so
+    nothing rounds: each moved entry keeps its rounding radius, and a
+    constant entry is the layer's constant read exactly, with radius 0.
+
+    Args:
+        layer: The pad module (nn.ZeroPad2d, nn.ConstantPad2d,
+            nn.ReflectionPad2d, nn.ReplicationPad2d, nn.CircularPad2d,
+            OnnxPadStatic, or OnnxPadDynamic with the pads that the graph
+            walk resolved and stored on it, in ONNX order). The amounts, the
+            mode and the constant are read from it, except the constant of
+            an OnnxPadDynamic.
+        sets: The input ImageStars.
+        node: For an OnnxPadDynamic, node.constants['value'] is the constant
+            of the node; when the key is absent the constant is 0. Nothing
+            else is read.
+        options: Not read.
+
+    Returns:
+        One padded ImageStar per input set, in order.
+
+    Raises:
+        UnsupportedError: A set is not an ImageStar, or the pad has no rule
+            (see _extract_padding).
+        ModelError: torch refuses the pad on the image of a set (a reflect
+            amount not below the size of its axis, a circular amount above
+            it, a constant given to a mode that copies entries), or the
+            constant of the node is not one number.
+    """
+    pads, mode, value = _extract_padding(layer, node)
+    fill = value if mode == 'constant' else 0.0
 
     output_sets = []
-    for s in input_sets:
+    for s in sets:
         if not isinstance(s, ImageStar):
-            raise TypeError(f"pad_star requires ImageStar, got {type(s).__name__}")
-
-        # V shape: (H, W, C, nVar+1)
-        V_padded = np.pad(
-            s.V,
-            ((top, bottom), (left, right), (0, 0), (0, 0)),
-            mode='constant',
-            constant_values=0.0
-        )
-
-        new_h = s.height + top + bottom
-        new_w = s.width + left + right
-
-        output_sets.append(ImageStar(
-            V_padded, s.C, s.d, s.predicate_lb, s.predicate_ub,
-            new_h, new_w, s.num_channels
-        ))
+            raise UnsupportedError(
+                f"pad_star_exact pads an ImageStar, not a {type(s).__name__}")
+        source, (h, w, c) = _source_entries(pads, mode, value, s.height, s.width, s.num_channels)
+        V = _moved(s.V.reshape(-1, s.nVar + 1), source, 0.0)
+        V[source < 0, 0] = fill
+        radius = _moved(s.rounding_radius.reshape(-1, 1), source, 0.0)
+        output_sets.append(ImageStar._trusted(
+            V.reshape(h, w, c, s.nVar + 1), s.C, s.d, s.predicate_lb, s.predicate_ub,
+            rounding_radius=radius.reshape(h, w, c), token=s.token))
 
     return output_sets
 
 
-def pad_zono(layer: nn.Module, input_sets: List) -> List:
+def pad_zono_exact(layer: nn.Module, sets: List, node: NodeInputs,
+                   options: RuleOptions) -> List:
     """
-    Zero-padding reachability for ImageZono sets.
+    The image of each image zonotope under a pad of its two spatial axes.
 
-    Pads center and generators with zeros along spatial dimensions.
+    Each entry of the result is the input entry that the pad copies to its
+    place (its row of the center and of the generators, stored as (height,
+    width, channel)), or, in the frame of the mode 'constant', the constant
+    in the center and 0 in every generator. The result is the exact image:
+    the pad is a map that moves entries and writes a constant. No arithmetic
+    is done, so nothing rounds: each moved entry keeps its rounding radius,
+    and a constant entry is the layer's constant read exactly, with radius
+    0.
+
+    Args:
+        layer: The pad module, as for pad_star_exact.
+        sets: The input ImageZonos.
+        node: For an OnnxPadDynamic, node.constants['value'] is the constant
+            of the node; when the key is absent the constant is 0. Nothing
+            else is read.
+        options: Not read.
+
+    Returns:
+        One padded ImageZono per input set, in order.
+
+    Raises:
+        UnsupportedError: A set is not an ImageZono, or the pad has no rule.
+        ModelError: torch refuses the pad on the image of a set, or the
+            constant of the node is not one number.
     """
-    left, right, top, bottom = _extract_padding(layer)
+    pads, mode, value = _extract_padding(layer, node)
+    fill = value if mode == 'constant' else 0.0
 
     output_sets = []
-    for z in input_sets:
+    for z in sets:
         if not isinstance(z, ImageZono):
-            raise TypeError(f"pad_zono requires ImageZono, got {type(z).__name__}")
-
-        h, w, c = z.height, z.width, z.num_channels
-        n_gen = z.V.shape[1]
-
-        # Reshape to image format
-        c_img = z.c.reshape(h, w, c)
-        V_img = z.V.reshape(h, w, c, n_gen)
-
-        # Pad spatial dims
-        c_padded = np.pad(
-            c_img,
-            ((top, bottom), (left, right), (0, 0)),
-            mode='constant', constant_values=0.0
-        )
-        V_padded = np.pad(
-            V_img,
-            ((top, bottom), (left, right), (0, 0), (0, 0)),
-            mode='constant', constant_values=0.0
-        )
-
-        new_h = h + top + bottom
-        new_w = w + left + right
-
-        output_sets.append(ImageZono(
-            c_padded.reshape(-1, 1),
-            V_padded.reshape(-1, n_gen),
-            new_h, new_w, c
-        ))
+            raise UnsupportedError(
+                f"pad_zono_exact pads an ImageZono, not a {type(z).__name__}")
+        source, (h, w, c) = _source_entries(pads, mode, value, z.height, z.width, z.num_channels)
+        radius = _moved(z.rounding_radius.reshape(-1, 1), source, 0.0)
+        output_sets.append(ImageZono._trusted(
+            _moved(z.c, source, fill), _moved(z.V, source, 0.0), h, w, c,
+            rounding_radius=radius.reshape(h, w, c)))
 
     return output_sets

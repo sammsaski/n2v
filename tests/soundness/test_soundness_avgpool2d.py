@@ -13,21 +13,23 @@ exact image for both methods. Every cell here checks one of:
 The routes are ``reach_layer``, a torch model through ``reach_pytorch_model``
 and an ONNX file through ``load_onnx`` (including a flat set reshaped to an
 image in the graph). Box, Hexatope and Octatope have no AvgPool2d rule in the
-dispatcher; their kernels exist in the file but no public entry reaches them
-(registry HEXOCT-6, HEXOCT-7).
+dispatcher; their kernels exist in the file, are reached by a direct call
+only, and refuse.
 """
 
+import itertools
 from fractions import Fraction
 
 import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from onnx import helper
 
-from n2v.nn.layer_ops.avgpool2d_reach import (avgpool2d_box,
-                                              avgpool2d_hexatope,
-                                              avgpool2d_octatope)
+from n2v.nn.layer_ops.avgpool2d_reach import (avgpool2d_box_approx,
+                                              avgpool2d_hexatope_exact,
+                                              avgpool2d_octatope_exact)
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.sets import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -39,6 +41,7 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 reach_model, reach_one_layer, replay_onnx,
                                 replay_torch, samples, save_onnx, split_cover)
 from tests.known_bugs import known_bug
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 # =========================================================================== #
 # AvgPool2d on ImageStar and ImageZono through reach_layer                      #
@@ -291,6 +294,244 @@ def test_avgpool_is_the_exact_image(name, kind, split):
 
 
 # --------------------------------------------------------------------------- #
+# The rounding radius: the exact image lies within the radius of the result    #
+# --------------------------------------------------------------------------- #
+# The pool rounds in float64 (a window sum, then a division), so the stored
+# result is not the exact image; its rounding radius must cover the gap and
+# carry the radius of the input through the pool. Divisors 3, 9, the in-image
+# count, 7 and -3, and a window sum (divisor 1) on padded 3 by 3 windows.
+_AP_RADIUS_CHW = (2, 3, 5)
+_AP_RADIUS_POOLS = {
+    "k1x3-s1x3": dict(kernel_size=(1, 3), stride=(1, 3)),
+    "k3-s1-p1": dict(kernel_size=3, stride=1, padding=1),
+    "k3-s1-p1-nocip": dict(kernel_size=3, stride=1, padding=1,
+                           count_include_pad=False),
+    "k2-s1-div7": dict(kernel_size=2, stride=1, divisor_override=7),
+    "k2-s1-div-3": dict(kernel_size=2, stride=1, divisor_override=-3),
+    "k3-s1-p1-div1": dict(kernel_size=3, stride=1, padding=1,
+                          divisor_override=1),
+}
+# The predicate box of the ImageStar: unequal ends, so that a corner weighs
+# each generator differently. An ImageZono has its coefficients in [-1, 1].
+_AP_RADIUS_BOX = ([-1.0, -0.5, 0.0], [1.0, 2.0, 3.0])
+
+
+def _ap_magnitudes(rng, shape, low, high):
+    """Signed numbers whose magnitudes spread from 10**low to 10**high,
+    none of them dyadic in general."""
+    return (rng.choice([-1.0, 1.0], size=shape) * rng.uniform(1.0, 10.0, shape)
+            * 10.0 ** rng.integers(low, high, shape))
+
+
+def _ap_rounding_input(kind, data):
+    """An ImageStar over three predicate variables in _AP_RADIUS_BOX (no
+    rows) or an ImageZono with three generators, with:
+    "dominant": a center of 1e-8 to 1e-6 and generators of 1e-2 to 1e14;
+    "moderate": every entry 1e-8 to 1e8, and an input radius 1e-3;
+    "moderate-exact": every entry 1e-8 to 1e8, and no input radius."""
+    C, H, W = _AP_RADIUS_CHW
+    rng = np.random.default_rng(0 if data == "dominant" else 1)
+    if data == "dominant":
+        center = _ap_magnitudes(rng, (H, W, C, 1), -8, -6)
+        gens = _ap_magnitudes(rng, (H, W, C, 3), -2, 14)
+    else:
+        center = _ap_magnitudes(rng, (H, W, C, 1), -8, 8)
+        gens = _ap_magnitudes(rng, (H, W, C, 3), -8, 8)
+    radius = np.full((H, W, C), 1e-3 if data == "moderate" else 0.0)
+    if kind == "ImageStar":
+        lb, ub = (np.array(v).reshape(-1, 1) for v in _AP_RADIUS_BOX)
+        s = ImageStar(np.concatenate([center, gens], axis=3), np.zeros((0, 3)),
+                      np.zeros((0, 1)), lb, ub, H, W, C)
+        return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                                  rounding_radius=radius, token=s.token)
+    z = ImageZono(center.reshape(-1, 1), gens.reshape(-1, 3), H, W, C)
+    return ImageZono._trusted(z.c, z.V, H, W, C, rounding_radius=radius)
+
+
+def _ap_exact_pool(layer, chw):
+    """The pool in exact terms, in the stored (H, W, C) order: for each
+    output entry the 0/1 row of the input entries of its window, and its
+    integer divisor. Windows from torch's window sums of the unit vectors,
+    divisors from torch's pool of ones."""
+    n = int(np.prod(chw))
+    with torch.no_grad():
+        sums = F.avg_pool2d(
+            torch.eye(n, dtype=torch.float64).reshape((n,) + tuple(chw)),
+            layer.kernel_size, stride=layer.stride, padding=layer.padding,
+            ceil_mode=layer.ceil_mode, count_include_pad=layer.count_include_pad,
+            divisor_override=1)
+        ones = layer(torch.ones((1,) + tuple(chw), dtype=torch.float64))
+    out_chw = tuple(int(v) for v in sums.shape[1:])
+    windows = sums.reshape(n, -1).T.numpy()
+    counts = windows.sum(axis=1)
+    divisors = (np.full(len(counts), layer.divisor_override)
+                if layer.divisor_override is not None
+                else np.rint(counts / ones.reshape(-1).numpy()).astype(int))
+    rows, cols = hwc_index(*out_chw), hwc_index(*chw)
+    return windows[rows][:, cols], [int(d) for d in divisors[rows]]
+
+
+def _ap_points(s, corners):
+    """The stored point of the set at each predicate corner, in Fractions,
+    stored order."""
+    if isinstance(s, ImageStar):
+        basis = s.V.reshape(-1, s.V.shape[3])
+    else:
+        basis = np.hstack([s.c, s.V])
+    basis = [[Fraction(float(v)) for v in row] for row in basis]
+    return [[row[0] + sum(g * a for g, a in zip(row[1:], corner))
+             for row in basis] for corner in corners]
+
+
+@pytest.mark.parametrize("data", ["dominant", "moderate", "moderate-exact"])
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+@pytest.mark.parametrize("name", list(_AP_RADIUS_POOLS))
+def test_avgpool_result_holds_the_exact_image_within_its_radius(name, kind,
+                                                                data):
+    """Soundness test: AvgPool2d through reach_layer on an ImageStar or an
+    ImageZono with non-dyadic entries. For every corner a of the predicate
+    box and every output entry e, in rationals with no other slack,
+    |P(x(a))_e - y_e(a)| + (|P| r)_e <= radius_e, where P is the exact pool,
+    x(a) the stored input point, y(a) the stored result point, r the input
+    radius and |P| the pool with the size of its divisor. This is the worst
+    point of the input radius for that entry, and the error is affine in a,
+    so the corners hold the whole set. Catches a result with radius 0, an
+    input radius dropped (moderate), the generators left out of the term
+    magnitude (dominant) and a divisor taken with its sign (divisor -3)."""
+    layer = nn.AvgPool2d(**_AP_RADIUS_POOLS[name])
+    s = _ap_rounding_input(kind, data)
+    out = reach_layer(layer, [s], "exact")
+    assert len(out) == 1
+    y = out[0]
+    radius = np.asarray(y.rounding_radius, dtype=np.float64).reshape(-1)
+    assert np.all(np.isfinite(radius)), f"{name} {kind} {data}: radius not finite"
+    windows, divisors = _ap_exact_pool(layer, _AP_RADIUS_CHW)
+    boxes = (_AP_RADIUS_BOX if kind == "ImageStar"
+             else ([-1.0] * 3, [1.0] * 3))
+    corners = [[Fraction(v) for v in c]
+               for c in itertools.product(*zip(*boxes))]
+    xs, ys = _ap_points(s, corners), _ap_points(y, corners)
+    r_in = [Fraction(float(v)) for v in s.rounding_radius.reshape(-1)]
+    bad = []
+    for e, (row, d) in enumerate(zip(windows, divisors)):
+        members = np.flatnonzero(row)
+        carried = sum((r_in[j] for j in members), Fraction(0)) / abs(d)
+        for a, x, yy in zip(corners, xs, ys):
+            exact = sum((x[j] for j in members), Fraction(0)) / d
+            if abs(exact - yy[e]) + carried > Fraction(float(radius[e])):
+                bad.append((e, [float(v) for v in a],
+                            float(abs(exact - yy[e]) + carried), radius[e]))
+    assert not bad, (
+        f"AvgPool2d {name} on {kind} ({data}): {len(bad)} of "
+        f"{len(windows) * len(corners)} entry-corner pairs beyond the radius; "
+        f"first (entry, corner, needed, radius): {bad[0]}")
+
+
+# An input radius that differs between entries and is 0 on most of them, keyed
+# (h, w, c) in the stored order of an image of (C, H, W) = (2, 3, 2); the pool
+# has two rows of windows, so a radius read from the wrong rows gives other
+# window sums.
+_AP_VARYING_CHW = (2, 3, 2)
+_AP_VARYING_RADIUS = {(0, 0, 0): 3e-3, (1, 0, 0): 1e-3, (0, 1, 1): 2e-3}
+
+
+def _ap_varying_radius_input(kind):
+    """An ImageStar over two predicate variables in [-1, 1] x [-0.5, 2] (no
+    rows) or an ImageZono with two generators, with non-dyadic entries and
+    the input radius _AP_VARYING_RADIUS."""
+    C, H, W = _AP_VARYING_CHW
+    basis = np.random.default_rng(11).uniform(-1.0, 1.0, (H, W, C, 3))
+    radius = np.zeros((H, W, C))
+    for entry, r in _AP_VARYING_RADIUS.items():
+        radius[entry] = r
+    if kind == "ImageStar":
+        s = ImageStar(basis, np.zeros((0, 2)), np.zeros((0, 1)),
+                      np.array([[-1.0], [-0.5]]), np.array([[1.0], [2.0]]), H, W, C)
+        return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                                  rounding_radius=radius, token=s.token)
+    z = ImageZono(basis[..., 0].reshape(-1, 1), basis[..., 1:].reshape(-1, 2), H, W, C)
+    return ImageZono._trusted(z.c, z.V, H, W, C, rounding_radius=radius)
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_avgpool_holds_the_exact_image_of_an_input_radius_that_varies(kind):
+    """Soundness test: AvgPool2d(2, stride=1) through reach_layer on an
+    ImageStar or an ImageZono whose input radius differs between entries and
+    is 0 on most of them. The exact input set is the stored input widened by
+    its radius; every vertex of its image under the exact pool (rationals,
+    windows and divisors from torch) must lie in the result widened by its
+    radius, decided in rationals with no other slack. Catches the input
+    radius dropped because some entry has radius 0, and the radius of an
+    ImageZono carried to the wrong entries."""
+    layer = nn.AvgPool2d(2, stride=1)
+    s = _ap_varying_radius_input(kind)
+    out = reach_layer(layer, [s], "exact")
+    assert len(out) == 1
+    windows, divisors = _ap_exact_pool(layer, _AP_VARYING_CHW)
+    pool = [[Fraction(int(v), d) for v in row] for row, d in zip(windows, divisors)]
+    c, G, _, _, lb, ub = rational.widened(rational.star(s))
+    pieces = rational.affine(rational.affine(rational.box(lb, ub), G, c), pool)
+    bad = rational.escapes(pieces, rational.star(out[0]))
+    assert not bad, (
+        f"AvgPool2d(2, stride=1) on {kind} with an input radius that varies: "
+        f"{len(bad)} vertices of the exact image are outside the result widened "
+        f"by its radius (first {[float(v) for v in bad[0][1]]})")
+
+
+# The smallest subnormal float64. The window sums of the generators below are
+# small multiples of it and exact; their division by 4 rounds to a multiple of
+# it and can lose up to half of it per generator. The radius must charge that
+# loss times the predicate box of a star, and once per generator of a zonotope.
+_AP_SUBNORMAL = 2.0 ** -1074
+
+
+def _ap_subnormal_input(kind):
+    """An image of (C, H, W) = (1, 2, 2) with center 0 and subnormal
+    generators: an ImageStar over one predicate variable in [-1000, 1000]
+    with the generator (2, 1, 1, 1) times _AP_SUBNORMAL, or an ImageZono with
+    64 generators (2, 0, 0, 0) times _AP_SUBNORMAL."""
+    if kind == "ImageStar":
+        V = np.zeros((2, 2, 1, 2))
+        V[..., 1] = np.array([2.0, 1.0, 1.0, 1.0]).reshape(2, 2, 1) * _AP_SUBNORMAL
+        return ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), np.array([[-1000.0]]),
+                         np.array([[1000.0]]), 2, 2, 1)
+    V = np.zeros((4, 64))
+    V[0, :] = 2.0 * _AP_SUBNORMAL
+    return ImageZono(np.zeros((4, 1)), V, 2, 2, 1)
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_avgpool_radius_covers_the_rounding_of_subnormal_generators(kind):
+    """Soundness test: AvgPool2d(2) through reach_layer on a 2x2 image of one
+    channel whose generators are subnormal, so the division of each window sum
+    by 4 rounds by up to half the smallest subnormal number: an ImageStar over
+    one predicate variable in [-1000, 1000], and an ImageZono with 64
+    generators. The exact image of the one output entry is an interval
+    (rationals, the window and the divisor from torch); both its ends must lie
+    in the result widened by its radius, decided in rationals with no other
+    slack. Catches a charge for underflow that does not grow with the
+    predicate box of the star or with the number of generators of the
+    zonotope."""
+    layer = nn.AvgPool2d(2)
+    s = _ap_subnormal_input(kind)
+    out = reach_layer(layer, [s], "exact")
+    assert len(out) == 1
+    (window,), (divisor,) = _ap_exact_pool(layer, (1, 2, 2))
+    weights = [Fraction(int(v), divisor) for v in window]
+    c, G, _, _, lb, ub = rational.widened(rational.star(s))
+    center = sum((w * x for w, x in zip(weights, c)), Fraction(0))
+    gens = [sum((w * x for w, x in zip(weights, col)), Fraction(0))
+            for col in zip(*G)]
+    lo = center + sum(min(g * l, g * u) for g, l, u in zip(gens, lb, ub))
+    hi = center + sum(max(g * l, g * u) for g, l, u in zip(gens, lb, ub))
+    bad = rational.escapes(rational.box([lo], [hi]), rational.star(out[0]))
+    assert not bad, (
+        f"AvgPool2d(2) on {kind} with subnormal generators: {len(bad)} ends of "
+        f"the exact image are outside the result widened by its radius (first "
+        f"{[float(v) for v in bad[0][1]]})")
+
+
+# --------------------------------------------------------------------------- #
 # Composition: affine, AvgPool2d, affine through the model entry points        #
 # --------------------------------------------------------------------------- #
 _AP_COMP_CHW = (2, 3, 5)
@@ -462,26 +703,12 @@ def test_avgpool_on_a_flat_set_type_without_a_rule_is_refused(kind, method):
         reach_layer(nn.AvgPool2d(2), [flat_set(kind, lo, hi)], method)
 
 
-_AP_FLAT_STAR = known_bug(
-    23, "AvgPool2d on a flat Star raises TypeError ('AvgPool2D expects "
-        "ImageStar input') instead of the declared refusal "
-        "(NotImplementedError, later UnsupportedError)", raises=TypeError)
-_AP_FLAT_ZONO = known_bug(
-    23, "AvgPool2d on a flat Zono crashes with AttributeError ('Zono' object "
-        "has no attribute 'height') instead of refusing",
-    raises=AttributeError)
-
-
 @pytest.mark.parametrize("entry", ["layer"])
-@pytest.mark.parametrize("kind", [
-    pytest.param("Star", marks=_AP_FLAT_STAR),
-    pytest.param("Zono", marks=_AP_FLAT_ZONO)])
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
 def test_avgpool_on_a_flat_star_or_zono_is_refused(kind, entry):
     """A flat Star or Zono carries no image shape, so AvgPool2d cannot place
-    its windows: the call must refuse with NotImplementedError. One marked
-    case per kernel: the model entry (``reach_pytorch_model`` with an input
-    shape) and the exact method reach the same raise in ``avgpool2d_star``
-    and ``avgpool2d_zono``. The Box, Hexatope and Octatope neighbours of
+    its windows: the call must refuse with NotImplementedError. The Box,
+    Hexatope and Octatope neighbours of
     ``test_avgpool_on_a_flat_set_type_without_a_rule_is_refused`` pass with
     the same inputs; a flat set reshaped to an image inside the model is
     answered (``test_avgpool_after_an_onnx_reshape_of_a_flat_set``)."""
@@ -495,33 +722,21 @@ def test_avgpool_on_a_flat_star_or_zono_is_refused(kind, entry):
 # --------------------------------------------------------------------------- #
 # The Box, Hexatope and Octatope kernels (reachable by a direct call only)     #
 # --------------------------------------------------------------------------- #
-_AP_HEXOCT_INPUT_BOX = known_bug(
-    9, "HEXOCT-6: avgpool2d_hexatope and avgpool2d_octatope return the "
-       "input's bounding box whatever the layer: outputs of a size-preserving "
-       "pool escape, and a shrinking pool gets a set of the input's dimension")
-_AP_BOX_PLACEHOLDER = known_bug(
-    9, "HEXOCT-7: avgpool2d_box is a placeholder that returns the input box "
-       "unchanged: outputs of a size-preserving pool escape, and a shrinking "
-       "pool gets a box of the input's dimension")
-
-_AP_KERNELS = {"Hexatope": avgpool2d_hexatope, "Octatope": avgpool2d_octatope,
-               "Box": avgpool2d_box}
+_AP_KERNELS = {"Hexatope": avgpool2d_hexatope_exact, "Octatope": avgpool2d_octatope_exact,
+               "Box": avgpool2d_box_approx}
 _AP_KERNEL_POOLS = {"k1": dict(kernel_size=1),
                     "k3-s1-p1": dict(kernel_size=3, stride=1, padding=1)}
 
 
 def _ap_kernel_cells():
-    """Per kernel: the identity pool, on which the input's bounding box is
-    still right (one set, and three sets), and one marked size-preserving
-    pool, on which it is wrong. A shrinking pool fails by the same code (the
-    layer is never read), so it carries no marker of its own."""
+    """Per kernel: the identity pool (one set, and three sets), and one
+    size-preserving pool, on which a result equal to the input's bounding box
+    lets outputs escape."""
     cells = []
     for kind in ("Hexatope", "Octatope", "Box"):
-        mark = _AP_BOX_PLACEHOLDER if kind == "Box" else _AP_HEXOCT_INPUT_BOX
         cells += [pytest.param(kind, "k1", 1, id=f"{kind}-k1-one-set"),
                   pytest.param(kind, "k1", 3, id=f"{kind}-k1-three-sets"),
-                  pytest.param(kind, "k3-s1-p1", 1, marks=mark,
-                               id=f"{kind}-k3-s1-p1")]
+                  pytest.param(kind, "k3-s1-p1", 1, id=f"{kind}-k3-s1-p1")]
     return cells
 
 
@@ -541,7 +756,7 @@ def test_avgpool_box_hexatope_octatope_kernel_is_sound_or_refuses(kind, pool,
     sets = (split_cover(kind, lo, hi, parts) if parts > 1
             else [flat_set(kind, lo, hi)])
     try:
-        out = _AP_KERNELS[kind](layer, sets)
+        out = _AP_KERNELS[kind](layer, sets, NodeInputs(), RuleOptions())
     except NotImplementedError:
         return
     what = f"{kind} AvgPool2d {pool}, {parts} set(s)"

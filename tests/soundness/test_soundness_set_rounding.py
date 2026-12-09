@@ -26,6 +26,10 @@ be answered as if it had one.
 
 Membership is asked for the float nearest to an exact point, which lies half
 a unit in the last place from it, with a tolerance of two such units.
+
+The last cell holds the rule for a linear map that a layer applies without
+writing it as a matrix (radius_after_linear_map) to the same promise, on
+sums of products added in two orders.
 """
 
 import itertools
@@ -35,6 +39,8 @@ import numpy as np
 import pytest
 
 from n2v.sets import ImageStar, ImageZono, Star, Zono
+from n2v.sets._rounding import radius_after_linear_map
+from tests._oracles import rational as R
 
 _SHAPE = (2, 2, 1)
 _DIM = 4
@@ -148,3 +154,113 @@ def test_a_cut_of_a_rounded_set_keeps_the_exact_points_of_the_half_space(kind, s
     cut = result.intersect_half_space(H, np.array([[g]]))
     assert not cut.is_empty(), f"{kind}, cut with sign {sign}: the cut is called empty and holds the image of a vertex"
     _assert_holds(cut, [image], f"{kind}, cut with sign {sign}")
+
+
+_ETA = 2.0 ** -1074
+
+
+def _rounded_sum(weights, x, bias, order):
+    """sum_j w_j x_j + bias in float64, one rounding per product and per
+    addition. "forward" starts from the bias and adds the products in their
+    order; "reverse" adds them from the last and the bias at the end."""
+    products = [float(w) * float(v) for w, v in zip(weights, x)]
+    if order == "forward":
+        total = float(bias)
+        for p in products:
+            total += p
+        return total
+    total = 0.0
+    for p in reversed(products):
+        total += p
+    return total + float(bias)
+
+
+def _upward(value):
+    """The smallest float at or above a rational."""
+    f = float(value)
+    return f if Fraction(f) >= value else float(np.nextafter(f, np.inf))
+
+
+def _linear_case(case):
+    """A small linear map with a bias, and a set c + V a, lb <= a <= ub, with
+    a rounding radius r that is not 0. "mixed": weights that are 0, 1 or -1
+    at random places, row 0 a single 1 and row 1 a single -1, each with a
+    bias. "long-row": 64 weights per row. "subnormal": center, generators,
+    radius and bias in the subnormal range, where products lose to
+    underflow. "unit-row": a center and generators of 0 under one row of
+    two 1s, with the radius entries 1 and 2^-60, whose sum no float64
+    holds."""
+    rng = np.random.default_rng(["mixed", "long-row", "subnormal", "unit-row"].index(case) + 7)
+    k = 2
+    lb, ub = rng.uniform(-1.5, -0.5, k), rng.uniform(0.5, 1.5, k)
+    if case == "unit-row":
+        return (np.ones((1, 2)), np.zeros(1), np.zeros(2), np.zeros((2, k)), lb, ub,
+                np.array([1.0, 2.0 ** -60]))
+    if case == "subnormal":
+        m, n = 5, 6
+        c = rng.integers(-40, 41, n) * _ETA
+        V = rng.integers(-40, 41, (n, k)) * _ETA
+        r = rng.integers(1, 9, n) * _ETA
+        W = rng.uniform(0.05, 0.95, (m, n)) * rng.choice([-1.0, 1.0], (m, n))
+        b = rng.integers(-40, 41, m) * _ETA
+        b[0] = 0.0
+        return W, b, c, V, lb, ub, r
+    m, n = (4, 64) if case == "long-row" else (6, 5)
+    c = rng.uniform(-2.0, 2.0, n) * 10.0 ** rng.integers(-3, 4, n)
+    V = rng.uniform(-1.0, 1.0, (n, k))
+    r = rng.uniform(0.0, 1e-9, n)
+    W = rng.uniform(-1.0, 1.0, (m, n))
+    b = rng.uniform(-1e3, 1e3, m)
+    b[-1] = 0.0
+    if case == "mixed":
+        choice = rng.random((m, n))
+        W = np.where(choice < 0.2, 0.0, np.where(choice < 0.35, 1.0, np.where(choice < 0.5, -1.0, W)))
+        W[0], W[1] = 0.0, 0.0
+        W[0, 1], W[1, 3] = 1.0, -1.0
+    return W, b, c, V, lb, ub, r
+
+
+@pytest.mark.parametrize("order", ["forward", "reverse"])
+@pytest.mark.parametrize("case", ["mixed", "long-row", "subnormal", "unit-row"])
+def test_a_linear_map_without_its_matrix_stays_within_its_radius(case, order):
+    """Soundness test of radius_after_linear_map. A linear map with a bias is
+    applied to the center and the generators of a set as float64 sums of
+    products, in one of two orders, and its radius is asked with the counts
+    of the weights and the sums scale and spread computed the same way. For
+    every vertex a of the predicate box and every entry, the exact image of
+    the stored point c + V a, computed in rationals, plus |W| r for the
+    input radius, lies within the returned radius of the stored point
+    c' + V' a of the result. The image of a is affine in a, so the vertices
+    decide for the whole box.
+
+    Catches a rule that drops the radius of the input, one that ignores the
+    bias in its count of terms (a single 1 or -1 with a bias rounds once),
+    one that does not count the products lost to underflow, and one that
+    takes the rounded sum of the input radii as it is (it can lie below
+    the true sum)."""
+    W, b, c, V, lb, ub, r = _linear_case(case)
+    reach = np.maximum(np.abs(lb), np.abs(ub))
+    Wq, bq, cq, Vq, rq = R.matrix(W), R.vector(b), R.vector(c), R.matrix(V), R.vector(r)
+    reach_q = R.vector(reach)
+    magnitude = [_upward(abs(cj) + R.dot([abs(v) for v in row], reach_q)) for cj, row in zip(cq, Vq)]
+    weight = _upward(1 + sum(reach_q))
+
+    center = np.array([_rounded_sum(row, c, bi, order) for row, bi in zip(W, b)])
+    generators = np.array([[_rounded_sum(row, V[:, j], 0.0, order) for j in range(V.shape[1])]
+                           for row in W])
+    scale = np.array([_rounded_sum(np.abs(row), magnitude, abs(bi), order) for row, bi in zip(W, b)])
+    spread = np.array([_rounded_sum(np.abs(row), r, 0.0, order) for row in W])
+    terms = np.count_nonzero(W, axis=1)
+    products = terms - np.count_nonzero(np.abs(W) == 1.0, axis=1)
+    radius = radius_after_linear_map(scale, spread, terms, products, weight, b != 0.0)
+
+    carried = [R.dot([abs(w) for w in row], rq) for row in Wq]
+    for a in itertools.product(*zip(R.vector(lb), R.vector(ub))):
+        point = [cj + R.dot(row, a) for cj, row in zip(cq, Vq)]
+        for i, row in enumerate(Wq):
+            exact = R.dot(row, point) + bq[i]
+            stored = R.frac(center[i]) + R.dot(R.vector(generators[i]), a)
+            off = abs(exact - stored) + carried[i]
+            assert off <= R.frac(radius[i]), (
+                f"{case}, {order} sum: entry {i} at the predicate point {[float(v) for v in a]} is "
+                f"{float(off)!r} from the stored point, beyond the radius {radius[i]!r}")

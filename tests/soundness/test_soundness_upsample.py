@@ -5,6 +5,8 @@ The other modes, the other rounding rules and the other ONNX spellings are in
 ``tests/soundness/test_soundness_resize.py``.
 """
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 import torch.nn as nn
@@ -32,17 +34,23 @@ import torch.nn as nn
 import torch.nn.functional as F  # noqa: E402
 from onnx import helper  # noqa: E402
 
+from onnx2torch.node_converters.resize import OnnxResize  # noqa: E402
+
+from n2v.errors import ModelError, UnsupportedError  # noqa: E402
 from n2v.nn.layer_ops.dispatcher import reach_layer  # noqa: E402
-from n2v.nn.layer_ops.upsample_reach import upsample_box  # noqa: E402
+from n2v.nn.layer_ops.upsample_reach import upsample_box_exact  # noqa: E402
+from n2v.sets import ImageStar, ImageZono, Zono  # noqa: E402
 from n2v.utils.model_loader import load_onnx  # noqa: E402
 from tests.cell_support import (  # noqa: E402
     assert_covered, constrained_image_star, flat_box, flat_set, image_set,
     pixel_box, reach_model, reach_one_layer, replay_onnx, replay_torch,
     samples, save_onnx)
-from tests.known_bugs import known_bug  # noqa: E402
 from tests.soundness.test_soundness_conv2d import (  # noqa: E402
     _assert_exact_image, _chain, _distinct, _few_var_inputs, _inputs,
     _out_chw, _piece, _two_straddlers)
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from tests._oracles import rational as R  # noqa: E402
+from tests._oracles.membership import hwc, radius, rows  # noqa: E402
 
 # id: ((C, H, W) of the input, scale_factor of nn.Upsample).
 _UPSAMPLE = {
@@ -196,6 +204,98 @@ def test_upsample_after_an_approx_relu_holds_every_torch_output(kind):
                    what)
 
 
+# A point of (H, W, C) = (2, 2, 2) entries in the stored order, mapped entry by
+# entry: weight 1 and bias 0 are exact (rounding radius 0), weight 0.1 with a
+# bias near 1e8 rounds (radius about 1e-8). Only an entry of radius 0 that is
+# a copy of one that rounds shows a radius placed on the wrong entries.
+_POINT = (0.3, 0.7, 1.1, 0.9, 0.25, 0.6, 1.3, 0.45)
+_WEIGHTS = (0.1, 1.0, 1.0, 0.1, 1.0, 0.1, 1.0, 1.0)
+_BIASES = (1e8 + 0.7, 0.0, 0.0, 3e7 + 0.1, 0.0, 1e8 + 0.3, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_upsample_carries_the_rounding_radius_of_its_input(kind):
+    """Soundness test. An image set whose stored entries are rounded: a point
+    of (H, W, C) = (2, 2, 2) mapped entry by entry by the set's own affine
+    map, so that the rounding radius of each entry bounds its distance from
+    the exact value w x + b. After nn.Upsample(scale_factor=(2, 3)) output
+    entry (i, j, k) is a copy of input entry (i // 2, j // 3, k), and
+    bounds() of the result must hold the exact value of that entry, compared
+    in rationals with no slack. Catches the input's radius dropped (the
+    result built with radius 0) or placed on other entries than the copies
+    (a tiled copy, the two factors exchanged)."""
+    x0, w, b = np.array(_POINT), np.array(_WEIGHTS), np.array(_BIASES)
+    if kind == "ImageStar":
+        image = x0.reshape(2, 2, 2)
+        s = ImageStar.from_bounds(image, image, 2, 2, 2).affine_map(w, b)
+    else:
+        s = Zono.from_bounds(x0.reshape(-1, 1), x0.reshape(-1, 1)).affine_map(
+            np.diag(w), b).to_image_zono(2, 2, 2)
+    exact = [Fraction(wi) * Fraction(xi) + Fraction(bi)
+             for wi, xi, bi in zip(w, x0, b)]
+    result = reach_layer(nn.Upsample(scale_factor=(2, 3), mode="nearest"),
+                         [s], "approx")
+    for r in result:
+        assert (r.height, r.width, r.num_channels) == (4, 6, 2)
+        lb, ub = r.bounds()
+        missed = [(i, j, k) for i in range(4) for j in range(6) for k in range(2)
+                  if not Fraction(lb[i, j, k])
+                  <= exact[((i // 2) * 2 + j // 3) * 2 + k]
+                  <= Fraction(ub[i, j, k])]
+        assert not missed, (
+            f"upsample on {kind}: bounds() miss the exact value at {len(missed)} "
+            f"of 48 entries, first {missed[0]}")
+
+
+def test_upsample_of_an_image_star_holds_its_point_moved_by_the_full_radius():
+    """Soundness test. An ImageStar of one pixel whose stored point rounds
+    (0.1 x + b with b near 1e8, a rounding radius near 1e-7): the set stands
+    for every point within that radius of the stored point, so the copy of
+    the stored point moved up or down by the full radius is a true output of
+    nn.Upsample(scale_factor=(2, 3)), and it must be a member of a returned
+    set widened by its own radius, decided in rationals with no slack.
+    Catches a result whose radius is smaller than the input's (half of it,
+    for example), which bounds() hides by its outward rounding."""
+    image = np.full((1, 1, 1), 0.3)
+    s = ImageStar.from_bounds(image, image, 1, 1, 1).affine_map(
+        np.array([0.1]), np.array([1e8 + 0.7]))
+    center, r = Fraction(float(rows(s)[0][0])), Fraction(float(radius(s)[0]))
+    assert r > 0, "the input's stored point does not round; the case shows nothing"
+    result = reach_layer(nn.Upsample(scale_factor=(2, 3), mode="nearest"),
+                         [s], "approx")
+    computed = [R.star(out) for out in result]
+    for sign in (1, -1):
+        y = [center + sign * r] * 6           # (H, W, C) = (2, 3, 1)
+        assert any(R.member(c, y) for c in computed), (
+            f"upsample on an ImageStar: the copy of the stored point moved by "
+            f"{sign} times the input radius {float(r):.3g} is in no returned set")
+
+
+def test_upsample_of_an_image_zono_without_generators_holds_its_point():
+    """Soundness test. An ImageZono of (C, H, W) = (2, 2, 3) with no
+    generators, the single point x, through
+    nn.Upsample(scale_factor=2, mode="nearest"): the result must have the
+    layer's output shape and hold torch's output on x (float64), decided in
+    rationals with no slack. Catches a set without generators that the rule
+    cannot reshape (the generator count inferred from an array of size 0)."""
+    layer = nn.Upsample(scale_factor=2, mode="nearest")
+    chw = (2, 2, 3)
+    x, _ = pixel_box(*chw, seed=6)
+    point = hwc(x, *chw).reshape(-1, 1)
+    zono = ImageZono(point, np.zeros((point.size, 0)), chw[1], chw[2], chw[0])
+    result = reach_layer(layer, [zono], "approx")
+    out_chw = _out_chw(layer, chw)
+    y = hwc(replay_torch(layer, [x], (1,) + chw)[0], *out_chw)
+    for s in result:
+        assert (s.num_channels, s.height, s.width) == out_chw, (
+            f"{layer} on an ImageZono without generators: a result stores "
+            f"{s.height}x{s.width}x{s.num_channels}, the output is (C, H, W) "
+            f"= {out_chw}")
+    assert any(R.member(R.star(s), y) for s in result), (
+        f"{layer} on an ImageZono without generators: torch's output is in no "
+        f"returned set")
+
+
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 @pytest.mark.parametrize("layer_id,build", [pytest.param(i, b, id=i) for i, b in (
     ("bilinear", lambda: nn.Upsample(scale_factor=2, mode="bilinear")),
@@ -213,7 +313,7 @@ def test_upsample_that_is_not_an_integer_copy_refuses_or_is_sound(
     must refuse (NotImplementedError) or answer with sets that hold every
     torch output. Catches a mode check that admits an interpolating mode as
     nearest (bilinear admitted, or only the modes named linear refused), a
-    refusal of the mode check answered through the forward probe instead,
+    refusal of the mode check caught and answered by the factors instead,
     a size or a non-integer factor truncated to an integer factor, and one of
     two factors not checked."""
     layer = build()
@@ -376,13 +476,47 @@ def test_upsample_on_a_flat_set_is_refused(kind):
 
 
 def test_upsample_box_kernel_is_refused():
-    """``upsample_box`` (not routed by the dispatcher) has no image shape to
+    """``upsample_box_exact`` (not routed by the dispatcher) has no image shape to
     replicate: a direct call must refuse."""
     from n2v.sets import Box
     lo, hi = flat_box(30)
     with pytest.raises(NotImplementedError):
-        upsample_box(nn.Upsample(scale_factor=2, mode="nearest"),
-                     [Box(lo, hi)])
+        upsample_box_exact(nn.Upsample(scale_factor=2, mode="nearest"),
+                     [Box(lo, hi)], NodeInputs(), RuleOptions())
+
+
+@pytest.mark.parametrize("kind,shape", [("ImageStar", (0, 3, 2)),
+                                        ("ImageZono", (2, 0, 2))],
+                         ids=["ImageStar-height-0", "ImageZono-width-0"])
+def test_upsample_of_an_image_of_height_or_width_0_is_refused(kind, shape):
+    """API unit test (a refusal). torch refuses to upsample a tensor of
+    height or width 0, so no output exists: the rule must refuse an image
+    set of (H, W, C) = (0, 3, 2) or (2, 0, 2) with ModelError. Catches the
+    refusal dropped (an image of height or width 0 answered) and a check of
+    one of the two extents only."""
+    height, width, channels = shape
+    if kind == "ImageStar":
+        s = ImageStar(np.zeros((height, width, channels, 2)), np.zeros((0, 1)),
+                      np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)))
+    else:
+        s = ImageZono(np.zeros((0, 1)), np.zeros((0, 1)), height, width, channels)
+    with pytest.raises(ModelError):
+        reach_layer(nn.Upsample(scale_factor=2, mode="nearest"), [s], "approx")
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_upsample_with_neither_size_nor_scale_factor_is_refused(kind):
+    """API unit test (a refusal). nn.Upsample() gives neither an output size
+    nor a scale factor, and torch refuses to run such a layer, so no output
+    exists. Called on an image of (C, H, W) = (2, 3, 4) with the scales
+    (1, 1, 2, 2) of an ONNX Resize as graph constants, which only a direct
+    call can hand it, the rule must refuse with ModelError. Catches the layer
+    read as if it gave an output size (a crash on the absent size) and the
+    call answered with the factors of the constants."""
+    lo, hi = pixel_box(2, 3, 4)
+    with pytest.raises(ModelError):
+        reach_layer(nn.Upsample(), [image_set(kind, lo, hi)], "approx",
+                    node=NodeInputs(constants={"scales": [1.0, 1.0, 2.0, 2.0]}))
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -390,37 +524,139 @@ def test_upsample_box_kernel_is_refused():
 def test_onnx_resize_module_without_graph_scales_is_refused(mode, kind):
     """A bare OnnxResize handed to ``reach_layer`` without the scales or
     sizes of its graph cannot know its factors: the reach must refuse, never
-    assume a factor. In nearest mode the refusal comes from the forward
-    probe (``_detect_scale_factors_from_forward``); in linear or cubic mode
-    the mode check of ``_get_scale_factors`` raises first, and the probe
-    would refuse without it, so the mode check has no observable effect on
-    a legal input (its refusal on the model route is held by the keyword
-    cells of ``test_linear_and_cubic_resize_hold_every_onnxruntime_output``
-    in test_soundness_resize.py); with graph scales the mode is not read at
-    all (RESIZE-1). Catches a failed probe answered with an assumed
-    factor."""
-    from onnx2torch.node_converters.resize import OnnxResize
+    assume a factor. In nearest mode the refusal comes from the missing
+    constants; in linear or cubic mode the mode check raises first, and the
+    missing constants would refuse without it, so the mode check has no
+    observable effect here (its refusal with graph scales is held by
+    ``test_linear_and_cubic_resize_hold_every_onnxruntime_output`` in
+    test_soundness_resize.py). Catches missing factors answered with an
+    assumed factor."""
     lo, hi = pixel_box(2, 3, 5)
     with pytest.raises(NotImplementedError):
         reach_layer(OnnxResize(mode=mode), [image_set(kind, lo, hi)],
                     "approx")
 
 
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_interpolating_upsample_handed_graph_scales_is_refused(kind):
+    """API unit test (a refusal). nn.Upsample in bilinear mode, called with
+    the scales (1, 1, 2, 2) of an ONNX Resize as graph constants: no rule
+    answers an interpolating mode, so the call must refuse
+    (NotImplementedError) whatever constants come with it. Catches graph
+    constants read before the mode is checked, so that bilinear is answered
+    as a block copy."""
+    lo, hi = pixel_box(2, 3, 4)
+    with pytest.raises(NotImplementedError):
+        reach_layer(nn.Upsample(scale_factor=2, mode="bilinear"),
+                    [image_set(kind, lo, hi)], "approx",
+                    node=NodeInputs(constants={"scales": [1.0, 1.0, 2.0, 2.0]}))
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+def test_upsample_handed_other_graph_scales_refuses_or_is_sound(kind):
+    """Soundness test. nn.Upsample(scale_factor=3, mode="nearest"), called
+    with the scales (1, 1, 2, 2) of an ONNX Resize as graph constants, which
+    only a direct call can hand it: the call must refuse
+    (NotImplementedError), or answer with sets of the layer's own output
+    shape such that every torch output (float64, on dyadic points) is a
+    member of one of them, decided in rationals with no slack. Catches the
+    constants read in place of the layer's own factor."""
+    layer = nn.Upsample(scale_factor=3, mode="nearest")
+    chw = (2, 2, 3)
+    lo, hi = pixel_box(*chw, seed=3)
+    try:
+        result = reach_layer(layer, [image_set(kind, lo, hi)], "approx",
+                             node=NodeInputs(constants={"scales": [1.0, 1.0, 2.0, 2.0]}))
+    except NotImplementedError:
+        return
+    out_chw = _out_chw(layer, chw)
+    for s in result:
+        assert (s.num_channels, s.height, s.width) == out_chw, (
+            f"{layer} on {kind}: a result stores {s.height}x{s.width}x"
+            f"{s.num_channels}, the output is (C, H, W) = {out_chw}")
+    computed = [R.star(s) for s in result]
+    for k, y in enumerate(replay_torch(layer, samples(lo, hi, 16), (1,) + chw)):
+        assert any(R.member(c, hwc(y, *out_chw)) for c in computed), (
+            f"{layer} on {kind}: torch output {k} is in no returned set")
+
+
+def test_upsample_handed_graph_scales_that_differ_in_the_width_only_is_refused():
+    """API unit test (a refusal). nn.Upsample(scale_factor=2, mode="nearest")
+    on an ImageStar of (C, H, W) = (2, 3, 4), called with the scales
+    (1, 1, 2, 3) of an ONNX Resize as graph constants, which only a direct
+    call can hand it: the constants agree with the layer's factor on the
+    height and not on the width, and the rule refuses every nn.Upsample
+    handed other factors than its own with UnsupportedError. Catches the two
+    pairs of factors compared on the height only."""
+    lo, hi = pixel_box(2, 3, 4)
+    with pytest.raises(UnsupportedError):
+        reach_layer(nn.Upsample(scale_factor=2, mode="nearest"),
+                    [image_set("ImageStar", lo, hi)], "approx",
+                    node=NodeInputs(constants={"scales": [1.0, 1.0, 2.0, 3.0]}))
+
+
+@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
+@pytest.mark.parametrize("size,constants,expect", [
+    pytest.param((6, 8), {"scales": [1.0, 1.0, 2.0, 2.0]}, "answer",
+                 id="scales-agree"),
+    pytest.param((6, 8), {"sizes": [1, 2, 6, 8]}, "answer", id="sizes-agree"),
+    pytest.param((6, 8), {"scales": [1.0, 1.0, 3.0, 2.0]}, "refuse-or-answer",
+                 id="scales-disagree"),
+    pytest.param((6, 12), {"sizes": [1, 2, 6, 12]}, "answer",
+                 id="size-6-12-sizes-agree"),
+    pytest.param((6, 9), {"scales": [1.0, 1.0, 2.0, 2.0]}, "refuse",
+                 id="size-6-9-not-a-multiple"),
+])
+def test_upsample_given_an_output_size_and_graph_constants_holds_every_torch_output(
+        size, constants, expect, kind):
+    """Soundness test. nn.Upsample(size=size, mode="nearest") on an image of
+    (C, H, W) = (2, 3, 4), called with the scales or sizes of an ONNX Resize
+    as graph constants, which only a direct call can hand it. Torch computes
+    the sizes (6, 8) and (6, 12) as the block copy by (2, 2) and (2, 3).
+    Constants that agree with the size must be answered; constants that
+    disagree may be refused (NotImplementedError); the size (6, 9), whose
+    width is not a whole multiple of the input's, must be refused
+    (NotImplementedError). An answer must have the layer's output shape, and
+    every torch output (float64, on dyadic points) must be a member of one
+    returned set, decided in rationals with no slack. Catches an output size
+    refused although the constants agree with it, the factors of the
+    constants used in place of the size, the width factor taken from the
+    input's height (12 // 3 is not 12 // 4), and a width that is not a whole
+    multiple answered as a smaller copy."""
+    layer = nn.Upsample(size=size, mode="nearest")
+    chw = (2, 3, 4)
+    lo, hi = pixel_box(*chw, seed=4)
+    try:
+        result = reach_layer(layer, [image_set(kind, lo, hi)], "approx",
+                             node=NodeInputs(constants=constants))
+    except NotImplementedError as refusal:
+        assert expect != "answer", (
+            f"{layer} on {kind} with the constants {constants}: refused "
+            f"({refusal}), although the constants agree with the size")
+        return
+    assert expect != "refuse", (
+        f"{layer} on {kind} with the constants {constants}: answered, although "
+        f"the size is not a whole multiple of the input's")
+    out_chw = _out_chw(layer, chw)
+    for s in result:
+        assert (s.num_channels, s.height, s.width) == out_chw, (
+            f"{layer} on {kind}: a result stores {s.height}x{s.width}x"
+            f"{s.num_channels}, the output is (C, H, W) = {out_chw}")
+    members = [R.Membership(R.star(s)) for s in result]
+    for k, y in enumerate(replay_torch(layer, samples(lo, hi, 8), (1,) + chw)):
+        assert any(m(hwc(y, *out_chw)) for m in members), (
+            f"{layer} on {kind}: torch output {k} is in no returned set")
+
+
 @pytest.mark.parametrize("first,second", [
-    pytest.param("ImageStar", "ImageZono", marks=known_bug(
-        23, "a reach_layer list of an ImageStar and a set of another family "
-            "crashes in upsample_star with TypeError where a refusal is due "
-            "(REACH-6: the dispatcher picks the kernel by the first set and "
-            "checks no other)", raises=TypeError)),
+    ("ImageStar", "ImageZono"),
     ("ImageZono", "ImageStar")])
 def test_upsample_on_a_list_of_mixed_set_types_refuses_or_is_sound(first,
                                                                    second):
-    """An ImageStar and an ImageZono in one call: the kernel routed by the
-    first set must refuse the other (NotImplementedError or ValueError) or
-    answer with sets that hold the outputs of both. ``upsample_zono`` refuses
-    an ImageStar today (the passing order); ``upsample_star`` raises
-    ``TypeError`` for an ImageZono (marked, REACH-6). Catches a kernel that
-    skips a set of the wrong type, or returns after the first set."""
+    """An ImageStar and an ImageZono in one call: the call must refuse the
+    list (NotImplementedError or ValueError) or answer with sets that hold
+    the outputs of both. Catches a kernel that skips a set of the wrong
+    type, or returns after the first set."""
     layer, chw = _make_upsample("factors-2-3")
     lo, hi = pixel_box(*chw)
     try:

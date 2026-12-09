@@ -1,17 +1,14 @@
 """Soundness cell of ``reach_layer`` on a list whose sets are of two families.
 
-Component: ``n2v/nn/layer_ops/dispatcher.py::reach_layer``. It chooses the
-lane of a layer by the family of the first set of its list (Star and
-ImageStar; Zono and ImageZono; Box; Hexatope; Octatope) and checks no other
-set, so a list of two families, which only a direct call can build, reaches a
-kernel written for one family (registry REACH-6). The promise this file
-checks, for every layer branch the dispatcher has: such a list is refused
-(``NotImplementedError`` or ``ValueError``), or it is answered with sets that
-hold every true output of every set of the list, in the tensor's own layout.
-Anything else fails: an exception of another type (a crash where a refusal is
-due, PLAN step 23) and an answer that leaves true outputs out (PLAN step 7).
-The owner has not yet said whether every such list must be refused; either
-answer keeps this promise.
+Component: ``n2v/nn/layer_ops/dispatcher.py::reach_layer``. A list of sets of
+two families (Star and ImageStar; Zono and ImageZono; Box; Hexatope;
+Octatope), which only a direct call can build, must not reach a kernel written
+for one family. The promise this file checks, for every layer branch the
+dispatcher has: such a list is refused (``NotImplementedError`` or
+``ValueError``), or it is answered with sets that hold every true output of
+every set of the list, in the tensor's own layout. Anything else fails: an
+exception of another type (a crash where a refusal is due) and an answer that
+leaves true outputs out.
 
 Oracle. Each set of the list is the box of its own (dyadic) bounds in the
 layer's input tensor; 64 points of each box (its two extreme corners, then
@@ -38,7 +35,7 @@ tensor is an image, the five flat kinds where it is not.
 Two exclusions keep the cell on REACH-6. A kind that the layer already fails
 on alone is left out for that layer, because the defect is registered and
 marked in the layer's own file: a flat Star or Zono for the pooling layers
-and Pad (POOL-6, CONV-2), an ImageZono for Sign and Round (ACT-3). A Hexatope
+and Pad (POOL-6, CONV-2). A Hexatope
 or Octatope in the first position gets a box with no coordinate that crosses
 zero, which keeps its own ReLU split out of the cell; the second set is given
 in a crossing and a non-crossing variant,
@@ -46,15 +43,9 @@ since the Hexatope and Octatope ReLU kernels take another path for each.
 
 What is kept. The full grid (every layer, every ordered pair of two families,
 both methods where the Star lane reads the method; 986 triples) was run
-once. Its triples were grouped by the line that raises
-and the exception type, or by the kernel that answers wrongly; each failing
-group keeps one marked parameter whose marker gives the size of its group,
-each layer keeps its passing neighbour (an order that is answered soundly
-where one exists, otherwise one that is refused), and each further distinct
-passing path (a lane that answers a set of another family soundly, a kernel
-line that refuses one) keeps one parameter where a planted change of that
-path makes it fail. Lanes that hand the list back by the same statement as a
-kept lane (Cast, Identity, Squeeze and Unsqueeze, the pass-through of a flat
+once. Its triples were grouped by the kernel line that the list reaches
+without a check at the entry; each group keeps one order. Lanes that hand the
+list back by the same statement as a kept lane (Cast, Identity, Squeeze and Unsqueeze, the pass-through of a flat
 set by Flatten and by the identity Transpose, the affine maps of Linear and
 Conv1d) are represented by the kept lanes. Marked cases of the same defect
 in the per-layer files are duplicates of these and are listed in the change
@@ -76,7 +67,6 @@ from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
 
 from tests.cell_support import (assert_covered, flat_set, image_set,
                                 reach_one_layer, replay_torch, samples)
-from tests.known_bugs import known_bug
 
 N_POINTS = 64
 FAMILY = {"Star": "Star", "ImageStar": "Star", "Zono": "Zono",
@@ -121,7 +111,6 @@ def _batchnorm():
 # name: (factory, input tensor shape without the batch axis, kinds, the
 # methods of a list led by a Star or an ImageStar). The other lanes do not
 # read the method (REACH-8), so their lists run under "approx" only.
-_NO_IMAGEZONO = tuple(k for k in ALL_KINDS if k != "ImageZono")        # ACT-3
 _NO_FLAT_STAR_ZONO = ("ImageStar", "ImageZono", "Box", "Hexatope",
                       "Octatope")                               # POOL-6, CONV-2
 _BOTH = ("exact", "approx")
@@ -134,8 +123,8 @@ LAYERS = {
     "sigmoid": (nn.Sigmoid, _EL, ALL_KINDS, _APPROX),
     "tanh": (nn.Tanh, _EL, ALL_KINDS, _APPROX),
     "sin": (lambda: OnnxFunction("Sin"), _EL, ALL_KINDS, _APPROX),
-    "sign": (lambda: OnnxFunction("Sign"), _EL, _NO_IMAGEZONO, _BOTH),
-    "round": (lambda: OnnxRound("Round"), _EL, _NO_IMAGEZONO, _APPROX),
+    "sign": (lambda: OnnxFunction("Sign"), _EL, ALL_KINDS, _BOTH),
+    "round": (lambda: OnnxRound("Round"), _EL, ALL_KINDS, _APPROX),
     "neg": (OnnxNeg, _EL, ALL_KINDS, _APPROX),
     "cast": (lambda: OnnxCast(1), _EL, ALL_KINDS, _APPROX),
     "identity": (nn.Identity, _EL, ALL_KINDS, _APPROX),
@@ -263,401 +252,164 @@ def all_triples():
 # --------------------------------------------------------------------------- #
 # The kept orders                                                             #
 # --------------------------------------------------------------------------- #
-def _crash(raises, text):
-    """A crash where a refusal is due (PLAN step 23). ``text`` names the
-    kernel, what it does with the set of the other family, and how many
-    orders of the full grid take the same line."""
-    return known_bug(23, f"{text}, where a refusal is due (registry REACH-6: "
-                         f"reach_layer picks the kernel by the first set of "
-                         f"the list and checks no other)", raises=raises)
-
-
-def _wrong(text):
-    """An answer that leaves true outputs out (PLAN step 7)."""
-    return known_bug(7, f"{text} (registry REACH-6: reach_layer picks the "
-                        f"kernel by the first set of the list and checks no "
-                        f"other)")
-
-
-_AE, _TE = AttributeError, TypeError
-_ZONO_SECOND = "of a Zono or ImageZono that follows a Star or ImageStar"
-_FLAT_SECOND = "of a Box, Hexatope or Octatope that follows a Star or ImageStar"
-_IMAGE_KEPT = ("comes back unchanged, an image set stored (height, width, "
-               "channel) for an output that is not an image, so the next "
-               "layer reads its entries in the stored order where the tensor "
-               "is (channel, height, width); 10 of 12 entries of the set lie "
-               "at the wrong place")
-
-# (layer, first, second, method, crossing, marker or None). Without a marker:
-# the passing neighbour of the layer or a further passing path (a lane that
-# answers a set of another family soundly, a line that refuses one).
+# (layer, first, second, method, crossing): the orders kept from the full
+# grid, one per kernel path that a list of two families reached.
 _KEPT = [
     # Linear: every lane maps each set by its own affine map (the Hexatope
     # lane calls the same affine_map of the set as the others).
-    ("linear", "Star", "Zono", "approx", True, None),
-    ("linear", "Zono", "Box", "approx", True, None),
-    ("linear", "Box", "Hexatope", "approx", True, None),
-    ("linear", "Octatope", "Star", "approx", True, None),
+    ("linear", "Star", "Zono", "approx", True),
+    ("linear", "Zono", "Box", "approx", True),
+    ("linear", "Box", "Hexatope", "approx", True),
+    ("linear", "Octatope", "Star", "approx", True),
     # ReLU (the Sequential's ReLU child takes the same lines).
-    ("relu", "ImageStar", "ImageZono", "exact", True, _crash(
-        _AE, "exact ReLU: _relu_single_star_exact reads the constraints C "
-             f"{_ZONO_SECOND} and raises AttributeError (8 orders of the "
-             "grid, ReLU and Sequential)")),
-    ("relu", "Star", "Zono", "approx", True, _crash(
-        _AE, "approx ReLU: _relu_single_star_approx reads the constraints C "
-             f"{_ZONO_SECOND} and raises AttributeError (8 orders)")),
-    ("relu", "Star", "Box", "exact", True, _crash(
-        _AE, "exact ReLU: _relu_single_star_exact reads the basis V "
-             f"{_FLAT_SECOND} and raises AttributeError (12 orders)")),
-    ("relu", "ImageStar", "Octatope", "approx", True, _crash(
-        _AE, "approx ReLU: _relu_single_star_approx reads the basis V "
-             f"{_FLAT_SECOND} and raises AttributeError (12 orders)")),
-    ("relu", "ImageZono", "ImageStar", "approx", True, _crash(
-        _AE, "ReLU led by a Zono or ImageZono: _relu_single_zono calls "
-             "get_bounds of a Star, ImageStar or Box that follows, which has "
-             "none (AttributeError; 12 orders)")),
-    ("relu", "Zono", "Hexatope", "approx", True, _crash(
-        _TE, "ReLU led by a Zono or ImageZono: _relu_single_zono calls "
-             "get_bounds() of a Hexatope or Octatope that follows, whose "
-             "get_bounds needs a solver (TypeError; 8 orders)")),
-    ("relu", "Box", "ImageZono", "approx", True, _crash(
-        _AE, "ReLU led by a Box: relu_box reads lb of any set of another "
-             "family that follows (AttributeError; 12 orders)")),
+    ("relu", "ImageStar", "ImageZono", "exact", True),
+    ("relu", "Star", "Zono", "approx", True),
+    ("relu", "Star", "Box", "exact", True),
+    ("relu", "ImageStar", "Octatope", "approx", True),
+    ("relu", "ImageZono", "ImageStar", "approx", True),
+    ("relu", "Zono", "Hexatope", "approx", True),
+    ("relu", "Box", "ImageZono", "approx", True),
     # A Star or ImageStar that follows a Hexatope or an Octatope has every
     # method their kernels call, and is split as a Star.
-    ("relu", "Hexatope", "Star", "approx", True, None),
-    ("relu", "Hexatope", "Box", "approx", True, _crash(
-        _AE, "ReLU led by a Hexatope: _relu_single_hexatope splits a Box, "
-             "Zono or ImageZono that follows and crosses zero by calling "
-             "its intersect_half_space, which those sets do not have "
-             "(AttributeError; 6 orders)")),
-    ("relu", "Octatope", "ImageStar", "approx", True, None),
-    ("relu", "Octatope", "Box", "approx", True, _crash(
-        _AE, "ReLU led by an Octatope: _relu_single_octatope splits a Box, "
-             "Zono or ImageZono that follows by calling its "
-             "intersect_half_space, which those sets do not have "
-             "(AttributeError; 6 orders)")),
-    ("relu", "Hexatope", "ImageZono", "approx", False, _wrong(
-        "ReLU led by a Hexatope: an ImageZono that follows and crosses zero "
-        "nowhere goes through the kernel's affine map, which zeroes its "
-        "negative entries and returns a flat Zono in the stored (height, "
-        "width, channel) order, where a flat set stands for the tensor in "
-        "(channel, height, width) order: 41 of 128 true outputs lie outside "
-        "(2 orders of the grid, ReLU and Sequential)")),
-    ("relu", "Octatope", "ImageZono", "approx", False, _wrong(
-        "ReLU led by an Octatope: an ImageZono that follows and crosses zero "
-        "nowhere comes back as a flat Zono in the stored (height, width, "
-        "channel) order: 41 of 128 true outputs lie outside (2 orders)")),
-    ("relu", "Hexatope", "Octatope", "approx", False, None),
-    ("relu", "Octatope", "ImageStar", "approx", False, None),
+    ("relu", "Hexatope", "Star", "approx", True),
+    ("relu", "Hexatope", "Box", "approx", True),
+    ("relu", "Octatope", "ImageStar", "approx", True),
+    ("relu", "Octatope", "Box", "approx", True),
+    ("relu", "Hexatope", "ImageZono", "approx", False),
+    ("relu", "Octatope", "ImageZono", "approx", False),
+    ("relu", "Hexatope", "Octatope", "approx", False),
+    ("relu", "Octatope", "ImageStar", "approx", False),
     # LeakyReLU.
-    ("leakyrelu", "Star", "ImageZono", "exact", True, _crash(
-        _AE, "exact LeakyReLU: _leakyrelu_single_star_exact reads the "
-             f"constraints C {_ZONO_SECOND} and raises AttributeError (4 "
-             "orders)")),
-    ("leakyrelu", "ImageStar", "Zono", "approx", True, _crash(
-        _AE, "approx LeakyReLU: _leakyrelu_single_star_approx reads the "
-             f"constraints C {_ZONO_SECOND} and raises AttributeError (4 "
-             "orders)")),
-    ("leakyrelu", "ImageStar", "Box", "exact", True, _crash(
-        _AE, "exact LeakyReLU: _leakyrelu_single_star_exact reads the basis "
-             f"V {_FLAT_SECOND} and raises AttributeError (6 orders)")),
-    ("leakyrelu", "Star", "Hexatope", "approx", True, _crash(
-        _AE, "approx LeakyReLU: _leakyrelu_single_star_approx reads the "
-             f"basis V {_FLAT_SECOND} and raises AttributeError (6 orders)")),
-    ("leakyrelu", "ImageZono", "Star", "approx", True, _crash(
-        _AE, "LeakyReLU led by a Zono or ImageZono: _leakyrelu_single_zono "
-             "calls get_bounds of a Star, ImageStar or Box that follows "
-             "(AttributeError; 6 orders)")),
-    ("leakyrelu", "Zono", "Octatope", "approx", True, _crash(
-        _TE, "LeakyReLU led by a Zono or ImageZono: _leakyrelu_single_zono "
-             "calls get_bounds() of a Hexatope or Octatope, which needs a "
-             "solver (TypeError; 4 orders)")),
-    ("leakyrelu", "Box", "ImageStar", "approx", True, _crash(
-        _AE, "LeakyReLU led by a Box: leakyrelu_box reads lb of any set of "
-             "another family (AttributeError; 6 orders)")),
-    ("leakyrelu", "Hexatope", "Zono", "approx", True, None),
+    ("leakyrelu", "Star", "ImageZono", "exact", True),
+    ("leakyrelu", "ImageStar", "Zono", "approx", True),
+    ("leakyrelu", "ImageStar", "Box", "exact", True),
+    ("leakyrelu", "Star", "Hexatope", "approx", True),
+    ("leakyrelu", "ImageZono", "Star", "approx", True),
+    ("leakyrelu", "Zono", "Octatope", "approx", True),
+    ("leakyrelu", "Box", "ImageStar", "approx", True),
+    ("leakyrelu", "Hexatope", "Zono", "approx", True),
     # Sigmoid; its Star and Zono kernels are Tanh's as well.
-    ("sigmoid", "Star", "Box", "approx", True, _crash(
-        _AE, "Sigmoid or Tanh led by a Star or ImageStar: "
-             "_s_curve_single_star_approx reads nVar of a Zono, ImageZono or "
-             "Box that follows (AttributeError; 12 orders, Sigmoid and "
-             "Tanh)")),
-    ("sigmoid", "ImageZono", "ImageStar", "approx", True, _crash(
-        _AE, "Sigmoid or Tanh led by a Zono or ImageZono: "
-             "_s_curve_single_zono calls get_bounds of a Star, ImageStar or "
-             "Box that follows (AttributeError; 12 orders, Sigmoid and "
-             "Tanh)")),
-    ("sigmoid", "Zono", "Hexatope", "approx", True, _crash(
-        _TE, "Sigmoid or Tanh led by a Zono or ImageZono: "
-             "_s_curve_single_zono calls get_bounds() of a Hexatope or "
-             "Octatope, which needs a solver (TypeError; 8 orders, Sigmoid "
-             "and Tanh)")),
-    ("sigmoid", "Box", "Zono", "approx", True, _crash(
-        _AE, "Sigmoid led by a Box: sigmoid_box reads lb of any set of "
-             "another family (AttributeError; 6 orders)")),
-    ("sigmoid", "ImageStar", "Hexatope", "approx", True, None),
+    ("sigmoid", "Star", "Box", "approx", True),
+    ("sigmoid", "ImageZono", "ImageStar", "approx", True),
+    ("sigmoid", "Zono", "Hexatope", "approx", True),
+    ("sigmoid", "Box", "Zono", "approx", True),
+    ("sigmoid", "ImageStar", "Hexatope", "approx", True),
     # Tanh.
-    ("tanh", "Box", "ImageStar", "approx", True, _crash(
-        _AE, "Tanh led by a Box: tanh_box reads lb of any set of another "
-             "family (AttributeError; 6 orders)")),
-    ("tanh", "Star", "Octatope", "approx", True, None),
+    ("tanh", "Box", "ImageStar", "approx", True),
+    ("tanh", "Star", "Octatope", "approx", True),
     # Sin (Cos takes the same code).
-    ("sin", "ImageStar", "ImageZono", "approx", True, _crash(
-        _AE, "Sin led by a Star or ImageStar: _trig_single_star reads nVar "
-             "of a Zono, ImageZono or Box that follows (AttributeError; 6 "
-             "orders)")),
-    ("sin", "ImageZono", "Octatope", "approx", True, _crash(
-        _TE, "Sin led by a Zono or ImageZono: trig_zono calls get_ranges() "
-             "of a Hexatope or Octatope without the solver it needs "
-             "(TypeError; 4 orders)")),
-    ("sin", "Box", "Star", "approx", True, _crash(
-        _AE, "Sin led by a Box: trig_box reads lb of any set of another "
-             "family (AttributeError; 6 orders)")),
-    ("sin", "Zono", "ImageStar", "approx", True, _wrong(
-        "Sin led by a Zono or ImageZono: trig_zono returns an ImageStar "
-        "that follows as a flat Zono of its ranges in the stored (height, "
-        "width, channel) order: 29 of 128 true outputs lie outside (2 "
-        "orders)")),
-    ("sin", "ImageZono", "Box", "approx", True, None),
+    ("sin", "ImageStar", "ImageZono", "approx", True),
+    ("sin", "ImageZono", "Octatope", "approx", True),
+    ("sin", "Box", "Star", "approx", True),
+    ("sin", "Zono", "ImageStar", "approx", True),
+    ("sin", "ImageZono", "Box", "approx", True),
     # Sign.
-    ("sign", "ImageStar", "Zono", "exact", True, _crash(
-        _TE, "exact Sign led by a Star or ImageStar: the phase helper "
-             "_phase_range calls get_range(i, solver) of a Zono that "
-             "follows, whose get_range takes one index (TypeError; 2 "
-             "orders)")),
-    ("sign", "Star", "Box", "approx", True, _crash(
-        _AE, "approx Sign led by a Star or ImageStar: "
-             "_sign_single_star_approx reads nVar of a Zono or Box that "
-             "follows (AttributeError; 4 orders)")),
-    ("sign", "Star", "Octatope", "exact", True, _crash(
-        _AE, "Sign led by a Star or ImageStar: the phase helper _phase_range "
-             "reads the basis V of a Box, Hexatope or Octatope that follows "
-             "(AttributeError; 10 orders, exact for all three, approx for "
-             "the Hexatope and the Octatope)")),
-    ("sign", "Zono", "ImageStar", "approx", True, _crash(
-        _AE, "Sign led by a Zono: sign_zono calls get_bounds of a Star, "
-             "ImageStar or Box that follows (AttributeError; 3 orders)")),
-    ("sign", "Zono", "Hexatope", "approx", True, _crash(
-        _TE, "Sign led by a Zono: sign_zono calls get_bounds() of a "
-             "Hexatope or Octatope, which needs a solver (TypeError; 2 "
-             "orders)")),
-    ("sign", "Box", "Zono", "approx", True, _crash(
-        _AE, "Sign led by a Box: sign_box reads lb of any set of another "
-             "family (AttributeError; 5 orders)")),
-    ("sign", "Octatope", "ImageStar", "approx", True, None),
+    ("sign", "ImageStar", "Zono", "exact", True),
+    ("sign", "Star", "Box", "approx", True),
+    ("sign", "Star", "Octatope", "exact", True),
+    ("sign", "Zono", "ImageStar", "approx", True),
+    ("sign", "Zono", "Hexatope", "approx", True),
+    ("sign", "Box", "Zono", "approx", True),
+    ("sign", "Octatope", "ImageStar", "approx", True),
     # Round (Floor and Ceil take the same code).
-    ("round", "ImageStar", "Box", "approx", True, _crash(
-        _AE, "Round led by a Star or ImageStar: round_star reads nVar of a "
-             "Zono or Box that follows (AttributeError; 4 orders)")),
-    ("round", "Zono", "Star", "approx", True, _crash(
-        _AE, "Round led by a Zono: round_zono reads the centre c of any set "
-             "of another family (AttributeError; 5 orders)")),
-    ("round", "Box", "Octatope", "approx", True, _crash(
-        _AE, "Round led by a Box: round_box reads lb of any set of another "
-             "family (AttributeError; 5 orders)")),
-    ("round", "ImageStar", "Octatope", "approx", True, None),
+    ("round", "ImageStar", "Box", "approx", True),
+    ("round", "Zono", "Star", "approx", True),
+    ("round", "Box", "Octatope", "approx", True),
+    ("round", "ImageStar", "Octatope", "approx", True),
     # Neg.
-    ("neg", "ImageStar", "ImageZono", "approx", True, _crash(
-        _AE, "Neg led by a Star or ImageStar: _neg_sets_star reads the rows "
-             "C of a Zono or ImageZono that follows (AttributeError; 4 "
-             "orders)")),
-    ("neg", "Star", "Hexatope", "approx", True, _crash(
-        _AE, "Neg led by a Star or ImageStar: _neg_sets_star reads the "
-             "basis V of a Box, Hexatope or Octatope that follows "
-             "(AttributeError; 6 orders)")),
-    ("neg", "ImageZono", "Box", "approx", True, _crash(
-        _AE, "Neg led by a Zono or ImageZono: _neg_sets_zono reads the "
-             "centre c of any set of another family (AttributeError; 10 "
-             "orders)")),
-    ("neg", "Box", "ImageStar", "approx", True, _crash(
-        _AE, "Neg led by a Box: _neg_sets_box reads ub of any set of another "
-             "family (AttributeError; 6 orders)")),
-    ("neg", "Hexatope", "ImageZono", "approx", True, _wrong(
-        "Neg led by a Hexatope maps an ImageZono that follows through "
-        "linear_hexatope with the matrix -I and returns a flat Zono in the "
-        "stored (height, width, channel) order: 45 of 128 true outputs lie "
-        "outside (1 order)")),
-    ("neg", "Octatope", "ImageZono", "approx", True, _wrong(
-        "Neg led by an Octatope maps an ImageZono that follows through "
-        "linear_octatope with the matrix -I and returns a flat Zono in the "
-        "stored (height, width, channel) order: 45 of 128 true outputs lie "
-        "outside (1 order)")),
-    ("neg", "Hexatope", "ImageStar", "approx", True, None),
-    ("neg", "Octatope", "Star", "approx", True, None),
+    ("neg", "ImageStar", "ImageZono", "approx", True),
+    ("neg", "Star", "Hexatope", "approx", True),
+    ("neg", "ImageZono", "Box", "approx", True),
+    ("neg", "Box", "ImageStar", "approx", True),
+    ("neg", "Hexatope", "ImageZono", "approx", True),
+    ("neg", "Octatope", "ImageZono", "approx", True),
+    ("neg", "Hexatope", "ImageStar", "approx", True),
+    ("neg", "Octatope", "Star", "approx", True),
     # Cast and the pass-through layers: every lane hands the list back by the
     # same statement; the Star lane and one other lane are kept for each.
-    ("cast", "Star", "ImageZono", "approx", True, None),
-    ("cast", "Octatope", "Zono", "approx", True, None),
-    ("identity", "Star", "Octatope", "approx", True, None),
-    ("identity", "Zono", "ImageStar", "approx", True, None),
+    ("cast", "Star", "ImageZono", "approx", True),
+    ("cast", "Octatope", "Zono", "approx", True),
+    ("identity", "Star", "Octatope", "approx", True),
+    ("identity", "Zono", "ImageStar", "approx", True),
     # Softmax.
-    ("softmax", "ImageStar", "ImageZono", "approx", True, _crash(
-        _TE, "Softmax led by a Star or ImageStar: softmax_star calls "
-             "get_range(i, solver) of a Zono, ImageZono or Box that follows "
-             "(TypeError; 6 orders)")),
-    ("softmax", "Box", "Zono", "approx", True, _crash(
-        _AE, "Softmax led by a Box: softmax_box reads lb of any set of "
-             "another family (AttributeError; 6 orders)")),
-    ("softmax", "Zono", "Star", "approx", True, None),
+    ("softmax", "ImageStar", "ImageZono", "approx", True),
+    ("softmax", "Box", "Zono", "approx", True),
+    ("softmax", "Zono", "Star", "approx", True),
     # Conv2d.
-    ("conv2d", "ImageStar", "ImageZono", "exact", True, _crash(
-        _TE, "Conv2d led by an ImageStar: the type check of conv2d_star "
-             "raises TypeError ('conv2d_star expects Star or ImageStar') for "
-             "any set of another family, where the declared refusal types "
-             "are NotImplementedError and ValueError (10 orders, both "
-             "methods)")),
-    ("conv2d", "ImageZono", "ImageStar", "approx", True, None),
+    ("conv2d", "ImageStar", "ImageZono", "exact", True),
+    ("conv2d", "ImageZono", "ImageStar", "approx", True),
     # Conv1d: the Star, Zono and Box lanes answer a set of another family by
     # its own affine_map, as Linear does.
-    ("conv1d", "Star", "Box", "approx", True, None),
-    ("conv1d", "Box", "Hexatope", "approx", True, None),
+    ("conv1d", "Star", "Box", "approx", True),
+    ("conv1d", "Box", "Hexatope", "approx", True),
     # ConvTranspose2d: its kernels refuse a set of another family.
-    ("conv_transpose2d", "ImageStar", "ImageZono", "exact", True, None),
-    ("conv_transpose2d", "ImageZono", "Box", "approx", True, None),
+    ("conv_transpose2d", "ImageStar", "ImageZono", "exact", True),
+    ("conv_transpose2d", "ImageZono", "Box", "approx", True),
     # BatchNorm.
-    ("batchnorm", "Star", "Zono", "approx", True, _crash(
-        _TE, "BatchNorm led by a Star: the type check of batchnorm_star "
-             "raises TypeError for a Zono, Box, Hexatope or Octatope that "
-             "follows (4 orders)")),
-    ("batchnorm", "Zono", "Box", "approx", True, _crash(
-        _TE, "BatchNorm led by a Zono: the type check of batchnorm_zono "
-             "raises TypeError for a Star, Box, Hexatope or Octatope that "
-             "follows (4 orders)")),
-    ("batchnorm", "Box", "Hexatope", "approx", True, _crash(
-        _AE, "BatchNorm led by a Box: _batchnorm_single_box reads lb of a "
-             "Star, Zono, Hexatope or Octatope that follows (AttributeError; "
-             "4 orders)")),
-    ("batchnorm", "Hexatope", "Star", "approx", True, None),
-    ("batchnorm", "Octatope", "Zono", "approx", True, None),
+    ("batchnorm", "Star", "Zono", "approx", True),
+    ("batchnorm", "Zono", "Box", "approx", True),
+    ("batchnorm", "Box", "Hexatope", "approx", True),
+    ("batchnorm", "Hexatope", "Star", "approx", True),
+    ("batchnorm", "Octatope", "Zono", "approx", True),
     # MaxPool2d.
-    ("maxpool2d", "ImageStar", "ImageZono", "exact", True, _crash(
-        _TE, "exact MaxPool2d led by an ImageStar: the type check of the "
-             "exact kernel raises TypeError ('MaxPool2D expects ImageStar "
-             "input') for an ImageZono, Box, Hexatope or Octatope that "
-             "follows (4 orders)")),
-    ("maxpool2d", "ImageStar", "Box", "approx", True, _crash(
-        _TE, "approx MaxPool2d led by an ImageStar: the type check of the "
-             "approx kernel raises TypeError for an ImageZono, Box, Hexatope "
-             "or Octatope that follows (4 orders)")),
-    ("maxpool2d", "ImageZono", "ImageStar", "approx", True, _crash(
-        _AE, "MaxPool2d led by an ImageZono: maxpool2d_zono calls get_bounds "
-             "of an ImageStar or Box that follows (AttributeError; 2 "
-             "orders)")),
-    ("maxpool2d", "ImageZono", "Octatope", "approx", True, _crash(
-        _TE, "MaxPool2d led by an ImageZono: maxpool2d_zono calls "
-             "get_bounds() of a Hexatope or Octatope, which needs a solver "
-             "(TypeError; 2 orders)")),
-    ("maxpool2d", "Box", "ImageStar", "approx", True, None),
+    ("maxpool2d", "ImageStar", "ImageZono", "exact", True),
+    ("maxpool2d", "ImageStar", "Box", "approx", True),
+    ("maxpool2d", "ImageZono", "ImageStar", "approx", True),
+    ("maxpool2d", "ImageZono", "Octatope", "approx", True),
+    ("maxpool2d", "Box", "ImageStar", "approx", True),
     # AvgPool2d.
-    ("avgpool2d", "ImageStar", "Hexatope", "approx", True, _crash(
-        _TE, "AvgPool2d led by an ImageStar: the type check of "
-             "avgpool2d_star raises TypeError for an ImageZono, Box, "
-             "Hexatope or Octatope that follows (4 orders)")),
-    ("avgpool2d", "ImageZono", "ImageStar", "approx", True, _crash(
-        _AE, "AvgPool2d led by an ImageZono: avgpool2d_zono reads the "
-             "centre c of an ImageStar that follows (AttributeError; 1 "
-             "order)")),
-    ("avgpool2d", "ImageZono", "Box", "approx", True, _crash(
-        _AE, "AvgPool2d led by an ImageZono: avgpool2d_zono reads height of "
-             "a Box, Hexatope or Octatope that follows (AttributeError; 3 "
-             "orders)")),
-    ("avgpool2d", "Box", "ImageZono", "approx", True, None),
+    ("avgpool2d", "ImageStar", "Hexatope", "approx", True),
+    ("avgpool2d", "ImageZono", "ImageStar", "approx", True),
+    ("avgpool2d", "ImageZono", "Box", "approx", True),
+    ("avgpool2d", "Box", "ImageZono", "approx", True),
     # Global average pooling.
-    ("global_avgpool", "ImageStar", "ImageZono", "approx", True, _crash(
-        _TE, "global average pooling led by an ImageStar: the type check of "
-             "global_avgpool_star raises TypeError for any set of another "
-             "family (4 orders)")),
-    ("global_avgpool", "ImageZono", "Box", "approx", True, _crash(
-        _TE, "global average pooling led by an ImageZono: the type check of "
-             "global_avgpool_zono raises TypeError for any set of another "
-             "family (4 orders)")),
-    ("global_avgpool", "Octatope", "ImageStar", "approx", True, None),
+    ("global_avgpool", "ImageStar", "ImageZono", "approx", True),
+    ("global_avgpool", "ImageZono", "Box", "approx", True),
+    ("global_avgpool", "Octatope", "ImageStar", "approx", True),
     # Flatten: the flat sets are answered, an image set of another family is
     # handed back unflattened.
-    ("flatten", "ImageStar", "ImageZono", "approx", True, _wrong(
-        f"Flatten led by a Star or ImageStar: an ImageZono that follows "
-        f"{_IMAGE_KEPT} (2 orders)")),
-    ("flatten", "Zono", "ImageStar", "approx", True, _wrong(
-        f"Flatten led by a Zono or ImageZono: an ImageStar that follows "
-        f"{_IMAGE_KEPT} (2 orders)")),
-    ("flatten", "Box", "ImageZono", "approx", True, _wrong(
-        f"Flatten led by a Box: an ImageStar or ImageZono that follows "
-        f"{_IMAGE_KEPT} (2 orders)")),
-    ("flatten", "Hexatope", "ImageStar", "approx", True, _wrong(
-        f"Flatten led by a Hexatope: an ImageStar or ImageZono that follows "
-        f"{_IMAGE_KEPT} (2 orders)")),
-    ("flatten", "Octatope", "ImageZono", "approx", True, _wrong(
-        f"Flatten led by an Octatope: an ImageStar or ImageZono that follows "
-        f"{_IMAGE_KEPT} (2 orders)")),
-    ("flatten", "ImageStar", "Zono", "approx", True, None),
-    ("flatten", "ImageZono", "Box", "approx", True, None),
-    ("flatten", "Hexatope", "Star", "approx", True, None),
+    ("flatten", "ImageStar", "ImageZono", "approx", True),
+    ("flatten", "Zono", "ImageStar", "approx", True),
+    ("flatten", "Box", "ImageZono", "approx", True),
+    ("flatten", "Hexatope", "ImageStar", "approx", True),
+    ("flatten", "Octatope", "ImageZono", "approx", True),
+    ("flatten", "ImageStar", "Zono", "approx", True),
+    ("flatten", "ImageZono", "Box", "approx", True),
+    ("flatten", "Hexatope", "Star", "approx", True),
     # Pad.
-    ("pad", "ImageStar", "ImageZono", "approx", True, _crash(
-        _TE, "Pad led by an ImageStar: the type check of pad_star raises "
-             "TypeError for any set of another family (4 orders)")),
-    ("pad", "ImageZono", "Hexatope", "approx", True, _crash(
-        _TE, "Pad led by an ImageZono: the type check of pad_zono raises "
-             "TypeError for any set of another family (4 orders)")),
-    ("pad", "Hexatope", "ImageZono", "approx", True, None),
+    ("pad", "ImageStar", "ImageZono", "approx", True),
+    ("pad", "ImageZono", "Hexatope", "approx", True),
+    ("pad", "Hexatope", "ImageZono", "approx", True),
     # Upsample.
-    ("upsample", "ImageStar", "ImageZono", "approx", True, _crash(
-        _TE, "Upsample led by an ImageStar: the type check of upsample_star "
-             "raises TypeError for any set of another family (5 orders)")),
-    ("upsample", "ImageZono", "ImageStar", "approx", True, None),
+    ("upsample", "ImageStar", "ImageZono", "approx", True),
+    ("upsample", "ImageZono", "ImageStar", "approx", True),
     # Reduce.
-    ("reduce", "ImageStar", "Zono", "approx", True, _crash(
-        _TE, "Reduce led by a Star or ImageStar: the type check of "
-             "reduce_star raises TypeError for any set of another family (9 "
-             "orders, ReduceSum of an image and ReduceMean of a flat "
-             "tensor)")),
-    ("reduce", "ImageZono", "ImageStar", "approx", True, _crash(
-        _TE, "Reduce led by a Zono or ImageZono: the type check of "
-             "reduce_zono raises TypeError for any set of another family (9 "
-             "orders, ReduceSum and ReduceMean)")),
-    ("reduce", "Box", "ImageStar", "approx", True, None),
-    ("reduce_flat", "Box", "Star", "approx", True, _crash(
-        _TE, "ReduceMean over the entries of a flat tensor led by a Box: "
-             "the type check of reduce_box raises TypeError for any set of "
-             "another family (4 orders)")),
+    ("reduce", "ImageStar", "Zono", "approx", True),
+    ("reduce", "ImageZono", "ImageStar", "approx", True),
+    ("reduce", "Box", "ImageStar", "approx", True),
+    ("reduce_flat", "Box", "Star", "approx", True),
     # Transpose: an axis permutation refuses every set it cannot place; the
     # identity permutation hands every set back.
-    ("transpose", "ImageStar", "ImageZono", "approx", True, None),
-    ("transpose", "ImageZono", "Star", "approx", True, None),
-    ("transpose", "Box", "ImageStar", "approx", True, None),
-    ("transpose_identity", "Star", "ImageZono", "approx", True, None),
-    ("transpose_identity", "ImageZono", "Star", "approx", True, None),
+    ("transpose", "ImageStar", "ImageZono", "approx", True),
+    ("transpose", "ImageZono", "Star", "approx", True),
+    ("transpose", "Box", "ImageStar", "approx", True),
+    ("transpose_identity", "Star", "ImageZono", "approx", True),
+    ("transpose_identity", "ImageZono", "Star", "approx", True),
     # Squeeze and Unsqueeze: an image set must be refused (the dispatcher
     # refuses one that leads the list), and only the leading one is.
-    ("unsqueeze", "Star", "ImageZono", "approx", True, _wrong(
-        "Unsqueeze led by a Star: _shape_identity_star refuses an ImageStar "
-        f"only, and an ImageZono that follows {_IMAGE_KEPT} (1 order)")),
-    ("unsqueeze", "Zono", "ImageStar", "approx", True, _wrong(
-        "Unsqueeze led by a Zono: _shape_identity_zono refuses an ImageZono "
-        f"only, and an ImageStar that follows {_IMAGE_KEPT} (1 order)")),
-    ("unsqueeze", "Box", "ImageStar", "approx", True, _wrong(
-        "Unsqueeze led by a Box: the Box lane hands every set back, and an "
-        f"ImageStar or ImageZono that follows {_IMAGE_KEPT} (2 orders)")),
-    ("unsqueeze", "Hexatope", "ImageZono", "approx", True, _wrong(
-        "Unsqueeze led by a Hexatope: the Hexatope lane hands every set "
-        f"back, and an ImageStar or ImageZono that follows {_IMAGE_KEPT} (2 "
-        "orders)")),
-    ("unsqueeze", "Octatope", "ImageStar", "approx", True, _wrong(
-        "Unsqueeze led by an Octatope: the Octatope lane hands every set "
-        f"back, and an ImageStar or ImageZono that follows {_IMAGE_KEPT} (2 "
-        "orders)")),
-    ("unsqueeze", "Star", "Box", "approx", True, None),
-    ("unsqueeze", "Box", "Octatope", "approx", True, None),
-    ("unsqueeze", "Hexatope", "Star", "approx", True, None),
-    ("unsqueeze", "ImageStar", "Box", "approx", True, None),
-    ("unsqueeze", "ImageZono", "Star", "approx", True, None),
+    ("unsqueeze", "Star", "ImageZono", "approx", True),
+    ("unsqueeze", "Zono", "ImageStar", "approx", True),
+    ("unsqueeze", "Box", "ImageStar", "approx", True),
+    ("unsqueeze", "Hexatope", "ImageZono", "approx", True),
+    ("unsqueeze", "Octatope", "ImageStar", "approx", True),
+    ("unsqueeze", "Star", "Box", "approx", True),
+    ("unsqueeze", "Box", "Octatope", "approx", True),
+    ("unsqueeze", "Hexatope", "Star", "approx", True),
+    ("unsqueeze", "ImageStar", "Box", "approx", True),
+    ("unsqueeze", "ImageZono", "Star", "approx", True),
     # Sequential: each child gets the list as it is.
-    ("sequential", "Box", "ImageStar", "approx", True, _crash(
-        _AE, "Sequential(Identity, ReLU) led by a Box: the ReLU child gets "
-             "the list as it is and relu_box reads lb of an ImageStar that "
-             "follows (AttributeError; the path of the ReLU row)")),
-    ("sequential", "Hexatope", "Octatope", "approx", False, None),
+    ("sequential", "Box", "ImageStar", "approx", True),
+    ("sequential", "Hexatope", "Octatope", "approx", False),
 ]
 
 
@@ -666,8 +418,7 @@ def _id(name, first, second, method, crossing):
             f"{'' if crossing else '-nocross'}")
 
 
-_PARAMS = [pytest.param(*row[:5], marks=row[5] or (), id=_id(*row[:5]))
-           for row in _KEPT]
+_PARAMS = [pytest.param(*row, id=_id(*row)) for row in _KEPT]
 
 
 @pytest.mark.parametrize("name,first,second,method,crossing", _PARAMS)

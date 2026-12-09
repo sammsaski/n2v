@@ -12,7 +12,7 @@ The checks compare the reach bounds of a point input with the exact output of
 the original float32 network (Decimal at 60 digits; the only inexact step is
 the square root). Box reach is rounded outward for the parameters it is
 given, not for the rounding of a fold, so reach_pytorch_model keeps BatchNorm
-unfused for a Box input (batchnorm_box bounds its own fold rounding; see the
+unfused for a Box input (batchnorm_box_exact bounds its own fold rounding; see the
 pruned-neuron test). The Star and Zono
 affine maps round to nearest in float64 by design, so for them the check
 allows float64-level error, far below the old miss.
@@ -140,7 +140,7 @@ def test_fused_box_contains_a_pruned_neurons_real_output():
     layer would map any Box to its rounded bias as a single point, which
     cannot contain the irrational real value. Catches a model entry that
     fuses for a Box input (reach_pytorch_model keeps BatchNorm unfused for a
-    Box, and batchnorm_box bounds its own fold rounding)."""
+    Box, and batchnorm_box_exact bounds its own fold rounding)."""
     rng = np.random.default_rng(3)
     lin, bn = nn.Linear(4, 3), _randomize(nn.BatchNorm1d(3), rng)
     with torch.no_grad():

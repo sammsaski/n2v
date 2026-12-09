@@ -5,7 +5,7 @@ What the file covers. Pow is reached only through the graph walker:
 graph, answers exponent 1 with its input sets and exponent 0 with the
 constant 1 (stars only), refuses an exponent that is not a non-negative whole
 number, a non-uniform exponent and a computed exponent, and passes the whole
-list of input sets to ``pow_star``, ``pow_zono`` or ``pow_box``
+list of input sets to ``pow_star_approx``, ``pow_zono_approx`` or ``pow_box_exact``
 (``n2v/nn/layer_ops/pow_reach.py``) by set type. ``reach_layer`` with the
 ``OnnxPow`` module refuses every set type (the exponent is on the graph
 node), and a torch model's ``x ** 2`` or ``torch.pow`` is refused by the
@@ -29,7 +29,12 @@ walker. The cells cover
   and a Cast;
 - the refusals: Hexatope, Octatope, the exponents 1/2, 5/2, 2 + 2**-30, -1
   and -2, a non-uniform or computed exponent, exponent 0 on a Zono or a Box,
-  the torch operator ``**``.
+  the torch operator ``**``;
+- the three rules called directly: a power that underflows, a square on a
+  box whose entries have one end at 0, an input set with a rounding radius,
+  an exponent above 2**53, and the refusals of an integer exponent that
+  float64 does not hold, of an entry without a finite range and of a power
+  that overflows.
 
 Oracle. The models are ONNX graphs, float64 except the image chain, and every
 input, weight and sample point is dyadic (a multiple of a small power of
@@ -54,6 +59,7 @@ stores (height, width, channel), so image outputs are compared through
 """
 
 import itertools
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -62,7 +68,11 @@ import torch.nn as nn
 from onnx import TensorProto, helper
 from scipy.optimize import linprog
 
-from n2v.sets import Star
+from n2v.errors import UnsupportedError
+from n2v.nn.layer_ops.pow_reach import (pow_box_exact, pow_star_approx,
+                                        pow_zono_approx)
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import Box, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import interval_proof as proof
@@ -343,8 +353,8 @@ def test_pow_before_a_relu_under_the_bound_pre_pass(tmp_path, pre_pass):
     The IBP pre-pass has no rule for Pow and stops trusting every node after
     it, so the ReLU computes its own ranges; the zonotope pre-pass runs the
     graph on a Zono, so the ranges the ReLU of this Star reach uses come from
-    ``pow_zono``. Catches a pre-pass that passes Pow on as the identity (the
-    ReLU then takes a crossing neuron for an inactive one) and a ``pow_zono``
+    ``pow_zono_approx``. Catches a pre-pass that passes Pow on as the identity (the
+    ReLU then takes a crossing neuron for an inactive one) and a ``pow_zono_approx``
     range that is too narrow, which reaches the Star result through the
     ReLU's bounds. The Zono and Box ReLU read no precomputed bounds."""
     nodes = [helper.make_node("Gemm", ["X", "W1", "b1"], ["A"], transB=1),
@@ -568,7 +578,7 @@ def test_pow_after_an_exact_relu_split_of_an_image_holds_every_piece(
     ``method='exact'``: two ImageStar pieces reach the handler, which today
     relaxes them as under approx (registry REACH-4; Pow 1 is exact). Refusing
     Pow 2 is allowed, an answer must hold every output. Catches the image
-    path of ``pow_star`` (flatten, relax, rebuild) applied to only the first
+    path of ``pow_star_approx`` (flatten, relax, rebuild) applied to only the first
     piece, or a piece rebuilt in the wrong shape."""
     channels, height, width = 2, 1, 3
     lo, hi = pixel_box(channels, height, width)
@@ -809,3 +819,261 @@ def test_pow_in_a_torch_model_is_refused(module):
     with pytest.raises(NotImplementedError):
         reach_model(module(), flat_set("Star", _LO, _HI), "approx",
                     module.__name__)
+
+
+# --------------------------------------------------------------------------- #
+# The three rules called directly                                               #
+# --------------------------------------------------------------------------- #
+def _direct(kind, sets, p):
+    """The Pow rule of the set kind on `sets` with the exponent `p`."""
+    rule = {"Star": pow_star_approx, "Zono": pow_zono_approx,
+            "Box": pow_box_exact}[kind]
+    return rule(None, sets, NodeInputs(constants={"exponent": p}),
+                RuleOptions())
+
+
+def _one_entry(kind, lo, hi):
+    lo, hi = np.array([[lo]]), np.array([[hi]])
+    if kind == "Box":
+        return Box(lo, hi)
+    return {"Star": Star, "Zono": Zono}[kind].from_bounds(lo, hi)
+
+
+def _with_its_input(input_star, output_star):
+    """The set of `(x, y)` over the predicate variables of `output_star`,
+    which keeps those of `input_star` in front, in the form of
+    `rational.star` with the rounding radius of both."""
+    computed_in, computed_out = (rational.star(input_star),
+                                 rational.star(output_star))
+    c_in, G_in = computed_in[0], computed_in[1]
+    c, G, C, d, lb, ub = computed_out
+    G_in = [list(row) + [Fraction(0)] * (len(lb) - len(row)) for row in G_in]
+    return rational.ComputedSet((c_in + c, G_in + G, C, d, lb, ub),
+                                computed_in.radius + computed_out.radius)
+
+
+@pytest.mark.parametrize("kind,lo,hi", [
+    ("Star", 0.25, 0.5), ("Zono", 0.25, 0.5), ("Box", 0.25, 0.5),
+    # One value: an entry with no generator, whose value is a constant.
+    ("Star", 0.25, 0.25)])
+def test_a_power_that_underflows_holds_its_value(kind, lo, hi):
+    """Soundness test. `x ** 1100` on [1/4, 1/2] lies in [2**-2200,
+    2**-1100]: above 0 and below the smallest float64 number, so float64
+    gives 0 at every point. The value at the ends and the middle of the
+    range, an exact rational, must be in the returned set (exact
+    membership, widened by the set's rounding radius and by nothing else).
+    Catches an end of the range, or the value of a constant entry, whose
+    error is bounded by a relative error alone, which leaves the computed 0
+    at 0."""
+    (out,) = _direct(kind, [_one_entry(kind, lo, hi)], 1100)
+    computed = rational.star(out)
+    lo, hi = Fraction(lo), Fraction(hi)
+    for x in (lo, (lo + hi) / 2, hi):
+        assert rational.member(computed, [x ** 1100]), (
+            f"Pow 1100 on {kind}: the value at x = {x} is not in the set")
+
+
+def test_a_square_on_a_box_holds_the_square_of_the_end_away_from_0():
+    """Soundness test. `x ** 2` on a Box with the entries [0, 0.7] and
+    [-0.7, 0]. In each entry the upper end of the range is the square of the
+    end that is not 0, and float64 gives 0.48999999999999994 for it, below
+    the exact square of the float64 number 0.7. The square is monotone on
+    each entry, so the image of the box is the box whose corners are the
+    squares of the input's corners, and each of those four exact rationals
+    must be in the returned box (exact membership, with no slack). Catches
+    an upper end moved outward by the error of the power at the other end
+    of the interval, where 0 ** 2 is exact, so that the end is not moved."""
+    box = Box(np.array([[0.0], [-0.7]]), np.array([[0.7], [0.0]]))
+    (out,) = _direct("Box", [box], 2)
+    computed = rational.star(out)
+    for corner in itertools.product((Fraction(0), Fraction(0.7)),
+                                    (Fraction(-0.7), Fraction(0))):
+        assert rational.member(computed, [x ** 2 for x in corner]), (
+            f"Pow 2 on a Box: the square of the corner {corner} is not in "
+            f"the set")
+
+
+# Inputs that carry a rounding radius: the image of a set under x -> W x + b
+# computed in float64 (the set operation records how far the stored result
+# can be from the exact one). In the first, every entry is a constant with no
+# generator, near 1 so that the power 100 multiplies the radius by about 100.
+# In the other two, each entry is about 7e10 times a weight minus nearly as
+# much, so the radius (about 1e-4) is far wider than the pad of an LP range
+# (about 4e-7): the exact image lies outside the padded range of the stored
+# set, at the lower end in two entries and at the upper end in the other two.
+_CONSTANTS = np.array([0.5, -0.75, 1.25])
+_W_CONSTANTS = np.array([[1 / 3, 0.1, 0.3], [0.7, -0.2, 0.45],
+                         [-0.3, 0.9, 1 / 7], [0.2, 0.35, 0.6],
+                         [1.1, 0.05, -0.15], [-0.6, -0.4, 0.1]])
+_B_CONSTANTS = np.array([0.4, 0.2, 1.6, 0.3, 0.6, 0.8])
+_BIG = 7e10
+_WEIGHTS = np.array([1.1, 1.3, 0.7, 1.7])
+
+
+def _radius_case(case):
+    """`(input set, W, b, p)`: the set before the map, the map, and the
+    exponent."""
+    if case == "Star, entries with no generator":
+        return (Star(_CONSTANTS.reshape(-1, 1)), _W_CONSTANTS, _B_CONSTANTS,
+                100)
+    lo = np.full((_WEIGHTS.size, 1), _BIG)
+    builder = {"Star, entries wider than the LP pad": Star,
+               "Zono, entries wider than the LP pad": Zono}[case]
+    return (builder.from_bounds(lo, lo + 1.0), np.diag(_WEIGHTS),
+            -_WEIGHTS * _BIG + 2.0, 2)
+
+
+@pytest.mark.parametrize("case", ["Star, entries with no generator",
+                                  "Star, entries wider than the LP pad",
+                                  "Zono, entries wider than the LP pad"])
+def test_pow_holds_the_exact_image_of_a_set_with_a_rounding_radius(case):
+    """Soundness test. The input of the Pow rule is the float64 image of a
+    set under x -> W x + b, which carries a rounding radius. At every
+    vertex of the predicate box of the set before the map, the exact image,
+    W (c + G a) + b in rationals, raised to the power p, must be in the
+    returned set (exact membership, widened by the returned set's rounding
+    radius and by nothing else). Catches a rule that reads the bounds of
+    the stored set without its radius, and a rule that returns a radius
+    that leaves out the slope of the power times the input's radius."""
+    before, W, b, p = _radius_case(case)
+    after = before.affine_map(W, b)
+    if not np.any(after.rounding_radius):
+        pytest.fail("the input of the rule carries no rounding radius")
+    kind = "Star" if isinstance(after, Star) else "Zono"
+    (out,) = _direct(kind, [after], p)
+    computed = rational.star(out)
+    c, G = rational.star(before)[:2]
+    W_q = [[Fraction(v) for v in row] for row in W]
+    b_q = [Fraction(v) for v in b]
+    for a in itertools.product((-1, 1), repeat=len(G[0])):
+        x = [ci + sum(g * ai for g, ai in zip(row, a))
+             for ci, row in zip(c, G)]
+        image = [sum(w * xi for w, xi in zip(row, x)) + bi
+                 for row, bi in zip(W_q, b_q)]
+        assert rational.member(computed, [v ** p for v in image]), (
+            f"Pow {p} on {case}: the exact image at the predicate point {a} "
+            f"is not in the set")
+
+
+def test_pow_holds_the_image_of_a_rounding_radius_wide_against_the_value():
+    """Soundness test. A star whose stored entries are 1 and 1 + a/4 (a in
+    [-1, 1]), with a rounding radius of 1/2 on each: the exact set may lie
+    anywhere within 1/2 of the stored one, in [1/2, 3/2] x [1/4, 7/4]. The
+    cube of each corner of that box must be in the returned star (exact
+    membership, widened by its rounding radius and by nothing else).
+    Catches a radius that takes the slope of the power on the stored range
+    alone (3 at the constant 1, where the slope at 3/2 is 27/4)."""
+    # The public constructor takes no rounding radius, so the star is built
+    # the way library code builds one.
+    star = Star._trusted(np.array([[1.0, 0.0], [1.0, 0.25]]), np.zeros((0, 1)),
+                         np.zeros((0, 1)), np.array([[-1.0]]),
+                         np.array([[1.0]]), rounding_radius=np.array([0.5, 0.5]),
+                         token=0)
+    (out,) = _direct("Star", [star], 3)
+    computed = rational.star(out)
+    for x in itertools.product((Fraction(1, 2), Fraction(3, 2)),
+                               (Fraction(1, 4), Fraction(7, 4))):
+        assert rational.member(computed, [v ** 3 for v in x]), (
+            f"Pow 3 on a star with the rounding radius 1/2: the cube of the "
+            f"exact point {x} is not in the set")
+
+
+def test_a_power_above_2_to_the_53_keeps_the_value_on_a_negative_range():
+    """Soundness test. `x ** p` with p = 2**53 + 2 on x in [-0.9999998,
+    -0.5]: p - 1 is not a float64 number, so float64 evaluates
+    a ** (p - 1) as an even power and gives the slope at a negative point
+    the wrong sign. At x = -1/2 the true value lies in (0, 2**-1000]; the
+    returned star, read together with its input, must have a point there
+    (exact, widened by the rounding radius and by nothing else). Catches a
+    tangent row built from that slope, which demands a value above 1e-61
+    at x = -1/2."""
+    star = Star.from_bounds(np.array([[-0.9999998]]), np.array([[-0.5]]))
+    (out,) = _direct("Star", [star], 2 ** 53 + 2)
+    half = Fraction(-1, 2)
+    assert rational.meets_box(_with_its_input(star, out), [half, 0],
+                              [half, Fraction(1, 2 ** 1000)]), (
+        "the returned star has no point near the true value at x = -1/2")
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
+def test_pow_refuses_an_integer_exponent_that_float64_does_not_hold(kind):
+    """API unit test (a refusal). The exponent 2**53 + 1 is odd and float64
+    holds only its even neighbors, so a rule that rounds it to float64
+    computes x ** (2**53) and answers 1 where (-1) ** (2**53 + 1) is -1:
+    each rule raises `UnsupportedError` naming the exponent."""
+    p = 2 ** 53 + 1
+    with pytest.raises(UnsupportedError, match=str(p)):
+        _direct(kind, [_one_entry(kind, -1.0, -1.0)], p)
+
+
+def test_pow_star_approx_refuses_a_rounding_radius_beyond_float64():
+    """API unit test (a refusal). The constant 2 with a rounding radius of
+    1e300: the exact value lies anywhere within 1e300 of 2, so its cube can
+    be about 1e900, and no float64 radius holds it. The rule raises
+    `ValueError` naming the power and the entry, where it would otherwise
+    store an infinite radius."""
+    # The public constructor takes no rounding radius, so the star is built
+    # the way library code builds one.
+    star = Star._trusted(np.array([[2.0]]), np.zeros((0, 0)), np.zeros((0, 1)),
+                         np.zeros((0, 1)), np.zeros((0, 1)),
+                         rounding_radius=np.array([1e300]), token=0)
+    with pytest.raises(ValueError, match=r"x \*\* 3 on entry 0"):
+        _direct("Star", [star], 3)
+
+
+def test_pow_star_approx_refuses_an_entry_without_a_finite_range():
+    """API unit test (a refusal). The star x = a with the one row a <= 1
+    and no predicate box has no lower bound, and the relaxation of a power
+    needs a finite range: the rule raises `ValueError`, names the entry
+    and the remedy, a finite predicate box, and does not call the star
+    infeasible."""
+    star = Star(np.array([[0.0, 1.0]]), np.array([[1.0]]), np.array([[1.0]]))
+    with pytest.raises(ValueError, match="with_finite_predicate_box") as err:
+        _direct("Star", [star], 2)
+    assert "entry 0" in str(err.value) and "infeasible" not in str(err.value)
+
+
+def test_pow_star_approx_refuses_an_entry_bounded_below_only():
+    """API unit test (a refusal). The star x = a with the predicate box
+    [-1, +inf) has a finite lower end and no upper end, and the relaxation
+    of a power needs both: the rule raises `ValueError` naming the entry and
+    the remedy, a finite predicate box. Catches a refusal that reads the
+    lower end alone, after which the rule raises later with a message that
+    names no remedy."""
+    star = Star(np.array([[0.0, 1.0]]), None, None, np.array([[-1.0]]),
+                np.array([[np.inf]]))
+    with pytest.raises(ValueError, match="with_finite_predicate_box") as err:
+        _direct("Star", [star], 2)
+    assert "entry 0" in str(err.value)
+
+
+@pytest.mark.parametrize("kind,p,lo,hi", [
+    ("Star", 1000, 1.0, 3.0), ("Zono", 1000, 1.0, 3.0),
+    # The power stays finite on [1, 2] and the slope 1023 * 2**1022 does not.
+    ("Star", 1023, 1.0, 2.0),
+    # An entry with no generator, whose value is a constant.
+    ("Star", 1000, 3.0, 3.0),
+    # An odd power on a range across 0, which gets no row, only a bound.
+    ("Star", 1001, -3.0, 3.0)])
+def test_pow_refuses_a_power_that_overflows(kind, p, lo, hi):
+    """API unit test (a refusal). A power whose value or slope on the
+    entry's range is beyond float64 has no relaxation: the Star and the Zono
+    rule raise `ValueError` naming the exponent, where they would
+    otherwise store an infinite or NaN number. The neighbors below
+    answer."""
+    with pytest.raises(ValueError, match=f"{p}"):
+        _direct(kind, [_one_entry(kind, lo, hi)], p)
+
+
+@pytest.mark.parametrize("kind,p,hi", [
+    ("Star", 400, 3.0), ("Zono", 400, 3.0), ("Zono", 1023, 2.0),
+    ("Box", 1023, 2.0)])
+def test_pow_answers_a_large_power_that_stays_finite(kind, p, hi):
+    """API unit test. The neighbors of the refusals above: powers whose
+    value and slope on the range stay finite are answered with finite
+    numbers."""
+    (out,) = _direct(kind, [_one_entry(kind, 1.0, hi)], p)
+    arrays = [getattr(out, name) for name in ("V", "C", "d", "predicate_lb",
+                                              "predicate_ub", "c", "lb", "ub")
+              if getattr(out, name, None) is not None]
+    assert all(np.all(np.isfinite(a)) for a in arrays)

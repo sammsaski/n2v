@@ -35,13 +35,6 @@ right size), a single output, and one whose parameters are frozen
 
 Defects of today's library marked here (strict expected failures):
 
-- The affine map of a Hexatope and of an Octatope rounds to nearest, so the
-  stored arrays of the set returned for a Linear layer can leave out the exact
-  image of the stored set by units in the last place. The set carries a
-  bound of that rounding (its rounding radius), which the reading of a set
-  used here does not add yet (registry ROUND-24; the
-  Star and Zono form of the same rounding is registry ROUND-8, PLAN step 7b,
-  marked in ``tests/contracts/test_verdicts.py`` and not repeated here).
 - ONNX Gemm with an alpha or beta that is not a power of two: the loader
   folds them into the float32 weight and bias and rounds the products, so the
   reach set is that of another network (registry LOAD-8).
@@ -55,7 +48,8 @@ Defects of today's library marked here (strict expected failures):
 Image sets: ``tests/contracts/test_layer_refusals.py`` holds Linear handed to
 a (2, 3, 4) image set (registry AFFINE-5, and the refusals of the legal
 spellings); the image cell here is the one shape where torch's Linear maps the
-whole image and the library answers, a 1 x 1 x W image.
+whole image, a 1 x 1 x W image, which the library refuses like every image
+set.
 """
 
 import itertools
@@ -66,8 +60,10 @@ import torch
 import torch.nn as nn
 from onnx import helper
 
+from n2v.errors import UnsupportedError
 from n2v.nn import NeuralNetwork
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.sets.base import next_token
 from n2v.sets.hexatope import DifferenceConstraintSystem
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -75,8 +71,8 @@ from n2v.sets.octatope import UTVPIConstraintSystem
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
 from tests.cell_support import (assert_covered, constrained_star, flat_box,
-                                reach_model, reach_one_layer, replay_onnx,
-                                replay_torch, samples, save_onnx)
+                                flat_set, reach_model, reach_one_layer,
+                                replay_onnx, replay_torch, samples, save_onnx)
 from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 _N_IN = 4
@@ -345,6 +341,31 @@ def test_float64_linear_layer_holds_the_exact_image(kind, method):
     assert_covered(result, replay_torch(layer, points, (1, _N_IN)), what)
 
 
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx"),
+                                         ("Box", "approx"),
+                                         ("Hexatope", "approx"),
+                                         ("Octatope", "approx")])
+def test_bfloat16_linear_layer_holds_the_exact_image(kind, method):
+    """Soundness test. A Linear layer stored in bfloat16 with dyadic weights
+    and bias, one weight set to 2**-30 (a bfloat16 number that float16
+    cannot hold): the rule must read the stored numbers exactly and return
+    a set that holds the exact image of the input under them, decided in
+    rationals with no slack. One case per rule. Catches a rule that cannot
+    read a bfloat16 parameter, and one that reads it through a narrower
+    type such as float16."""
+    layer = _dyadic_linear(_N_IN, 4, True, seed=11, dtype=torch.bfloat16)
+    with torch.no_grad():
+        layer.weight[0, 0] = 2.0 ** -30
+    sets, pieces, _ = _family(kind, "several")
+    what = f"bfloat16 Linear on {kind}"
+    result = reach_one_layer(layer, sets, method, what)
+    W, b = _affine_of(layer)
+    if W[0][0] != 2.0 ** -30:
+        pytest.fail("test setup: the bfloat16 weight does not hold 2**-30")
+    _assert_holds_exact_image(result, R.affine(pieces, W, b), what,
+                              exact=(method == "exact"))
+
+
 # --------------------------------------------------------------------------- #
 # Linear, then the next layer, through the model entry points                   #
 # --------------------------------------------------------------------------- #
@@ -523,8 +544,8 @@ _RANK3_LINEAR_ANSWERED = known_bug(
     12, "a Linear layer whose in_features is the size of the whole flat set "
         "but not the last axis of the tensor the set stands for "
         "(input_shape=(1, 2, 4), Linear(8, 3)) is answered with a 3-entry "
-        "set, where torch cannot apply the layer to that tensor: no Linear "
-        "path reads the tracked tensor shape", raises=DID_NOT_RAISE)
+        "set, where torch cannot apply the layer to that tensor: the walk "
+        "hands the Linear rule no tracked tensor shape", raises=DID_NOT_RAISE)
 
 
 @pytest.mark.parametrize("kind,n_in", [
@@ -543,7 +564,7 @@ def test_linear_on_a_flat_set_of_a_rank_three_tensor_refuses_or_is_sound(kind,
     set 8 entries). Catches an answer for a network that does not run, and,
     for the legal layer, a map of the 8 entries as one vector or of the
     first 4 only (a weight padded with zero columns). The illegal layer is
-    marked once, on the Star: no lane reads the tracked shape."""
+    marked once, on the Star: the walk hands the rules no tracked shape."""
     model = nn.Sequential(_dyadic_linear(n_in, 3, True, seed=61)).eval()
     lo, hi = flat_box(8, seed=6, zero_width=True)
     if kind == "Star":
@@ -572,17 +593,12 @@ def test_linear_on_a_one_pixel_high_image_refuses_or_holds_every_output(
         kind, method, n_out):
     """A (C, H, W) = (1, 1, 4) image: torch's Linear maps the last axis,
     which is here the whole image, so Linear(4, n) is legal and gives the
-    (1, 1, 1, n) tensor. This is the one image shape where the library
-    answers a legal Linear (on larger images it refuses the legal spelling
-    and answers the illegal one, registry AFFINE-5): ``ImageStar.affine_map``
-    maps the flattened star with the full matrix, and an ImageZono takes the
-    inherited ``Zono.affine_map`` and comes back as a flat Zono. A refusal
-    (``NotImplementedError`` or ``ValueError``, which the planned refusal of
-    Linear on every image set gives) keeps the promise; an answer must hold
-    the exact image (for 'exact', be it) and every torch output, an image
-    set storing height 1, width n and one channel. Catches the full-matrix
-    ImageStar map dropping the bias or the weights, and the Zono map putting
-    the bias on the generators."""
+    (1, 1, 1, n) tensor. The library refuses a Linear on every image set
+    (``NotImplementedError``), which keeps the promise, as a ``ValueError``
+    would; an answer must hold the exact image
+    (for 'exact', be it) and every torch output, an image set storing
+    height 1, width n and one channel. Catches an answer that drops the
+    bias or the weights, or puts the bias on the generators."""
     layer = _dyadic_linear(_N_IN, n_out, True, seed=71)
     model = nn.Sequential(layer).eval()
     flat, pieces, points = _family("Star" if kind == "ImageStar" else "Zono",
@@ -806,30 +822,18 @@ def test_linear_on_a_box_with_an_infinite_end_keeps_that_side_unbounded():
                 f"{what}: output {i} upper bound {got_hi[i]} below {high}")
 
 
-_HEXOCT_AFFINE_ROUNDED = known_bug(
-    "7b", "registry ROUND-24: the affine map of a Hexatope and of an Octatope "
-          "is computed in float64 rounded to nearest (Hexatope.affine_map, "
-          "Octatope.affine_map), so the stored arrays of the set returned "
-          "for a Linear layer leave out vertices of the exact image of the "
-          "stored set under the stored weights by units in the last place; "
-          "the set carries a bound of that rounding as its rounding radius, "
-          "which this cell's reading of a set does not add")
-
-
-@pytest.mark.parametrize("kind", [
-    pytest.param("Hexatope", marks=_HEXOCT_AFFINE_ROUNDED),
-    pytest.param("Octatope", marks=_HEXOCT_AFFINE_ROUNDED)])
+@pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
 def test_linear_on_hexatopes_and_octatopes_holds_the_exact_image_of_non_dyadic_data(kind):
     """The cell above for a Hexatope and an Octatope: the three parts of the
     non-dyadic split, each the stored set {c + G a} with the centre and
     half-widths as float64 computes them (full mantissas), under the same
-    layer, against the image in rationals of exactly those numbers, with no
-    slack. Its passing neighbour is
+    layer, against the image in rationals of exactly those numbers. The
+    returned set is read with its rounding radius and with no other slack.
+    Its neighbor is
     ``test_linear_on_boxes_holds_the_exact_image_of_non_dyadic_data[0]``
     (same data, layer, reference and check, on a Box, whose rule is rounded
-    outward). Catches an affine map rounded to nearest; the Star and the
-    Zono do the same and are marked once, for PLAN step 7b, in
-    ``tests/contracts/test_verdicts.py``."""
+    outward). Catches an affine map whose rounding the radius of the
+    returned set does not cover."""
     layer = _non_dyadic_layer(0)
     W, b = _affine_of(layer)
     parts = [_box_generators(lo, hi) for lo, hi in _non_dyadic_boxes(0)]
@@ -838,3 +842,169 @@ def test_linear_on_hexatopes_and_octatopes_holds_the_exact_image_of_non_dyadic_d
     what = f"Linear on 3 {kind}s with non-dyadic data"
     result = reach_one_layer(layer, sets, "approx", what)
     _assert_holds_exact_image(result, R.affine(pieces, W, b), what)
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx")])
+def test_linear_on_stars_and_zonotopes_holds_the_exact_image_of_non_dyadic_data(
+        kind, method):
+    """Soundness test. The cell above for a Star and a Zono: the three parts
+    of the non-dyadic split under the same layer, against the image in
+    rationals of exactly those numbers, the returned set read with its
+    rounding radius and with no other slack. Catches a rule that returns
+    its sets without the rounding radius of the map."""
+    layer = _non_dyadic_layer(0)
+    W, b = _affine_of(layer)
+    parts = [_box_generators(lo, hi) for lo, hi in _non_dyadic_boxes(0)]
+    sets = [_build(kind, c, G) for c, G in parts]
+    pieces = [p for c, G in parts for p in _exact_input(c, G)]
+    what = f"Linear on 3 {kind}s with non-dyadic data"
+    result = reach_one_layer(layer, sets, method, what)
+    _assert_holds_exact_image(result, R.affine(pieces, W, b), what)
+
+
+def _with_radius(s, radius):
+    """The Star or Zono `s` over the same arrays, carrying `radius`."""
+    if type(s) is Star:
+        return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                             rounding_radius=radius, token=next_token())
+    return Zono._trusted(s.c, s.V, rounding_radius=radius)
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx")])
+def test_linear_on_a_set_with_a_rounding_radius_holds_the_exact_image(kind,
+                                                                      method):
+    """Soundness test. A Star and a Zono of two entries over one predicate
+    variable that carry a rounding radius of 2**-10 and 2**-12, so the exact
+    input is the stored set widened by the box of its radius, under a
+    Linear(2, 2) that mixes the entries. Every vertex of the exact image of
+    that widened input, in rationals, must be in the returned set widened by
+    its own radius, with no other slack. The data is dyadic, so the map
+    rounds nothing and the result needs the input radius carried through
+    the weights. Catches a rule that returns less radius than that, such as
+    half of it."""
+    layer = nn.Linear(2, 2, dtype=torch.float64)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[0.75, -0.5], [0.25, 1.0]]))
+        layer.bias.copy_(torch.tensor([0.125, -0.5]))
+    W, b = _affine_of(layer)
+    c, G = np.array([0.5, -0.25]), np.array([[0.25], [0.5]])
+    radius = np.array([2.0 ** -10, 2.0 ** -12])
+    input_set = _with_radius(_build(kind, c, G), radius)
+    pieces = _exact_input(c, np.hstack([G, np.diag(radius)]))
+    what = f"Linear on a {kind} with a rounding radius"
+    result = reach_one_layer(layer, [input_set], method, what)
+    _assert_holds_exact_image(result, R.affine(pieces, W, b), what)
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx")])
+def test_linear_with_a_bias_far_larger_than_the_products_holds_the_exact_image(
+        kind, method):
+    """Soundness test. A float64 Linear(2, 2) whose bias, 1000/3 and
+    -7000/3, is far larger than the products of its weights with a small
+    Star or Zono centered at (1/3, 2/7), all numbers with full mantissas:
+    adding the bias to the center rounds at the scale of the bias, far
+    above the rounding of the products. Every vertex of the exact image, in
+    rationals, must be in the returned set widened by its radius, with no
+    other slack. Catches a rule that adds the bias without charging its
+    rounding to the radius."""
+    layer = nn.Linear(2, 2, dtype=torch.float64)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[0.7, 0.3], [0.1, -0.9]],
+                                        dtype=torch.float64))
+        layer.bias.copy_(torch.tensor([1000.0 / 3.0, -7000.0 / 3.0],
+                                      dtype=torch.float64))
+    W, b = _affine_of(layer)
+    c, G = np.array([1.0 / 3.0, 2.0 / 7.0]), np.array([[0.1, 0.0], [0.0, 0.2]]) / 3.0
+    what = f"Linear with a large bias on a {kind}"
+    result = reach_one_layer(layer, [_build(kind, c, G)], method, what)
+    _assert_holds_exact_image(result, R.affine(_exact_input(c, G), W, b), what)
+
+
+# --------------------------------------------------------------------------- #
+# Subclasses of nn.Linear                                                       #
+# --------------------------------------------------------------------------- #
+class _DoubledLinear(nn.Linear):
+    """A Linear subclass whose forward is not the stock one: twice the map."""
+
+    def forward(self, x):
+        return 2.0 * super().forward(x)
+
+
+class _StockForwardLinear(nn.Linear):
+    """A Linear subclass that keeps the stock forward."""
+
+
+# The weight of the QAT Linear. The largest entry of each row is +1, so its
+# fake quantization rounds the row to multiples of 1/127, and the quarters
+# fall between them.
+_QAT_WEIGHT = ((1.0, 0.25, -0.5, 0.0), (0.5, -0.25, 1.0, 0.75),
+               (-0.5, 1.0, 0.25, -0.75))
+_QAT_BIAS = (0.125, -0.5, 0.25)
+
+
+def _qat_linear():
+    """``(qat, same)``: torch's QAT Linear (``torch.ao.nn.qat.Linear``, a
+    subclass of nn.Linear with a forward of its own, which fake-quantizes the
+    weight) with the weight above, its fake quantization calibrated once and
+    then fixed; and the plain Linear that computes the same function, whose
+    weight is the fake-quantized one."""
+    qat = torch.ao.nn.qat.Linear(
+        _N_IN, len(_QAT_BIAS),
+        qconfig=torch.ao.quantization.get_default_qat_qconfig())
+    with torch.no_grad():
+        qat.weight.copy_(torch.tensor(_QAT_WEIGHT))
+        qat.bias.copy_(torch.tensor(_QAT_BIAS))
+        qat(torch.zeros(1, _N_IN))
+    qat.apply(torch.ao.quantization.disable_observer)
+    same = nn.Linear(_N_IN, len(_QAT_BIAS))
+    with torch.no_grad():
+        same.weight.copy_(qat.weight_fake_quant(qat.weight))
+        same.bias.copy_(qat.bias)
+    return qat, same
+
+
+@pytest.mark.parametrize("cell", ["own-forward", "stock-forward", "qat-model"])
+def test_a_linear_subclass_is_refused_or_answered_as_the_stock_layer(cell):
+    """Soundness test. A subclass of nn.Linear on the Star of a box. One
+    with a forward of its own (twice the map) is refused by ``reach_layer``
+    with ``UnsupportedError``: the rule models the stock forward. One that
+    keeps the stock forward gets exactly the answer of a plain nn.Linear with
+    the same weights (V, C, d, the predicate box and the rounding radius, array
+    by array). torch's QAT Linear, a subclass with a forward of its own, in
+    a Sequential through ``reach_pytorch_model`` is refused
+    (``NotImplementedError``) or the result holds every output of the
+    function it computes (torch in float64 on the corners and grid points of
+    the box, membership by LP on the rows)."""
+    plain = _dyadic_linear(_N_IN, 3, True, seed=31)
+    lo, hi = flat_box(_N_IN, seed=5)
+    star = flat_set("Star", lo, hi)
+    what = f"Linear subclass ({cell})"
+    if cell == "own-forward":
+        layer = _DoubledLinear(_N_IN, 3)
+        layer.load_state_dict(plain.state_dict())
+        with pytest.raises(UnsupportedError):
+            reach_one_layer(layer, [star], "exact", what)
+    elif cell == "stock-forward":
+        layer = _StockForwardLinear(_N_IN, 3)
+        layer.load_state_dict(plain.state_dict())
+        got = reach_one_layer(layer, [star], "exact", what)
+        want = reach_one_layer(plain, [star], "exact", f"{what}, plain Linear")
+        assert len(got) == len(want) == 1, (
+            f"{what}: {len(got)} sets, the plain Linear {len(want)}")
+        for name in ("V", "C", "d", "predicate_lb", "predicate_ub",
+                     "rounding_radius"):
+            assert np.array_equal(getattr(got[0], name),
+                                  getattr(want[0], name)), (
+                f"{what}: {name} differs from that of the plain Linear")
+    else:
+        qat, same = _qat_linear()
+        if torch.equal(same.weight, qat.weight):
+            pytest.fail("test setup: the fake quantization keeps the weight")
+        model = nn.Sequential(qat).eval()
+        try:
+            result = reach_model(model, star, "approx", what)
+        except NotImplementedError:
+            return
+        assert_covered(result, replay_torch(nn.Sequential(same),
+                                            samples(lo, hi), (1, _N_IN)),
+                       what)

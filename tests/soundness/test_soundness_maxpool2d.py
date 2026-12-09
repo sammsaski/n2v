@@ -9,7 +9,9 @@ import numpy as np
 import torch
 import torch.nn as nn
 from n2v.sets import ImageStar
-from n2v.nn.layer_ops.maxpool2d_reach import maxpool2d_hexatope, maxpool2d_octatope
+from n2v.nn.layer_ops.maxpool2d_reach import (maxpool2d_hexatope_approx, maxpool2d_octatope_approx,
+                                              maxpool2d_star_approx, maxpool2d_star_exact,
+                                              maxpool2d_zono_approx)
 
 
 class TestMaxPool2DEdgeCases:
@@ -66,6 +68,7 @@ class TestMaxPool2DEdgeCases:
 # (C, H, W) order and converted to the stored (H, W, C) order explicitly
 # (``out_chw=``, ``hwc_index``); every image here has two channels and
 # height different from width.
+import warnings
 from fractions import Fraction
 
 import pytest
@@ -83,6 +86,7 @@ from tests.cell_support import (N_SAMPLES, assert_covered,
                                 reach_one_layer, replay_onnx, replay_torch,
                                 samples, save_onnx, split_cover)
 from tests.known_bugs import DID_NOT_RAISE, known_bug
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _mp_pair(v):
@@ -582,17 +586,6 @@ def test_maxpool_approx_contains_the_exact_image(name, kind):
     _mp_contains_pieces(pieces, [rational.star(s) for s in out], what)
 
 
-_MP_ROUNDING = known_bug(
-    7, "approx MaxPool2d on an ImageStar computes a contested window's new "
-       "variable range and coupling rows by round-to-nearest (centre "
-       "(lb + ub) / 2, half-width (ub - lb) / 2, right-hand sides centre "
-       "minus pixel centre) with no outward term: on non-dyadic data a true "
-       "output needs the variable 4.4e-16 below its lower bound and violates "
-       "a coupling row by 5.2e-18 (ROUND-21; "
-       "a rounding of the kernel's relaxation, not of "
-       "the affine map that PLAN step 7b narrows)")
-
-
 def _mp_non_dyadic(name, seed=3):
     """The two-variable case of ``name`` with every centre shifted by a
     non-dyadic hundredth-multiple and every generator scaled by a
@@ -608,7 +601,7 @@ def _mp_non_dyadic(name, seed=3):
 
 
 @pytest.mark.parametrize("name,kind", [
-    pytest.param("k1x2-s1x2", "ImageStar", marks=_MP_ROUNDING),
+    ("k1x2-s1x2", "ImageStar"),
     ("k1x2-s1x2", "ImageZono"), ("k2-s1x2", "ImageZono")])
 def test_maxpool_approx_contains_the_exact_image_of_non_dyadic_data(name,
                                                                     kind):
@@ -619,8 +612,8 @@ def test_maxpool_approx_contains_the_exact_image_of_non_dyadic_data(name,
     bounds in float64 and widens them outward (passes); catches the bounds
     pooled in float32 or rounded inward, and the output's centre and radius
     taken by round-to-nearest (two configurations: the rounding does not
-    depend on the windows). The ImageStar kernel rounds to nearest
-    (marked)."""
+    depend on the windows). For the ImageStar kernel, catches a contested
+    window's new variable and rows computed by round-to-nearest."""
     chw, layer, groups, centre, gen = _mp_non_dyadic(name)
     out_chw = _mp_out_chw(layer, chw)
     pieces = _mp_exact_pieces(chw, centre, gen, groups, out_chw,
@@ -686,11 +679,10 @@ def _mp_union_contains(pieces, out, what, depth=24):
 _MP_EXACT_ROUNDING = known_bug(
     7, "exact MaxPool2d on an ImageStar writes the split rows of a contested "
        "window ('candidate pixel >= other candidate') from the difference of "
-       "the two pixels' generators and centres computed by round-to-nearest, "
-       "with no outward term: on non-dyadic data the returned pieces leave "
-       "out a sliver of member points whose true outputs are in no returned "
-       "piece (a row violated by 2.6e-18 at the same predicate point), and "
-       "returned vertices lie off the exact image (ROUND-15; the exact-method "
+       "the two pixels' generators and centers in float64 and moves each row "
+       "outward by a bound on its own rounding: on non-dyadic data a returned "
+       "piece reaches past the exact split by that rounding, so one of its "
+       "vertices is no output of the pool (ROUND-15; the exact-method "
        "counterpart of ROUND-21)")
 
 
@@ -718,6 +710,173 @@ def test_maxpool_exact_holds_the_exact_image_of_non_dyadic_data(name, seed):
         bad = _mp_unreached(pieces, rational.star(s))
         assert not bad, (f"{what}: returned piece {k} has a vertex that is no "
                          f"output of the pool: {[float(v) for v in bad[0][1]]}")
+
+
+def _mp_window_with_copies(centres, gens):
+    """An ImageStar of shape (H, W, C) = (1, n, 1 + m) over the box
+    [-1, 1]^m (also given by the rows [I; -I] a <= 1): channel 0 holds the n
+    pixels ``centres[i] + gens[i] . a`` of one MaxPool2d((1, n)) window, and
+    channel 1 + j holds ``a_j`` beside n - 1 pixels at -10, a decided window
+    that copies ``a_j`` to the output. The output is then (the window's
+    largest pixel, a), so it says which predicate point it came from."""
+    n, m = len(centres), len(gens[0])
+    V = np.zeros((1, n, 1 + m, 1 + m))
+    for i in range(n):
+        V[0, i, 0, 0] = centres[i]
+        V[0, i, 0, 1:] = gens[i]
+    for j in range(m):
+        V[0, 0, 1 + j, 1 + j] = 1.0
+        V[0, 1:, 1 + j, 0] = -10.0
+    A = np.vstack([np.eye(m), -np.eye(m)])
+    return ImageStar(V, A, np.ones((2 * m, 1)), -np.ones((m, 1)), np.ones((m, 1)), 1, n, 1 + m)
+
+
+def _mp_true_output_is_held(centres, gens, a, what):
+    """Exact MaxPool2d((1, n)) on _mp_window_with_copies: the true output at
+    the rational predicate point a (the largest pixel in rationals of the
+    stored floats, then a) is a member of some returned piece, with zero
+    slack."""
+    star = _mp_window_with_copies(centres, gens)
+    out = maxpool2d_star_exact(nn.MaxPool2d((1, len(centres))), [star], NodeInputs(),
+                               RuleOptions())
+    pixels = [Fraction(c) + sum(Fraction(g) * aj for g, aj in zip(row, a))
+              for c, row in zip(centres, gens)]
+    y = (max(pixels),) + tuple(a)
+    assert any(rational.Membership(rational.star(s))(y) for s in out), (
+        f"{what}: the true output at the predicate point {[float(v) for v in a]} "
+        f"(largest pixel {pixels.index(max(pixels))}) is in none of the {len(out)} "
+        f"returned pieces")
+
+
+def test_maxpool_exact_split_rows_hold_a_point_near_three_candidates():
+    """Soundness test. One window of three pixels x_i = c_i + 2000 a_i whose
+    centers differ by amounts that round when subtracted; at the predicate
+    point a = (0, (c_1 + u - c_2) / 2000, (c_1 + v - c_3) / 2000), in
+    rationals with u = 2e-16 and v = 1e-16, pixel 2 is the largest by 2e-16.
+    Its true output must be in a returned piece. Catches split rows written
+    from center differences rounded to nearest, which put this point outside
+    every piece (each piece's rows are violated by about 1e-16)."""
+    c = (0.0030550346713000493, 4.40691822678705, 0.18151791996053834)
+    gens = ((2000.0, 0.0, 0.0), (0.0, 2000.0, 0.0), (0.0, 0.0, 2000.0))
+    u, v = Fraction(2, 10 ** 16), Fraction(1, 10 ** 16)
+    c1, c2, c3 = (Fraction(x) for x in c)
+    a = (Fraction(0), (c1 + u - c2) / 2000, (c1 + v - c3) / 2000)
+    _mp_true_output_is_held(c, gens, a, "exact MaxPool2d((1, 3)) near three candidates")
+
+
+def test_maxpool_exact_split_rows_hold_a_point_where_generator_differences_round():
+    """Soundness test. One window of two pixels x_1 = 1 + 0.2 a and
+    x_2 = 1.7 a over a in [-1, 1]; the difference 1.7 - 0.2 of the stored
+    floats rounds up when subtracted, so a split row written from it with
+    no term for that rounding leaves out the predicate points a between
+    1 / fl(1.7 - 0.2) and the true crossing 1 / (1.7 - 0.2), where x_1 is
+    the largest. The true output at a point in between must be in a
+    returned piece. Catches split rows that bound the rounding of the
+    center difference only."""
+    g = Fraction(1.7 - 0.2)
+    exact = Fraction(1.7) - Fraction(0.2)
+    if not g > exact:
+        pytest.fail("test setup: 1.7 - 0.2 does not round up in float64")
+    a = (1 / g + 1 / exact) / 2
+    _mp_true_output_is_held((1.0, 0.0), ((0.2,), (1.7,)), (a,),
+                            "exact MaxPool2d((1, 2)), generator differences that round")
+
+
+# A point image of (H, W, C) = (1, 4, 1) after an entrywise affine map whose
+# results round: the set carries a rounding radius of about 9e-8 per pixel.
+_MP_RADIUS_POINT = (0.3, 0.7, 0.1, 0.9)
+_MP_RADIUS_W = (1.0 + 2 ** -30, 1.0 - 2 ** -30, 1.0 + 2 ** -30, 1.0 - 2 ** -30)
+_MP_RADIUS_B = (1e8 + 0.1, 1e8 + 0.3, 1e8 + 0.1, 1e8 + 0.3)
+_MP_RADIUS_POOLS = {
+    "unpadded": (dict(kernel_size=(1, 2), stride=(1, 2)), ((0, 1), (2, 3))),
+    "padded": (dict(kernel_size=(1, 2), stride=(1, 2), padding=(0, 1)), ((0,), (1, 2), (3,))),
+}
+
+
+@pytest.mark.parametrize("pool", sorted(_MP_RADIUS_POOLS))
+@pytest.mark.parametrize("rule", ["star_exact", "star_approx", "zono_approx"])
+def test_maxpool_rules_hold_the_exact_output_of_a_set_with_a_rounding_radius(rule, pool):
+    """Soundness test. The point image (0.3, 0.7, 0.1, 0.9) mapped by
+    x -> w x + b with w = 1 +- 2**-30 and b = 1e8 + 0.1 or 1e8 + 0.3, as an
+    ImageStar and as an ImageZono: the stored pixels are off from the exact
+    ones by a few 1e-9, which the input's rounding radius covers. The exact
+    output of the pool, in rationals of the exact map of the exact input,
+    must be in a returned set (read with its radius, zero slack), for each
+    rule called directly. Catches a rule that drops the input's radius (all
+    three), and a padded copy of the star that drops it."""
+    kwargs, windows = _MP_RADIUS_POOLS[pool]
+    point = np.array(_MP_RADIUS_POINT).reshape(1, 4, 1)
+    w, b = np.array(_MP_RADIUS_W), np.array(_MP_RADIUS_B)
+    if rule == "zono_approx":
+        x = ImageZono.from_bounds(point, point, 1, 4, 1).affine_map(np.diag(w), b)
+        x = x.to_image_zono(1, 4, 1)
+        kernel = maxpool2d_zono_approx
+    else:
+        x = ImageStar.from_bounds(point, point, 1, 4, 1).affine_map(w, b)
+        kernel = maxpool2d_star_exact if rule == "star_exact" else maxpool2d_star_approx
+    exact_in = [Fraction(wi) * Fraction(v) + Fraction(bi)
+                for wi, v, bi in zip(_MP_RADIUS_W, _MP_RADIUS_POINT, _MP_RADIUS_B)]
+    y = tuple(max(exact_in[p] for p in window) for window in windows)
+    out = kernel(nn.MaxPool2d(**kwargs), [x], NodeInputs(), RuleOptions())
+    assert any(rational.Membership(rational.star(s))(y) for s in out), (
+        f"{rule} MaxPool2d {pool}: the exact output {[float(v) for v in y]} is in none of "
+        f"the {len(out)} returned sets; returned radius "
+        f"{[np.asarray(s.rounding_radius).ravel().tolist() for s in out]}")
+
+
+# One window of two pixels c_i + g_i a over a in [-1, 1], with rounding radii
+# set by hand, in one channel of the image: (centers, generators, radii,
+# channel of the window).
+_MP_UNEQUAL_RADII = {
+    # 1 > 0.97 on the stored bounds; with the radii 0.97 + 0.05 > 1 - 0.001.
+    "winner-by-radius": ((1.0, 0.97), ((0.0,), (0.0,)), (0.001, 0.05), 0),
+    # Equal rows, counted once.
+    "equal-rows": ((0.0, 0.0), ((1.0,), (1.0,)), (0.001, 0.05), 0),
+    # A split: where the stored winner is the second pixel, the first one
+    # can still be the largest by up to its radius.
+    "split": ((0.0, 0.0), ((0.0,), (0.02,)), (0.05, 0.001), 0),
+    # The same split in channel 1, beside the copy of a in channel 0, whose
+    # radius is 0.
+    "split-in-channel-1": ((0.0, 0.0), ((0.0,), (0.02,)), (0.05, 0.001), 1),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MP_UNEQUAL_RADII))
+def test_maxpool_exact_holds_every_output_within_unequal_radii(case):
+    """Soundness test. Exact MaxPool2d((1, 2)) on one window of two pixels
+    beside a copy of a (_mp_window_with_copies), with rounding radii of the
+    two pixels set by hand and unequal, the window in channel 0 or, with
+    the copy of a in channel 0, in channel 1: for a in {-1, -1/2, 0, 1/2, 1}
+    and each pixel moved by -r_i, 0 or r_i from its stored value, the output
+    in rationals is in a returned piece read with its radius, zero slack.
+    Catches window bounds widened by the radius below only (the window then
+    looks decided where only the radius lets the other pixel be the
+    largest), equal rows counted once by a pixel without the larger radius,
+    a piece whose output entry carries the radius of its own pixel in place
+    of the largest radius of the window's candidates, and a piece radius
+    read from channel 0 in place of the window's channel."""
+    centers, gens, radii, channel = _MP_UNEQUAL_RADII[case]
+    star = _mp_window_with_copies(centers, gens)
+    V = star.V
+    if channel == 1:
+        # The window moves to channel 1 and the copy of a to channel 0.
+        V = V[:, :, ::-1].copy()
+    radius = np.zeros((1, 2, 2))
+    radius[0, :, channel] = radii
+    star = ImageStar._trusted(V, star.C, star.d, star.predicate_lb, star.predicate_ub,
+                              rounding_radius=radius, token=star.token)
+    out = maxpool2d_star_exact(nn.MaxPool2d((1, 2)), [star], NodeInputs(), RuleOptions())
+    tests = [rational.Membership(rational.star(s)) for s in out]
+    for a in (Fraction(k, 2) for k in range(-2, 3)):
+        for moves in ((s0, s1) for s0 in (-1, 0, 1) for s1 in (-1, 0, 1)):
+            pixels = [Fraction(c) + Fraction(g[0]) * a + s * Fraction(r)
+                      for c, g, r, s in zip(centers, gens, radii, moves)]
+            y = (max(pixels), a) if channel == 0 else (a, max(pixels))
+            assert any(t(y) for t in tests), (
+                f"exact MaxPool2d((1, 2)), {case}: the output {[float(v) for v in y]} of the "
+                f"pixels moved by {moves} times their radii is in none of the {len(out)} "
+                f"returned pieces; returned radius "
+                f"{[np.asarray(s.rounding_radius).ravel().tolist() for s in out]}")
 
 
 @pytest.mark.parametrize("method", ["approx", "exact"])
@@ -1148,21 +1307,13 @@ def test_maxpool_exact_on_an_image_zono_through_reach_layer_is_refused():
                     "exact")
 
 
-@known_bug(
-    23, "MaxPool2d on a reach_layer list led by an ImageZono that also holds "
-        "a set of another family crashes in maxpool2d_zono instead of "
-        "refusing: it calls get_bounds on every set, so an ImageStar or a Box "
-        "raises AttributeError and a Hexatope TypeError (REACH-6: "
-        "the dispatcher picks the kernel by the first set)",
-    raises=AttributeError)
 def test_maxpool_on_a_list_led_by_an_image_zono_mixing_set_types_raises():
     """A list holding an ImageZono and then an ImageStar of the same image,
     through ``reach_layer`` (the only route that builds such a list): the
     call must refuse (``NotImplementedError``, or ``ValueError`` for an input
     it cannot read), never answer for the first set only, and never crash
-    with another exception type. Today ``maxpool2d_zono`` reads the
-    ImageStar's missing ``get_bounds`` (marked). Passing neighbour on the
-    same lane with a list of ImageZonos:
+    with another exception type. Passing neighbour on the same lane with a
+    list of ImageZonos:
     ``test_maxpool_approx_holds_every_torch_output[ImageZono-k1x2-s1x2-split]``."""
     lo, hi = pixel_box(2, 2, 3)
     sets = [image_set("ImageZono", lo, hi), image_set("ImageStar", lo, hi)]
@@ -1170,34 +1321,13 @@ def test_maxpool_on_a_list_led_by_an_image_zono_mixing_set_types_raises():
         reach_layer(nn.MaxPool2d(2), sets, "approx")
 
 
-_MP_FLAT_REFUSAL = known_bug(
-    23, "MaxPool2d on a flat Star raises TypeError, not the declared refusal "
-        "(NotImplementedError, later UnsupportedError): the kernels' type "
-        "checks at maxpool2d_reach.py lines 199 (exact) and 367 (approx) "
-        "(POOL-6)",
-    raises=TypeError)
-_MP_FLAT_ZONO_CRASH = known_bug(
-    23, "MaxPool2d on a flat Zono crashes with AttributeError ('Zono' object "
-        "has no attribute 'height', maxpool2d_reach.py line 389) instead of "
-        "refusing, through the model entry with an input shape and through "
-        "reach_layer by either method, since the Zono lane does not read the "
-        "method (POOL-6)",
-    raises=AttributeError)
-
-
 # (the model entry refuses method="exact" for a Zono before any layer runs,
-# with a ValueError, so that combination does not reach the pool; a flat Star
-# handed to reach_layer reaches the same raise as through the model entry,
-# and test_maxpool_on_a_list_mixing_set_types_raises marks that route; a flat
-# Zono handed to reach_layer with approx reaches the raise of
-# [Zono-approx-model], and [Zono-exact-layer] keeps the exact route, which
-# the Zono lane answers instead of refusing because it does not read the
-# method, so a fix of that alone shows there)
+# with a ValueError, so that combination does not reach the pool)
 @pytest.mark.parametrize("kind,method,entry", [
-    pytest.param("Star", "approx", "model", marks=_MP_FLAT_REFUSAL),
-    pytest.param("Star", "exact", "model", marks=_MP_FLAT_REFUSAL),
-    pytest.param("Zono", "exact", "layer", marks=_MP_FLAT_ZONO_CRASH),
-    pytest.param("Zono", "approx", "model", marks=_MP_FLAT_ZONO_CRASH),
+    ("Star", "approx", "model"),
+    ("Star", "exact", "model"),
+    ("Zono", "exact", "layer"),
+    ("Zono", "approx", "model"),
 ])
 def test_maxpool_on_a_flat_star_or_zono_is_refused(kind, method, entry):
     """A flat Star or Zono carries no image shape, so MaxPool2d cannot place
@@ -1216,13 +1346,6 @@ def test_maxpool_on_a_flat_star_or_zono_is_refused(kind, method, entry):
             reach_model(nn.Sequential(nn.MaxPool2d(2), nn.Flatten()), s,
                         method, f"MaxPool2d on a flat {kind}",
                         input_shape=(1,) + chw)
-
-
-_MP_MIXED_LIST = known_bug(
-    23, "MaxPool2d on a list holding an ImageStar and a flat Star raises the "
-        "kernel's TypeError ('MaxPool2D expects ImageStar input') at the flat "
-        "Star instead of the declared refusal (POOL-6)",
-    raises=TypeError)
 
 
 class _MpViewPool(nn.Module):
@@ -1272,24 +1395,13 @@ class _MpTwice(nn.MaxPool2d):
         return 2 * super().forward(x)
 
 
-_MP_SUBCLASS = known_bug(
-    7, "reach_layer matches a subclass of nn.MaxPool2d by isinstance and "
-       "pools with the stock rule, so a subclass whose forward is not the "
-       "stock one (twice the max) is answered for another function: 128 of "
-       "128 torch outputs outside, largest distance 2.25 (the MaxPool2d "
-       "branch of REACH-9)")
-
-
-@pytest.mark.parametrize("entry", [pytest.param("reach_layer",
-                                                marks=_MP_SUBCLASS),
-                                   "reach_pytorch_model"])
+@pytest.mark.parametrize("entry", ["reach_layer", "reach_pytorch_model"])
 def test_maxpool_subclass_with_another_forward_refuses_or_holds_every_output(
         entry):
     """A subclass of nn.MaxPool2d with its own forward: the reach must
     refuse (NotImplementedError) or hold every torch output of the subclass.
     The model entry traces into the forward and refuses its functional
-    max_pool2d (passes); a direct ``reach_layer`` call answers with the
-    stock rule (marked)."""
+    max_pool2d; a direct ``reach_layer`` call is refused by the entry."""
     chw = (2, 3, 4)
     lo, hi = pixel_box(*chw, seed=3)
     layer = _MpTwice((2, 1), stride=(1, 2))
@@ -1310,20 +1422,13 @@ def test_maxpool_subclass_with_another_forward_refuses_or_holds_every_output(
                    out_chw=out_chw)
 
 
-@known_bug(
-    7, "reach_layer matches a subclass of nn.MaxPool2d by isinstance on the "
-       "Zono lane too and pools an ImageZono's bounds with the stock rule, so "
-       "a subclass whose forward is twice the max is answered for another "
-       "function: 128 of 128 torch outputs outside, largest distance 2.25 "
-       "(the Zono-lane MaxPool2d branch of REACH-9)")
 def test_maxpool_subclass_on_an_image_zono_refuses_or_holds_every_output():
     """The subclass of ``test_maxpool_subclass_with_another_forward_refuses_or_holds_every_output``
     (forward twice the max) handed to ``reach_layer`` with an ImageZono: the
     reach must refuse (``NotImplementedError``) or hold every torch output of
-    the subclass, by LP on the generators. The Zono lane has its own
-    ``isinstance`` branch (dispatcher line 388), so it keeps its own marked
-    case; the model entry refuses the subclass before any set type matters
-    (``...[reach_pytorch_model]`` of that test passes)."""
+    the subclass, by LP on the generators. The model entry refuses the
+    subclass before any set type matters (``...[reach_pytorch_model]`` of
+    that test)."""
     chw = (2, 3, 4)
     lo, hi = pixel_box(*chw, seed=3)
     layer = _MpTwice((2, 1), stride=(1, 2))
@@ -1394,13 +1499,12 @@ def test_other_max_pooling_forms_refuse_or_hold_every_output(form):
                    what, out_chw=_mp_out_chw(module, chw) if is_layer else None)
 
 
-@pytest.mark.parametrize("method", [pytest.param("approx", marks=_MP_MIXED_LIST),
-                                    pytest.param("exact", marks=_MP_MIXED_LIST)])
+@pytest.mark.parametrize("method", ["approx", "exact"])
 def test_maxpool_on_a_list_mixing_set_types_raises(method):
     """A list holding an ImageStar and a flat Star: the call must refuse
     (NotImplementedError, or ValueError for an input it cannot read), never
     answer for the first set only, and never crash with another exception
-    type. Today the kernels' own type checks raise TypeError (marked)."""
+    type."""
     lo, hi = pixel_box(2, 2, 3)
     sets = [image_set("ImageStar", lo, hi), flat_set("Star", lo, hi)]
     with pytest.raises((NotImplementedError, ValueError)):
@@ -1410,19 +1514,8 @@ def test_maxpool_on_a_list_mixing_set_types_raises(method):
 # --------------------------------------------------------------------------- #
 # An ImageStar without a finite predicate box (POOL-4)                          #
 # --------------------------------------------------------------------------- #
-_MP_NO_BOX = known_bug(
-    7, "POOL-4: MaxPool2d on an ImageStar with constraint rows only (no "
-       "predicate bounds) crashes with ValueError: _window_bounds_4d reshapes "
-       "the state bounds that estimate_ranges() does not store on that "
-       "branch, and behind it the approx kernel stacks the missing predicate "
-       "bounds (None) with the new variables' bounds, so the ImageStar "
-       "constructor raises 'pred_lb size != nVar' (registry POOL-8; the "
-       "same marker absorbs both)", raises=ValueError)
-
-
 @pytest.mark.parametrize("method", ["approx", "exact"])
-@pytest.mark.parametrize("bounds", [
-    pytest.param("none", marks=_MP_NO_BOX), "finite"])
+@pytest.mark.parametrize("bounds", ["none", "finite"])
 def test_maxpool_on_an_image_star_given_by_rows(bounds, method):
     """The same two-variable ImageStar, its polygon given by constraint rows,
     with no predicate bounds (the constructor's default) or with the finite
@@ -1436,12 +1529,6 @@ def test_maxpool_on_an_image_star_given_by_rows(bounds, method):
                    out_chw=_mp_out_chw(layer, chw))
 
 
-@known_bug(7, "POOL-4: approx MaxPool2d on an ImageStar whose predicate "
-              "bounds are -inf and +inf (the polygon given by rows) takes the "
-              "midpoint of infinite window bounds, inf - inf, and returns a "
-              "set with NaN in its centre and constraint right-hand sides; "
-              "numpy's RuntimeWarning on that sum is an error in the suite",
-           raises=RuntimeWarning)
 def test_maxpool_approx_on_an_image_star_with_infinite_predicate_bounds():
     """Predicate bounds of -inf and +inf, the polygon given by rows: the
     result must be a set of real numbers holding every torch output. The
@@ -1461,14 +1548,77 @@ def test_maxpool_approx_on_an_image_star_with_infinite_predicate_bounds():
                    out_chw=_mp_out_chw(layer, chw))
 
 
-_MP_INF_PADDING = known_bug(
-    7, "exact MaxPool2d on an ImageStar whose predicate bounds are -inf and "
-       "+inf, with padding: every lower bound in a window is -inf, so "
-       "_get_local_max_index_4d adds the window's first position, a padding "
-       "position, to the max candidates, and _step_split_4d emits pieces "
-       "whose output for that window is the padding's zero placeholder; a "
-       "true output with a pixel below 0 in a padded window is in no "
-       "returned piece (POOL-7; the exact-method path of POOL-4's input)")
+@pytest.mark.parametrize("name", sorted(_MP_EXACT))
+def test_maxpool_exact_rule_called_on_an_image_star_given_by_rows(name):
+    """Soundness test. The exact rule called directly (``reach_layer`` gives
+    a star a finite predicate box before any rule runs; a direct call does
+    not) on the two-variable ImageStar whose polygon is given by rows only,
+    with no predicate bounds: both directions of the exact image in
+    rationals and the number of pieces with an interior. Catches window
+    bounds read from a cache that the set does not hold (a crash), and
+    window bounds that are no enclosure of the set given by its rows."""
+    chw, layer, groups, centre, gen = _mp_low_case(name)
+    out_chw = _mp_out_chw(layer, chw)
+    pieces = _mp_exact_pieces(chw, centre, gen, groups, out_chw)
+    star = _mp_low_star(chw, centre, gen, bounds="none")
+    out = maxpool2d_star_exact(layer, [star], NodeInputs(), RuleOptions())
+    _mp_check_exact(out, pieces, f"exact MaxPool2d {name} called on rows only")
+
+
+@pytest.mark.parametrize("ranges_first", [False, True], ids=["rows", "rows-after-get_ranges"])
+def test_maxpool_approx_rule_called_on_an_image_star_given_by_rows(ranges_first):
+    """Soundness test. The approx rule called directly on the two-variable
+    ImageStar of case k2-s1x2 whose polygon is given by rows only, with no
+    predicate bounds, once as built and once after ``get_ranges()``: no NaN
+    or inf in any array of the result, and every vertex of every exact piece
+    (rationals) is a member of the returned set with zero slack. Catches
+    window bounds read from a cache the set does not hold (a crash), the
+    missing predicate bounds stacked with the new variable's bounds, and a
+    new variable whose range is no enclosure of the window's largest entry."""
+    chw, layer, groups, centre, gen = _mp_low_case("k2-s1x2")
+    out_chw = _mp_out_chw(layer, chw)
+    pieces = _mp_exact_pieces(chw, centre, gen, groups, out_chw)
+    star = _mp_low_star(chw, centre, gen, bounds="none")
+    if ranges_first:
+        star.get_ranges()
+    what = f"approx MaxPool2d k2-s1x2 called on rows only ({'after' if ranges_first else 'without'} get_ranges)"
+    out = maxpool2d_star_approx(layer, [star], NodeInputs(), RuleOptions())
+    for s in out:
+        arrays = [s.V, s.C, s.d] + [b for b in (s.predicate_lb, s.predicate_ub) if b is not None]
+        assert all(np.all(np.isfinite(a)) for a in arrays), (
+            f"{what}: the result holds NaN or inf")
+    _mp_contains_pieces(pieces, [rational.star(s) for s in out], what)
+
+
+def test_maxpool_approx_rule_refuses_a_contested_window_without_finite_bounds():
+    """API unit test. The approx rule called directly on the two-variable
+    ImageStar of case k2-s1x2 with predicate bounds -inf and +inf: its
+    windows have no finite bounds, and a contested window then has no finite
+    range for its new variable. The rule refuses with ValueError naming the
+    window and the remedy (a finite predicate box), not with a set of NaN or
+    a warning."""
+    chw, layer, groups, centre, gen = _mp_low_case("k2-s1x2")
+    star = _mp_low_star(chw, centre, gen, bounds="infinite")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="with_finite_predicate_box"):
+            maxpool2d_star_approx(layer, [star], NodeInputs(), RuleOptions())
+
+
+def test_maxpool_approx_rule_refuses_a_contested_window_unbounded_below():
+    """API unit test. The approx rule called directly on one window of two
+    pixels x_1 = a_1 and x_2 = a_2, given by the rows a >= -1, whose
+    predicate bounds are -inf below and 1 above: the window's upper bound is
+    finite and its lower bound is not, so its new variable has no finite
+    range. The rule refuses with ValueError naming the remedy (a finite
+    predicate box), not with a set whose new variable is unbounded below."""
+    V = np.zeros((1, 2, 1, 3))
+    V[0, 0, 0, 1] = V[0, 1, 0, 2] = 1.0
+    star = ImageStar(V, -np.eye(2), np.ones((2, 1)), np.full((2, 1), -np.inf), np.ones((2, 1)),
+                     1, 2, 1)
+    with pytest.raises(ValueError, match="with_finite_predicate_box"):
+        maxpool2d_star_approx(nn.MaxPool2d((1, 2)), [star], NodeInputs(), RuleOptions())
+
 
 # (C, H, W) = (2, 1, 4), kernel (1, 2), stride (1, 2); padded: one column of
 # padding on each side, so the edge windows hold one pixel and one padding
@@ -1480,7 +1630,7 @@ _MP_INF_POOLS = {"unpadded": dict(kernel_size=(1, 2), stride=(1, 2)),
 
 @pytest.mark.parametrize("bounds,pool", [
     ("finite", "unpadded"), ("infinite", "unpadded"), ("finite", "padded"),
-    pytest.param("infinite", "padded", marks=_MP_INF_PADDING)])
+    ("infinite", "padded")])
 def test_maxpool_exact_with_infinite_predicate_bounds_is_the_exact_image(
         bounds, pool):
     """Exact MaxPool2d through the model entry on a two-variable ImageStar
@@ -1489,7 +1639,7 @@ def test_maxpool_exact_with_infinite_predicate_bounds_is_the_exact_image(
     its positions) or the finite box: both directions of the exact image in
     rationals, the number of pieces with an interior, and torch outputs by
     LP. Catches window candidates taken from an infinite predicate box: a
-    padding position taken as a candidate (marked today), a pixel left out,
+    padding position taken as a candidate, a pixel left out,
     an infeasible split piece answered with an interior."""
     chw = (2, 1, 4)
     layer = _mp_layer(_MP_INF_POOLS[pool])
@@ -1510,22 +1660,39 @@ def test_maxpool_exact_with_infinite_predicate_bounds_is_the_exact_image(
                    out_chw=out_chw)
 
 
+def test_maxpool_exact_rule_called_on_an_unbounded_padded_window():
+    """Soundness test. The exact rule called directly on a one-pixel
+    ImageStar x = a1, its polygon given by the rows a1 <= 1 and -a1 <= 1 and
+    its predicate bounds -inf and +inf, under MaxPool2d((1, 2), padding=(0,
+    1)): the window holds one padding position and the pixel, whose bounds
+    are both infinite. The true output, a1, at a1 in {-1, -1/2, 0, 1/2, 1}
+    must be in a returned piece (rationals, zero slack). Catches the padding
+    position taken as a candidate for the largest entry (its lower bound
+    -inf ties with the pixel's), which answers a piece whose output is the
+    padding's zero and cuts the pixel's piece to a1 >= 0."""
+    V = np.array([0.0, 1.0]).reshape(1, 1, 1, 2)
+    star = ImageStar(V, np.array([[1.0], [-1.0]]), np.ones((2, 1)),
+                     np.full((1, 1), -np.inf), np.full((1, 1), np.inf), 1, 1, 1)
+    layer = nn.MaxPool2d((1, 2), padding=(0, 1))
+    out = maxpool2d_star_exact(layer, [star], NodeInputs(), RuleOptions())
+    tests = [rational.Membership(rational.star(s)) for s in out]
+    missed = [a for a in (Fraction(k, 2) for k in range(-2, 3))
+              if not any(t((a,)) for t in tests)]
+    assert not missed, (
+        f"exact MaxPool2d((1, 2), padding=(0, 1)) on x = a1 with an infinite "
+        f"predicate box: the true output at a1 = {[float(a) for a in missed]} "
+        f"is in none of the {len(out)} returned sets")
+
+
 # --------------------------------------------------------------------------- #
 # Hexatope and Octatope kernels (reachable by a direct call only)              #
 # --------------------------------------------------------------------------- #
-_MP_HEXOCT_INPUT_BOX = known_bug(
-    9, "HEXOCT-6: maxpool2d_hexatope and maxpool2d_octatope return the "
-       "input's bounding box whatever the layer: outputs of a size-preserving "
-       "pool escape, and a shrinking pool gets a set of the input's dimension "
-       "(the same line for both; latent, no public entry calls the kernels)")
-
-_MP_HEXOCT = {"Hexatope": maxpool2d_hexatope, "Octatope": maxpool2d_octatope}
+_MP_HEXOCT = {"Hexatope": maxpool2d_hexatope_approx, "Octatope": maxpool2d_octatope_approx}
 
 
 @pytest.mark.parametrize("kind", sorted(_MP_HEXOCT))
 @pytest.mark.parametrize("pool,parts", [
-    ("k1", 1), ("k1", 3),
-    pytest.param("k3-s1-p1", 1, marks=_MP_HEXOCT_INPUT_BOX),
+    ("k1", 1), ("k1", 3), ("k3-s1-p1", 1),
 ])
 def test_maxpool_hexatope_octatope_kernel_is_sound_or_refuses(kind, pool,
                                                               parts):
@@ -1542,7 +1709,7 @@ def test_maxpool_hexatope_octatope_kernel_is_sound_or_refuses(kind, pool,
     sets = split_cover(kind, lo, hi, parts) if parts > 1 else [
         flat_set(kind, lo, hi)]
     try:
-        out = _MP_HEXOCT[kind](layer, sets)
+        out = _MP_HEXOCT[kind](layer, sets, NodeInputs(), RuleOptions())
     except NotImplementedError:
         return
     what = f"{kind} MaxPool2d {pool}, {parts} set(s)"

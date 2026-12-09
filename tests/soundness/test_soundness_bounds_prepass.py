@@ -1153,8 +1153,8 @@ def test_onnx_cast_recorded_bounds_hold(target, kind, tmp_path):
 
     Catches a Cast to an integer type passed through as the identity
     (AFFINE-3). The zonotope pass is not part of the cell: it runs the
-    reach's own Cast rule on a zonotope, the identity of registry AFFINE-1,
-    which ``test_soundness_cast.py`` marks."""
+    reach's own Cast rule on a zonotope, which refuses a Cast to an integer
+    type (`test_soundness_cast.py`)."""
     model, ref_path, in_shape, pre = _load_graph(
         tmp_path, lambda: _graph_cast(target))
     lo = np.array([0.25, -0.75, 1.25, -2.0])
@@ -1790,12 +1790,12 @@ def _r11_e2e_params():
     out = []
     for graph in ("onnx-matmul-add", "torch-leakyrelu"):
         for pre in (None, "ibp", "zono"):
-            marks = () if pre != "zono" else known_bug(
+            marks = () if (pre, graph) != ("zono", "onnx-matmul-add") else known_bug(
                 7, "ROUND-11: the zonotope pre-pass records a lower bound "
                    "1.1e-16 above the real minimum of a ReLU input (no "
-                   "margin for its own rounding behind an ONNX MatMul/Add or "
-                   "a LeakyReLU), and the approx ReLU's triangle row cuts "
-                   "off the true output (0, 0) of the member point x = 1")
+                   "margin for its own rounding behind an ONNX MatMul/Add), "
+                   "and the approx ReLU's triangle row cuts off the true "
+                   "output (0, 0) of the member point x = 1")
             out.append(pytest.param(graph, pre, marks=marks,
                                     id=f"{graph}-{pre}"))
     return out
@@ -1812,7 +1812,10 @@ def test_reach_with_zonotope_bounds_holds_outputs_at_rounding_scale(
 
     Catches a recorded bound that sits inside the real range by a rounding
     error and is then used as given by the approx ReLU (ROUND-11 on the
-    zonotope pass, marked); the interval pass and no pre-pass are the
+    zonotope pass behind the ONNX graph, marked; behind the torch Linear the
+    star carries the rounding radius of that layer, which covers the error:
+    the approx ReLU keeps the radius on its result and moves the given
+    bounds outward by it); the interval pass and no pre-pass are the
     passing neighbours with the same reference."""
     model = _r11_e2e_model(graph, tmp_path)
     options = {} if pre is None else {"precompute_bounds": pre}

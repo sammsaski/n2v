@@ -1,5 +1,5 @@
 """Regressions for ReduceSum / ReduceMean reach on image sets
-(n2v/nn/layer_ops/reduce_reach.py).
+(n2v/reachability/layers/reduce_sum.py, reduce_mean.py and _reduce.py).
 
 - A partial reduction with keepdims=0 on an ImageStar / ImageZono flattened
   the remaining axes in the set's (H, W, C) order, not the tensor's

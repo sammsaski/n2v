@@ -63,19 +63,11 @@ class TestStar:
         assert simple_star.predicate_lb.dtype == np.float64
         assert simple_star.predicate_ub.dtype == np.float64
 
-    def test_creation_empty(self):
-        """Test empty Star creation."""
-        star = Star()
-
-        assert star.dim == 0
-        assert star.nVar == 0
-        assert star.V.shape == (0, 0)
-        assert star.C.shape == (0, 0)
-        assert star.d.shape == (0, 1)
-        assert star.predicate_lb is None
-        assert star.predicate_ub is None
-        assert star.state_lb is None
-        assert star.state_ub is None
+    def test_creation_needs_V(self):
+        """API unit test: V is a required argument, so `Star()` raises
+        TypeError. Catches a constructor that builds a star from nothing."""
+        with pytest.raises(TypeError):
+            Star()
 
     def test_creation_no_constraints(self):
         """Test Star creation with no constraints (empty C and d)."""

@@ -1070,3 +1070,150 @@ def test_a_pinned_predicate_variable_is_held_at_its_value():
     for y, expected in [([1, 0.5], 0), ([2.75, 0.5], 0), ([3, 0.5], 0.25),
                         ([2, 0.25], 0.25), ([0, 0.5], 1)]:
         assert M.distance(s, y) == pytest.approx(expected, abs=NEAR), y
+
+
+# --------------------------------------------------------------------------- #
+# The rounding radius                                                           #
+# --------------------------------------------------------------------------- #
+# The unit square [0, 1]^2 as each flat set type stores it, and a radius that
+# differs per entry, so that reading it for the wrong entry changes the set.
+SQUARE_LO, SQUARE_HI = np.zeros(2), np.ones(2)
+RADIUS = np.array([0.25, 0.5])
+SQUARE_BUILDS = {
+    "Star": lambda: Star.from_bounds(_column(SQUARE_LO), _column(SQUARE_HI)),
+    "Zono": lambda: Zono.from_bounds(_column(SQUARE_LO), _column(SQUARE_HI)),
+    "Hexatope": lambda: Hexatope.from_bounds(SQUARE_LO, SQUARE_HI),
+    "Octatope": lambda: Octatope.from_bounds(SQUARE_LO, SQUARE_HI),
+}
+
+
+def _with_radius(s, radius):
+    """The set with its rounding radius set by hand: the stored arrays stay,
+    and the set now says that the exact set may lie up to ``radius`` away
+    from them in each entry."""
+    s.rounding_radius = np.array(radius, dtype=float).reshape(
+        np.shape(s.rounding_radius))
+    return s
+
+
+@pytest.mark.parametrize("kind", sorted(SQUARE_BUILDS))
+def test_a_point_the_stored_set_misses_within_the_radius_is_covered(kind):
+    """The stored square misses each point below by its overshoot; with the
+    radius (1/4, 1/2) a miss of at most 1/4 in entry 0 and 1/2 in entry 1 is
+    covered, and a larger one is that much beyond the radius away. A point
+    covered only through entry 1's radius tells the entries apart."""
+    s = _with_radius(SQUARE_BUILDS[kind](), RADIUS)
+    for point, expected in [
+            ([1.25, 0.5], 0.0), ([-0.25, 0.5], 0.0),       # entry 0: miss = r
+            ([0.5, 1.5], 0.0), ([0.5, -0.375], 0.0),       # entry 1: miss <= r
+            ([1.125, 1.375], 0.0), ([1.25, -0.5], 0.0),    # both, within
+            ([1.375, 0.5], 0.125), ([-0.5, 0.5], 0.25),    # entry 0 beyond
+            ([0.5, 1.75], 0.25), ([1.25, 1.625], 0.125),   # entry 1 beyond
+    ]:
+        assert M.distance(s, point) == pytest.approx(expected, abs=NEAR), \
+            point
+    points = [[1.25, 0.5], [0.5, 1.5], [1.375, 0.5], [0.5, 1.75],
+              [1.25 + 2e-7, 0.5]]
+    assert [i for i, _ in M.uncovered([s], points)] == [2, 3, 4]
+
+
+@pytest.mark.parametrize("kind", sorted(SQUARE_BUILDS))
+def test_a_set_with_the_radius_zero_is_read_as_stored(kind):
+    """The radius 0 adds no variable: the widened rows are the stored rows,
+    and a point beside the square is as far as its overshoot."""
+    s = SQUARE_BUILDS[kind]()
+    assert not np.any(s.rounding_radius)
+    for got, stored in zip(M.widened_rows(s), M.rows(s)):
+        assert got.shape == stored.shape and np.array_equal(got, stored)
+    assert M.distance(s, [1.25, 0.5]) == pytest.approx(0.25, abs=NEAR)
+    assert M.distance(s, [0.5, 1.5]) == pytest.approx(0.5, abs=NEAR)
+    assert [i for i, _ in M.uncovered([s], [[1.25, 0.5], [1, 1]])] == [0]
+
+
+def test_the_widened_rows_add_one_variable_per_entry_with_a_radius():
+    """Entry 1 has no radius and gets no variable; the radius of entry 0 is
+    the generator of a new variable in [-1, 1] on no row."""
+    s = _with_radius(_star(**TRIANGLE), [0.25, 0.0])
+    c, G, C, d, lb, ub = M.widened_rows(s)
+    stored = M.rows(s)
+    assert c.tolist() == stored[0].tolist() and d.tolist() == [0]
+    assert G.tolist() == [[1, 0, 0.25], [0, 1, 0]]
+    assert C.tolist() == [[1, 1, 0]]
+    assert lb.tolist() == [-1, -1, -1] and ub.tolist() == [1, 1, 1]
+    # The row still cuts. (1/2, 1/2) is 1/2 from the triangle; with 1/4 more
+    # room in entry 0 the nearest stored point is (-1/8, 1/8), moved to
+    # (1/8, 1/8): 3/8 away in both entries.
+    assert M.distance(s, [0.5, 0.5]) == pytest.approx(0.375, abs=NEAR)
+    assert M.distance(_star(**TRIANGLE), [0.5, 0.5]) == pytest.approx(
+        0.5, abs=NEAR)
+
+
+@pytest.mark.parametrize("build", [_image_star, _image_zono])
+def test_an_image_radius_is_read_height_by_width_by_channel(build):
+    """The radius 1/2 on the pixel at height 0, width 1, channel 3 only. Read
+    in the stored order it widens that pixel and no other; read in the
+    tensor's (channel, height, width) order it would widen another entry."""
+    s = build()
+    radius = np.zeros((HEIGHT, WIDTH, CHANNELS))
+    radius[0, 1, 3] = 0.5
+    s.rounding_radius = radius
+    centre = _tensor(_pixel)
+    for step, expected in [(0.375, 0.0), (0.5, 0.0), (0.625, 0.125)]:
+        moved = centre.copy()
+        moved[3, 0, 1] += step                 # channel 3, height 0, width 1
+        assert M.distance(s, M.hwc(moved, CHANNELS, HEIGHT, WIDTH)) \
+            == pytest.approx(expected, abs=NEAR), step
+    for other in [(0, 0, 1), (3, 1, 1), (3, 0, 0), (1, 0, 1)]:
+        elsewhere = centre.copy()
+        elsewhere[other] += 0.375
+        assert M.distance(s, M.hwc(elsewhere, CHANNELS, HEIGHT, WIDTH)) \
+            == pytest.approx(0.375, abs=NEAR), other
+
+
+@pytest.mark.parametrize("radius, match", [
+    ([np.nan, 0.0], "NaN"), ([-0.25, 0.0], "negative"),
+    ([0.25, 0.5, 0.0], "shape"), ([[0.25], [0.5]], "shape")])
+def test_a_radius_that_is_no_radius_is_refused(radius, match):
+    s = SQUARE_BUILDS["Star"]()
+    s.rounding_radius = np.array(radius)
+    with pytest.raises(ValueError, match=match):
+        M.distance(s, [0.5, 0.5])
+    with pytest.raises(ValueError, match=match):
+        M.uncovered([s], [[0.5, 0.5]])
+
+
+@pytest.mark.parametrize("build", [_image_star, _image_zono])
+def test_an_image_radius_in_another_layout_is_refused(build):
+    s = build()
+    s.rounding_radius = np.zeros((CHANNELS, HEIGHT, WIDTH))
+    with pytest.raises(ValueError, match="shape"):
+        M.distance(s, M.hwc(_tensor(_pixel), CHANNELS, HEIGHT, WIDTH))
+    s.rounding_radius = np.zeros(HEIGHT * WIDTH * CHANNELS)
+    with pytest.raises(ValueError, match="shape"):
+        M.radius(s)
+
+
+def test_an_infinite_radius_is_no_coverage_and_the_stored_rows_stay_readable():
+    """The library writes +inf where it cannot bound an entry; the oracle
+    does not read that as "every value is covered" but refuses the coverage
+    question. The stored arrays are still read as stored."""
+    s = _with_radius(SQUARE_BUILDS["Star"](), [np.inf, 0.0])
+    with pytest.raises(ValueError, match=r"\+inf"):
+        M.distance(s, [0.5, 0.5])
+    with pytest.raises(ValueError, match=r"\+inf"):
+        M.uncovered([s], [[100.0, 0.5]])
+    assert M.rows(s)[1].tolist() == [[0.5, 0], [0, 0.5]]
+    assert M.radius(s).tolist() == [np.inf, 0.0]
+
+
+def test_a_radius_of_a_few_subnormal_units_is_read():
+    """The library's radius of an entry whose terms are all zero is a few
+    units of the smallest subnormal. On a point (every predicate variable
+    pinned) those are the only generators, too small to scale to 1: the
+    distance is still that of the point, and nothing overflows."""
+    s = Star(np.array([[1.0, 0.0], [2.0, 0.0]]), np.zeros((0, 1)),
+             np.zeros((0, 1)), _column([0.0]), _column([0.0]))
+    s.rounding_radius = np.array([2e-322, 2e-322])
+    assert M.distance(s, [1.0, 2.0]) == 0.0
+    assert M.distance(s, [1.5, 2.0]) == pytest.approx(0.5, abs=NEAR)
+    assert [i for i, _ in M.uncovered([s], [[1, 2], [1 + 1e-6, 2]])] == [1]

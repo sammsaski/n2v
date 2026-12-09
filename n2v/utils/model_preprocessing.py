@@ -7,7 +7,7 @@ from the computation graph, which avoids the need for a dedicated BatchNorm
 reachability implementation.
 
 Also provides final-softmax stripping. Star reachability has a sound Softmax
-rule (softmax_star, a box relaxation), but stripping is exact and
+rule (softmax_star_approx, a box relaxation), but stripping is exact and
 order-preserving: it leaves argmax/argmin unchanged and avoids the box
 relaxation's correlation-dropping over-approximation. Valid only for specs over
 logits/argmax, not softmax probabilities -- see strip_final_softmax.
@@ -150,7 +150,7 @@ def _fold_batchnorm(weight: torch.Tensor, bias, bn: nn.Module):
     cannot contain the irrational real value, and a later large weight
     scales that miss up in absolute terms. verify_specification can then
     return a false UNSAT under real-number semantics. The standalone
-    BatchNorm Box reach (batchnorm_reach.batchnorm_box) bounds the rounding
+    BatchNorm Box reach (batchnorm_reach.batchnorm_box_exact) bounds the rounding
     of its own fold, so a rigorous Box reach needs the BatchNorm left
     unfused.
 
@@ -179,7 +179,7 @@ def _fold_batchnorm(weight: torch.Tensor, bias, bn: nn.Module):
     return fused_weight, fused_bias
 
 
-def _cast_input_to_weight_dtype(
+def cast_input_to_weight_dtype(
         module: nn.Module, args: Tuple[torch.Tensor]) -> Tuple[torch.Tensor]:
     """Forward pre-hook of a fused layer: cast its input (a Conv2d/Linear
     takes one tensor) to the dtype of its (float64) parameters.
@@ -194,13 +194,13 @@ def _cast_input_to_weight_dtype(
     return (x,)
 
 
-def _cast_output_to_network_dtype(
+def cast_output_to_network_dtype(
         module: nn.Module, args: Tuple[torch.Tensor],
         output: torch.Tensor) -> torch.Tensor:
     """Forward hook of a fused layer: cast the output back to the dtype of
     the BatchNorm it replaced, recorded as the dtype of the empty buffer
     ``network_dtype``. Typed and skipped on a dtype match, like
-    _cast_input_to_weight_dtype."""
+    cast_input_to_weight_dtype."""
     if output.dtype != module.network_dtype.dtype:
         output = output.to(module.network_dtype.dtype)
     return output
@@ -230,8 +230,8 @@ def _with_float64_parameters(fused: nn.Module, fused_weight: torch.Tensor,
             'network_dtype',
             torch.empty(0, dtype=dtype, device=fused_weight.device),
             persistent=False)
-        fused.register_forward_pre_hook(_cast_input_to_weight_dtype)
-        fused.register_forward_hook(_cast_output_to_network_dtype)
+        fused.register_forward_pre_hook(cast_input_to_weight_dtype)
+        fused.register_forward_hook(cast_output_to_network_dtype)
     return fused
 
 
@@ -620,7 +620,7 @@ def strip_final_softmax(model: nn.Module) -> nn.Module:
 
     Precondition: the output spec must be over logits/argmax. Stripping is
     unsound for specs over softmax probabilities (e.g. "P(class) >= 0.9");
-    verify those in-graph via softmax_star instead.
+    verify those in-graph via softmax_star_approx instead.
 
     Handles torch.fx.GraphModule (onnx2torch output) and nn.Sequential. The
     softmax is recognized as an nn.Softmax module, an OnnxSoftmaxV1V11 wrapper

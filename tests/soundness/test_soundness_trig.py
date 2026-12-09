@@ -6,14 +6,16 @@ cells pass to ``reach_layer`` (one layer) and what ``reach_pytorch_model``
 meets inside a graph. There is no torch module for either: ``torch.sin`` in a
 torch forward is a function node, whose refusal is the cell of
 ``tests/soundness/test_soundness_function_nodes.py``. The kernels are
-``trig_star``, ``trig_zono`` and ``trig_box`` in
-``n2v/nn/layer_ops/trig_reach.py``: on a Star, a neuron whose range holds no
-extremum and no inflection point gets two tangent rows and a secant row
-(convex where the function is negative, concave where it is positive), any
-other neuron a free variable boxed to the function's exact range over its
-interval; Zono and Box take that range. Sin and Cos share every line except
-``_spec``, which picks the function, its derivative and where its extrema and
-inflection points lie; Hexatope and Octatope have no rule and refuse.
+`sin_star_approx`, `sin_zono_approx` and `sin_box_exact` in
+`n2v/reachability/layers/sin.py` and the same three for Cos in
+`cos.py`, over `n2v/reachability/layers/_trig.py`: on a Star, a neuron
+whose range holds no extremum and no inflection point gets two tangent rows
+and a secant row (convex where the function is negative, concave where it is
+positive), any other neuron a free variable boxed to an interval that holds
+the function's range over its interval; Zono and Box take that interval.
+Sin and Cos share every line of `_trig.py` except their `Trig`, which
+names the function, its derivative and where its extrema and inflection
+points lie; Hexatope and Octatope have no rule and refuse.
 
 Sin and Cos have no finite exact image, so the references are:
 
@@ -42,16 +44,22 @@ Layout: a network tensor is (C, H, W); an image set stores (H, W, C), and
 image results are compared after the conversion ``assert_covered`` makes
 with ``out_chw``.
 """
+from fractions import Fraction
 from itertools import product as _cartesian
 
 import mpmath
 import numpy as np
 import pytest
+import torch.nn as nn
 from onnx import helper
 from onnx2torch.node_converters.functions import OnnxFunction
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.layers.cos import cos_box_exact, cos_star_approx, cos_zono_approx
+from n2v.reachability.layers.sin import sin_box_exact, sin_star_approx, sin_zono_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Star, Zono
+from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -380,6 +388,41 @@ def test_trig_on_a_hexatope_or_octatope_is_refused(op, kind, method):
                     [flat_set(kind, _LO[1:4], _HI[1:4])], method)
 
 
+_RULES = {"Sin": {"Star": sin_star_approx, "Zono": sin_zono_approx,
+                  "Box": sin_box_exact},
+          "Cos": {"Star": cos_star_approx, "Zono": cos_zono_approx,
+                  "Box": cos_box_exact}}
+
+
+@pytest.mark.parametrize("other", ["Tan", "ReLU", "the other function"])
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
+@pytest.mark.parametrize("op", _OPS)
+def test_a_sin_or_cos_rule_refuses_a_layer_of_another_function(op, kind,
+                                                                other):
+    """API unit test: each rule of Sin and Cos, called directly, refuses
+    with `ValueError` a layer whose function is not its own: the
+    `OnnxFunction` of Tan, an `nn.ReLU` (no function at all) and the
+    `OnnxFunction` of the other of the two. Catches a rule that answers
+    another function with the range of its own."""
+    layer = {"Tan": OnnxFunction("Tan"), "ReLU": nn.ReLU(),
+             "the other function": OnnxFunction("Cos" if op == "Sin"
+                                                else "Sin")}[other]
+    with pytest.raises(ValueError):
+        _RULES[op][kind](layer, [flat_set(kind, _LO[1:4], _HI[1:4])],
+                         NodeInputs(), RuleOptions())
+
+
+def test_the_box_rule_of_sin_refuses_a_nan_end():
+    """API unit test: the Box rule of Sin, called directly on a box whose
+    first entry has a NaN lower end, refuses with `ValueError`. The public
+    `Box` refuses a NaN end, so the box is built with the trusted
+    constructor, as library code that produced a NaN would hand it on.
+    Catches a range that answers such an entry with [-1, 1]."""
+    box = Box._trusted(np.array([[np.nan], [0.0]]), np.array([[1.0], [1.0]]))
+    with pytest.raises(ValueError, match="NaN"):
+        sin_box_exact(OnnxFunction("Sin"), [box], NodeInputs(), RuleOptions())
+
+
 @known_bug(
     18, "reach_layer with method='exact' on a Zono (or an ImageZono) runs "
         "the Sin and Cos interval rule and returns it with no warning; a "
@@ -413,18 +456,8 @@ _STEP = (np.arange(30).reshape(2, 3, 5) % 7) * 0.125
 _FIRST = (-1.5 + _STEP, -1.5 + _STEP + 0.0625)
 _SECOND = (0.5 + _STEP, 0.5 + _STEP + 0.0625)
 
-_IMAGE_STAR_AFTER_A_ZONO_IS_FLATTENED = known_bug(
-    7, "reach_layer of Sin or Cos on a list led by a Zono or an ImageZono "
-       "sends a later ImageStar through trig_zono, which builds a flat Zono "
-       "of its ranges in the stored (height, width, channel) order: the "
-       "image shape is lost and every output of that set lies outside the "
-       "result read in the tensor's own order (registry REACH-6, the "
-       "dispatcher picks the kernel by the first set)")
-
-
 @pytest.mark.parametrize("first,second", [
-    pytest.param("Zono", "ImageStar", id="Zono-then-ImageStar",
-                 marks=_IMAGE_STAR_AFTER_A_ZONO_IS_FLATTENED),
+    pytest.param("Zono", "ImageStar", id="Zono-then-ImageStar"),
     pytest.param("Zono", "ImageZono", id="Zono-then-ImageZono"),
 ])
 def test_trig_on_a_list_mixing_set_families_refuses_or_holds_every_output(
@@ -434,8 +467,7 @@ def test_trig_on_a_list_mixing_set_families_refuses_or_holds_every_output(
     or ``ValueError``), or the outputs of each set are members of the
     result, image results compared in their stored order and flat results
     in the tensor's own. Catches an image set returned flat in its stored
-    order. The other orders crash today (``AttributeError``, ``TypeError``;
-    registry REACH-6, held by the dispatcher cell planned for every layer)."""
+    order."""
     def make(kind, lo, hi):
         if kind.startswith("Image"):
             return image_set(kind, lo, hi)
@@ -461,11 +493,7 @@ def _one_node(tmp_path, op, size):
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param("an infinite lower bound", marks=known_bug(
-        23, "trig_box (through _trig_range and _grid_in) converts the "
-            "infinite end of a Box to an integer and raises OverflowError "
-            "where the range [-1, 1] or a refusal is due",
-        raises=OverflowError)),
+    "an infinite lower bound",
     "finite bounds",
 ])
 def test_trig_on_a_box_with_an_infinite_end_refuses_or_holds_every_output(
@@ -493,37 +521,144 @@ def test_trig_on_a_box_with_an_infinite_end_refuses_or_holds_every_output(
     assert_covered(sets, [np.sin(p) for p in samples(finite_lo, hi)], what)
 
 
-@pytest.mark.parametrize("start", [
-    pytest.param(1e14, id="1e14", marks=known_bug(
-        7, "_grid_in places the critical points of Sin and Cos at offset + "
-           "k * float64(pi), which drifts from the true extremum by about k "
-           "times 1.2e-16 plus the rounding of the product; far from 0 the "
-           "range misses the extremum's value: the upper bound of Sin over "
-           "[1e14, 1e14 + 8] is 0.999998993 where the true maximum is 1 "
-           "(4e-16 short at 1e9, 1.7e-7 at 1e13, 0.076 at 1e16)")),
-    pytest.param(1e6, id="1e6"),
+def _with_its_input(input_star, output_star):
+    """The pairs (x, y) of a one-entry input star and its output star, over
+    the output's predicate variables, of which the input's come first, with
+    the rounding radius of both."""
+    computed_in, computed = R.star(input_star), R.star(output_star)
+    (c_in,), (g_in,), C_in, d_in, lb_in, ub_in = computed_in
+    c, G, C, d, lb, ub = computed
+    n = len(lb_in)
+    if not (lb[:n] == lb_in and ub[:n] == ub_in and d[:len(d_in)] == d_in
+            and [row[:n] for row in C[:len(C_in)]] == C_in):
+        pytest.fail("the output star does not keep its input's predicate "
+                    "variables and rows in front")
+    return R.ComputedSet(
+        ([c_in] + list(c), [list(g_in) + [Fraction(0)] * (len(lb) - n)]
+         + [list(row) for row in G], C, d, lb, ub),
+        computed_in.radius + computed.radius)
+
+
+@pytest.mark.parametrize("op", _OPS)
+def test_trig_on_a_star_with_an_unbounded_entry_holds_every_output(op):
+    """Soundness, on a direct call of the Star rule (`reach_layer` gives
+    every star a finite predicate box first, or refuses it): x = a with the
+    one row a <= 1 and no predicate box, so x has no lower bound. The result
+    must hold (x, f(x)) at x = 1, 0, -10 and -1e6, read over its predicate
+    variables with the input's variable first and decided in fractions
+    against the 100-bit enclosure of f(x), with no slack. Catches a rule
+    that raises on an entry whose range LP has no optimum, and one that
+    bounds such an entry by less than [-1, 1]."""
+    star = Star(np.array([[0.0, 1.0]]), np.array([[1.0]]), np.array([[1.0]]))
+    sets = _RULES[op]["Star"](OnnxFunction(op), [star], NodeInputs(),
+                              RuleOptions())
+    assert len(sets) == 1, f"{op}: {len(sets)} sets for one input star"
+    holder = R.Membership(_with_its_input(star, sets[0]))
+    for x in (1, 0, -10, -10 ** 6):
+        low, high = P.value(P.chain(_PROOF[op]), [Fraction(x)])
+        for y in (low[0], high[0]):
+            assert holder([Fraction(x), y]), (
+                f"{op} of the unbounded entry: ({x}, {float(y)!r}) is not in "
+                f"the result")
+
+
+@pytest.mark.parametrize("lo,hi,reached", [
+    pytest.param(1e14, 1e14 + 8.0, (1.0, -1.0), id="1e14"),
+    pytest.param(1e6, 1e6 + 8.0, (1.0, -1.0), id="1e6"),
+    pytest.param(1855554239264321.5, 1855554239264323.75, (1.0,),
+                 id="one-maximum-near-1.9e15"),
 ])
 def test_sin_far_from_zero_holds_the_extrema_inside_its_interval(tmp_path,
-                                                                 start):
-    """Sin through ``reach_pytorch_model`` on a Box [s, s + 8], which holds
-    a maximum pi/2 + 2 pi k and a minimum 3 pi/2 + 2 pi k strictly inside
-    (shown by mpmath at 200 bits): the true outputs 1 and -1 are reached, so
-    the returned box must hold both, with no slack. Catches a range whose
-    critical points are not where the extrema are, and one that drops the
-    last critical point of the interval. The neighbour at 1e6 passes today
-    with the same reference."""
-    lo, hi = float(start), float(start) + 8.0
+                                                                 lo, hi,
+                                                                 reached):
+    """Sin through ``reach_pytorch_model`` on a Box that holds a maximum
+    pi/2 + 2 pi k, and for the two boxes [s, s + 8] also a minimum
+    3 pi/2 + 2 pi k, strictly inside (shown by mpmath at 200 bits): the true
+    outputs 1 and -1 are reached, so the returned box must hold them, with
+    no slack. Catches a range whose critical points are not where the
+    extrema are, and one that drops the last critical point of the interval.
+    The box near 1.9e15, where neighboring float64 numbers are 0.25 apart,
+    holds one maximum and no minimum: it catches a search for the critical
+    points that trusts its rounded quotient by pi to the last unit. The
+    neighbor at 1e6 passes today with the same reference."""
+    offsets = {1.0: mpmath.pi / 2, -1.0: 3 * mpmath.pi / 2}
     with mpmath.workprec(200):
-        for offset in (mpmath.pi / 2, 3 * mpmath.pi / 2):
-            k = mpmath.ceil((mpmath.mpf(lo) - offset) / (2 * mpmath.pi))
-            extremum = offset + 2 * mpmath.pi * k
+        for value in reached:
+            k = mpmath.ceil((mpmath.mpf(lo) - offsets[value])
+                            / (2 * mpmath.pi))
+            extremum = offsets[value] + 2 * mpmath.pi * k
             if not mpmath.mpf(lo) < extremum < mpmath.mpf(hi):
                 pytest.fail(f"setup: the extremum {extremum} is not inside "
                             f"[{lo!r}, {hi!r}]")
     what = f"Sin on the Box [{lo!r}, {hi!r}]"
     sets = reach_model(load_onnx(_one_node(tmp_path, "Sin", 1)),
                        Box(np.array([lo]), np.array([hi])), "approx", what)
-    assert_covered(sets, [np.ones(1), -np.ones(1)], what, tol=0.0)
+    assert_covered(sets, [np.full(1, value) for value in reached], what,
+                   tol=0.0)
+
+
+def test_cos_on_a_box_finds_the_extrema_of_its_widest_entry():
+    """Soundness: Cos through `reach_layer` on a Box of three entries, the
+    point 0 twice and between them the interval
+    [53.364813363898456, 58.23471220735807], which holds the minimum 17 pi
+    and the maximum 18 pi strictly inside (shown by mpmath at 200 bits). The
+    true outputs (1, -1, 1) and (1, 1, 1) are reached, so both must be
+    members of the result, decided in fractions with no slack. The extrema
+    of all entries of a box are searched in one loop over k, and the point's
+    window of k is the narrowest. Catches a loop whose length is taken from
+    the narrowest entry, from the first or from the last, which stops below
+    18 pi."""
+    lo = np.array([0.0, 53.364813363898456, 0.0])
+    hi = np.array([0.0, 58.23471220735807, 0.0])
+    with mpmath.workprec(200):
+        for k in (17, 18):
+            if not mpmath.mpf(lo[1]) < k * mpmath.pi < mpmath.mpf(hi[1]):
+                pytest.fail(f"setup: {k} pi is not inside [{lo[1]!r}, "
+                            f"{hi[1]!r}]")
+    what = "Cos on a Box of a wide entry between two points 0"
+    out = reach_one_layer(OnnxFunction("Cos"), [Box(lo, hi)], "approx", what)
+    holders = [R.Membership(R.star(s)) for s in out]
+    for y in ((1, -1, 1), (1, 1, 1)):
+        assert any(holder([Fraction(v) for v in y]) for holder in holders), (
+            f"{what}: the true output {y} is in none of the {len(out)} "
+            f"returned sets")
+
+
+@pytest.mark.parametrize("kind", ["Star with a constant entry", "ImageZono"])
+def test_sin_carries_the_rounding_radius_of_its_input(kind):
+    """Soundness: Sin through `reach_layer` on a set of one entry with the
+    rounding radius r = 1e-5, which stands for an exact set that reaches r
+    beyond each end of its stored interval [lo, hi] (r read as the fraction
+    of its float): a Star whose entry is the constant 3/4 (its generator is
+    zero) and a 1 x 1 x 1 ImageZono of [1/4, 5/4]. Sin rises there, so the
+    true outputs run from sin(lo - r) to sin(hi + r); the 100-bit
+    enclosures of both ends must be members of the result widened by its
+    own rounding radius, decided in fractions with no slack. Catches a
+    constant entry whose radius holds the rounding of its value but not the
+    radius of its input, and an image zonotope returned with the radius
+    0."""
+    r = 1e-5
+    if kind == "ImageZono":
+        lo, hi = Fraction(1, 4), Fraction(5, 4)
+        input_set = ImageZono._trusted(
+            np.array([[0.75]]), np.array([[0.5]]), 1, 1, 1,
+            rounding_radius=np.full((1, 1, 1), r))
+    else:
+        lo = hi = Fraction(3, 4)
+        input_set = Star._trusted(
+            np.array([[0.75, 0.0]]), np.zeros((0, 1)), np.zeros((0, 1)),
+            -np.ones((1, 1)), np.ones((1, 1)), rounding_radius=np.array([r]),
+            token=next_token())
+    what = f"Sin on the {kind} of radius {r}"
+    out = reach_one_layer(OnnxFunction("Sin"), [input_set], "approx", what)
+    assert len(out) == 1, f"{what}: {len(out)} sets for one input set"
+    holder = R.Membership(R.star(out[0]))
+    for x in (lo - Fraction(r), hi + Fraction(r)):
+        low, high = P.value(P.chain(P.SIN), [x])
+        for y in (low[0], high[0]):
+            assert holder([y]), (
+                f"{what}: {float(y)!r}, an end of the enclosure of "
+                f"Sin({float(x)!r}), is not in the result")
 
 
 # --------------------------------------------------------------------------- #

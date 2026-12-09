@@ -133,15 +133,15 @@ def _spy_prepass(monkeypatch):
 
 
 def _spy_layers(monkeypatch):
-    """Record ``(layer, precomputed_bounds)`` for every layer the main reach
-    hands a Star list (the zonotope pass's own calls carry zonotopes)."""
+    """Record ``(layer, node.bounds)`` for every layer the main reach hands a
+    Star list (the zonotope pass's own calls carry zonotopes)."""
     seen = []
     real = reach_module.reach_layer
 
-    def spy(layer, input_sets, method='exact', **kwargs):
+    def spy(layer, input_sets, method='exact', *, node=None, options=None):
         if isinstance(input_sets[0], Star):
-            seen.append((layer, kwargs.get('precomputed_bounds')))
-        return real(layer, input_sets, method, **kwargs)
+            seen.append((layer, None if node is None else node.bounds))
+        return real(layer, input_sets, method, node=node, options=options)
     monkeypatch.setattr(reach_module, 'reach_layer', spy)
     return seen
 

@@ -412,7 +412,7 @@ def test_affine_map_of_a_box_with_infinite_ends_contains_the_exact_image(
     that a nonzero weight on an infinite end makes unbounded is infinite,
     and the finite sides hold the exact value with no slack (non-dyadic
     weights and bounds, so a bound rounded inward is seen). Called directly
-    and through ``reach_layer`` of a float64 ``nn.Linear`` (``linear_box``).
+    and through ``reach_layer`` of a float64 ``nn.Linear`` (``linear_box_approx``).
     Catches infinite ends replaced by a finite number before the interval
     product, and a zero weight times an infinite end read as NaN."""
     box = Box(np.array(_INF_LO), np.array(_INF_HI))

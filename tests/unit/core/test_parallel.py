@@ -14,6 +14,7 @@ import n2v
 from n2v.sets import Star
 from n2v.config import (config_context, get_config, get_n_workers,
                         set_lp_solver, set_parallel, should_use_parallel)
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 class TestParallelLPSolving:
@@ -361,57 +362,43 @@ class TestStarLevelParallelism:
         )
 
         # Should use sequential even with parallel=True
-        output_stars = relu_star_exact([star], parallel=True, n_workers=4)
+        output_stars = relu_star_exact(None, [star], NodeInputs(), RuleOptions(parallel=True, n_workers=4))
 
         assert len(output_stars) > 0
         assert all(isinstance(s, Star) for s in output_stars)
 
     def test_multiple_stars_sequential_vs_parallel(self):
-        """Test that parallel and sequential produce identical results."""
+        """API unit test: the process pool returns the same stars as the
+        sequential loop, in the same order (the pieces of each input star
+        in input order). The first of five input stars has six crossing
+        neurons and the most pieces, so it finishes last in the pool; three
+        calls with three workers must each equal the sequential result
+        position by position (V, C, d and the predicate box)."""
         from n2v.nn.layer_ops.relu_reach import relu_star_exact
 
-        # Create multiple input Stars
-        input_stars = [
-            Star.from_bounds(
-                np.array([[-1], [0.5]], dtype=np.float32),
-                np.array([[0.5], [1.5]], dtype=np.float32)
-            ),
-            Star.from_bounds(
-                np.array([[0], [-1]], dtype=np.float32),
-                np.array([[1], [0.5]], dtype=np.float32)
-            ),
-            Star.from_bounds(
-                np.array([[-0.5], [-0.5]], dtype=np.float32),
-                np.array([[0.5], [0.5]], dtype=np.float32)
-            ),
-            Star.from_bounds(
-                np.array([[0.2], [0.3]], dtype=np.float32),
-                np.array([[1.2], [1.3]], dtype=np.float32)
-            )
-        ]
+        rng = np.random.default_rng(3)
+        input_stars = []
+        for k in range(5):
+            s = Star.from_bounds(-np.ones((3, 1)), np.ones((3, 1)))
+            n_out = 6 if k == 0 else 3
+            W = rng.normal(size=(n_out, 3))
+            b = rng.normal(scale=0.3, size=n_out) if k else np.zeros(n_out)
+            s = s.affine_map(W, b)
+            if s.dim < 6:
+                s = s.affine_map(np.vstack([np.eye(3), np.zeros((3, 3))]),
+                                 np.concatenate([np.zeros(3), 5.0 * np.ones(3)]))
+            input_stars.append(s)
 
-        # Sequential processing
-        output_seq = relu_star_exact(input_stars, parallel=False)
-
-        # Parallel processing
-        output_par = relu_star_exact(input_stars, parallel=True, n_workers=4)
-
-        # Should produce same number of output Stars
-        assert len(output_seq) == len(output_par), \
-            f"Star counts differ: seq={len(output_seq)}, par={len(output_par)}"
-
-        # Compare bounds of all output Stars
-        # Note: Order might differ, so we compare sorted bounds
-        seq_bounds = sorted([(s.get_ranges()[0].flatten().tolist(),
-                             s.get_ranges()[1].flatten().tolist())
-                            for s in output_seq])
-        par_bounds = sorted([(s.get_ranges()[0].flatten().tolist(),
-                             s.get_ranges()[1].flatten().tolist())
-                            for s in output_par])
-
-        for (lb_seq, ub_seq), (lb_par, ub_par) in zip(seq_bounds, par_bounds):
-            np.testing.assert_allclose(lb_seq, lb_par, rtol=1e-5, atol=1e-6)
-            np.testing.assert_allclose(ub_seq, ub_par, rtol=1e-5, atol=1e-6)
+        output_seq = relu_star_exact(None, input_stars, NodeInputs(), RuleOptions(parallel=False))
+        for call in range(3):
+            output_par = relu_star_exact(None, input_stars, NodeInputs(),
+                                         RuleOptions(parallel=True, n_workers=3))
+            assert len(output_par) == len(output_seq), \
+                f"call {call}: {len(output_par)} stars in parallel, {len(output_seq)} in sequence"
+            for i, (seq, par) in enumerate(zip(output_seq, output_par)):
+                for name in ("V", "C", "d", "predicate_lb", "predicate_ub"):
+                    assert np.array_equal(getattr(seq, name), getattr(par, name)), \
+                        f"call {call}: star {i} differs in {name}"
 
     def test_parallel_with_different_worker_counts(self):
         """Test parallel processing with various worker counts."""
@@ -426,12 +413,12 @@ class TestStarLevelParallelism:
         ]
 
         # Get reference with sequential
-        output_ref = relu_star_exact(input_stars, parallel=False)
+        output_ref = relu_star_exact(None, input_stars, NodeInputs(), RuleOptions(parallel=False))
         ref_count = len(output_ref)
 
         # Test with different worker counts
         for n_workers in [1, 2, 4]:
-            output = relu_star_exact(input_stars, parallel=True, n_workers=n_workers)
+            output = relu_star_exact(None, input_stars, NodeInputs(), RuleOptions(parallel=True, n_workers=n_workers))
             assert len(output) == ref_count, \
                 f"Worker count {n_workers} produced {len(output)} Stars, expected {ref_count}"
 
@@ -439,7 +426,7 @@ class TestStarLevelParallelism:
         """Test handling of empty input list."""
         from n2v.nn.layer_ops.relu_reach import relu_star_exact
 
-        output = relu_star_exact([], parallel=True, n_workers=4)
+        output = relu_star_exact(None, [], NodeInputs(), RuleOptions(parallel=True, n_workers=4))
         assert output == []
 
     def test_parallel_with_splitting(self):
@@ -459,10 +446,10 @@ class TestStarLevelParallelism:
         ]
 
         # Sequential
-        output_seq = relu_star_exact(input_stars, parallel=False)
+        output_seq = relu_star_exact(None, input_stars, NodeInputs(), RuleOptions(parallel=False))
 
         # Parallel
-        output_par = relu_star_exact(input_stars, parallel=True, n_workers=2)
+        output_par = relu_star_exact(None, input_stars, NodeInputs(), RuleOptions(parallel=True, n_workers=2))
 
         # Both should produce multiple output Stars (due to splitting)
         assert len(output_seq) > len(input_stars)

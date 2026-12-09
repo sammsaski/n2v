@@ -21,6 +21,7 @@ from n2v.sets import Star, Zono, Box, ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.nn.layer_ops.dispatcher import reach_layer, _set_nbytes
 from n2v.profiling import profile, LAYER
+from n2v.reachability.rule import NodeInputs
 
 # Optional ONNX-wrapped op types (onnx2torch is a required dep, but guard anyway)
 try:
@@ -127,7 +128,7 @@ def _cases():
         ("tanh-star", nn.Tanh(), [flat_star()], "approx"),
         ("tanh-box", nn.Tanh(), [flat_box()], "approx"),
         ("softmax-star", nn.Softmax(dim=-1), [flat_star()], "approx"),
-        ("dropout-passthrough", nn.Dropout(), [flat_star()], "approx"),
+        ("dropout-passthrough", nn.Dropout().eval(), [flat_star()], "approx"),
         ("identity-passthrough", nn.Identity(), [flat_star()], "approx"),
         # --- image / conv / pool layers ---
         ("conv2d-imagestar", _conv2d(), [img_star()], "exact"),
@@ -150,10 +151,11 @@ def _cases():
     if _ONNX_OK:
         cases += [
             ("neg-star", OnnxNeg(), [flat_star()], "approx"),
-            ("transpose-star", OnnxTranspose(perm=[0, 1]), [flat_star()], "exact"),
+            ("transpose-imagestar", OnnxTranspose(perm=[0, 2, 3, 1]), [img_star()], "exact"),
             # reduce over the feature dim (ONNX axis 1 = after the batch axis)
+            # of a (1, 4) tensor, whose shape the rule takes from the node
             ("reduce-star", OnnxReduceStaticAxes("ReduceMean", axes=[1], keepdims=0),
-             [flat_star(4)], "approx"),
+             [flat_star(4)], "approx", NodeInputs(shapes=((1, 4),))),
         ]
     return cases
 
@@ -184,11 +186,12 @@ def _assert_identical(off, on):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("case", _CASES, ids=[c[0] for c in _CASES])
 def test_layer_non_interference(case):
-    _id, layer, inputs, method = case
+    _id, layer, inputs, method = case[:4]
+    node = case[4] if len(case) > 4 else None
 
-    off = reach_layer(layer, inputs, method)
+    off = reach_layer(layer, inputs, method, node=node)
     with profile(level="operation") as p:
-        on = reach_layer(layer, inputs, method)
+        on = reach_layer(layer, inputs, method, node=node)
 
     _assert_identical(off, on)
 
@@ -242,7 +245,7 @@ def test_edge_passthrough_returns_same_objects():
     """Pass-through layers (Identity/Dropout) return inputs unchanged, and the
     profiler records the region without perturbing them."""
     s = flat_star()
-    for layer in (nn.Identity(), nn.Dropout()):
+    for layer in (nn.Identity(), nn.Dropout().eval()):
         with profile(level="layer") as p:
             out = reach_layer(layer, [s], "approx")
         assert len(out) == 1 and out[0] is s

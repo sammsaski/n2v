@@ -1,14 +1,13 @@
 """Soundness cells of ReLU on Hexatope and Octatope sets.
 
 The two set types have one rule, ``method='approx'``: the kernels
-(``_relu_single_hexatope``, ``_relu_single_octatope``) zero the neurons that
+(`relu_hexatope_approx`, `relu_octatope_approx`) zero the neurons that
 are stably inactive and split every crossing neuron into an active and an
 inactive piece, each cut by ``intersect_half_space`` (a row the difference or
 UTVPI system can hold is kept as it is, any other row is replaced by the
 tightest rows of the system that hold the cut), and decide
 the phases from the interval estimate over the box of the kernel variables
-(no solver) or from the certified ranges (``solver='lp'`` or ``'mcf'``; the
-phases never come from the minimum-cost flow). The model entry refuses
+(no solver) or from the certified ranges (`solver='lp'`). The model entry refuses
 ``exact`` for these set types; ``reach_layer`` does not read the method
 (marked below).
 
@@ -62,7 +61,7 @@ from tests.soundness.test_soundness_relu_cells import (
     _CUTS, _HI3, _LO3, _MIXED, _STABLE, _assert_holds_image, _chain,
     _chain_pieces, _maximal, _pieces, _points, _relu_points)
 
-_SOLVERS = [None, "lp", "mcf"]
+_SOLVERS = [None, "lp"]
 _HEXOCT = {"Hexatope": Hexatope, "Octatope": Octatope}
 
 
@@ -162,8 +161,8 @@ def _hexoct_family(name, kind):
 @pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
 def test_relu_hexoct_holds_the_exact_image(kind, name, solver):
     """ReLU on a Hexatope or an Octatope through ``reach_layer``, with the
-    phases decided by interval bounds (no solver) or by solver ranges ('lp',
-    'mcf'). The coupled family has crossing neurons of different widths, a
+    phases decided by interval bounds (no solver) or by solver ranges
+    ('lp'). The coupled family has crossing neurons of different widths, a
     neuron whose upper bound is exactly 0 and one whose lower bound is
     exactly 0 (each sharing its kernel variable with a stably active neuron
     that pins it), a stably inactive neuron and constant neurons; its data
@@ -234,9 +233,7 @@ def test_relu_hexoct_two_relu_chain_through_neural_network(kind, solver):
     must be covered; the reach must answer and leave its input set as it
     was. Catches a second split that reads or rewrites the rows of the
     first wrongly, and a wrong piece of either ReLU that the last Linear
-    does not hide. The 'mcf' variant is left out: the kernel reads the same
-    ranges under both solver names, which
-    ``test_relu_hexoct_holds_the_exact_image`` covers."""
+    does not hide."""
     input_set = flat_set(kind, _LO3, _HI3)
     kw = {} if solver is None else {"solver": solver}
     what = (f"Linear-ReLU-Linear-ReLU-Linear approx on a {kind} with "
@@ -345,6 +342,26 @@ def test_relu_split_by_a_row_holds_the_outputs_at_the_crossing(kind, slope):
         f"2^-60 for k in {missed} are in none of the {len(out)} returned "
         f"sets (largest neuron value "
         f"{float(true_output(crossing + Fraction(max(missed), 2 ** 60))[0]):.3g})")
+
+
+@pytest.mark.parametrize("solver", _SOLVERS, ids=lambda s: f"solver={s}")
+@pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
+def test_relu_hexoct_returns_no_piece_proven_empty(kind, solver):
+    """Soundness test. The entries x + 1/8 and -x + 1/8 over x in [-1, 1]
+    both cross 0, and the sign pattern with both at most 0 has no point.
+    Every vertex of the exact image must be in one returned set, and no
+    returned set may be one that `is_empty` proves empty: the split drops
+    such a piece. Catches a split that keeps the empty piece, and one that
+    drops a piece with points."""
+    s = _HEXOCT[kind].from_bounds(np.array([-1.0]), np.array([1.0])).affine_map(
+        np.array([[1.0], [-1.0]]), np.array([0.125, 0.125]))
+    kw = {} if solver is None else {"solver": solver}
+    what = f"ReLU approx on a {kind} with an empty sign pattern, solver={solver}"
+    out = reach_one_layer(_nn.ReLU(), [s], "approx", what, **kw)
+    empty = [i for i, o in enumerate(out) if o.is_empty()]
+    assert not empty, (
+        f"{what}: the returned sets {empty} of {len(out)} are proven empty")
+    _assert_holds_image(_R.relu(_pieces(s)), out, what)
 
 
 @pytest.mark.parametrize("kind", [

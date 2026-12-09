@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 from n2v.sets._membership import independent_generators, points_as_rows, proven_outside
 from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows,
                                      finite_predicate_box)
-from n2v.sets._rounding import (abs_times, radius_after_affine_map, radius_after_sum,
+from n2v.sets._rounding import (AffineMapRounding, abs_times, radius_after_sum,
                                 sum_rounding_error, widened)
 from n2v.sets.base import ReachableSet, affine_operands, float64_copy, next_token
 from n2v.sets.volume import VolumeEstimate, star_volume
@@ -105,7 +105,7 @@ class Star(ReachableSet):
 
     def __init__(
         self,
-        V: Optional[np.ndarray] = None,
+        V: np.ndarray,
         C: Optional[np.ndarray] = None,
         d: Optional[np.ndarray] = None,
         predicate_lb: Optional[np.ndarray] = None,
@@ -122,8 +122,7 @@ class Star(ReachableSet):
         a rounding radius of zero and a new provenance token.
 
         Args:
-            V: Basic matrix [c v1 v2 ... vn], (dim, n + 1). Without it the
-                result is the star of dimension 0.
+            V: Basic matrix [c v1 v2 ... vn], (dim, n + 1)
             C: Constraint matrix, (rows, n); none means no rows
             d: Constraint vector, one entry per row of C
             predicate_lb: Predicate variable lower bounds, n entries
@@ -142,11 +141,6 @@ class Star(ReachableSet):
             ValueError: an array holds NaN, V or C holds an infinite entry,
                 or the shapes do not fit each other.
         """
-        if V is None:
-            self._store(np.zeros((0, 0)), np.zeros((0, 0)), np.zeros((0, 1)), None, None,
-                        rounding_radius=np.zeros(0), token=next_token())
-            return
-
         V = float64_copy("V", V, finite=True)
         if V.ndim != 2 or V.shape[1] == 0:
             raise ValueError(
@@ -332,21 +326,57 @@ class Star(ReachableSet):
                 one entry per row of W, W or b holds NaN or an infinite
                 entry, or an entry of the image overflows.
         """
-        W, b = affine_operands(W, b, self.dim, finite=True)
-        with region("affine_map", OPERATION), np.errstate(over='ignore', invalid='ignore'):
-            new_V = W @ self.V
-            # FLOPs of the (m,n)@(n,p+1) matmul: 2 mul-adds per output element.
-            # Guarded (like the conv sites) so the disabled path pays nothing.
-            if is_enabled():
-                count("flops", 2 * W.shape[0] * W.shape[1] * self.V.shape[1])
-            if b is not None:
-                new_V[:, 0] += b
-        if not np.all(np.isfinite(new_V)):
-            raise ValueError("The image of the star under this map has an entry that overflows")
-        magnitude, weight = self._term_magnitude()
-        radius = radius_after_affine_map(W, b, magnitude, weight, self.rounding_radius)
-        return Star._trusted(new_V, self.C, self.d, self.predicate_lb, self.predicate_ub,
-                             rounding_radius=radius, token=self.token)
+        return Star._affine_map_each([self], W, b)[0]
+
+    @classmethod
+    def _affine_map_each(cls, stars: List['Star'], W: np.ndarray,
+                         b: Optional[np.ndarray] = None) -> List['Star']:
+        """The image of every star of a list under the one map x -> W x + b,
+        each what affine_map returns for it.
+
+        W and b are checked once, against the dimension of the first star,
+        and the parts of the rounding radius that depend only on them are
+        computed once. Then each star is mapped in turn, and a refusal for
+        one star ends the call. For library code that maps the stars of a
+        layer, like _trusted.
+
+        Args:
+            stars: The stars, all of one dimension
+            W: Mapping matrix (m, dim), or one row of dim entries
+            b: Mapping vector with one entry per row of W, optional
+
+        Returns:
+            One new Star of dimension m per star, in the order of the list
+
+        Raises:
+            ValueError: as affine_map, and a star whose dimension is not
+                that of the first star (the message gives its position).
+        """
+        if not stars:
+            return []
+        W, b = affine_operands(W, b, stars[0].dim, finite=True)
+        rounding = AffineMapRounding(W, b)
+        images = []
+        for position, star in enumerate(stars):
+            if star.dim != W.shape[1]:
+                raise ValueError(
+                    f"The star at position {position} of the list has dimension {star.dim}, "
+                    f"but W has {W.shape[1]} columns")
+            with region("affine_map", OPERATION), np.errstate(over='ignore', invalid='ignore'):
+                new_V = W @ star.V
+                # FLOPs of the (m,n)@(n,p+1) matmul: 2 mul-adds per output element.
+                # Guarded (like the conv sites) so the disabled path pays nothing.
+                if is_enabled():
+                    count("flops", 2 * W.shape[0] * W.shape[1] * star.V.shape[1])
+                if b is not None:
+                    new_V[:, 0] += b
+            if not np.all(np.isfinite(new_V)):
+                raise ValueError("The image of the star under this map has an entry that overflows")
+            magnitude, weight = star._term_magnitude()
+            radius = rounding.radius(magnitude, weight, star.rounding_radius)
+            images.append(Star._trusted(new_V, star.C, star.d, star.predicate_lb, star.predicate_ub,
+                                        rounding_radius=radius, token=star.token))
+        return images
 
     def _term_magnitude(self) -> Tuple[np.ndarray, float]:
         """What the rounding of an operation on this star scales with, as

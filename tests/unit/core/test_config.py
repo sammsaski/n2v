@@ -25,6 +25,7 @@ from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops import relu_reach
 from n2v.sets import ImageStar, Star, star
 from n2v.utils.lpsolver import solve_lp
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 @pytest.fixture(autouse=True)
@@ -291,7 +292,7 @@ class _SynchronousPool:
 
     built = []
 
-    def __init__(self, max_workers=None):
+    def __init__(self, max_workers=None, mp_context=None):
         type(self).built.append(max_workers)
 
     def __enter__(self):
@@ -321,7 +322,7 @@ def test_exact_relu_sizes_its_process_pool_from_the_settings(
                               np.full((2, 1), 2.0 + k))
              for k in range(n_stars)]
 
-    out = relu_reach.relu_star_exact(stars)
+    out = relu_reach.relu_star_exact(None, stars, NodeInputs(), RuleOptions())
 
     assert _SynchronousPool.built == [pool_size]
     assert len(out) == n_stars

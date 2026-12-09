@@ -59,19 +59,19 @@ from n2v.config import HIGHS_SOLVERS, resolve_lp_solver
 from n2v.nn import NeuralNetwork
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.layer_ops.leakyrelu_reach import (
-    leakyrelu_box,
+    leakyrelu_box_exact,
     leakyrelu_star_approx,
     leakyrelu_star_exact,
 )
 from n2v.nn.layer_ops.relu_reach import (
     _step_relu,
-    relu_hexatope,
-    relu_octatope,
+    relu_hexatope_approx,
+    relu_octatope_approx,
     relu_star_approx,
     relu_star_exact,
     relu_zono_approx,
 )
-from n2v.nn.layer_ops.sign_reach import sign_star
+from n2v.nn.layer_ops.sign_reach import sign_star_approx, sign_star_exact
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.sets.halfspace import HalfSpace
 from n2v.sets.image_star import ImageStar
@@ -82,6 +82,7 @@ from n2v.utils.verify_specification import verify_specification
 from tests._oracles import rational as R
 from tests.cell_support import (assert_covered, reach_model, reach_one_layer,
                                 save_onnx)
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 LP_ERR = 5e-10   # HiGHS error measured at the zero boundary of thin wedges
@@ -240,7 +241,7 @@ def test_exact_relu_drops_a_certified_empty_star():
     kept and its sets hold points no input reaches."""
     S = _empty_star()
     assert S.get_range(0) == (None, None)
-    assert relu_star_exact([S], parallel=False) == []
+    assert relu_star_exact(None, [S], NodeInputs(), RuleOptions(parallel=False)) == []
     net = nn.Sequential(nn.Linear(2, 2), nn.ReLU()).double()
     with torch.no_grad():
         net[0].weight.copy_(torch.eye(2, dtype=torch.float64))
@@ -253,7 +254,7 @@ def test_exact_relu_keeps_a_star_whose_lp_fails(lp_fails):
     never dropped as empty, and both pieces of the exact image (0 for x <= 0,
     x for x >= 0) are in a returned set, decided in fractions."""
     S = _x_star(-1.0, 1.0)
-    out = relu_star_exact([S], parallel=False)
+    out = relu_star_exact(None, [S], NodeInputs(), RuleOptions(parallel=False))
     assert len(out) == 2   # undecided -> split, not dropped
     _assert_holds_image(R.relu(_pieces(S)), out, "exact ReLU, LPs failing")
 
@@ -294,10 +295,10 @@ def test_parallel_exact_relu_reraises_a_worker_failure():
     S = Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1)))
     bad = (np.zeros(3), np.zeros(3))   # wrong shape: every worker raises
     with pytest.raises(ValueError):
-        relu_star_exact([S, S], parallel=False, precomputed_bounds=bad)
+        relu_star_exact(None, [S, S], NodeInputs(bounds=bad), RuleOptions(parallel=False))
     with pytest.raises(ValueError):
-        relu_star_exact([S, S], parallel=True, n_workers=2,
-                        precomputed_bounds=bad)
+        relu_star_exact(None, [S, S], NodeInputs(bounds=bad),
+                        RuleOptions(parallel=True, n_workers=2))
 
 
 # ---------------------------------------------------------------------------
@@ -377,15 +378,15 @@ def test_exact_relu_widens_round_to_nearest_prepass_bounds():
     if not (true_max > 0 and pub[0] == 0.0):
         pytest.fail(f"setup: the upper bound {pub[0]} summed to nearest is "
                     f"not 0.0 inside the true maximum {float(true_max)}")
-    out = relu_star_exact([S], parallel=False,
-                          precomputed_bounds=(plb.reshape(-1, 1),
-                                              pub.reshape(-1, 1)))
+    out = relu_star_exact(None, [S], NodeInputs(bounds=(plb.reshape(-1, 1),
+                                                      pub.reshape(-1, 1))),
+                          RuleOptions(parallel=False))
     # the exact image, whose top is relu(true_max) = true_max, in fractions
     _assert_holds_image(R.relu(_pieces(S)), out,
                         "exact ReLU with round-to-nearest IBP bounds")
-    out = leakyrelu_star_exact([S], gamma=0.01,
-                               precomputed_bounds=(plb.reshape(-1, 1),
-                                                   pub.reshape(-1, 1)))
+    out = leakyrelu_star_exact(nn.LeakyReLU(0.01), [S],
+                               NodeInputs(bounds=(plb.reshape(-1, 1),
+                                                  pub.reshape(-1, 1))), RuleOptions())
     _assert_holds_image(R.leaky_relu(_pieces(S), 0.01), out,
                         "exact LeakyReLU with round-to-nearest IBP bounds")
 
@@ -433,7 +434,7 @@ def test_thin_neuron_on_one_side_of_zero_keeps_its_side(sign):
     S = Star(V, np.array([[-1.0, -1.0]]), np.array([[-1.0]]),
              -np.ones((2, 1)), np.ones((2, 1)))
     for out, gamma in ((_step_relu(S, 0), 0.0),
-                       (leakyrelu_star_exact([S], gamma=0.01), 0.01)):
+                       (leakyrelu_star_exact(nn.LeakyReLU(0.01), [S], NodeInputs(), RuleOptions()), 0.01)):
         assert all(o.nVar == S.nVar for o in out)
         if lpsolver._HAS_HIGHSPY:
             assert len(out) == 1
@@ -445,7 +446,7 @@ def test_thin_neuron_keeps_both_sides_when_the_lp_sign_is_wrong(lp_error):
     # empty, so the neuron must still be split (not passed through as y = x).
     # The output at alpha = -1 is checked in fractions; the LeakyReLU slope
     # is dyadic, so the scaled row of the x <= 0 piece is exact (a slope such
-    # as 0.01 is rounded to nearest there, ROUND-9, marked elsewhere).
+    # as 0.01 is rounded to nearest there).
     """A thin neuron with true range [-4e-10, 9e-8] whose LP minimum is
     reported +1e-10: the side x <= 0 is not empty, so the neuron must still
     be split, and f(x) at alpha = -1 must be in a returned set (fractions,
@@ -453,8 +454,8 @@ def test_thin_neuron_keeps_both_sides_when_the_lp_sign_is_wrong(lp_error):
     without certifying the other side empty."""
     S = _x_star(-4e-10, 9e-8)
     x_lo = F(float(S.V[0, 0])) - F(float(S.V[0, 1]))   # x at alpha = -1
-    for out, gamma in ((relu_star_exact([S], parallel=False), 0.0),
-                       (leakyrelu_star_exact([S], gamma=0.125), 0.125)):
+    for out, gamma in ((relu_star_exact(None, [S], NodeInputs(), RuleOptions(parallel=False)), 0.0),
+                       (leakyrelu_star_exact(nn.LeakyReLU(0.125), [S], NodeInputs(), RuleOptions()), 0.125)):
         f_lo = F(gamma) * x_lo
         assert _holds_at(out, -1, [f_lo]), (
             f"f(x) = {float(f_lo)} at x = {float(x_lo)} (alpha = -1) is in "
@@ -475,8 +476,7 @@ def test_exact_reach_splits_a_neuron_whose_whole_range_is_within_the_pad(
     fractions; ``true_max`` is its maximum to about 1e-7. Every piece must be
     in one returned set and the largest vertex of the returned sets must not
     exceed the true maximum, both with a pad of 1e-12, which the slope 0.01
-    needs: its products are rounded to nearest (ROUND-9, marked elsewhere),
-    about 1e-16 here."""
+    needs: its stored products are rounded to nearest, about 1e-16 here."""
     net = nn.Sequential(nn.Linear(2, 2), act, nn.Linear(2, 1)).double()
     with torch.no_grad():
         net[0].weight.copy_(torch.tensor([[1.0, 1.0], [1.0, -1.0]]) * scale)
@@ -514,7 +514,7 @@ def test_relax_modes_pad_the_lp_bound(lp_error, relax_method):
     maximum (alpha = 1) is held, in fractions. Catches an LP maximum used
     without the outward pad (the neuron zeroed)."""
     S = _x_star(-1.0, 2e-10)
-    out = relu_star_approx([S], relax_factor=0.1, relax_method=relax_method)
+    out = relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_factor=0.1, relax_method=relax_method))
     # relu(x) = x at the true maximum (alpha = 1), in fractions
     assert _holds_at(out, 1, [_exact_max(S)]), (
         f"relax {relax_method}: the output {float(_exact_max(S))} at the true "
@@ -530,7 +530,7 @@ def test_relax_modes_pad_the_lp_min(lp_error, relax_method):
     predicate variable pinned. Catches an LP minimum used without the pad,
     or padded the wrong way (the neuron passed through as y = x)."""
     S = _x_star(-4e-10, 1.0)
-    out = relu_star_approx([S], relax_factor=0.1, relax_method=relax_method)
+    out = relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_factor=0.1, relax_method=relax_method))
     assert _holds_at(out, -1, [0]), (
         f"relax {relax_method}: relu(x) = 0 at the true minimum (alpha = -1) "
         f"is lost when the LP minimum is reported 5e-10 high")
@@ -542,7 +542,7 @@ def test_relax_modes_keep_a_neuron_whose_lp_fails(lp_fails, relax_method):
     is kept and the exact image held, in fractions. Catches a failed LP read
     as an optimum of 0 (the neuron zeroed)."""
     S = _x_star(-1.0, 1.0)
-    out = relu_star_approx([S], relax_factor=0.1, relax_method=relax_method)
+    out = relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_factor=0.1, relax_method=relax_method))
     _assert_holds_image(R.relu(_pieces(S)), out,
                         f"relax {relax_method} with every LP failing")
 
@@ -590,8 +590,8 @@ def test_leakyrelu_pads_the_lp_bound(lp_error):
     as always negative)."""
     gamma = 0.01
     S = _x_star(-1.0, 2e-10)
-    for method, out in (("exact", leakyrelu_star_exact([S], gamma=gamma)),
-                        ("approx", leakyrelu_star_approx([S], gamma=gamma))):
+    for method, out in (("exact", leakyrelu_star_exact(nn.LeakyReLU(gamma), [S], NodeInputs(), RuleOptions())),
+                        ("approx", leakyrelu_star_approx(nn.LeakyReLU(gamma), [S], NodeInputs(), RuleOptions()))):
         # f(x) = x at the true maximum (alpha = 1), in fractions
         assert _holds_at(out, 1, [_exact_max(S)]), (
             f"LeakyReLU {method}: the output at the true maximum of a neuron "
@@ -624,8 +624,8 @@ def test_leakyrelu_keeps_a_star_whose_lp_fails(lp_fails):
     failed LP read as a decided phase or as an empty star."""
     gamma = 0.1
     S = _x_star(-1.0, 1.0)
-    for method, out in (("exact", leakyrelu_star_exact([S], gamma=gamma)),
-                        ("approx", leakyrelu_star_approx([S], gamma=gamma))):
+    for method, out in (("exact", leakyrelu_star_exact(nn.LeakyReLU(gamma), [S], NodeInputs(), RuleOptions())),
+                        ("approx", leakyrelu_star_approx(nn.LeakyReLU(gamma), [S], NodeInputs(), RuleOptions()))):
         _assert_holds_image(R.leaky_relu(_pieces(S), gamma), out,
                             f"LeakyReLU {method} with every LP failing")
 
@@ -638,7 +638,7 @@ def test_sign_pads_the_lp_bound(lp_error):
     flips the output by 1)."""
     S = _x_star(-4e-10, 1.0)
     for method in ("exact", "approx"):
-        out = sign_star(None, [S], method=method)
+        out = (sign_star_exact if method == "exact" else sign_star_approx)(None, [S], NodeInputs(), RuleOptions())
         _assert_holds_image(R.sign(_pieces(S)), out,
                             f"Sign {method}, LP minimum reported 5e-10 high")
 
@@ -649,7 +649,7 @@ def test_sign_keeps_a_star_whose_lp_fails(lp_fails):
     or as an empty star."""
     S = _x_star(-1.0, 1.0)
     for method in ("exact", "approx"):
-        out = sign_star(None, [S], method=method)
+        out = (sign_star_exact if method == "exact" else sign_star_approx)(None, [S], NodeInputs(), RuleOptions())
         _assert_holds_image(R.sign(_pieces(S)), out,
                             f"Sign {method} with every LP failing")
 
@@ -669,13 +669,13 @@ def test_phase_lps_use_highs_whatever_the_requested_solver(monkeypatch):
 
         monkeypatch.setattr(Star, name, spy)
     S = _x_star(-1.0, 1.0)
-    relu_star_exact([S], lp_solver="SCS", parallel=False)
+    relu_star_exact(None, [S], NodeInputs(), RuleOptions(lp_solver="SCS", parallel=False))
     for relax_method in ("range", "area", "bound"):
-        relu_star_approx([S], relax_factor=0.1, lp_solver="SCS",
-                         relax_method=relax_method)
-    leakyrelu_star_exact([S], lp_solver="SCS")
-    leakyrelu_star_approx([S], lp_solver="SCS")
-    sign_star(None, [S], method="exact", lp_solver="SCS")
+        relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_factor=0.1, lp_solver="SCS",
+                                                             relax_method=relax_method))
+    leakyrelu_star_exact(nn.LeakyReLU(), [S], NodeInputs(), RuleOptions(lp_solver="SCS"))
+    leakyrelu_star_approx(nn.LeakyReLU(), [S], NodeInputs(), RuleOptions(lp_solver="SCS"))
+    sign_star_exact(None, [S], NodeInputs(), RuleOptions(lp_solver="SCS"))
     assert all(seen.values())
     for solvers in seen.values():
         assert all(resolve_lp_solver(s) in HIGHS_SOLVERS for s in solvers)
@@ -708,7 +708,7 @@ def test_exact_relu_keeps_a_neuron_whose_max_is_inside_the_solver_shortfall(inex
     true_max = T.get_max(0, "highs")
     assert true_max == pytest.approx(inexact_scs / 2, abs=1e-8)
     assert T.get_max(0, "SCS") < 0         # the inexact solver calls it inactive
-    outs = relu_star_exact([T], lp_solver="SCS", parallel=False)
+    outs = relu_star_exact(None, [T], NodeInputs(), RuleOptions(lp_solver="SCS", parallel=False))
     # The reference: the input point where neuron 0 is largest, found by
     # scipy's HiGHS on the input's own rows (no n2v call), and the true
     # output there, relu(W a + b2) in float64, checked by one LP on each
@@ -758,7 +758,7 @@ def test_relu_triangle_contains_the_graph(lo, hi):
     Catches a face below the vertex (u, u), a slope rounded the unsafe way
     and a lower face of the wrong sign."""
     S = _x_star(lo, hi)
-    out = relu_star_approx([S], relax_method="standard")[0]
+    out = relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_method="standard"))[0]
     assert out.nVar == 2
     _graph_points_satisfy(out, S, lambda x: max(F(0), x))
 
@@ -777,7 +777,7 @@ def test_leakyrelu_triangle_contains_the_graph(lo, hi, gamma):
     variable that leaves out f(l), and a rounded row without its slack."""
     g = F(gamma)
     S = _x_star(lo, hi)
-    out = leakyrelu_star_approx([S], gamma=gamma)[0]
+    out = leakyrelu_star_approx(nn.LeakyReLU(gamma), [S], NodeInputs(), RuleOptions())[0]
     assert out.nVar == 2
     _graph_points_satisfy(out, S, lambda x: x if x >= 0 else g * x)
 
@@ -789,7 +789,7 @@ def test_relu_triangle_upper_bound_reaches_relu_of_u():
     loses outputs near the top, and the range query of the result is where a
     user reads it."""
     S = _x_star(-1e-4, 1e-4)
-    out = relu_star_approx([S], relax_method="standard")[0]
+    out = relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_method="standard"))[0]
     z = out.affine_map(np.array([[1e6]]))
     top = F(1e6) * _exact_max(S)
     assert F(float(z.get_box().ub[0, 0])) >= top * (1 - F(1e-12))
@@ -815,7 +815,7 @@ def test_sign_exact_keeps_minus_one_just_below_zero():
     tolerance that calls a bound of -5e-11 zero, and a -1 child cut to an
     empty polytope."""
     S = _x_star(-5e-11, 1.0)          # sign(-5e-11) = -1
-    assert -1.0 in _sign_values(sign_star(None, [S], method="exact"))
+    assert -1.0 in _sign_values(sign_star_exact(None, [S], NodeInputs(), RuleOptions()))
 
 
 def test_sign_of_a_box_touching_zero_includes_zero():
@@ -828,8 +828,8 @@ def test_sign_of_a_box_touching_zero_includes_zero():
     bound of exactly 0 taken as the constant 0 (+1 lost), and an interval
     range query that reads a predicate box as symmetric ([0, 1] as [0, 0])."""
     S = _x_star(0.0, 1.0)             # sign(0) = 0
-    assert _sign_values(sign_star(None, [S], method="exact")) == {0.0, 1.0}
-    out = sign_star(None, [S], method="approx")
+    assert _sign_values(sign_star_exact(None, [S], NodeInputs(), RuleOptions())) == {0.0, 1.0}
+    out = sign_star_approx(None, [S], NodeInputs(), RuleOptions())
     _assert_holds_image(R.sign(_pieces(S)), out, "approx Sign on [0, 1]")
     lo, hi = out[0].estimate_ranges()
     assert lo[0, 0] <= 0.0 and hi[0, 0] >= 1.0, (
@@ -842,7 +842,7 @@ def test_sign_of_a_crossing_neuron_includes_zero():
     Catches the child x = 0 dropped (sign(0) = 0 lost; the two halves alone
     give -1 and 1)."""
     S = _x_star(-1.0, 1.0)
-    assert _sign_values(sign_star(None, [S], method="exact")) == {-1.0, 0.0, 1.0}
+    assert _sign_values(sign_star_exact(None, [S], NodeInputs(), RuleOptions())) == {-1.0, 0.0, 1.0}
 
 
 def test_sign_of_a_dead_unit_is_zero():
@@ -853,7 +853,7 @@ def test_sign_of_a_dead_unit_is_zero():
     S = Star(np.array([[0.2, 0.1], [0.0, 0.0]]), np.zeros((0, 1)),
              np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)))
     for method in ("exact", "approx"):
-        out = sign_star(None, [S], method=method)
+        out = (sign_star_exact if method == "exact" else sign_star_approx)(None, [S], NodeInputs(), RuleOptions())
         assert _sign_values(out, 1) == {0.0}
         assert _sign_values(out, 0) == {1.0}
 
@@ -865,7 +865,7 @@ def test_sign_exact_split_keeps_the_imagestar_type():
     lb = np.array([-1.0, 0.5]).reshape(1, 2, 1)
     ub = np.array([1.0, 1.5]).reshape(1, 2, 1)
     S = ImageStar.from_bounds(lb, ub, height=1, width=2, num_channels=1)
-    out = sign_star(None, [S], method="exact")
+    out = sign_star_exact(None, [S], NodeInputs(), RuleOptions())
     assert len(out) == 3
     assert all(isinstance(o, ImageStar) for o in out)
 
@@ -887,14 +887,14 @@ def test_relu_on_imagezono_keeps_hwc_order_for_flatten():
     y = m(x_chw).item()                                         # 2.0
     hwc = x_chw[0].permute(1, 2, 0).numpy()
     Z = ImageZono.from_bounds(hwc, hwc, 1, 2, 2)
-    assert isinstance(relu_zono_approx([Z])[0], ImageZono)
+    assert isinstance(relu_zono_approx(None, [Z], NodeInputs(), RuleOptions())[0], ImageZono)
     out = NeuralNetwork(m).reach(Z, method="approx")
     # one LP on the returned zonotope's own generators, not its get_bounds
     assert_covered(out, [[y]], "ReLU, Flatten, Linear on an ImageZono")
 
 
-@pytest.mark.parametrize("relu, cls", [(relu_hexatope, Hexatope),
-                                       (relu_octatope, Octatope)])
+@pytest.mark.parametrize("relu, cls", [(relu_hexatope_approx, Hexatope),
+                                       (relu_octatope_approx, Octatope)])
 def test_hexoct_relu_does_not_split_exact_zero_bounds(relu, cls):
     # two dead coordinates, one crossing, one with box lower bound 0
     """Hexatope and Octatope ReLU with solver 'lp' on two dead coordinates, one
@@ -904,7 +904,7 @@ def test_hexoct_relu_does_not_split_exact_zero_bounds(relu, cls):
     such neurons) and a crossing neuron given one phase."""
     H = cls.from_bounds(np.array([0.0, 0.0, -1.0, 0.0]),
                         np.array([0.0, 0.0, 1.0, 2.0]))
-    out = relu([H], solver="lp")
+    out = relu(None, [H], NodeInputs(), RuleOptions(solver="lp"))
     assert len(out) == 2
     # the crossing neuron keeps both phases: the corners of the exact image
     # [0, 0] x [0, 0] x [0, 1] x [0, 2] are in the result, by one LP on the
@@ -934,7 +934,7 @@ def test_leakyrelu_box_is_the_range_for_any_slope(lo, hi, gamma):
         return x if x >= 0 else gamma * x
 
     vals = [f(lo), f(hi)] + ([0.0] if lo < 0 < hi else [])
-    out = leakyrelu_box([Box(np.array([[lo]]), np.array([[hi]]))], gamma)[0]
+    out = leakyrelu_box_exact(nn.LeakyReLU(gamma), [Box(np.array([[lo]]), np.array([[hi]]))], NodeInputs(), RuleOptions())[0]
     assert out.lb[0, 0] <= min(vals) and out.ub[0, 0] >= max(vals)
 
 

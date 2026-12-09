@@ -2,10 +2,13 @@
 
 Nothing here calls an n2v kernel, solver wrapper or set method. The modules
 import the set classes only to recognise them, read a computed set's stored
-arrays (basis, constraint rows, predicate bounds) and decide the question
-themselves, so a bug in n2v cannot agree with itself. ``rational.star`` reads
-a set through ``membership.rows``, so the exact oracle accepts the same seven
-set types.
+arrays (basis, constraint rows, predicate bounds, rounding radius) and decide
+the question themselves, so a bug in n2v cannot agree with itself.
+``rational.star`` reads a set through ``membership.rows`` and
+``membership.radius``, so the exact oracle accepts the same seven set types.
+Whether a true output is covered is asked of the stored set widened by its
+rounding radius; whether a point of a computed set is a true output is asked
+of the stored set alone.
 The three oracles:
 
 ``rational``

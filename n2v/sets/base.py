@@ -62,6 +62,8 @@ def float64_copy(name: str, value, *, finite: bool = False) -> np.ndarray:
         TypeError: `value` cannot be read as an array of numbers.
         ValueError: it holds NaN, or an infinite entry while `finite` is set.
     """
+    if value is None:
+        raise TypeError(f"{name} is None")
     try:
         array = np.array(value, dtype=np.float64, order='C')
     except (TypeError, ValueError) as error:

@@ -7,6 +7,7 @@ import numpy as np
 import torch.nn as nn
 from n2v.sets import Star
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import RuleOptions
 
 
 class TestDispatcherStar:
@@ -117,7 +118,7 @@ class TestDispatcherZono:
         pytest.assert_zono_valid(result[0])
 
     def test_dispatch_conv2d(self, simple_image_zono):
-        """Conv2d on an ImageZono routes to ``conv2d_zono`` (soundness of
+        """Conv2d on an ImageZono routes to ``conv2d_zono_exact`` (soundness of
         that kernel is ``tests/soundness/test_soundness_conv2d.py::
         test_conv2d_layer_is_the_exact_image_in_rationals``)."""
         layer = nn.Conv2d(1, 2, kernel_size=3, padding=1)
@@ -229,7 +230,7 @@ class TestDispatcherOptions:
         star_crossing_zero = Star.from_bounds(lb, ub)
 
         with caplog.at_level(logging.DEBUG):
-            reach_layer(layer, [star_crossing_zero], method='exact', verbose=True)
+            reach_layer(layer, [star_crossing_zero], method='exact', options=RuleOptions(verbose=True))
 
         # Should log something about ReLU processing
         assert len(caplog.records) > 0
@@ -240,7 +241,6 @@ class TestDispatcherOptions:
 # --------------------------------------------------------------------------- #
 from tests.cell_support import (assert_covered, flat_set, replay_torch,  # noqa: E402
                                 samples)
-from tests.known_bugs import DID_NOT_RAISE, known_bug  # noqa: E402
 
 _LANE_KINDS = ("Star", "Zono", "Box", "Hexatope", "Octatope")
 # Every coordinate in its own regime: straddling zero, above it, below it,
@@ -285,29 +285,17 @@ class TestDispatcherRefusals:
             reach_layer(nn.ReLU(), [item], "approx")
 
 
-_UNKNOWN_METHOD = known_bug(
-    16, "reach_layer accepts any method name: in the Star lane every name "
-        "other than 'exact' (a misspelling, 'Exact', the empty string) runs "
-        "the approx rule, so a request for the exact image is answered with "
-        "an over-approximation, and the Zono, Box, Hexatope and Octatope "
-        "lanes never read the method; the model entry reach_pytorch_model "
-        "refuses the same names with ValueError (DESIGN section 2 rule 4: "
-        "unknown options raise)", raises=DID_NOT_RAISE)
-
-
 class TestDispatcherMethodName:
     """The method argument of ``reach_layer``."""
 
     @pytest.mark.parametrize("kind,method", [
         pytest.param("Star", "exact", id="star-exact"),
         pytest.param("Star", "approx", id="star-approx"),
-        pytest.param("Star", "Exact", marks=_UNKNOWN_METHOD,
-                     id="star-Exact"),
+        pytest.param("Star", "Exact", id="star-Exact"),
         pytest.param("Zono", "approx", id="zono-approx"),
-        pytest.param("Zono", "exakt", marks=_UNKNOWN_METHOD, id="zono-exakt"),
+        pytest.param("Zono", "exakt", id="zono-exakt"),
         pytest.param("Hexatope", "approx", id="hexatope-approx"),
-        pytest.param("Hexatope", "", marks=_UNKNOWN_METHOD,
-                     id="hexatope-empty")])
+        pytest.param("Hexatope", "", id="hexatope-empty")])
     def test_a_method_name_is_read_or_refused(self, kind, method):
         """``'exact'`` and ``'approx'`` are answered with sets that hold
         every true output of 64 points of the box (ReLU replayed in torch

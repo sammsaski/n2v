@@ -47,6 +47,9 @@ from itertools import product as _cartesian
 import pytest
 from onnx import helper
 
+from n2v.nn.layer_ops.leakyrelu_reach import leakyrelu_star_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -67,7 +70,7 @@ _SLOPES = [0.0, 0.25, 1.0, 2.0, -0.5]
 # the kernels compare (``ub <= 0``, ``lb >= 0``, ``lb < 0 < ub``). A crossing
 # interval is a power of two wide, so the Zono band's slope
 # (u - slope l) / (u - l) is dyadic and the cell does not hinge on its last
-# bit (that rounding is marked by
+# bit (that rounding is checked by
 # test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data).
 _LO = np.array([-0.75, 0.0, -1.25, 0.375, -1.5, -0.5])
 _HI = np.array([0.25, 0.75, 0.0, 0.375, -0.25, 1.5])
@@ -423,7 +426,7 @@ def test_leakyrelu_on_a_coupled_set_holds_the_exact_image(family, method,
     The Stars are checked against the exact image in fractions. The coupled
     Zono is checked by LP at ``LP_TOL`` only: its bounds come padded by
     about 1e-15, the band slope is then rounded to nearest and the exact
-    image is outside by about 2e-15, the rounding marked by
+    image is outside by about 2e-15, the rounding checked by
     ``test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data``."""
     sets, points = _coupled_family(family)
     layer = nn.LeakyReLU(negative_slope=slope)
@@ -550,6 +553,38 @@ def test_leakyrelu_with_another_lp_solver_holds_the_exact_image(
     out = reach_one_layer(layer, sets, method, what, lp_solver=lp_solver)
     pieces = [p for s in sets for p in R.leaky_relu(_input_pieces(s), 0.25)]
     _assert_holds_exact_image(pieces, out, what)
+
+
+@pytest.mark.parametrize("method,given_ub", [("exact", -1.5e-7),
+                                             ("approx", -5e-8)])
+def test_leakyrelu_with_given_bounds_below_a_neuron_holds_the_exact_image(
+        method, given_ub):
+    """Soundness test. LeakyReLU(1/4) through ``reach_layer`` on a Star whose
+    entry 0 is (1 + 1e-8)/2 + (1 - 1e-8)/2 a, a in [-1, 1] (range
+    [1e-8, 1]), and entry 1 is a, with ``precomputed_bounds`` that give
+    entry 0 the interval [-1, ``given_ub``], wholly below its range by less
+    than the LP pad (the exact rule widens given bounds by the pad first,
+    to about -5e-8; the approximate rule uses them as given), and then
+    [-1, -1e-3], below it by more than the pad. Bounds that miss the star's
+    own enclosure describe other neurons, so the rule must ignore them and
+    keep entry 0 active. Every piece of the exact image must lie in a
+    returned set, in fractions. Catches given bounds that are kept while
+    their intersection with the star's enclosure is crossed by less than a
+    band (entry 0 is then scaled by the slope: range), and given bounds
+    that are never ignored."""
+    slope = 0.25
+    V = np.array([[(1 + 1e-8) / 2, (1 - 1e-8) / 2], [0.0, 1.0]])
+    star = Star(V, np.zeros((0, 1)), np.zeros((0, 1)),
+                -np.ones((1, 1)), np.ones((1, 1)))
+    pieces = R.leaky_relu(_input_pieces(star), slope)
+    layer = nn.LeakyReLU(negative_slope=slope)
+    for upper in (given_ub, -1e-3):
+        given = (np.array([-1.0, -1.0]), np.array([upper, 1.0]))
+        what = (f"LeakyReLU({slope}) {method}, given bounds [-1, {upper}] "
+                f"for entry 0, whose range is [1e-8, 1]")
+        out = reach_one_layer(layer, [star], method, what,
+                              precomputed_bounds=given)
+        _assert_holds_exact_image(pieces, out, what)
 
 
 # A (2, 2, 3) image with its own dyadic value or interval per pixel: three
@@ -747,6 +782,28 @@ def test_leakyrelu_exact_band_of_a_neuron_within_the_lp_pad_is_as_documented(
                     f"{[float(v) for v in y]}, farther than the documented "
                     f"band {float(width):.3g} from every value of the "
                     f"network")
+
+
+def test_leakyrelu_exact_band_answer_carries_the_rounding_of_its_scaled_entry():
+    """Soundness test of the exact Star rule: entry 0 is `c + v a` with
+    c = -0.4055277205191854 and v = 0.4055277777675653, entry 1 is `2 + a`,
+    `a` in [-1, 1], slope 0.1. The maximum of entry 0, about 5.7e-8, lies
+    within the LP pad of 0, so the rule answers with one star in which entry
+    0 is scaled by the slope and gets a band variable. The products by 0.1
+    round, so the exact output at `a` = -1, at the kink and at 1 must be in
+    a returned set widened by its rounding radius, decided in fractions with
+    no other slack. Catches a band star that leaves the rounding of those
+    products out of the radius of the scaled entry."""
+    c, v = -0.4055277205191854, 0.4055277777675653
+    star = Star(np.array([[c, v], [2.0, 1.0]]), np.zeros((0, 1)), np.zeros((0, 1)),
+                -np.ones((1, 1)), np.ones((1, 1)))
+    out = reach_layer(nn.LeakyReLU(0.1), [star], "exact")
+    kink = -Fraction(c) / Fraction(v)
+    points = [(a, 2 + a) for a in (Fraction(-1), kink, Fraction(1))]
+    missed = _pinned_misses(out, 0.1, lambda a: Fraction(c) + Fraction(v) * a, points)
+    assert not missed, (
+        f"exact LeakyReLU(0.1) on a neuron whose maximum is within the LP pad: "
+        f"{len(out)} sets; the exact output is outside at a = {missed}")
 
 
 # --------------------------------------------------------------------------- #
@@ -998,14 +1055,6 @@ def test_leakyrelu_star_bounds_its_new_variables_outward(slope):
         if missed else f"{what}: expected one set, got {len(out)}")
 
 
-@known_bug(
-    16, "approx LeakyReLU on a Star without predicate bounds stores the row "
-        "y >= slope x of each crossing neuron as the float product slope * V "
-        "with no outward correction (the correction is computed from the "
-        "predicate box, and there is none), so with a slope that is not "
-        "dyadic the exact output slope * lb at the input's lower corner "
-        "violates the row by about 2e-18; giving the Star a finite box or "
-        "refusing it, the fix of registry REACH-5, removes it")
 def test_leakyrelu_star_without_predicate_bounds_bounds_its_new_variables_outward():
     """The cell above on the same eight crossing entries, the box given as
     constraint rows and no predicate bounds, slope 0.1: the branch of the
@@ -1035,17 +1084,171 @@ def test_leakyrelu_star_without_predicate_bounds_bounds_its_new_variables_outwar
         if missed else f"{what}: expected one set, got {len(out)}")
 
 
-_DIMENSION_ZERO_DROPPED = known_bug(
-    7, "the LeakyReLU Star kernels return no set for a Star of dimension 0 "
-       "(the exact kernel returns an empty list, the approx kernel None, "
-       "which its wrapper drops), although its one member, the empty "
-       "vector, has the empty output: the result says the input is empty "
-       "(registry EMPTY-6)")
+_RADIUS = 2.0 ** -20
 
 
-@pytest.mark.parametrize("method", [
-    pytest.param(m, marks=_DIMENSION_ZERO_DROPPED) for m in ("exact",
-                                                             "approx")])
+def _set_with_a_radius(kind, c):
+    """Entry 0 is `c + 0.5 a` with the rounding radius 2**-20 and entry 1 is
+    `2 + a` with the radius 0, `a` in [-1, 1]: the exact input holds every
+    `(c + 0.5 a + e, 2 + a)` with `|e| <= 2**-20`."""
+    radius = np.array([_RADIUS, 0.0])
+    if kind in ("Zono", "ImageZono"):
+        zono = Zono._trusted(np.array([[c], [2.0]]), np.array([[0.5], [1.0]]),
+                             rounding_radius=radius)
+        return zono if kind == "Zono" else zono.to_image_zono(1, 1, 2)
+    star = Star._trusted(np.array([[c, 0.5], [2.0, 1.0]]), np.zeros((0, 1)),
+                         np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)),
+                         rounding_radius=radius, token=next_token())
+    return star if kind == "Star" else star.to_image_star(1, 1, 2)
+
+
+@pytest.mark.parametrize("slope", [0.1, -0.5, 2.0, -3.0])
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Star", "approx"),
+                                         ("Zono", "approx"), ("ImageStar", "exact"),
+                                         ("ImageZono", "approx")])
+def test_leakyrelu_carries_the_rounding_radius_of_its_input(kind, method, slope):
+    """Soundness test of the rounding radius: an input set whose entry 0 has
+    the radius 2**-20 (built over chosen arrays), with entry 0 decided
+    negative (stored range [-1, 0]), decided positive ([0, 1]) or crossing
+    ([-0.5, 0.5]). For `a` = -1, 0 and 1 and the input `x(a) - 2**-20` and
+    `x(a) + 2**-20`, the exact output `(f(x), 2 + a)` must be in a returned
+    set widened by its own radius, decided in fractions with no other
+    slack. A point just across 0 from a decided range moves the output by
+    `max(1, |slope|)` times the radius: a result that drops the radius, that
+    gives a row decided negative only `|slope|` times it (slopes 0.1 and
+    -0.5) or leaves an unchanged row at the radius (slopes 2 and -3), or an
+    image result rebuilt without the radius, misses it."""
+    missed = []
+    for case, c in (("decided negative", -0.5), ("decided positive", 0.5),
+                    ("crossing", 0.0)):
+        out = reach_layer(nn.LeakyReLU(slope), [_set_with_a_radius(kind, c)], method)
+        points = [(Fraction(a), 2 + Fraction(a), sign) for a in (-1, 0, 1)
+                  for sign in (-1, 1)]
+        for a, pin, sign in points:
+            x_of = (lambda a, sign=sign: Fraction(c) + Fraction(1, 2) * a
+                    + sign * Fraction(_RADIUS))
+            if _pinned_misses(out, slope, x_of, [(a, pin)]):
+                missed.append((case, float(a), sign))
+    assert not missed, (
+        f"{method} LeakyReLU({slope}) on a {kind} with a rounding radius: the "
+        f"exact output is in no returned set at (case, a, side of the radius) "
+        f"{missed}")
+
+
+def _pinned_misses(out, slope, x_of, points):
+    """The predicate values `a` among `points` whose exact output
+    `(f(x_of(a)), a_pin)` is in no returned set, decided in fractions by the
+    oracle (which widens each set by its rounding radius); entry 1 of every
+    input here pins `a`, so the output of entry 0 is checked at that very
+    point."""
+    holders = [R.Membership(R.star(s)) for s in out]
+    g = Fraction(float(nn.LeakyReLU(slope).negative_slope))
+    missed = []
+    for a, pin in points:
+        x = x_of(a)
+        if not any(h([x if x >= 0 else g * x, pin]) for h in holders):
+            missed.append(float(a))
+    return missed
+
+
+@pytest.mark.parametrize("slope", [-2.0, -0.5])
+def test_leakyrelu_approx_star_without_a_box_keeps_the_secant_above_the_image(slope):
+    """Soundness test of the approx Star rule, called directly on a star
+    without a predicate box: entry 0 is `a` and entry 1 is `2 + a`, with `a`
+    in [-1, 1] given as two rows, and the exact range of the input given as
+    the bounds of the layer's input. The exact output at `a` = -1, 0 (the
+    kink) and 1 must be in the returned set. With the slope -2 the secant
+    through (-1, 2) and (1, 1) falls; a slope moved further down by its
+    rounding lowers the face at `a` = 1 below the true output 1 (by 8.9e-16
+    when the row gets no slack). The slope -0.5, whose secant rises, is its
+    neighbor."""
+    star = Star(np.array([[0.0, 1.0], [2.0, 1.0]]), np.array([[1.0], [-1.0]]),
+                np.ones((2, 1)), None, None)
+    bounds = (np.array([-1.0, 1.0]), np.array([1.0, 3.0]))
+    out = leakyrelu_star_approx(nn.LeakyReLU(slope), [star],
+                                NodeInputs(bounds=bounds), RuleOptions())
+    points = [(Fraction(a), 2 + Fraction(a)) for a in (-1, 0, 1)]
+    missed = _pinned_misses(out, slope, lambda a: a, points)
+    assert len(out) == 1 and not missed, (
+        f"approx LeakyReLU({slope}) on a star without a box: {len(out)} sets; "
+        f"the exact output is outside at a = {missed}")
+
+
+@pytest.mark.parametrize("given", ["exact bounds", "no bounds"])
+def test_leakyrelu_approx_star_rows_hold_a_subnormal_product_over_a_wide_box(given):
+    """Soundness test of the approx Star rule: entry 0 is
+    `-2.38e-262 + 60 * 2**-1074 * a` with `a` in [0, 2**200] (its generator
+    is subnormal, so the slope times it underflows), entry 1 is `a`, slope
+    0.01. The exact output at `a` = 0, at the kink and at 2**200 must be in
+    the returned set. The absolute error of an underflowed product is
+    multiplied by `a`, up to 2**200, which a slack sized by the magnitudes
+    of the row alone leaves out (by 1.6e-264 on the lower row and 2.6e-264
+    on the secant)."""
+    c, v = -2.38e-262, 60 * 2.0 ** -1074
+    star = Star(np.array([[c, v], [0.0, 1.0]]), np.zeros((0, 1)), np.zeros((0, 1)),
+                np.array([[0.0]]), np.array([[2.0 ** 200]]))
+    node = NodeInputs()
+    if given == "exact bounds":
+        low, high = Fraction(c), Fraction(c) + Fraction(v) * 2 ** 200
+        lb = float(low) if Fraction(float(low)) <= low else float(np.nextafter(float(low), -np.inf))
+        ub = float(high) if Fraction(float(high)) >= high else float(np.nextafter(float(high), np.inf))
+        node = NodeInputs(bounds=(np.array([lb, 0.0]), np.array([ub, 2.0 ** 200])))
+    out = leakyrelu_star_approx(nn.LeakyReLU(0.01), [star], node, RuleOptions())
+    kink = -Fraction(c) / Fraction(v)
+    points = [(a, a) for a in (Fraction(0), kink, Fraction(2) ** 200)]
+    missed = _pinned_misses(out, 0.01, lambda a: Fraction(c) + Fraction(v) * a, points)
+    assert len(out) == 1 and not missed, (
+        f"approx LeakyReLU(0.01) on a subnormal generator ({given}): {len(out)} "
+        f"sets; the exact output is outside at a = {missed}")
+
+
+def _finite_arrays(s):
+    """Every array a returned set stores is finite."""
+    if isinstance(s, Zono):
+        arrays = [s.c, s.V]
+    else:
+        arrays = [s.V, s.C, s.d] + [b for b in (s.predicate_lb, s.predicate_ub)
+                                    if b is not None]
+    return all(np.all(np.isfinite(a)) for a in arrays)
+
+
+@pytest.mark.parametrize("slope", [0.1, 0.5, -0.5, 2.0, 3.0, -3.0])
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Star", "approx"),
+                                         ("Zono", "approx")])
+def test_leakyrelu_on_a_range_too_wide_to_subtract_holds_its_image_or_refuses(
+        kind, method, slope):
+    """Soundness test: entry 0 is `1e308 a` and entry 1 is `2 + a`, `a` in
+    [-1, 1], so the width `u - l` of entry 0 overflows. A returned set must
+    hold the exact output at `a` = -1, 0 and 1 and store only finite numbers
+    (a row with an infinite right-hand side holds every point and says
+    nothing); a refusal with `ValueError` (an entry of the result overflows)
+    is the other allowed answer. Catches a secant or band slope computed as
+    `(u - slope l) / (u - l)` to nearest, which is 0 when `u - l` overflows,
+    so that the face `y <= slope l` cuts off the output 1e308 at `a` = 1.
+    With the slopes 3 and -3 the scaled generator or the band of the Zono
+    rule overflows, so a Zono rule that does not check its result returns
+    a zonotope with an entry that is not finite."""
+    if kind == "Star":
+        input_set = Star(np.array([[0.0, 1e308], [2.0, 1.0]]), np.zeros((0, 1)),
+                         np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)))
+    else:
+        input_set = Zono(np.array([[0.0], [2.0]]), np.array([[1e308], [1.0]]))
+    try:
+        out = reach_layer(nn.LeakyReLU(slope), [input_set], method)
+    except ValueError:
+        return
+    not_finite = [k for k, s in enumerate(out) if not _finite_arrays(s)]
+    assert not not_finite, (
+        f"{method} LeakyReLU({slope}) on a {kind} of width 2e308: sets "
+        f"{not_finite} store a number that is not finite")
+    points = [(Fraction(a), 2 + Fraction(a)) for a in (-1, 0, 1)]
+    missed = _pinned_misses(out, slope, lambda a: Fraction(1e308) * a, points)
+    assert not missed, (
+        f"{method} LeakyReLU({slope}) on a {kind} of width 2e308: the exact "
+        f"output is in no returned set at a = {missed}")
+
+
+@pytest.mark.parametrize("method", ["exact", "approx"])
 def test_leakyrelu_on_a_star_of_dimension_zero_is_not_dropped(method):
     """A Star of dimension 0 over a non-empty predicate polytope is not
     empty, so ``reach_layer`` must return a set for it, or refuse it with
@@ -1177,15 +1380,6 @@ def test_leakyrelu_on_a_wide_zono_or_box_holds_every_output(kind, slope):
 # entries: entry 0 = c + v a is the neuron, entry 1 = 2 + a is stably positive
 # and pins the predicate value a in the output, so the exact output
 # (f(c + v a), 2 + a) must be matched by the neuron's own row.
-_ZONO_ARITHMETIC_TO_NEAREST = known_bug(
-    "7b", "approx LeakyReLU on a Zono computes in round-to-nearest with no "
-          "outward correction: the slope times the centre and generator row "
-          "of a stably negative entry (the slope product of ROUND-9), and the "
-          "band of a crossing entry (its slope a = (u - slope l) / (u - l), "
-          "centre a c + b/2 and error generator |b|/2, the relaxation "
-          "rounding of ROUND-10), so the exact image of the stored zonotope "
-          "under the stored slope lies outside the returned zonotope by units "
-          "in the last place (ROUND-16)")
 
 
 def _pinned_zonos(path, data):
@@ -1228,12 +1422,10 @@ def _pinned_zonos(path, data):
                  id="inactive-powers of two-0.1"),
     pytest.param("inactive", "powers of two, float32", 0.1,
                  id="inactive-powers of two, float32-0.1"),
-    pytest.param("inactive", "other", 0.1, marks=_ZONO_ARITHMETIC_TO_NEAREST,
-                 id="inactive-other-0.1"),
+    pytest.param("inactive", "other", 0.1, id="inactive-other-0.1"),
     pytest.param("crossing", "powers of two", 0.25,
                  id="crossing-powers of two-0.25"),
-    pytest.param("crossing", "other", 0.25, marks=_ZONO_ARITHMETIC_TO_NEAREST,
-                 id="crossing-other-0.25")])
+    pytest.param("crossing", "other", 0.25, id="crossing-other-0.25")])
 def test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data(path, data,
                                                                  slope):
     """Approx LeakyReLU on eight pinned zonotopes at once: the exact output of
@@ -1244,8 +1436,8 @@ def test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data(path, data,
     forms a float, so these cases pass and catch a slope read through float32
     (0.1 is not a float32 number; the outputs, up to 154 in size, move by
     about 2e-7), a band of the wrong slope or height, and an entry given the
-    wrong phase; the data "other" show the round-to-nearest arithmetic of the
-    kernel (strict expected failures, one per path: the slope product of a
+    wrong phase; the data "other" catch arithmetic of the kernel rounded to
+    nearest with no outward correction (one per path: the slope product of a
     negative entry, and the band of a crossing one), and the same powers of
     two given as float32 arrays catch a kernel that computes in the float
     type of the caller's arrays (its neighbour is the float64 item)."""
@@ -1272,16 +1464,28 @@ def test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data(path, data,
         f"(zonotope, a), the first {missed[:4]}")
 
 
-_ZERO_SLOPE_TIMES_INFINITY = known_bug(
-    7, "LeakyReLU of slope 0 on a Box with an infinite lower bound multiplies "
-       "the bound by the slope: 0 * -inf is NaN, and the Box constructor "
-       "refuses the NaN bounds (ValueError), where the true outputs of a "
-       "coordinate [-inf, u] fill [0, max(u, 0)] (ReLU on the same box "
-       "answers it)", raises=ValueError)
+def test_leakyrelu_zono_charges_the_band_offset_when_the_secant_slope_rounds_to_one():
+    """Soundness test of the Zono rule: entry 0 is `3 + v a` with
+    `v = 3 + 2**-49` and entry 1 is `2 + a`, `a` in [-1, 1], slope 0.9. Entry
+    0 barely crosses 0 (its range is [-2**-49, 6 + 2**-49]), so the slope of
+    its secant rounds to exactly 1, and its band offset, about 8.9e-17, is
+    lost when it is added to the center 3. The exact output at `a` = -1, at
+    the kink and at 1 must be in the returned set widened by its rounding
+    radius, decided in fractions with no other slack. Catches a rule that
+    charges the rounding of the new center only when some entry is scaled by
+    a factor other than 1."""
+    v = 3.0 + 2.0 ** -49
+    zono = Zono(np.array([[3.0], [2.0]]), np.array([[v], [1.0]]))
+    out = reach_layer(nn.LeakyReLU(0.9), [zono], "approx")
+    kink = -Fraction(3) / Fraction(v)
+    points = [(a, 2 + a) for a in (Fraction(-1), kink, Fraction(1))]
+    missed = _pinned_misses(out, 0.9, lambda a: 3 + Fraction(v) * a, points)
+    assert len(out) == 1 and not missed, (
+        f"approx LeakyReLU(0.9) on a Zono whose secant slope rounds to 1: "
+        f"{len(out)} sets; the exact output is outside at a = {missed}")
 
 
-@pytest.mark.parametrize("slope", [
-    pytest.param(0.0, marks=_ZERO_SLOPE_TIMES_INFINITY), 0.25, -0.5])
+@pytest.mark.parametrize("slope", [0.0, 0.25, -0.5])
 def test_leakyrelu_on_a_box_with_an_infinite_bound_holds_its_image(slope):
     """A Box may have infinite bounds. LeakyReLU on the coordinates
     [-inf, 1], [-1, inf], [-inf, -2] and [1/2, inf]: the closure of the image

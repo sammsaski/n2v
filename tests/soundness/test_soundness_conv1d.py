@@ -1,16 +1,21 @@
 """Soundness cells for Conv1d reachability (``n2v/nn/layer_ops/conv1d_reach.py``).
 
 Rows: (method, set type) for the seven set types and the two methods. The
-three kernels (Star, Zono, Box) read no option and not the method: each
-builds the convolution matrix from the layer's own ``_conv_forward`` on
-float64 identity columns and calls the set's ``affine_map``. A flat set
-stands for the (C, L) tensor in its own row-major order.
+three kernels (Star, Zono, Box) read no option and not the method. The Star
+and Zono rules run the layer's own convolution, its padding mode included,
+in float64 on the center and on each generator, add the bias to the center,
+and carry a rounding radius that bounds the rounding of that arithmetic; the
+Box rule convolves, per weight, the end of the input interval that the
+weight's sign picks, and moves each end outward by a bound on its rounding.
+A layer whose class or instance replaces _conv_forward is refused. A flat
+set stands for the (C, L) tensor in its own row-major order.
 
 - Answered: Star (exact and approx), Zono and Box (approx). An image set
   reaches a Conv1d in a legal model only after ``Flatten(start_dim=2)`` or a
   view or Reshape to (1, C, H*W), which hand the kernel a flat set in the
-  tensor's order (cells below); a Conv1d handed directly to an image set is
-  registry AFFINE-5, marked in ``tests/contracts/test_layer_refusals.py``.
+  tensor's order (cells below); a Conv1d handed an image set directly is
+  refused (NotImplementedError), which the unit tests of the Conv1d rules pin
+  and tests/contracts/test_layer_refusals.py checks.
 - Refused: ``method='exact'`` on a Zono, ImageZono, Box, Hexatope or
   Octatope at the model entry (``ValueError``), and a Conv1d on a Hexatope or
   Octatope under approx (``NotImplementedError``: their lanes have no Conv1d
@@ -320,6 +325,286 @@ def test_float64_conv1d_layer_is_the_exact_image_in_rationals(kind, method):
     _assert_flat_exact_image(pieces, result, what, exact=(method == "exact"))
 
 
+def _corners(lo, hi):
+    """Every corner of the box [lo, hi] as a list of Fractions."""
+    lo, hi = [R.frac(v) for v in lo], [R.frac(v) for v in hi]
+    return [[h if (k >> i) & 1 else v for i, (v, h) in enumerate(zip(lo, hi))]
+            for k in range(2 ** len(lo))]
+
+
+def _assert_bounds_hold_every_corner(f, corners, result, what):
+    """The exact output of every corner lies within ``bounds()`` of the one
+    returned set, in rationals with no slack; ``bounds()`` holds the rounding
+    radius of the set. An end of -inf (lower) or +inf (upper) holds every
+    number; an infinite end on the other side holds none."""
+    assert len(result) == 1, f"{what}: {len(result)} sets for one input set"
+    lb, ub = result[0].bounds()
+    lb = [None if v == -np.inf else R.frac(v) for v in np.asarray(lb).reshape(-1)]
+    ub = [None if v == np.inf else R.frac(v) for v in np.asarray(ub).reshape(-1)]
+    outside = []
+    for x in corners:
+        y, _ = f(x)
+        assert len(y) == len(lb), (f"{what}: the result has {len(lb)} "
+                                   f"entries, the output {len(y)}")
+        miss = max(max(0 if lo is None else lo - v, 0 if hi is None else v - hi)
+                   for v, lo, hi in zip(y, lb, ub))
+        if miss > 0:
+            outside.append(miss)
+    assert not outside, (f"{what}: the exact outputs of {len(outside)} of "
+                         f"{len(corners)} corners lie outside bounds(), the "
+                         f"largest by {float(max(outside)):.3e}")
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx"),
+                                         ("Box", "approx")])
+def test_bfloat16_conv1d_with_a_bias_holds_every_exact_output(kind, method):
+    """Soundness test. A Conv1d with reflect padding whose weight and bias
+    are bfloat16, through reach_layer: the exact output of every corner of
+    the input box (the convolution's definition in rationals, on the
+    parameters as stored, which float64 holds exactly) lies within bounds()
+    of the result. Catches a rule that reads a parameter in the layer's own
+    type, which numpy does not take for bfloat16."""
+    layer, cl = _make_conv1d("reflect")
+    layer = layer.to(torch.bfloat16)
+    n = cl[0] * cl[1]
+    lo, hi = flat_box(n, seed=31, zero_width=True)
+    what = f"bfloat16 Conv1d reflect on {kind} ({method})"
+    result = reach_one_layer(layer, [flat_set(kind, lo, hi)], method, what)
+    _assert_bounds_hold_every_corner(_exact_conv1d(layer, cl),
+                                     _corners(lo, hi), result, what)
+
+
+# (padding mode, length, padding, weights) of a float32 Conv1d with one
+# input and one output channel and no bias. The padding brings an entry into
+# a window more than once, and float64 rounds the sum of the weights that
+# meet that entry, in some order: (2**-60 + 1) - 1 to 0, 1 + 2**-60 to 1.
+_REPEATED_ENTRY = {
+    "replicate-cancel": ("replicate", 1, 1, (1.0, -1.0, 2.0 ** -60)),
+    "replicate-cancel-reversed": ("replicate", 1, 1, (2.0 ** -60, 1.0, -1.0)),
+    "circular-cancel": ("circular", 1, 1, (1.0, -1.0, 2.0 ** -60)),
+    "circular-cancel-reversed": ("circular", 1, 1, (2.0 ** -60, 1.0, -1.0)),
+    "replicate-five": ("replicate", 2, 2, (2.0 ** -60, 1.0, -1.0, 2.0 ** -90, 0.0)),
+    "reflect-unit": ("reflect", 2, 1, (1.0, 0.0, 2.0 ** -60)),
+}
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx"),
+                                         ("Box", "approx")])
+@pytest.mark.parametrize("case", sorted(_REPEATED_ENTRY))
+def test_conv1d_whose_padding_repeats_an_entry_holds_every_exact_output(case, kind, method):
+    """Soundness test. A float32 Conv1d whose padding (replicate, circular,
+    reflect) brings one input entry into a window two or three times, with
+    weights whose sum at that entry float64 rounds (to 0, or to a unit), on
+    the box [1, 2] per entry, through reach_layer: the exact output of every
+    corner (the convolution's definition in rationals) lies within bounds()
+    of the result, with no slack. Catches a rule that first sums the weights
+    that meet an entry into one rounded matrix entry, and bounds only the
+    rounding of the products by that entry; and a bound relative to that
+    stored entry, which is 0 or far below what was lost."""
+    mode, length, padding, weights = _REPEATED_ENTRY[case]
+    layer = nn.Conv1d(1, 1, len(weights), padding=padding, padding_mode=mode,
+                      bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor(weights).reshape(1, 1, -1))
+    lo, hi = np.ones(length), np.full(length, 2.0)
+    what = f"Conv1d {case} on {kind} ({method})"
+    result = reach_one_layer(layer, [flat_set(kind, lo, hi)], method, what)
+    _assert_bounds_hold_every_corner(_exact_conv1d(layer, (1, length)),
+                                     _corners(lo, hi), result, what)
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx")])
+@pytest.mark.parametrize("cfg", ["stride-pad-dilation", "replicate", "circular"])
+def test_conv1d_holds_every_output_within_the_rounding_radius_of_its_input(cfg, kind, method):
+    """Soundness test. The input set carries a rounding radius of 2**-10 in
+    every entry, set by hand: the exact set may hold any point within that
+    distance of a stored point, so every corner of the input box widened by
+    the radius is an input. Through reach_layer, the exact output of each such
+    corner (the convolution's definition in rationals) lies within bounds()
+    of the result. Catches a rule that does not carry the radius of its
+    input through the convolution (the absolute weights times the radius,
+    copies of a padded entry included)."""
+    layer, cl = _make_conv1d(cfg)
+    n = cl[0] * cl[1]
+    lo, hi = flat_box(n, seed=33, zero_width=True)
+    radius = 2.0 ** -10
+    input_set = flat_set(kind, lo, hi)
+    input_set.rounding_radius = np.full(n, radius)
+    what = f"Conv1d {cfg} on a {kind} with a rounding radius ({method})"
+    result = reach_one_layer(layer, [input_set], method, what)
+    _assert_bounds_hold_every_corner(_exact_conv1d(layer, cl),
+                                     _corners(lo - radius, hi + radius),
+                                     result, what)
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx"),
+                                         ("Box", "approx")])
+@pytest.mark.parametrize("cfg", ["stride-pad-dilation", "groups-no-bias", "replicate",
+                                 "circular", "pointwise"])
+def test_conv1d_on_points_of_non_dyadic_data_holds_each_exact_output(cfg, kind, method):
+    """Soundness test. A float64 Conv1d whose weights and bias have full
+    mantissas, the weights of each output channel summing to about 0, on
+    four sets that are each one point whose entries are close to 1000/7 and
+    have full mantissas, through reach_layer: the exact output of each point
+    (the convolution's definition in rationals) lies within bounds() of its
+    set, with no slack. The products are about 50 and their sum far
+    smaller, so the rounding of the sum is many units of the result. A point
+    leaves bounds() no width of its own, so only the rounding radius (Star,
+    Zono) or the outward move of the ends (Box) covers it. Catches a radius
+    that leaves out the rounding of the sums or scales it by too few terms,
+    and a Box rule that takes a product that rounds for an exact one (a
+    kernel of size 1 on one channel: one product per sum)."""
+    if cfg == "pointwise":
+        layer, cl = nn.Conv1d(1, 2, 1), (1, 6)
+    else:
+        layer, cl = _make_conv1d(cfg)
+    layer = layer.double()
+    rng = np.random.default_rng(41)
+    with torch.no_grad():
+        for p in layer.parameters():
+            p.copy_(torch.from_numpy(rng.uniform(-1.0, 1.0, tuple(p.shape)) / 3.0))
+        if layer.weight[0].numel() > 1:
+            layer.weight.sub_(layer.weight.mean(dim=(1, 2), keepdim=True))
+    n = cl[0] * cl[1]
+    points = [1000.0 / 7.0 + 8e-6 * rng.uniform(-1.0, 1.0, n) / 7.0 for _ in range(4)]
+    what = f"float64 Conv1d {cfg} on points as {kind} ({method})"
+    result = reach_one_layer(layer, [flat_set(kind, x, x) for x in points], method, what)
+    f = _exact_conv1d(layer, cl)
+    for i, (x, s) in enumerate(zip(points, result)):
+        _assert_bounds_hold_every_corner(f, _corners(x, x)[:1], [s], f"{what}, point {i}")
+
+
+# id: (in_channels, the weights as (out_channels, in_channels, kernel), the
+# bias or None, the signal length, the scale of the points). Each layer makes
+# one term of the rounding radius the one that holds the exact output.
+_ONE_TERM_OF_THE_RADIUS = {
+    # Products below the smallest normal number: only the charge for their
+    # underflow holds the output.
+    "subnormal-products": (1, [[[2.0 ** -600 / 3.0, 2.0 ** -600 / 5.0]]], None, 3,
+                           2.0 ** -470),
+    # The first input channel has one unit weight, the second a weight that
+    # rounds: the terms are counted over every input channel.
+    "unit-weight-in-the-first-channel": (2, [[[1.0], [1.0 / 3.0]]], None, 3, 1.0),
+    # A bias far above the products: the sum rounds at the size of the bias.
+    "bias-above-the-products": (1, [[[1.0 / 3.0]]], [10.0 / 3.0], 4, 1e-8),
+    # One unit weight in output channel 0, three that round in channel 1:
+    # the counts belong to the entries of their own channel.
+    "counts-per-output-channel": (1, [[[0.0, 1.0, 0.0]], [[1.0 / 3.0, 1.0 / 5.0, 1.0 / 7.0]]],
+                                  None, 5, 1.0),
+    # One unit weight and a bias: the addition of the bias is the only
+    # rounding.
+    "unit-weight-and-bias": (1, [[[1.0]]], [1.0 / 3.0], 4, 1.0),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ONE_TERM_OF_THE_RADIUS))
+def test_conv1d_on_points_holds_each_exact_output_where_one_term_of_the_radius_holds_it(case):
+    """Soundness test. A float64 Conv1d on four Stars that are each one
+    point with entries of full mantissas, through reach_layer: the exact
+    output of each point (the convolution's definition in rationals) is a
+    member of its set widened by the set's rounding radius, decided in
+    rationals with no slack (bounds() rounds its ends outward once more,
+    which can hide a miss below a unit of the output). A point leaves the
+    set no width of its own, and each layer makes one term of the rounding
+    radius the one that holds the output. Catches a radius without the
+    charge for products that underflow, with the terms counted over the
+    first input channel only, without the bias in the scale of the sum, with
+    the counts of one output channel given to the entries of another, and
+    without the rounding of the bias addition."""
+    c_in, weights, bias, length, scale = _ONE_TERM_OF_THE_RADIUS[case]
+    weights = torch.tensor(weights, dtype=torch.float64)
+    layer = nn.Conv1d(c_in, weights.shape[0], weights.shape[2], bias=bias is not None).double()
+    with torch.no_grad():
+        layer.weight.copy_(weights)
+        if bias is not None:
+            layer.bias.copy_(torch.tensor(bias, dtype=torch.float64))
+    rng = np.random.default_rng(7)
+    n = c_in * length
+    points = [scale * rng.uniform(1.0, 2.0, n) / 7.0 for _ in range(4)]
+    what = f"float64 Conv1d {case} on points as Stars"
+    result = reach_one_layer(layer, [flat_set("Star", x, x) for x in points], "exact", what)
+    assert len(result) == len(points), f"{what}: {len(result)} sets for {len(points)} points"
+    f = _exact_conv1d(layer, (c_in, length))
+    for i, (x, s) in enumerate(zip(points, result)):
+        y, _ = f([R.frac(v) for v in x])
+        assert R.member(R.star(s), y), (
+            f"{what}, point {i}: the exact output is outside the returned set "
+            f"widened by its rounding radius")
+
+
+def test_conv1d_on_a_zonotope_of_subnormal_generators_holds_the_exact_image():
+    """Soundness test. A float64 Conv1d with the one weight 1/2 on a
+    zonotope of one entry whose center and eight generators are odd
+    multiples of the smallest subnormal number, through reach_layer: both
+    ends of the exact image (in rationals) are members of the result widened
+    by its rounding radius, with no slack. Each of the nine products is a
+    tie halfway between two subnormal numbers and rounds down, so the
+    stored upper end lies 4.5 smallest subnormals below the exact one, and
+    only the charge for the underflow of the products holds it. Catches a
+    radius that charges that underflow for one vector instead of once for
+    the center and once per generator."""
+    tiny = 2.0 ** -1074
+    layer = nn.Conv1d(1, 1, 1, bias=False).double()
+    with torch.no_grad():
+        layer.weight.fill_(0.5)
+    c, G = np.array([[5 * tiny]]), np.array([[(4 * j + 1) * tiny for j in range(1, 9)]])
+    what = "float64 Conv1d of weight 1/2 on a Zono of subnormal generators"
+    (result,) = reach_one_layer(layer, [Zono(c, G)], "approx", what)
+    half_width = sum(R.frac(g) for g in G[0])
+    for end in (R.frac(c[0, 0]) - half_width, R.frac(c[0, 0]) + half_width):
+        assert R.member(R.star(result), [end / 2]), (
+            f"{what}: the exact image's end {float(end / 2):.3e} is outside the "
+            f"returned set widened by its rounding radius")
+
+
+def test_conv1d_on_a_point_box_of_subnormal_entries_holds_the_exact_output():
+    """Soundness test. A float64 Conv1d of one channel without bias whose 17
+    weights are all 1/2, on a Box that is one point whose entries are the odd
+    multiples 4 i + 1 of the smallest subnormal number (i = 1 to 17), through
+    reach_layer: the exact output (in rationals, 314.5 smallest subnormals)
+    is a member of the returned Box, with no slack. Each product is a tie
+    halfway between two subnormal numbers, and the float64 sum lies 8.5
+    smallest subnormals below the exact output, so only the charge for the
+    underflow of the products, one per product of the sum, holds it.
+    Catches a Box rule that counts fewer products per sum than the window
+    has."""
+    tiny = 2.0 ** -1074
+    layer = nn.Conv1d(1, 1, 17, bias=False).double()
+    with torch.no_grad():
+        layer.weight.fill_(0.5)
+    x = np.array([(4 * i + 1) * tiny for i in range(1, 18)])
+    what = "float64 Conv1d of 17 weights 1/2 on a point Box of subnormal entries"
+    (result,) = reach_one_layer(layer, [Box(x, x)], "approx", what)
+    y, _ = _exact_conv1d(layer, (1, 17))([R.frac(v) for v in x])
+    unit = R.frac(tiny)
+    assert R.member(R.star(result), y), (
+        f"{what}: the exact output, {float(y[0] / unit)} smallest subnormals, is "
+        f"outside the returned Box [{float(R.frac(result.lb.reshape(-1)[0]) / unit)}, "
+        f"{float(R.frac(result.ub.reshape(-1)[0]) / unit)}]")
+
+
+@pytest.mark.parametrize("mode", ["zeros", "replicate", "circular"])
+def test_conv1d_on_a_box_with_infinite_ends_holds_every_exact_output(mode):
+    """Soundness test. A Box with an end of -inf in one entry and of +inf in
+    two others, through a Conv1d with a zero weight in one output channel,
+    through reach_layer: the exact output of every corner of the box, an
+    infinite end replaced by -1e200 or 1e200 (points of the box), lies
+    within bounds() of the result. Catches a rule that zeroes an infinite
+    end without making the ends it meets through a nonzero weight
+    infinite."""
+    layer = nn.Conv1d(1, 2, 3, padding=1, padding_mode=mode)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[[0.5, 0.0, -0.25]], [[0.0, 1.0, 0.0]]]))
+        layer.bias.copy_(torch.tensor([0.125, -1.0]))
+    lo = np.array([-1.0, -np.inf, 0.0, 1.0, 2.0, -3.0])
+    hi = np.array([1.0, 0.0, np.inf, 1.0, 2.5, np.inf])
+    what = f"Conv1d {mode} on a Box with infinite ends"
+    result = reach_one_layer(layer, [Box(lo, hi)], "approx", what)
+    _assert_bounds_hold_every_corner(_exact_conv1d(layer, (1, 6)),
+                                     _corners(np.maximum(lo, -1e200), np.minimum(hi, 1e200)),
+                                     result, what)
+
+
 def _non_dyadic_boxes(n, seed):
     """Two boxes of ``n`` entries whose ends are float64 numbers with full
     mantissas (eighths of thirds and of sevenths of random numbers, up to
@@ -429,26 +714,18 @@ class _ShiftedWeightConv1d(nn.Conv1d):
         return super()._conv_forward(x, 2.0 * weight - 0.5, bias)
 
 
-_OWN_FORWARD = known_bug(
-    7, "reach_layer matches a Conv1d subclass by isinstance and convolves "
-       "with the stock rule, so a subclass whose forward is not the stock "
-       "one (here twice the convolution) is answered for another function "
-       "and every true output lies outside, on Star, Zono and Box alike; the "
-       "model entry traces into such a subclass and refuses its functional "
-       "conv1d (REACH-9)")
-
-
 @pytest.mark.parametrize("subclass", [
-    pytest.param(_DoubledConv1d, marks=_OWN_FORWARD, id="own-forward"),
+    pytest.param(_DoubledConv1d, id="own-forward"),
     pytest.param(_ShiftedWeightConv1d, id="own-conv-forward")])
 def test_conv1d_subclass_refuses_or_holds_every_torch_output(subclass):
     """A Conv1d subclass (reflect padding, stride 2) handed to
     ``reach_layer`` on a flat Star: the reach must refuse it
     (``NotImplementedError``) or hold every output of the subclass's own
     forward (torch in float64 on 128 corners and grid points, membership by
-    LP on the rows). The kernels call the layer's ``_conv_forward``, so a
-    subclass that overrides only that is followed: it is the passing
-    neighbour of the marked case, and it catches a kernel that convolves
+    LP on the rows). The rules refuse a subclass that overrides only
+    _conv_forward, as their rounding bound describes the convolution of
+    nn.Conv1d only; an answer would have to hold the outputs of the
+    subclass's own convolution, so the case catches a kernel that convolves
     with ``F.conv1d`` and the layer's parameters instead of the layer's own
     convolution."""
     cl, kwargs = _CONV1D["reflect"]
@@ -462,6 +739,42 @@ def test_conv1d_subclass_refuses_or_holds_every_torch_output(subclass):
         return
     assert_covered(result, replay_torch(layer, samples(lo, hi), (1,) + cl),
                    what)
+
+
+class _StockConvolutionConv1d(nn.Conv1d):
+    """A Conv1d subclass whose _conv_forward calls the stock one: the
+    function of nn.Conv1d, through a replaced method."""
+
+    def _conv_forward(self, x, weight, bias):
+        return super()._conv_forward(x, weight, bias)
+
+
+@pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx"),
+                                         ("Box", "approx")])
+def test_conv1d_subclass_replacing_the_convolution_refuses_or_holds_every_exact_output(
+        kind, method):
+    """Soundness test. A Conv1d subclass that replaces only _conv_forward,
+    by a call of the stock one, with replicate padding 1 and weights
+    (1, -1, 2**-60) on the box [1, 2] of one entry, through reach_layer:
+    the reach must refuse it (NotImplementedError) or hold the exact output
+    of every corner (the convolution's definition in rationals) within
+    bounds(), with no slack. All three weights meet the one entry and their
+    float64 sum rounds to 0; torch's own float64 output rounds the same way,
+    so only the exact output shows a miss. Catches a rule that maps such a
+    layer by the matrix of the layer, whose entries are rounded weight sums
+    that no radius covers."""
+    layer = _StockConvolutionConv1d(1, 1, 3, padding=1, padding_mode="replicate",
+                                    bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([1.0, -1.0, 2.0 ** -60]).reshape(1, 1, 3))
+    lo, hi = np.ones(1), np.full(1, 2.0)
+    what = f"Conv1d subclass replacing _conv_forward on {kind} ({method})"
+    try:
+        result = reach_one_layer(layer, [flat_set(kind, lo, hi)], method, what)
+    except NotImplementedError:
+        return
+    _assert_bounds_hold_every_corner(_exact_conv1d(layer, (1, 1)),
+                                     _corners(lo, hi), result, what)
 
 
 # =========================================================================== #
@@ -757,17 +1070,8 @@ def test_onnx_conv1d_without_optional_attributes_holds_every_onnxruntime_output(
     assert_covered(result, replay_onnx(path, samples(lo, hi), [1, 2, 6]), what)
 
 
-_PAD_ON_FLAT_TYPE_ERROR = known_bug(
-    23, "an ONNX Conv1d with unequal begin and end pads is loaded as a static "
-        "Pad in front of a Conv1d, and the Pad kernel raises TypeError on a "
-        "flat Star or Zono instead of the refusal of an unsupported "
-        "combination (NotImplementedError) (CONV-2)", raises=TypeError)
-
-
 @pytest.mark.parametrize("kind,method", [
-    pytest.param("Star", "exact", marks=_PAD_ON_FLAT_TYPE_ERROR),
-    pytest.param("Zono", "approx", marks=_PAD_ON_FLAT_TYPE_ERROR),
-    ("Box", "approx")])
+    ("Star", "exact"), ("Zono", "approx"), ("Box", "approx")])
 def test_onnx_conv1d_with_unequal_pads_refuses_or_is_sound(tmp_path, kind,
                                                             method):
     """The same chain with pads 1 (begin) and 2 (end): the loader puts a

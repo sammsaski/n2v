@@ -9,6 +9,7 @@ from n2v.nn.layer_ops import (
     linear_reach, relu_reach, conv2d_reach,
     maxpool2d_reach, avgpool2d_reach, flatten_reach
 )
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 class TestReLUReach:
     """Tests for ReLU activation reachability."""
@@ -20,7 +21,7 @@ class TestReLUReach:
         ub = np.array([[2.0], [3.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = relu_reach.relu_star_exact([star])
+        result = relu_reach.relu_star_exact(None, [star], NodeInputs(), RuleOptions())
 
         # Should not split
         assert len(result) == 1
@@ -33,7 +34,7 @@ class TestReLUReach:
         ub = np.array([[-1.0], [-2.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = relu_reach.relu_star_exact([star])
+        result = relu_reach.relu_star_exact(None, [star], NodeInputs(), RuleOptions())
 
         # Should not split, but zero out
         assert len(result) == 1
@@ -48,7 +49,7 @@ class TestReLUReach:
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
 
-        result = relu_reach.relu_star_exact([star])
+        result = relu_reach.relu_star_exact(None, [star], NodeInputs(), RuleOptions())
 
         # Should split on first neuron
         assert len(result) == 2  # One for active, one for inactive
@@ -57,7 +58,7 @@ class TestReLUReach:
 
     def test_relu_zono_approx(self, simple_zono):
         """Test ReLU with Zonotope (over-approximation)."""
-        result = relu_reach.relu_zono_approx([simple_zono])
+        result = relu_reach.relu_zono_approx(None, [simple_zono], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_zono_valid(result[0])
@@ -68,7 +69,7 @@ class TestReLUReach:
         ub = np.array([[1.0], [0.5], [2.0]])
         box = Box(lb, ub)
 
-        result = relu_reach.relu_box([box])
+        result = relu_reach.relu_box_exact(None, [box], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         # Check ReLU applied correctly (Box has .lb and .ub attributes)
@@ -83,7 +84,7 @@ class TestReLUReach:
         ub = np.array([[2.0], [3.0], [4.0]])
         hexatope = Hexatope.from_bounds(lb, ub)
 
-        result = relu_reach.relu_hexatope_approx([hexatope])
+        result = relu_reach.relu_hexatope_approx(None, [hexatope], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_hexatope_valid(result[0])
@@ -98,7 +99,7 @@ class TestReLUReach:
         ub = np.array([[-1.0], [-2.0], [-3.0]])
         hexatope = Hexatope.from_bounds(lb, ub)
 
-        result = relu_reach.relu_hexatope_approx([hexatope])
+        result = relu_reach.relu_hexatope_approx(None, [hexatope], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_hexatope_valid(result[0])
@@ -113,7 +114,7 @@ class TestReLUReach:
         ub = np.array([[1.0], [0.5], [2.0]])
         hexatope = Hexatope.from_bounds(lb, ub)
 
-        result = relu_reach.relu_hexatope_approx([hexatope])
+        result = relu_reach.relu_hexatope_approx(None, [hexatope], NodeInputs(), RuleOptions())
 
         # Approx now splits crossing neurons, so may return multiple sets
         assert len(result) >= 1
@@ -146,7 +147,7 @@ class TestReLUReach:
         ub = np.array([[2.0], [3.0], [4.0]])
         octatope = Octatope.from_bounds(lb, ub)
 
-        result = relu_reach.relu_octatope_approx([octatope])
+        result = relu_reach.relu_octatope_approx(None, [octatope], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_octatope_valid(result[0])
@@ -161,7 +162,7 @@ class TestReLUReach:
         ub = np.array([[-1.0], [-2.0], [-3.0]])
         octatope = Octatope.from_bounds(lb, ub)
 
-        result = relu_reach.relu_octatope_approx([octatope])
+        result = relu_reach.relu_octatope_approx(None, [octatope], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
         pytest.assert_octatope_valid(result[0])
@@ -176,7 +177,7 @@ class TestReLUReach:
         ub = np.array([[1.0], [0.5], [2.0]])
         octatope = Octatope.from_bounds(lb, ub)
 
-        result = relu_reach.relu_octatope_approx([octatope])
+        result = relu_reach.relu_octatope_approx(None, [octatope], NodeInputs(), RuleOptions())
 
         # Approx now splits crossing neurons, so may return multiple sets
         assert len(result) >= 1
@@ -211,8 +212,8 @@ class TestReLUReach:
         octatope = Octatope.from_bounds(lb, ub)
 
         # Both approx methods should produce same bounds (all active, no splitting)
-        hexa_result = relu_reach.relu_hexatope_approx([hexatope])
-        octa_result = relu_reach.relu_octatope_approx([octatope])
+        hexa_result = relu_reach.relu_hexatope_approx(None, [hexatope], NodeInputs(), RuleOptions())
+        octa_result = relu_reach.relu_octatope_approx(None, [octatope], NodeInputs(), RuleOptions())
 
         assert len(hexa_result) == 1
         assert len(octa_result) == 1
@@ -224,3 +225,10 @@ class TestReLUReach:
         np.testing.assert_allclose(hexa_ub, octa_ub, atol=1e-5)
 
 
+def test_relu_zono_refuses_a_crossing_neuron_with_an_infinite_bound():
+    """API unit test: a crossing neuron whose bound overflows to infinity
+    has no band relaxation, and the Zono rule raises ValueError naming the
+    entry."""
+    zono = Zono(np.array([[0.0], [1e308]]), np.array([[1.0, 0.0], [1e308, 1e308]]))
+    with pytest.raises(ValueError, match="entry 1 crosses 0"):
+        relu_reach.relu_zono_approx(None, [zono], NodeInputs(), RuleOptions())
