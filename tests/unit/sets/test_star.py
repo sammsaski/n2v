@@ -33,7 +33,7 @@ class TestStar:
         """Test Star creation with all properties."""
         # Test basic dimensions
         assert simple_star.dim == 3
-        assert simple_star.nVar == 2
+        assert simple_star.num_generators == 2
 
         # Test structural validity
         pytest.assert_star_valid(simple_star)
@@ -49,8 +49,8 @@ class TestStar:
         # Test predicate bounds are set and have correct shape
         assert simple_star.predicate_lb is not None
         assert simple_star.predicate_ub is not None
-        assert simple_star.predicate_lb.shape == (simple_star.nVar, 1)
-        assert simple_star.predicate_ub.shape == (simple_star.nVar, 1)
+        assert simple_star.predicate_lb.shape == (simple_star.num_generators, 1)
+        assert simple_star.predicate_ub.shape == (simple_star.num_generators, 1)
 
         # Test predicate bounds have expected values
         np.testing.assert_array_equal(simple_star.predicate_lb, np.array([[0.0], [0.0]]))
@@ -82,7 +82,7 @@ class TestStar:
         star = Star(V, C, d, pred_lb, pred_ub)
 
         assert star.dim == 3
-        assert star.nVar == 2
+        assert star.num_generators == 2
         assert star.C.shape == (0, 2)
         assert star.d.shape == (0, 1)
         pytest.assert_star_valid(star)
@@ -160,9 +160,9 @@ class TestStar:
         V = np.array([[1.0, 0.1, 0.0], [0.0, 0.0, 0.2]])
         C = np.array([[1.0, 0.0]])
         d = np.array([[1.0]])
-        pred_lb = np.array([[0.0], [0.0], [0.0]])  # 3 elements, should be 2 (nVar)
+        pred_lb = np.array([[0.0], [0.0], [0.0]])  # 3 elements, should be 2
 
-        with pytest.raises(ValueError, match="Predicate lb size"):
+        with pytest.raises(ValueError, match="predicate_lb has 3 entries"):
             Star(V, C, d, predicate_lb=pred_lb)
 
     def test_creation_invalid_state_lb_size(self):
@@ -183,9 +183,9 @@ class TestStar:
         V = np.array([[1.0, 0.1, 0.0], [0.0, 0.0, 0.2]])
         C = np.array([[1.0, 0.0]])
         d = np.array([[1.0]])
-        with pytest.raises(ValueError, match="Predicate ub size"):
+        with pytest.raises(ValueError, match="predicate_ub has"):
             Star(V, C, d, predicate_lb=np.zeros(2), predicate_ub=np.ones(1))
-        with pytest.raises(ValueError, match="Predicate ub size"):
+        with pytest.raises(ValueError, match="predicate_ub has"):
             Star(V, C, d, predicate_lb=np.zeros(2), predicate_ub=np.ones(3))
 
     def test_creation_invalid_state_ub_size(self):
@@ -204,7 +204,7 @@ class TestStar:
         V = np.zeros((4, 4))
         V[:3, 1:] = np.eye(3)
         star = Star(V, np.ones((2, 3)), np.ones((2, 1)))
-        assert repr(star) == "Star(dim=4, nVar=3, nConstraints=2)"
+        assert repr(star) == "Star(dim=4, num_generators=3, nConstraints=2)"
 
     def test_from_bounds(self):
         """Test Star creation from bounds."""
@@ -214,7 +214,7 @@ class TestStar:
 
         # Test basic dimensions
         assert star.dim == 3
-        assert star.nVar == 3  # One per dimension
+        assert star.num_generators == 3  # One per dimension
         pytest.assert_star_valid(star)
 
         # Test matrix shapes - Star from box should have nVar == dim
@@ -239,7 +239,7 @@ class TestStar:
         star = Star.from_bounds(lb, ub)
 
         assert star.dim == 1
-        assert star.nVar == 1
+        assert star.num_generators == 1
 
         # Verify bounds
         computed_lb, computed_ub = star._stored_ranges()
@@ -252,7 +252,7 @@ class TestStar:
         star = Star.from_bounds(lb, ub)
 
         assert star.dim == 2
-        assert star.nVar == 2
+        assert star.num_generators == 2
 
         # Verify bounds
         computed_lb, computed_ub = star._stored_ranges()
@@ -310,7 +310,7 @@ class TestStar:
 
         # Test dimensions
         assert result.dim == 2
-        assert result.nVar == simple_star.nVar
+        assert result.num_generators == simple_star.num_generators
         pytest.assert_star_valid(result)
 
         # Test that constraints are preserved (C and d should be unchanged)
@@ -479,7 +479,7 @@ class TestStar:
 
         # Test dimensions
         assert result.dim == 2
-        assert result.nVar == star1.nVar + star2.nVar  # Combined variables
+        assert result.num_generators == star1.num_generators + star2.num_generators  # Combined variables
         pytest.assert_star_valid(result)
 
         # Test bounds: Minkowski sum of [0,1]×[0,1] and [0,0.5]×[0,0.5] is [0,1.5]×[0,1.5]
@@ -602,17 +602,17 @@ class TestStar:
 
         # V matrix should have nVar+1 columns
         assert result.V.shape[0] == 2  # dim
-        assert result.V.shape[1] == result.nVar + 1
+        assert result.V.shape[1] == result.num_generators + 1
 
         # C and d should be block-diagonal combination
         assert result.C.shape[0] == star1.C.shape[0] + star2.C.shape[0]
-        assert result.C.shape[1] == star1.nVar + star2.nVar
+        assert result.C.shape[1] == star1.num_generators + star2.num_generators
         assert result.d.shape[0] == star1.d.shape[0] + star2.d.shape[0]
 
         # Predicate bounds should be combined
         if star1.predicate_lb is not None and star2.predicate_lb is not None:
-            assert result.predicate_lb.shape[0] == star1.nVar + star2.nVar
-            assert result.predicate_ub.shape[0] == star1.nVar + star2.nVar
+            assert result.predicate_lb.shape[0] == star1.num_generators + star2.num_generators
+            assert result.predicate_ub.shape[0] == star1.num_generators + star2.num_generators
 
     def test_minkowski_sum_invalid_type(self):
         """Test that Minkowski sum with non-Star raises TypeError."""
@@ -657,7 +657,7 @@ class TestStar:
 
         # Test dimensions preserved
         assert result.dim == simple_star.dim
-        assert result.nVar == simple_star.nVar
+        assert result.num_generators == simple_star.num_generators
 
         # Test constraint added
         assert result.C.shape[0] == simple_star.C.shape[0] + 1
@@ -869,7 +869,7 @@ class TestStar:
 
         # Test dimensions
         assert result.dim == 2
-        assert result.nVar == star1.nVar + star2.nVar + 1  # Combined + convex parameter
+        assert result.num_generators == star1.num_generators + star2.num_generators + 1  # Combined + convex parameter
         pytest.assert_star_valid(result)
 
         # Convex hull should contain both original Stars
@@ -1006,11 +1006,11 @@ class TestStar:
 
         # V matrix should have nVar+1 columns
         assert result.V.shape[0] == 2  # dim
-        assert result.V.shape[1] == result.nVar + 1
+        assert result.V.shape[1] == result.num_generators + 1
 
         # nVar should be sum of both Stars' nVars plus 1 (for convex parameter)
-        expected_nVar = star1.nVar + star2.nVar + 1
-        assert result.nVar == expected_nVar
+        expected_nVar = star1.num_generators + star2.num_generators + 1
+        assert result.num_generators == expected_nVar
 
         # C should include constraints from both Stars plus extra constraints
         # At minimum: star1 constraints + star2 constraints + 2 (for convex parameter bounds)
@@ -1719,7 +1719,7 @@ class TestStarIsEmptySet:
     def test_point_no_constraints_not_empty(self):
         """An unconstrained point Star is a single point, hence non-empty."""
         pt = self._point_star([2.0, 5.0])
-        assert pt.nVar == 0
+        assert pt.num_generators == 0
         assert not pt.is_empty()
 
     def test_point_excluded_by_halfspace_is_empty(self):

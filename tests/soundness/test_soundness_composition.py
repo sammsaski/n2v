@@ -49,7 +49,8 @@ import numpy as np
 import pytest
 from onnx import helper
 
-from n2v.nn.reach import _add_sets, _concat_sets, _div_sets, _mul_sets
+from tests.cell_support import (add_sets as _add_sets, concat_sets as _concat_sets,
+                                div_sets as _div_sets, mul_sets as _mul_sets)
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
@@ -142,8 +143,7 @@ def test_join_of_an_operand_rebuilt_from_bounds_and_one_that_is_not(
     if form == "ImageStar-rows-only":
         s, points = constrained_image_star(lo.reshape(1, 2, 2),
                                            hi.reshape(1, 2, 2))
-        input_set = ImageStar(s.V, s.C, s.d, None, None, height=2, width=2,
-                              num_channels=1)
+        input_set = ImageStar(s.V, s.C, s.d, None, None)
         options = {}
     else:
         input_set, points = flat_set("Star", lo, hi), samples(lo, hi)
@@ -504,10 +504,10 @@ def test_product_of_two_stars_holds_each_operand_pair_with_its_product(
     if len(Z) != 1:
         pytest.fail(f"{pairing}: {len(Z)} sets for one pair of operands")
     Z = Z[0]
-    nP, nQ = int(P.nVar), int(Q.nVar)
+    nP, nQ = int(P.num_generators), int(Q.num_generators)
     n = nP + nQ if pairing == "joined" else nP
-    if int(Z.nVar) != n + 1:
-        pytest.fail(f"{pairing}: the product has {Z.nVar} predicate "
+    if int(Z.num_generators) != n + 1:
+        pytest.fail(f"{pairing}: the product has {Z.num_generators} predicate "
                     f"variables; the cell reads {n} operand variables and one "
                     f"new one")
     _, _, C, d, lb, ub = rational.star(Z)

@@ -16,7 +16,8 @@ import pytest
 import torch
 import torch.nn as nn
 
-from n2v.nn.reach import _handle_reshape, _reshape_feeds_spatial
+from n2v.nn.reach import _reshape_feeds_spatial
+from n2v.reachability.layers.reshape import reshape_sets as _handle_reshape
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar

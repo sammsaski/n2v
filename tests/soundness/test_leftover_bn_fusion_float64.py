@@ -94,7 +94,7 @@ def test_star_zono_imagestar_are_float64_close():
         model = nn.Sequential(conv, bn2, nn.Flatten()).eval()
         img = rng.uniform(-1, 1, (3, 3))
         S = ImageStar.from_bounds(img[:, :, None], img[:, :, None],
-                                  height=3, width=3, num_channels=1)
+                                  shape=(3, 3, 1))
         out = reach_pytorch_model(model, S, method='approx')[0]
         y = _exact_affine_bn(conv.weight, conv.bias, bn2, img.reshape(-1))
         assert _worst_miss(*out.estimate_bounds(), y) < 1e-12

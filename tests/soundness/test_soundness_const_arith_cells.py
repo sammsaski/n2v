@@ -710,7 +710,7 @@ def _enumerable(sets, most_sets, most_variables, what):
         raise AssertionError(f"{what}: {len(sets)} sets returned, the exact "
                              f"split has at most {most_sets} pieces")
     for s in sets:
-        n = s.nVar
+        n = s.num_generators
         if n > most_variables:
             raise AssertionError(
                 f"{what}: a returned set has {n} predicate variables, the "
@@ -914,7 +914,7 @@ def test_opset6_broadcast_axis_is_followed(tmp_path, op, axis, k_shape):
     placed = k.reshape((1,) * axis + k_shape
                        + (1,) * (len(shape) - axis - len(k_shape)))
     lo, hi = flat_box(12, seed=16)
-    model = load_onnx(path)
+    model = load_onnx(path, check_onnxruntime=False)
     points = samples(lo, hi, 64)
     exact = [_exact(op, p.reshape(shape), placed) for p in points]
     replayed = replay_torch(model, points, shape)

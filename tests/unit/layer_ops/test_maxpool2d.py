@@ -64,8 +64,8 @@ _H, _W, _C = 3, 4, 2
 def _image(kind):
     lb = np.arange(_H * _W * _C, dtype=np.float64).reshape(_H, _W, _C)
     if kind == "ImageStar":
-        return ImageStar.from_bounds(lb, lb + 0.5, _H, _W, _C)
-    return ImageZono.from_bounds(lb, lb + 0.5, _H, _W, _C)
+        return ImageStar.from_bounds(lb, lb + 0.5, shape=(_H, _W, _C))
+    return ImageZono.from_bounds(lb, lb + 0.5, shape=(_H, _W, _C))
 
 
 _MAXPOOL_KERNELS = {
@@ -178,7 +178,7 @@ def test_maxpool_kernels_answer_an_image_of_no_channel(kernel):
     if kind == "ImageStar":
         image = ImageStar(np.zeros((2, 4, 0, 1)), np.zeros((0, 0)), np.zeros((0, 1)))
     else:
-        image = ImageZono(np.zeros((0, 1)), np.zeros((0, 0)), 2, 4, 0)
+        image = ImageZono(np.zeros((2, 4, 0)), np.zeros((2, 4, 0, 0)))
     out = rule(nn.MaxPool2d(2), [image], NodeInputs(), RuleOptions())
     assert [(s.height, s.width, s.num_channels, s.dim) for s in out] == [(1, 2, 0, 0)]
 

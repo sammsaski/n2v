@@ -248,7 +248,7 @@ def _box_star(dim):
 def _box_image_star(dim):
     """An image star of ``dim`` pixels in one row and one channel."""
     return ImageStar.from_bounds(-np.ones((1, dim, 1)), np.ones((1, dim, 1)),
-                                 height=1, width=dim, num_channels=1)
+                                 shape=(1, dim, 1))
 
 
 @pytest.mark.parametrize("make_set", [_box_star, _box_image_star],

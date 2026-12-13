@@ -10,7 +10,7 @@ class TestOctatope:
     def test_creation(self, simple_octatope):
         """Test Octatope creation."""
         assert simple_octatope.dim == 3
-        assert simple_octatope.nVar == 3
+        assert simple_octatope.num_generators == 3
         pytest.assert_octatope_valid(simple_octatope)
 
     def test_from_bounds(self):
@@ -20,7 +20,7 @@ class TestOctatope:
         octatope = Octatope.from_bounds(lb, ub)
 
         assert octatope.dim == 3
-        assert octatope.nVar == 3
+        assert octatope.num_generators == 3
         pytest.assert_octatope_valid(octatope)
 
         # Check bounds are preserved
@@ -37,7 +37,7 @@ class TestOctatope:
         result = simple_octatope.affine_map(W, b)
 
         assert result.dim == 2
-        assert result.nVar == simple_octatope.nVar
+        assert result.num_generators == simple_octatope.num_generators
         pytest.assert_octatope_valid(result)
 
     def test_estimate_bounds(self, simple_octatope):
@@ -376,7 +376,7 @@ class TestOctatope:
         octatope = Octatope.from_bounds(lb, ub)
 
         assert octatope.dim == 1
-        assert octatope.nVar == 1
+        assert octatope.num_generators == 1
 
         computed_lb, computed_ub = octatope.bounds()
         np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
@@ -497,7 +497,7 @@ class TestOctatope:
 
         # Check dimensions
         assert O.dim == 2, f"Expected dim=2, got {O.dim}"
-        assert O.nVar == 2, f"Expected nVar=2, got {O.nVar}"
+        assert O.num_generators == 2, f"Expected nVar=2, got {O.num_generators}"
 
         # Check generator structure (diagonal with half-widths)
         expected_gen = np.array([[1.0, 0.0],
@@ -894,7 +894,7 @@ def test_constructor_keeps_its_data_and_refuses_inconsistent_shapes():
     assert o.center.dtype == np.float64 and o.generators.dtype == np.float64
     assert o.center.tolist() == [1.0 + 2.0 ** -40, -2.5]
     assert o.generators.tolist() == [[0.25, 0.5, -1.25], [-1.0, 2.0, 0.75]]
-    assert (o.dim, o.nVar) == (2, 3)
+    assert (o.dim, o.num_generators) == (2, 3)
     column = Octatope(np.zeros(3), np.array([0.5, 1.0, -2.0]), UTVPIConstraintSystem(1))
     assert column.generators.tolist() == [[0.5], [1.0], [-2.0]]
     with pytest.raises(ValueError):
@@ -908,8 +908,8 @@ def test_repr_names_its_entries_variables_and_rows():
     each its own number (after a map to two entries the three differ).
     Catches two of them swapped."""
     o = Octatope.from_bounds(np.array([-1.0, 0.0, 2.0]), np.array([1.0, 4.0, 2.5]))
-    assert repr(o) == "Octatope(dim=3, nVar=3, nConstraints=6)"
-    assert repr(o.affine_map(np.ones((2, 3)))) == "Octatope(dim=2, nVar=3, nConstraints=6)"
+    assert repr(o) == "Octatope(dim=3, num_generators=3, nConstraints=6)"
+    assert repr(o.affine_map(np.ones((2, 3)))) == "Octatope(dim=2, num_generators=3, nConstraints=6)"
 
 
 def test_contains_reads_its_tolerance():

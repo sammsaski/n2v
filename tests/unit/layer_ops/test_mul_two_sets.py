@@ -2,7 +2,7 @@
 
 import numpy as np
 from n2v.sets import Star, Zono, Box
-from n2v.nn.reach import _mul_sets
+from tests.cell_support import mul_sets as _mul_sets
 
 
 class TestMulTwoSetsBox:

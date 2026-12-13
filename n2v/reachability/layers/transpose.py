@@ -168,12 +168,14 @@ def transpose_zono_exact(layer, sets: List, node: NodeInputs, options: RuleOptio
             c_new, h_new, w_new = idx_t.shape
             rows = np.transpose(idx_t, (1, 2, 0)).flatten()  # the new H, W, C order
             radius = s.rounding_radius.reshape(-1)[rows].reshape(h_new, w_new, c_new)
+            flat = s.to_zono()
             output_sets.append(ImageZono._trusted(
-                s.c[rows, :], s.V[rows, :], h_new, w_new, c_new, rounding_radius=radius))
+                flat.center[rows], flat.generators[rows, :], h_new, w_new, c_new,
+                rounding_radius=radius))
         else:
             order = _flat_order(layer, node, s)
             output_sets.append(Zono._trusted(
-                s.c[order], s.V[order], rounding_radius=s.rounding_radius[order]))
+                s.center[order], s.generators[order], rounding_radius=s.rounding_radius[order]))
     return output_sets
 
 

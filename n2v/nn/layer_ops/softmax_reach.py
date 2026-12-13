@@ -23,7 +23,10 @@ as unbounded. The returned set has the rounding radius 0.
 
 The tensor. Where `node.shapes` is given, `node.shapes[0]` is the shape of
 the logit tensor, which the set holds in row-major order, and the axis is
-`node.arguments['axis']`, else the layer's `dim`, else -1. A set without a
+`node.arguments['axis']`, else the layer's own: the `dim` of an nn.Softmax
+(without one, the axis torch chooses by the rank of the tensor), or the
+`axis` of the Softmax of ONNX opsets 1 to 11, which normalizes over all axes
+from that one on, taken as one. A layer that names no axis has -1. A set without a
 shape is the logit vector of a (1, N) tensor, and only its last axis (`dim`
 -1, 1 or None) is accepted. An image set stores its entries in height,
 width, channel order, which is not the order of the tensor, and is refused.
@@ -39,6 +42,8 @@ not document a bound on the error of `np.exp`, so this is an assumption.
 from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
+import torch.nn as nn
+from onnx2torch.node_converters.activations import OnnxSoftmaxV1V11
 
 from n2v.errors import UnsupportedError
 from n2v.reachability.rule import NodeInputs, RuleOptions
@@ -185,8 +190,20 @@ def _tensor(layer, node: NodeInputs) -> Tuple[Optional[Tuple[int, ...]], int]:
     """The shape of the logit tensor, None for a set without a shape, and the
     axis of the softmax."""
     if node.shapes:
-        axis = node.arguments.get('axis', getattr(layer, 'dim', None))
-        return tuple(int(v) for v in node.shapes[0]), (-1 if axis is None else axis)
+        shape = tuple(int(v) for v in node.shapes[0])
+        if 'axis' in node.arguments:
+            return shape, node.arguments['axis']
+        if isinstance(layer, OnnxSoftmaxV1V11):
+            # Opsets 1 to 11: the tensor is read as rows [0, axis) by columns
+            # [axis, end), and the softmax runs over the columns.
+            a = _resolve_axis(layer.axis, len(shape))
+            return (int(np.prod(shape[:a])), int(np.prod(shape[a:]))), -1
+        axis = getattr(layer, 'dim', None)
+        if axis is None and isinstance(layer, nn.Softmax):
+            # torch gives an nn.Softmax built without dim an axis by the rank
+            # of its input: axis 0 for rank 0, 1 or 3, axis 1 otherwise.
+            axis = 0 if len(shape) in (0, 1, 3) else 1
+        return shape, (-1 if axis is None else axis)
     _check_dim(layer)
     return None, -1
 

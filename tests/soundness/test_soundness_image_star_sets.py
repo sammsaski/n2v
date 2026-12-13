@@ -116,11 +116,10 @@ def low_rank_of_shape(system, shape, seed=0):
     c, G = _basis(shape, seed)
     rows, d, lb, ub = {**_SYSTEMS, **_ONE_SIDED}[system]
     exact = Exact.of(c, G, rows, d, lb, ub)
-    image = ImageStar(np.hstack([c[:, None], G]), np.asarray(rows, float),
+    image = ImageStar(np.hstack([c[:, None], G]).reshape(H, W, C, -1), np.asarray(rows, float),
                       np.asarray(d, float).reshape(-1, 1),
                       None if lb is None else np.asarray(lb, float),
-                      None if ub is None else np.asarray(ub, float),
-                      H, W, C)
+                      None if ub is None else np.asarray(ub, float))
     return exact, image
 
 
@@ -163,8 +162,8 @@ def inexact_image(shape_name, seed=23):
     G = rng.standard_normal((H * W * C, 3))
     lb, ub = [-1.0, 0.1, -0.3], [1.0, 0.7, 1 / 3]
     exact = Exact.of(c, G, None, None, lb, ub)
-    image = ImageStar(np.hstack([c[:, None], G]), None, None, np.array(lb),
-                      np.array(ub), H, W, C)
+    image = ImageStar(np.hstack([c[:, None], G]).reshape(H, W, C, -1), None, None, np.array(lb),
+                      np.array(ub))
     return exact, image
 
 
@@ -204,8 +203,8 @@ def test_constructed_image_star_is_the_given_set(shape_name, basis):
         np.asarray(d, float).reshape(-1, 1)
     V_raw = np.hstack([c[:, None], G])
     V = V_raw.reshape(H, W, C, 4) if basis == "4-D" else V_raw
-    image = ImageStar(V, np.asarray(rows, float), d, np.asarray(lb, float),
-                      np.asarray(ub, float), H, W, C)
+    image = ImageStar(V.reshape(H, W, C, -1), np.asarray(rows, float), d, np.asarray(lb, float),
+                      np.asarray(ub, float))
     assert (image.height, image.width, image.num_channels) == (H, W, C)
     for h, w, ch in np.ndindex(H, W, C):
         assert np.array_equal(image.V[h, w, ch], V_raw[(h * W + w) * C + ch])
@@ -216,8 +215,7 @@ def test_constructed_image_star_is_the_given_set(shape_name, basis):
 def test_constructor_refuses_a_basis_that_contradicts_its_shape():
     """``ImageStar.__init__`` refuses with ValueError: a 4-D basis whose
     height, width or channel count
-    contradicts a given one; a 2-D basis without the three sizes or with a
-    row count that is not H W C; a basis of rank 1 or 3; a C whose column
+    is flat (rank 2); a basis of rank 1 or 3; a C whose column
     count is not the number of predicate variables or whose row count is not
     d's; predicate bounds of the wrong size. A missing check builds a set
     whose stated shape or predicate box disagrees with its basis."""
@@ -227,21 +225,15 @@ def test_constructor_refuses_a_basis_that_contradicts_its_shape():
     V4 = V.reshape(H, W, C, 4)
     box = (-np.ones(3), np.ones(3))
     bad = {
-        "4-D, height": lambda: ImageStar(V4, None, None, *box, H + 1, W, C),
-        "4-D, width": lambda: ImageStar(V4, None, None, *box, H, W + 1, C),
-        "4-D, channels": lambda: ImageStar(V4, None, None, *box, H, W, C + 1),
-        "2-D, no sizes": lambda: ImageStar(V, None, None, *box),
-        "2-D, row count": lambda: ImageStar(V[:-1], None, None, *box, H, W, C),
+        "rank 2": lambda: ImageStar(V, None, None, *box),
         "rank 3": lambda: ImageStar(V.reshape(H, W * C, 4), None, None, *box),
         "rank 1": lambda: ImageStar(c, None, None),
-        "C columns": lambda: ImageStar(V, np.ones((1, 2)), np.ones(1), *box,
-                                       H, W, C),
-        "C and d rows": lambda: ImageStar(V, np.ones((2, 3)), np.ones(1),
-                                          *box, H, W, C),
-        "lower bounds": lambda: ImageStar(V, None, None, -np.ones(2),
-                                          np.ones(3), H, W, C),
-        "upper bounds": lambda: ImageStar(V, None, None, -np.ones(3),
-                                          np.ones(4), H, W, C),
+        "C columns": lambda: ImageStar(V4, np.ones((1, 2)), np.ones(1), *box),
+        "C and d rows": lambda: ImageStar(V4, np.ones((2, 3)), np.ones(1), *box),
+        "lower bounds": lambda: ImageStar(V.reshape(H, W, C, -1), None, None, -np.ones(2),
+                                          np.ones(3)),
+        "upper bounds": lambda: ImageStar(V.reshape(H, W, C, -1), None, None, -np.ones(3),
+                                          np.ones(4)),
     }
     answered = []
     for name, build in bad.items():
@@ -270,7 +262,7 @@ def test_constructor_refuses_right_hand_sides_without_rows():
     c, G = _basis(SHAPES["tall"], 0)
     V = np.hstack([c[:, None], G])
     with pytest.raises(ValueError):
-        ImageStar(V, None, np.array([-1.0]), -np.ones(3), np.ones(3), H, W, C)
+        ImageStar(V.reshape(H, W, C, -1), None, np.array([-1.0]), -np.ones(3), np.ones(3))
 
 
 @pytest.mark.parametrize("shape_name", list(SHAPES))
@@ -324,7 +316,7 @@ def test_from_bounds_of_a_box_with_an_infinite_end_holds_its_points():
     hi[1, 2, 0] = INF
     try:
         image = ImageStar.from_bounds(lo.transpose(1, 2, 0),
-                                      hi.transpose(1, 2, 0), H, W, C)
+                                      hi.transpose(1, 2, 0), shape=(H, W, C))
     except ValueError:
         return
     assert np.all(np.isfinite(image.V)), \
@@ -529,7 +521,7 @@ def _unbounded_image():
     V[:, 1] = 1.0
     V[:, 2] = np.arange(H * W * C) / 8.0
     rows = np.array([[1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
-    return ImageStar(V, rows, np.ones((3, 1)), None, None, H, W, C)
+    return ImageStar(V.reshape(H, W, C, -1), rows, np.ones((3, 1)), None, None)
 
 
 @pytest.mark.parametrize("parallel", [False, True])
@@ -556,10 +548,10 @@ def _image_of(rows, d, lb, ub, scale=1.0):
     V[:, 0] = np.arange(6) / 4.0
     V[:, 1:] = scale * np.array([[1, 0], [0, 1], [1, 1], [1, -1], [0.5, 0],
                                  [0, 0.5]])
-    return ImageStar(V, None if rows is None else np.asarray(rows, float),
+    return ImageStar(V.reshape(1, 3, 2, -1), None if rows is None else np.asarray(rows, float),
                      None if d is None else np.asarray(d, float),
                      None if lb is None else np.asarray(lb, float),
-                     None if ub is None else np.asarray(ub, float), 1, 3, 2)
+                     None if ub is None else np.asarray(ub, float))
 
 
 IMAGE_EMPTINESS = {
@@ -918,8 +910,7 @@ def test_image_sample_answers_for_every_non_empty_image_star(case, n):
     if case == "sliver":
         image = ImageStar(image.V, np.ones((1, 3)),
                           np.array([[-3 + 2.0 ** -20]]), -np.ones(3),
-                          np.ones(3), image.height, image.width,
-                          image.num_channels)
+                          np.ones(3))
         corner = image.evaluate(-np.ones(3)).reshape(-1)
         if distance(image, corner) > LP_TOL * max(
                 1.0, float(np.max(np.abs(corner)))):
@@ -1051,4 +1042,4 @@ def test_repr_and_image_shape_name_height_width_and_channels():
     width here is the label a layout bug would print."""
     _, image = low_rank("rows", "tall")
     assert image.get_image_shape() == (5, 3, 2)
-    assert repr(image) == "ImageStar(height=5, width=3, channels=2, nVar=3)"
+    assert repr(image) == "ImageStar(height=5, width=3, channels=2, num_generators=3)"

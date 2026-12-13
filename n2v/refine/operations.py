@@ -277,7 +277,7 @@ def split_wave(
     """
     from n2v.refine.tighten import contract_input_boxes
 
-    k0 = input_star.nVar
+    k0 = input_star.num_generators
     results: List[Optional[List[Star]]] = [None] * len(stars_witnesses)
     jobs = []  # (result_idx, parent bound_mode, fixed_pair)
     systems, boxes = [], []
@@ -294,7 +294,7 @@ def split_wave(
         wphase = witness_phase(witness.alpha, nm)
         other = Phase.INACTIVE if wphase == Phase.ACTIVE else Phase.ACTIVE
         for phase in (wphase, other):
-            A_pin, b_pin = _pin_rows(nm, star.nVar,
+            A_pin, b_pin = _pin_rows(nm, star.num_generators,
                                      active=(phase == Phase.ACTIVE))
             b_pin = b_pin.reshape(-1, 1)
             if star.C.size > 0:

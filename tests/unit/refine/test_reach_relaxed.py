@@ -74,7 +74,7 @@ def test_neuron_meta_is_recorded_correctly():
     # fresh predicate column is appended after the single input variable.
     assert nm.pred_col == 1
     # output star: input var + 1 relaxed var = 2 predicate variables.
-    assert S_out.nVar == 2
+    assert S_out.num_generators == 2
 
 
 def test_fixed_phase_inactive_zeroes_neuron():

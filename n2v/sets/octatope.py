@@ -119,15 +119,9 @@ class Octatope(ReachableSet):
         """The dimension of the Octatope: the number of entries of a point."""
         return self._center.shape[0]
 
-    @property
-    def nVar(self) -> int:
-        """The number of variables. An older name of num_generators, which
-        the layer kernels read."""
-        return self._generators.shape[1]
-
     def __repr__(self) -> str:
         """Return string representation of the Octatope."""
-        return (f"Octatope(dim={self.dim}, nVar={self.nVar}, "
+        return (f"Octatope(dim={self.dim}, num_generators={self.num_generators}, "
                 f"nConstraints={len(self.utvpi.constraints)})")
 
     @classmethod

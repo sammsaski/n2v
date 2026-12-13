@@ -55,7 +55,6 @@ from n2v.sets import Box, Star, Zono
 from n2v.utils import load_onnx, load_pytorch
 from n2v.utils.model_loader import compare_with_onnxruntime, get_model_summary
 from tests.cell_support import assert_covered, flat_box, samples
-from tests.known_bugs import known_bug
 
 # A load refuses with one of these; anything else raised at load is a crash.
 _REFUSALS = (NotImplementedError, ValueError)
@@ -588,10 +587,7 @@ _SMOOTH = 32 * 2.0 ** -24
 # (operator, node inputs, attributes, input shape, initializers, opset, slack)
 _TABLE = [
     pytest.param("Flatten", ["X"], {"axis": 0}, _X4, {}, 13, 0.0,
-                 id="Flatten-axis-0", marks=known_bug(
-                     23, "LOAD-11: the vendored OnnxFlatten.forward with axis "
-                         "0 flattens to one axis and then from axis 1, which "
-                         "raises IndexError", raises=IndexError)),
+                 id="Flatten-axis-0"),
     pytest.param("Flatten", ["X"], {"axis": -1}, _X4, {}, 13, 0.0,
                  id="Flatten-axis--1"),
     pytest.param("Flatten", ["X"], {}, _X4, {}, 13, 0.0,
@@ -694,14 +690,7 @@ _TABLE = [
     pytest.param("Slice", ["X", "s", "e", "a", "st"], {}, _X4,
                  {"s": _I64(-6), "e": _I64(_INT64_MIN), "a": _I64(3),
                   "st": _I64(-1)}, 13, 0.0,
-                 id="Slice-step--1-start-below-minus-the-length",
-                 marks=known_bug(
-                     23, "the vendored Slice module turns a negative step into "
-                         "a flip and the start s into -s - 1 without clamping "
-                         "it, so a start below minus the axis length selects "
-                         "nothing (an axis of length 0) where onnxruntime "
-                         "clamps the start to entry 0 and selects that one "
-                         "entry (the module side of GRAPH-20)")),
+                 id="Slice-step--1-start-below-minus-the-length"),
     pytest.param("Slice", ["X", "s", "e", "a", "st"], {}, _X4,
                  {"s": _I64(_INT64_MAX), "e": _I64(0), "a": _I64(-1),
                   "st": _I64(-2)}, 13, 0.0, id="Slice-step--2-start-INT64_MAX",
@@ -1054,7 +1043,7 @@ def test_a_reach_of_a_loaded_qdq_model_holds_every_output_or_is_refused(
                                   ["xd"])] + nodes
         inits.update({"as": _F32(0.25), "az": np.uint8(128)})
     path = _save(tmp_path, nodes, [("X", [1, 3])], [("Y", [1, 2])], inits)
-    module = load_onnx(path)
+    module = load_onnx(path, check_onnxruntime=False)
     lo, hi = np.array([-2.0, -1.375, 0.5]), np.array([1.875, 2.0, 3.0])
     session = _session(path)
     want = [_ort(path, [p.reshape(1, 3)], session)[0] for p in samples(lo, hi)]

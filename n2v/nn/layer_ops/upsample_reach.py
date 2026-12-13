@@ -214,7 +214,7 @@ def _resolve_scale_factors(layer: nn.Module, h_in: int, w_in: int, channels: int
             raise NotImplementedError(
                 "Cannot determine Resize scale factors from the module alone "
                 "(OnnxResize needs scales/sizes from the ONNX graph); expected "
-                "resize_scales to be supplied by the reach driver"
+                "them in node.constants"
             )
         if ctm is not None and nearest_mode is not None:
             _check_rounding_rule(ctm, nearest_mode, factors, (h_in, w_in))
@@ -329,11 +329,10 @@ def upsample_zono_exact(layer: nn.Module, sets: List, node: NodeInputs,
                 layer, zono.height, zono.width, zono.num_channels, node)
 
             h_in, w_in, c_in = zono.height, zono.width, zono.num_channels
-            n_gen = zono.V.shape[1]
+            n_gen = zono.num_generators
 
-            # The stored rows are in the order (height, width, channel).
-            c_up = _repeat_blocks(zono.c.reshape(h_in, w_in, c_in, 1), scale_h, scale_w)
-            V_up = _repeat_blocks(zono.V.reshape(h_in, w_in, c_in, n_gen), scale_h, scale_w)
+            c_up = _repeat_blocks(zono.center[..., np.newaxis], scale_h, scale_w)
+            V_up = _repeat_blocks(zono.generators, scale_h, scale_w)
 
             # Explicit sizes: a set without generators has V of size 0, from
             # which reshape cannot infer the entry count.

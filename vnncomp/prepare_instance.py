@@ -82,7 +82,7 @@ def create_input_set(lb: np.ndarray, ub: np.ndarray, input_shape: tuple):
         C, H, W = input_shape
         lb_col = lb.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
         ub_col = ub.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
-        return ImageStar.from_bounds(lb_col, ub_col, height=H, width=W, num_channels=C)
+        return ImageStar.from_bounds(lb_col, ub_col, shape=(H, W, C))
     else:
         # Flat input (1D or 2D flattened) -> Star
         lb_col = lb.reshape(-1, 1)

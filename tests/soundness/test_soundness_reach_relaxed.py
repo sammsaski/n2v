@@ -625,7 +625,7 @@ def test_conv_layer_maps_more_than_1024_generator_columns():
     if G.shape != (k.size, k.size) or np.count_nonzero(G - np.diag(np.diag(G))):
         pytest.fail("setup: the box star's generators are not one per pixel")
     out, _ = relaxed_reach(star, extract_layers(model))
-    assert out.nVar == k.size
+    assert out.num_generators == k.size
     rng = np.random.default_rng(0)
     for alpha in (np.ones(k.size), -np.ones(k.size),
                   np.where(k % 2, 1.0, -1.0),
@@ -768,7 +768,7 @@ def test_extracted_layers_compute_the_model(name):
               if in_shape else (_LO3, _HI3))
     for x in samples(lo, hi, n=12, seed=4):
         out, _ = relaxed_reach(_box_star(x, x), layers)
-        if out.nVar != 0:
+        if out.num_generators != 0:
             pytest.fail("setup: a point was reached as a set")
         xin = torch.as_tensor(x.reshape((1,) + tuple(in_shape)) if in_shape
                               else x.reshape(1, n_in))

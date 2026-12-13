@@ -33,8 +33,8 @@ Cells:
   ``Cast(FLOAT)`` (so a Cast that moves or negates the set shows), or
   ``Cast(target)`` then ``Cast(FLOAT)`` for a value-changing target.
 - The bound pre-pass in front of a ReLU that reads the recorded bounds: Gemm,
-  Cast, ReLU, Gemm on a Star with ``precompute_bounds='ibp'`` and ``'zono'``,
-  and Conv, Cast, ReLU, Conv on an ImageStar with ``'ibp'``; every ReLU input
+  Cast, ReLU, Gemm on a Star with ``bounds_prepass='interval'`` and ``'zonotope'``,
+  and Conv, Cast, ReLU, Conv on an ImageStar with ``'interval'``; every ReLU input
   crosses zero, so recorded bounds that are moved, or laid out in the wrong
   order, overlap the true ones and narrow the ReLU's triangle instead of
   being dropped.
@@ -335,11 +335,11 @@ _PRE_INITS = dict(
     b2=np.array([0.5, -0.25, 0.0, 0.25], np.float32))
 
 
-@pytest.mark.parametrize("precompute", ["ibp", "zono"])
+@pytest.mark.parametrize("precompute", ["interval", "zonotope"])
 @pytest.mark.parametrize("to", ["FLOAT", "DOUBLE"])
 def test_cast_before_a_relu_with_the_bound_prepass(tmp_path, to, precompute):
     """Gemm, Cast(to), ReLU (then a Cast back to FLOAT for DOUBLE), Gemm on a
-    Star reached with ``precompute_bounds``: the interval pre-pass has its own
+    Star reached with ``bounds_prepass``: the interval pre-pass has its own
     Cast rule (the bounds unchanged), the zonotope pre-pass runs the reach's
     own Zono Cast, and the Star ReLU reads the recorded bounds. Every ReLU
     input crosses zero, so moved bounds overlap the true ones and are used.
@@ -362,7 +362,7 @@ def test_cast_before_a_relu_with_the_bound_prepass(tmp_path, to, precompute):
                      name=f"gcrg_{to}")
     what = f"Gemm, Cast({to}), ReLU, Gemm on Star, precompute={precompute!r}"
     sets = reach_model(load_onnx(path), flat_set("Star", _PRE_LO, _PRE_HI),
-                       "approx", what, precompute_bounds=precompute)
+                       "approx", what, bounds_prepass=precompute)
     assert_covered(sets, replay_onnx(path, samples(_PRE_LO, _PRE_HI), [1, 4]),
                    what)
 
@@ -378,7 +378,7 @@ _C2 = np.array([-0.25, 0.5], np.float32)
 
 def test_cast_before_a_relu_on_an_image_with_the_ibp_prepass(tmp_path):
     """Conv, Cast(FLOAT), ReLU, Conv on a (2, 3, 5) ImageStar with
-    ``precompute_bounds='ibp'``: the interval pre-pass keeps the image shape
+    ``bounds_prepass='interval'``: the interval pre-pass keeps the image shape
     through the Cast, so the ReLU's bounds are recorded in the stored
     (height, width, channel) order. Every ReLU input crosses zero with ends of
     different size, so bounds laid out in the channel-first order land on
@@ -405,10 +405,10 @@ def test_cast_before_a_relu_on_an_image_with_the_ibp_prepass(tmp_path):
              helper.make_node("Conv", ["Z", "K2", "c2"], ["Y"])]
     path = save_onnx(tmp_path, nodes, [1, _C, _H, _W], [1, *out_chw],
                      inits=dict(K1=_K1, c1=_C1, K2=_K2, c2=_C2), name="ccrc")
-    what = "Conv, Cast(FLOAT), ReLU, Conv on ImageStar, precompute='ibp'"
+    what = "Conv, Cast(FLOAT), ReLU, Conv on ImageStar, precompute='interval'"
     sets = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
                        "approx", what, input_shape=(_C, _H, _W),
-                       precompute_bounds="ibp")
+                       bounds_prepass="interval")
     assert_covered(sets, replay_onnx(path, samples(lo, hi), [1, _C, _H, _W]),
                    what, out_chw=out_chw)
 

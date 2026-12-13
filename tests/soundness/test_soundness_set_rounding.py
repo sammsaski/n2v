@@ -70,7 +70,7 @@ def _box_set(kind, lb, ub):
     if kind == "Zono":
         return Zono.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1))
     cls = ImageStar if kind == "ImageStar" else ImageZono
-    return cls.from_bounds(lb.reshape(_SHAPE), ub.reshape(_SHAPE), *_SHAPE)
+    return cls.from_bounds(lb.reshape(_SHAPE), ub.reshape(_SHAPE), shape=_SHAPE)
 
 
 def _cancelled(kind, size=1e8):

@@ -1323,14 +1323,13 @@ def _rows_only(image_star):
     input reaches the branches for stars without a box: the same-system test
     and the join with both boxes absent, and the tag rows of the predicate
     tagging."""
-    n = image_star.nVar
+    n = image_star.num_generators
     C = np.asarray(image_star.C, dtype=np.float64).reshape(-1, n)
     d = np.asarray(image_star.d, dtype=np.float64).reshape(-1, 1)
     lb = np.asarray(image_star.predicate_lb, dtype=np.float64).reshape(-1, 1)
     ub = np.asarray(image_star.predicate_ub, dtype=np.float64).reshape(-1, 1)
     return ImageStar(image_star.V, np.vstack([C, np.eye(n), -np.eye(n)]),
-                     np.vstack([d, ub, -lb]), None, None, image_star.height,
-                     image_star.width, image_star.num_channels)
+                     np.vstack([d, ub, -lb]), None, None)
 
 
 def _image_input(kind, lo, hi, n=N_POINTS):
@@ -1539,8 +1538,8 @@ def _assert_no_vertex_without_preimage(sets, pieces, what, out_chw=None):
     absorbs)."""
     order = None if out_chw is None else list(hwc_index(*out_chw))
     for i, s in enumerate(sets):
-        if s.nVar > _EXACT_VARIABLES:
-            pytest.fail(f"{what}: returned set {i} has {s.nVar} predicate "
+        if s.num_generators > _EXACT_VARIABLES:
+            pytest.fail(f"{what}: returned set {i} has {s.num_generators} predicate "
                         f"variables; the vertex check enumerates at most "
                         f"{_EXACT_VARIABLES}")
         vertices = rational.set_vertices(rational.star(s))
@@ -1933,7 +1932,7 @@ def test_opset6_broadcast_of_a_computed_operand_follows_its_axis(tmp_path,
                               axis=axis)]
     shape = [1, *_OPSET6_IMAGE]
     path = save_onnx(tmp_path, nodes, shape, shape, opset=6)
-    model = load_onnx(path)
+    model = load_onnx(path, check_onnxruntime=False)
     lo, hi = pixel_box(*_OPSET6_IMAGE, seed=2)
     fixed = np.ones(_OPSET6_IMAGE, dtype=bool)
     for p in _OPSET6_LIVE:
@@ -1983,7 +1982,7 @@ def test_unsupported_two_set_operations_are_refused(tmp_path, kind, op):
     lo, hi = np.array([-1.0, -0.5]), np.array([1.0, 0.75])
     what = f"{op} of two branches on a {kind}"
     model = load_onnx(path)
-    with pytest.raises(NotImplementedError, match="not supported"):
+    with pytest.raises(NotImplementedError, match="not supported|not implemented"):
         _reach(model, flat_set(kind, lo, hi), "approx", what)
 
 

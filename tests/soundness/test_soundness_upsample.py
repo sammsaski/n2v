@@ -227,10 +227,10 @@ def test_upsample_carries_the_rounding_radius_of_its_input(kind):
     x0, w, b = np.array(_POINT), np.array(_WEIGHTS), np.array(_BIASES)
     if kind == "ImageStar":
         image = x0.reshape(2, 2, 2)
-        s = ImageStar.from_bounds(image, image, 2, 2, 2).affine_map(w, b)
+        s = ImageStar.from_bounds(image, image, shape=(2, 2, 2)).affine_map(w, b)
     else:
-        s = Zono.from_bounds(x0.reshape(-1, 1), x0.reshape(-1, 1)).affine_map(
-            np.diag(w), b).to_image_zono(2, 2, 2)
+        s = ImageZono._from_zono(Zono.from_bounds(x0.reshape(-1, 1), x0.reshape(-1, 1)).affine_map(
+            np.diag(w), b), 2, 2, 2)
     exact = [Fraction(wi) * Fraction(xi) + Fraction(bi)
              for wi, xi, bi in zip(w, x0, b)]
     result = reach_layer(nn.Upsample(scale_factor=(2, 3), mode="nearest"),
@@ -257,7 +257,7 @@ def test_upsample_of_an_image_star_holds_its_point_moved_by_the_full_radius():
     Catches a result whose radius is smaller than the input's (half of it,
     for example), which bounds() hides by its outward rounding."""
     image = np.full((1, 1, 1), 0.3)
-    s = ImageStar.from_bounds(image, image, 1, 1, 1).affine_map(
+    s = ImageStar.from_bounds(image, image, shape=(1, 1, 1)).affine_map(
         np.array([0.1]), np.array([1e8 + 0.7]))
     center, r = Fraction(float(rows(s)[0][0])), Fraction(float(radius(s)[0]))
     assert r > 0, "the input's stored point does not round; the case shows nothing"
@@ -282,7 +282,7 @@ def test_upsample_of_an_image_zono_without_generators_holds_its_point():
     chw = (2, 2, 3)
     x, _ = pixel_box(*chw, seed=6)
     point = hwc(x, *chw).reshape(-1, 1)
-    zono = ImageZono(point, np.zeros((point.size, 0)), chw[1], chw[2], chw[0])
+    zono = ImageZono(point.reshape(chw[1], chw[2], chw[0]), np.zeros((point.size, 0)).reshape(chw[1], chw[2], chw[0], -1))
     result = reach_layer(layer, [zono], "approx")
     out_chw = _out_chw(layer, chw)
     y = hwc(replay_torch(layer, [x], (1,) + chw)[0], *out_chw)
@@ -499,7 +499,7 @@ def test_upsample_of_an_image_of_height_or_width_0_is_refused(kind, shape):
         s = ImageStar(np.zeros((height, width, channels, 2)), np.zeros((0, 1)),
                       np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)))
     else:
-        s = ImageZono(np.zeros((0, 1)), np.zeros((0, 1)), height, width, channels)
+        s = ImageZono(np.zeros((height, width, channels)), np.zeros((height, width, channels, 1)))
     with pytest.raises(ModelError):
         reach_layer(nn.Upsample(scale_factor=2, mode="nearest"), [s], "approx")
 

@@ -353,14 +353,14 @@ def _conv_transpose2d_imagezono(
     c_in = input_zono.num_channels
     output_padding = _checked_output_padding(operation.layer, c_in, h_in, w_in, output_size)
 
-    n_gen = input_zono.V.shape[1]
+    n_gen = input_zono.num_generators
 
-    c_out = operation.apply(input_zono.c.reshape(h_in, w_in, c_in, 1), output_padding)
+    c_out = operation.apply(input_zono.center[..., np.newaxis], output_padding)
     with np.errstate(over='ignore', invalid='ignore'):
         if operation.bias is not None:
             c_out[:, :, :, 0] += operation.bias
     h_out, w_out, c_out_channels = c_out.shape[:3]
-    V_out = operation.apply(input_zono.V.reshape(h_in, w_in, c_in, n_gen), output_padding)
+    V_out = operation.apply(input_zono.generators, output_padding)
     if not (np.all(np.isfinite(c_out)) and np.all(np.isfinite(V_out))):
         raise ValueError("The image of the set under this ConvTranspose2d has an entry "
                          "that overflows")

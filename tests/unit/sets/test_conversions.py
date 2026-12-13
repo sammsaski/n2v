@@ -189,7 +189,7 @@ class TestToStarConversion:
 
         # Check dimensions
         assert star.dim == hexatope.dim
-        assert star.nVar == hexatope.nVar
+        assert star.num_generators == hexatope.num_generators
 
         # Check that Star is valid
         pytest.assert_star_valid(star)
@@ -204,14 +204,14 @@ class TestToStarConversion:
 
         # Check dimensions
         assert star.dim == octatope.dim
-        assert star.nVar == octatope.nVar
+        assert star.num_generators == octatope.num_generators
 
         # Check that Star is valid
         pytest.assert_star_valid(star)
 
         # Check that predicate bounds are [-1, 1]
-        np.testing.assert_array_equal(star.predicate_lb, np.full((octatope.nVar, 1), -1.0))
-        np.testing.assert_array_equal(star.predicate_ub, np.full((octatope.nVar, 1), 1.0))
+        np.testing.assert_array_equal(star.predicate_lb, np.full((octatope.num_generators, 1), -1.0))
+        np.testing.assert_array_equal(star.predicate_ub, np.full((octatope.num_generators, 1), 1.0))
 
     def test_hexatope_to_star_preserves_bounds(self):
         """Test that Hexatope to Star conversion preserves bounds."""
@@ -379,7 +379,7 @@ class TestToStarConversion:
 
         # Should still work - the star has no row and no finite bound
         assert star.dim == 2
-        assert star.nVar == 2
+        assert star.num_generators == 2
         pytest.assert_star_valid(star)
 
     def test_hexatope_to_star_with_extra_constraints(self):

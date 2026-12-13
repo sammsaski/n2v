@@ -18,7 +18,7 @@ import torch.nn as nn
 
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.nn.reach import _handle_reshape
+from n2v.reachability.layers.reshape import reshape_sets as _handle_reshape
 from n2v.reachability.rule import NodeInputs
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
@@ -35,8 +35,7 @@ def _arange_imagestar():
     """Degenerate ImageStar whose NCHW tensor is arange(N)."""
     chw = np.arange(N, dtype=np.float64).reshape(C, H, W)
     hwc = chw.transpose(1, 2, 0)
-    return ImageStar.from_bounds(hwc, hwc, height=H, width=W,
-                                 num_channels=C)
+    return ImageStar.from_bounds(hwc, hwc, shape=(H, W, C))
 
 
 class TestImageStarLayoutPin:
@@ -63,8 +62,7 @@ class TestImageStarLayoutPin:
     def test_constraints_preserved(self):
         lb = np.zeros((H, W, C))
         ub = np.ones((H, W, C))
-        img = ImageStar.from_bounds(lb, ub, height=H, width=W,
-                                    num_channels=C)
+        img = ImageStar.from_bounds(lb, ub, shape=(H, W, C))
         out = reach_layer(OnnxTranspose(perm=[0, 2, 3, 1]), [img],
                           'approx')[0]
         np.testing.assert_array_equal(out.C, img.C)
@@ -81,13 +79,13 @@ class TestImageZonoLayoutPin:
     def test_entries_match_torch_permute(self):
         chw = np.arange(N, dtype=np.float64).reshape(C, H, W)
         hwc = chw.transpose(1, 2, 0)
-        z = ImageZono.from_bounds(hwc, hwc, H, W, C)
+        z = ImageZono.from_bounds(hwc, hwc, shape=(H, W, C))
         out = reach_layer(OnnxTranspose(perm=[0, 2, 3, 1]), [z],
                           'approx')[0]
         t = torch.arange(N, dtype=torch.float64).reshape(1, C, H, W)
         expect = t.permute([0, 2, 3, 1])[0].numpy()  # (c',h',w')
         ce, he, we = expect.shape
-        got = out.c.flatten().reshape(he, we, ce).transpose(2, 0, 1)
+        got = out.center.flatten().reshape(he, we, ce).transpose(2, 0, 1)
         np.testing.assert_array_equal(got, expect)
 
 
@@ -99,19 +97,19 @@ def _with_radius(kind):
     hi = lo + 0.5
     r = 1e-9 * (1 + np.arange(6.0))
     if kind == "ImageStar":
-        s = ImageStar.from_bounds(lo, hi, 2, 3, 1)
+        s = ImageStar.from_bounds(lo, hi, shape=(2, 3, 1))
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
                                   rounding_radius=r.reshape(2, 3, 1))
     if kind == "ImageZono":
-        s = ImageZono.from_bounds(lo, hi, 2, 3, 1)
-        return ImageZono._trusted(s.c, s.V, 2, 3, 1,
+        s = ImageZono.from_bounds(lo, hi, shape=(2, 3, 1))
+        return ImageZono._trusted(s.center.reshape(-1, 1), s.generators.reshape(s.dim, -1), 2, 3, 1,
                                   rounding_radius=r.reshape(2, 3, 1))
     if kind == "Star":
         s = Star.from_bounds(lo, hi)
         return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
                              rounding_radius=r)
     s = Zono.from_bounds(lo, hi)
-    return Zono._trusted(s.c, s.V, rounding_radius=r)
+    return Zono._trusted(s.center.reshape(-1, 1), s.generators, rounding_radius=r)
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono", "Star", "Zono"])
@@ -188,8 +186,7 @@ class TestPipelineSoundness:
         conv, gemm, forward = self._build()
         chw = np.linspace(-1, 1, N).reshape(C, H, W)
         hwc = chw.transpose(1, 2, 0)
-        img = ImageStar.from_bounds(hwc, hwc, height=H, width=W,
-                                    num_channels=C)
+        img = ImageStar.from_bounds(hwc, hwc, shape=(H, W, C))
         out = self._reach(conv, gemm, img)
         lo, hi = out.estimate_bounds()
         lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
@@ -203,8 +200,7 @@ class TestPipelineSoundness:
         conv, gemm, forward = self._build(seed=1)
         lb = np.full((H, W, C), -0.5)
         ub = np.full((H, W, C), 0.5)
-        img = ImageStar.from_bounds(lb, ub, height=H, width=W,
-                                    num_channels=C)
+        img = ImageStar.from_bounds(lb, ub, shape=(H, W, C))
         out = self._reach(conv, gemm, img)
         lo, hi = out.estimate_bounds()
         lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()

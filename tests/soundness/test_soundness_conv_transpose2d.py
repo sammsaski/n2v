@@ -64,7 +64,6 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 image_split_cover, pixel_box, reach_model,
                                 reach_one_layer, replay_onnx, replay_torch,
                                 samples, save_onnx)
-from tests.known_bugs import known_bug
 from tests.soundness.test_soundness_conv2d import (_assert_exact_image,
                                                    _distinct, _few_var_inputs,
                                                    _piece, _set_params,
@@ -482,8 +481,7 @@ def test_conv_transpose2d_rule_on_an_unbounded_variable_stays_within_its_roundin
     c, G = c.reshape(-1), G.reshape(-1)
     order = hwc_index(C, H, W)
     V = np.stack([c[order], G[order]], axis=-1).reshape(H, W, C, 2)
-    star = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), None, None,
-                     height=H, width=W, num_channels=C)
+    star = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), None, None)
     (out,) = conv_transpose2d_star_exact(layer, [star], NodeInputs(),
                                          RuleOptions())
     f = _exact_convt(layer, (C, H, W))
@@ -529,8 +527,7 @@ def test_conv_transpose2d_rule_on_an_unbounded_variable_reaching_entries_by_one_
     G[0] = 1.1
     order = hwc_index(C, H, W)
     V = np.stack([c[order], G[order]], axis=-1).reshape(H, W, C, 2)
-    star = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), None, None,
-                     height=H, width=W, num_channels=C)
+    star = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), None, None)
     (out,) = conv_transpose2d_star_exact(layer, [star], NodeInputs(),
                                          RuleOptions())
     f = _exact_convt(layer, (C, H, W))
@@ -568,7 +565,7 @@ def test_conv_transpose2d_rule_on_products_that_underflow_covers_the_exact_image
     with torch.no_grad():
         layer.weight.fill_(1.1e-160)
     c, g = 1.3e-160, 7e-161
-    zono = ImageZono(np.array([[c]]), np.array([[g]]), 1, 1, 1)
+    zono = ImageZono(np.array([[c]]).reshape(1, 1, 1), np.array([[g]]).reshape(1, 1, 1, -1))
     (out,) = conv_transpose2d_zono_exact(layer, [zono], NodeInputs(),
                                          RuleOptions())
     f = _exact_convt(layer, (1, 1, 1))
@@ -598,7 +595,7 @@ def _chain(op, chw, seed=3, head=None):
 def _more_columns_than_entries(s):
     if isinstance(s, ImageStar):
         return s.V.shape[-1] - 1 > s.height * s.width * s.num_channels
-    return s.V.shape[1] > s.V.shape[0]
+    return s.num_generators > s.dim
 
 
 @pytest.mark.parametrize("cfg,kind,method,variant", [
@@ -630,7 +627,7 @@ def test_conv_transpose2d_inside_a_model_holds_every_torch_output(
                                      for sets_in in seen for s in sets_in)):
         pytest.fail(f"test setup: the sets entering the layer do not have "
                     f"more generator columns than entries: "
-                    f"{[[s.V.shape for s in x] for x in seen]}")
+                    f"{[[(s.dim, s.num_generators) for s in x] for x in seen]}")
     assert_covered(result, replay_torch(model, points, (1,) + chw), what)
 
 
@@ -663,8 +660,7 @@ def _coupled_straddlers(chw, seed=4):
     rows = np.vstack([np.eye(n), -np.eye(n), row])
     rhs = np.concatenate([np.ones(2 * n), [0.0]]).reshape(-1, 1)
     V = np.hstack([centre[:, None], np.diag(radius)]).reshape(H, W, C, n + 1)
-    star = ImageStar(V, rows, rhs, -np.ones((n, 1)), np.ones((n, 1)),
-                     height=H, width=W, num_channels=C)
+    star = ImageStar(V, rows, rhs, -np.ones((n, 1)), np.ones((n, 1)))
     rng = np.random.default_rng(seed)
     pairs = [(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (0.25, -0.25),
              (-1.0, 0.5), (0.5, -1.0), (0.0, 0.0), (-0.5, 0.5)]
@@ -717,18 +713,9 @@ class _UpsampleTo(nn.Module):
         return self.up(self.head(x), output_size=self.size)
 
 
-_OUTPUT_SIZE_DROPPED = known_bug(
-    16, "the graph walk hands a ConvTranspose2d only the first argument of "
-        "its call, so an output_size given in a torch forward is dropped and "
-        "the reach is computed for the default output size: the result "
-        "stores one row and one column fewer than the layer outputs, and "
-        "behind a global average pool every true output lies outside (GRAPH-25)")
-
-
 @pytest.mark.parametrize("size", [
     pytest.param((6, 11), id="default-size"),
-    pytest.param((7, 12), marks=_OUTPUT_SIZE_DROPPED,
-                 id="one-more-row-and-column")])
+    pytest.param((7, 12), id="one-more-row-and-column")])
 def test_conv_transpose2d_called_with_an_output_size_holds_every_torch_output(
         size):
     """A torch model whose forward calls its ConvTranspose2d with
@@ -737,8 +724,7 @@ def test_conv_transpose2d_called_with_an_output_size_holds_every_torch_output(
     through ``reach_pytorch_model`` on an ImageStar (exact); torch in
     float64 on 128 member points, the output compared as the (C, H, W)
     image torch returns. Catches an output size dropped on the way to the
-    kernel, which reaches another layer. The default size is the passing
-    neighbour of the marked case."""
+    kernel, which reaches another layer."""
     chw = (2, 3, 5)
     model = _UpsampleTo(size)
     lo, hi = pixel_box(*chw, seed=32)

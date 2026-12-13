@@ -270,7 +270,7 @@ def create_input_set(lb, ub, input_shape):
         # C == 1 the permutation is the identity.
         lb = lb.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
         ub = ub.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
-        return ImageStar.from_bounds(lb, ub, height=H, width=W, num_channels=C)
+        return ImageStar.from_bounds(lb, ub, shape=(H, W, C))
     return Star.from_bounds(lb, ub)
 
 
@@ -552,7 +552,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                 extra = _reach_options(method, kwargs)
                 extra["input_shape"] = input_shape
                 if method != "probabilistic":
-                    extra["precompute_bounds"] = "ibp"
+                    extra["bounds_prepass"] = "interval"
                 reach_sets = net.reach(input_set, method=method, **extra)
                 verdict = verify_specification(reach_sets, pair["prop"])
                 if verdict.verdict == "SAT":
@@ -701,7 +701,7 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
         try:
             extra = _reach_options(method, kwargs)
             extra["input_shape"] = input_shape
-            extra["precompute_bounds"] = "ibp"
+            extra["bounds_prepass"] = "interval"
             reach_sets = net.reach(input_set, method=method, **extra)
             verdict = verify_nonlinear_reach(
                 reach_sets, input_set, prop, input_predicates_shared=shared)

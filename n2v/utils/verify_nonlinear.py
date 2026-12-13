@@ -372,7 +372,7 @@ def verify_nonlinear_reach(reach_sets, input_set, result, *,
         if not isinstance(out, Star) or out.predicate_lb is None \
                 or out.predicate_ub is None:
             return "UNKNOWN"
-        nVar = out.nVar
+        nVar = out.num_generators
         out_plb = np.asarray(out.predicate_lb, dtype=np.float64).ravel()
         out_pub = np.asarray(out.predicate_ub, dtype=np.float64).ravel()
         out_V = out.V

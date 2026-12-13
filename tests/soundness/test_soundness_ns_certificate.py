@@ -998,8 +998,8 @@ def test_box_to_zono_contains_the_box():
     ub = np.array([3.1938129720301345, 0.7, -7.3, 1.7e308])
     for Z in (Box(lb.reshape(-1, 1), ub.reshape(-1, 1)).to_zono(),
               Zono.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1))):
-        c = np.ravel(Z.c)
-        V = np.asarray(Z.V)
+        c = np.ravel(Z.center.reshape(-1, 1))
+        V = np.asarray(Z.generators)
         assert np.all(np.isfinite(c)), c
         for i in range(lb.size):
             rad = sum(abs(q(v)) for v in V[i])
@@ -1331,7 +1331,7 @@ def test_star_stored_estimate_and_zono_bounds_hold_the_exact_range():
     lo, hi = Z.bounds()
     for i in range(3):
         assert _encloses(lo[i], hi[i],
-                         *exact_row_range(Z.c[i, 0], Z.V[i], [-1.0, -1.0], [1.0, 1.0])), i
+                         *exact_row_range(Z.center[i], Z.generators[i], [-1.0, -1.0], [1.0, 1.0])), i
     assert lo[2] == -2.3 and hi[2] == -2.3
 
 
@@ -1649,7 +1649,7 @@ def test_neuron_bounds_dual_gpu_hold_the_exact_ranges(cpu_engine, rows):
     from n2v.sets import Star
     S = _star_with_rows()
     if rows == "box-only":
-        S = Star(S.V, np.zeros((0, S.nVar)), np.zeros((0, 1)), S.predicate_lb,
+        S = Star(S.V, np.zeros((0, S.num_generators)), np.zeros((0, 1)), S.predicate_lb,
                  S.predicate_ub)
     lo, hi = neuron_bounds(S, "dual_gpu", gpu_iters=40)
     elo, ehi = exact_star_ranges(S)

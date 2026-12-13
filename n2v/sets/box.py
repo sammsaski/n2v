@@ -7,8 +7,7 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 
 from n2v.sets._membership import points_as_rows
-from n2v.sets.base import (ReachableSet, affine_operands, float64_copy,
-                           is_probabilistic, refuse_unordered_bounds)
+from n2v.sets.base import ReachableSet, affine_operands, box_columns, is_probabilistic
 from n2v.sets.star import Star
 from n2v.sets.volume import VolumeEstimate, box_volume
 from n2v.sets.zono import Zono
@@ -69,27 +68,12 @@ class Box(ReachableSet):
                 holds NaN, a lower bound lies above its upper bound, a lower
                 bound is +inf or an upper bound is -inf.
         """
-        lb = self._column("lb", lb)
-        ub = self._column("ub", ub)
-        if lb.shape[0] != ub.shape[0]:
-            raise ValueError("Lower and upper bounds must have same dimension")
-        refuse_unordered_bounds(lb, ub)
-        self._store(lb, ub)
+        self._store(*box_columns(lb, ub))
 
     @classmethod
     def from_bounds(cls, lb: np.ndarray, ub: np.ndarray) -> 'Box':
         """The box [lb, ub]: Box(lb, ub) under the name every set type has."""
         return cls(lb, ub)
-
-    @staticmethod
-    def _column(name: str, bound) -> np.ndarray:
-        """`bound` as a float64 column of its own; one number is a box of dimension 1."""
-        bound = float64_copy(name, bound)
-        if bound.ndim <= 1:
-            return bound.reshape(-1, 1)
-        if bound.ndim != 2 or bound.shape[1] != 1:
-            raise ValueError("Lower and upper bounds must be column vectors")
-        return bound
 
     @classmethod
     def _trusted(cls, lb: np.ndarray, ub: np.ndarray) -> 'Box':
@@ -286,10 +270,7 @@ class Box(ReachableSet):
             raise ValueError(
                 "A box with an infinite bound has no star over variables in "
                 "[-1, 1]: the generator of that entry would be infinite")
-        S = self.to_zono().to_star()
-        S._raw_lb = np.asarray(self.lb, dtype=np.float64).reshape(-1).copy()
-        S._raw_ub = np.asarray(self.ub, dtype=np.float64).reshape(-1).copy()
-        return S
+        return Star.from_bounds(self.lb, self.ub)
 
     def volume(self, *, method: Optional[str] = None, n_samples: int = 100_000, seed: int = 0,
                confidence: float = 0.99, lp_solver: Optional[str] = None) -> VolumeEstimate:

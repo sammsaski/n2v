@@ -877,8 +877,7 @@ def _image_with_radius():
     V[..., 0] = np.arange(height * width * channels).reshape(IMAGE)
     V[1, 1, 3, 1] = 1.0                 # entry 19 moves by up to 1/4
     s = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)),
-                  np.array([[-0.25]]), np.array([[0.25]]),
-                  height, width, channels)
+                  np.array([[-0.25]]), np.array([[0.25]]))
     radius = np.zeros(IMAGE)
     radius[0, 1, 3] = 0.5
     s.rounding_radius = radius

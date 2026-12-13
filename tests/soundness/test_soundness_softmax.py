@@ -6,7 +6,7 @@ What the file covers. Softmax reaches n2v in two ways.
   runs `softmax_star_approx` or `softmax_box_approx`
   (`n2v/nn/layer_ops/softmax_reach.py`) on a set without a tensor shape:
   one softmax over the whole flat vector, for `dim` -1, 1 or None; another
-  axis is refused, and so are Zono, Hexatope, Octatope and image sets.
+  axis is refused, and so are Hexatope, Octatope and image sets.
   Cells: Star, Box and a Star with a binding row that is not a box
   row; one input set and three at once; every accepted ``dim``; logits far
   apart (the box times 8) and a Star with more predicate variables than
@@ -108,7 +108,7 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 joins_as_approx, pixel_box,
                                 reach_model, reach_one_layer, replay_onnx,
                                 replay_torch, samples, save_onnx, split_cover)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.known_bugs import DID_NOT_RAISE
 
 # --------------------------------------------------------------------------- #
 # Inputs                                                                        #
@@ -374,8 +374,7 @@ def _torch_chain():
 
 
 # (kind, parts, entry). The model entry reaches each set of a list on its own,
-# so three sets are run through the dispatcher only; Zono has no dispatcher
-# rule (its refusal is test_softmax_layer_refuses_a_set_type_without_a_rule).
+# so three sets are run through the dispatcher only.
 _CHAIN_LAYER_CELLS = [
     ("Star", 1, "reach_layer"), ("Star", 1, "model"),
     ("Star", 3, "reach_layer"),
@@ -473,7 +472,7 @@ def test_softmax_layer_refuses_another_axis(kind, dim):
                         "approx", f"Softmax(dim={dim}) on {kind}")
 
 
-@pytest.mark.parametrize("kind", ["Zono", "Hexatope", "Octatope"])
+@pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
 def test_softmax_layer_refuses_a_set_type_without_a_rule(kind):
     """The dispatcher has no Softmax rule for these set types; it must raise
     rather than pass the set through or answer with another type's rule.
@@ -494,7 +493,8 @@ def test_softmax_layer_under_exact_without_an_exact_rule_is_refused(
     walk (``test_exact_softmax_model_on_a_set_with_no_exact_method_is_refused``).
     The Box lane does not read the method and answers with the box of the
     approximate rule. Catches a lane that answers under the name exact; the
-    Zono lane, which has no Softmax rule, is the passing neighbour."""
+    Zono lane, whose one Softmax rule is filed under approx, is the passing
+    neighbour."""
     with pytest.raises(NotImplementedError):
         reach_one_layer(nn.Softmax(dim=-1), [flat_set(kind, _LO, _HI)],
                         "exact", f"exact Softmax on {kind}")
@@ -970,7 +970,7 @@ def test_onnx_softmax_of_a_flattened_image(tmp_path, axis, kind):
         input_set, points = constrained_image_star(lo, hi, n=48)
         # The same set: its rows hold the box rows +-I.
         input_set = ImageStar(input_set.V, input_set.C, input_set.d,
-                              None, None, _H, _W, _C)
+                              None, None)
     out = reach_model(load_onnx(path), input_set, "approx", what)
     assert_covered(out, replay_onnx(path, points, [1, _C, _H, _W]), what)
     without_box = [k for k, s in enumerate(out) if isinstance(s, Star)
@@ -1040,9 +1040,9 @@ def test_onnx_softmax_without_input_shape_refuses_or_holds_every_output(
 def _lost_shape_graph(tmp_path, flatten_axis):
     """ONNX Flatten(``flatten_axis``) of a (1, 2, 3, 2) input, Reshape to
     (1, 2, 6), Softmax over the last axis, Reshape to (1, 12); float64. Both
-    axes flatten to (1, 12) in ONNX; with axis 0 the converted module's
-    forward raises in torch on the rank-4 placeholder, so the shape pass
-    records no shape for any node (SHAPE-8)."""
+    axes flatten to (1, 12) in ONNX. A module for axis 0 whose forward
+    raises in torch on the rank-4 placeholder leaves the shape pass without
+    a shape for the nodes behind it (SHAPE-8)."""
     nodes = [helper.make_node("Flatten", ["X"], ["F"], axis=flatten_axis),
              helper.make_node("Reshape", ["F", "s"], ["R"]),
              helper.make_node("Softmax", ["R"], ["S"], axis=-1),
@@ -1054,31 +1054,20 @@ def _lost_shape_graph(tmp_path, flatten_axis):
                      out_type="DOUBLE")
 
 
-_SOFTMAX_WITHOUT_A_SHAPE = known_bug(
-    12, "a model with an ONNX Flatten of axis 0 on its rank-4 input loses "
-        "its whole tensor-shape record, so the Softmax over the last axis of "
-        "a (1, 2, 6) tensor falls through to the generic rule, one softmax "
-        "over all twelve entries; every model output escapes (SHAPE-8)")
-
-
 @pytest.mark.parametrize("flatten_axis,kind", [
-    pytest.param(0, "Star", marks=_SOFTMAX_WITHOUT_A_SHAPE,
-                 id="flatten-axis0-Star"),
-    pytest.param(0, "Box", marks=_SOFTMAX_WITHOUT_A_SHAPE,
-                 id="flatten-axis0-Box"),
+    pytest.param(0, "Star", id="flatten-axis0-Star"),
+    pytest.param(0, "Box", id="flatten-axis0-Box"),
     pytest.param(0, "Zono", id="flatten-axis0-Zono"),
     pytest.param(1, "Star", id="flatten-axis1-Star"),
 ])
 def test_onnx_softmax_with_no_shape_record_refuses_or_holds_every_output(
         tmp_path, flatten_axis, kind):
-    """A Softmax over the last axis of a (1, 2, 6) tensor in a model whose
-    tensor-shape record is lost (SHAPE-8), reached with ``input_shape``: the
-    handler has no shape and leaves the node to the dispatcher. It must
-    refuse, or every output must be covered. Today the rule of the Star and
-    the Box without a tensor shape bounds one softmax over all twelve
-    entries; the Zono has no generic rule and is refused,
-    and with Flatten axis 1 the shape is recorded and the cell is sound:
-    the passing neighbours."""
+    """A Softmax over the last axis of a (1, 2, 6) tensor behind an ONNX
+    Flatten with axis 0, reached with ``input_shape``. It must refuse, or
+    every output must be covered. Catches a Softmax that has no tensor
+    shape on record (SHAPE-8) and is answered as one softmax over all
+    twelve entries. Flatten axis 1 is the same model with the usual
+    module."""
     path = _lost_shape_graph(tmp_path, flatten_axis)
     sets, points = _flat_inputs(kind, _LO12, _HI12)
     what = (f"Flatten(axis={flatten_axis}), Softmax over the last axis of "

@@ -33,7 +33,7 @@ from n2v.nn.layer_ops.pow_reach import pow_star_approx
 from n2v.nn.layer_ops.sigmoid_reach import sigmoid_star_approx
 from n2v.nn.layer_ops.softmax_reach import softmax_star_approx
 from n2v.nn.layer_ops.tanh_reach import tanh_star_approx
-from n2v.nn.reach import _div_sets, _mul_sets
+from tests.cell_support import div_sets as _div_sets, mul_sets as _mul_sets
 from n2v.refine.tighten import _lp_ranges
 from n2v.sets import HalfSpace, Star
 from n2v.utils.verify_specification import verify_specification
@@ -269,7 +269,7 @@ def test_mccormick_with_an_inexact_solver_is_not_a_false_unsat(inexact_scs):
     n = 6
     S = Star.from_bounds(-np.ones((n, 1)), np.ones((n, 1)))
     S = S.affine_map(rng.normal(size=(8, n)), rng.normal(size=(8, 1)))
-    C = rng.normal(size=(5, S.nVar))
+    C = rng.normal(size=(5, S.num_generators))
     d = rng.uniform(0.2, 1.0, size=(5, 1))
     S = Star(S.V, np.vstack([S.C, C]), np.vstack([S.d, d]),
              S.predicate_lb, S.predicate_ub)

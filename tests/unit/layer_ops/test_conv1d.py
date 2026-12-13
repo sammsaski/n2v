@@ -28,7 +28,7 @@ def _image_set(kind):
     lo = np.linspace(-1.0, 0.5, 24).reshape(_IMAGE)
     hi = lo + np.linspace(0.25, 1.0, 24).reshape(_IMAGE)
     cls = ImageStar if kind == "ImageStar" else ImageZono
-    return cls.from_bounds(lo, hi, *_IMAGE)
+    return cls.from_bounds(lo, hi, shape=_IMAGE)
 
 
 _LAYERS = {
@@ -131,7 +131,7 @@ def _arrays(s):
     if isinstance(s, Box):
         return [s.lb, s.ub]
     if isinstance(s, Zono):
-        return [s.c, s.V, s.rounding_radius]
+        return [s.center.reshape(-1, 1), s.generators, s.rounding_radius]
     return [s.V, s.C, s.d, s.predicate_lb, s.predicate_ub, s.rounding_radius]
 
 

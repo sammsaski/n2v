@@ -46,7 +46,7 @@ class TestBatchNorm2dStar:
 
         lb = np.zeros((height, width, num_channels))
         ub = np.ones((height, width, num_channels))
-        img_star = ImageStar.from_bounds(lb, ub, height=height, width=width, num_channels=num_channels)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(height, width, num_channels))
 
         result = reach_layer(bn, [img_star], method='exact')
 
@@ -70,7 +70,7 @@ class TestBatchNorm2dStar:
 
         lb = np.random.uniform(0.0, 0.5, (height, width, num_channels))
         ub = lb + np.random.uniform(0.1, 0.5, (height, width, num_channels))
-        img_star = ImageStar.from_bounds(lb, ub, height=height, width=width, num_channels=num_channels)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(height, width, num_channels))
 
         result = reach_layer(bn, [img_star], method='exact')
         out = result[0]
@@ -134,7 +134,7 @@ class TestBatchNormZono:
 
         lb = np.zeros((height, width, num_channels))
         ub = np.ones((height, width, num_channels))
-        img_zono = ImageZono.from_bounds(lb, ub, height=height, width=width, num_channels=num_channels)
+        img_zono = ImageZono.from_bounds(lb, ub, shape=(height, width, num_channels))
 
         result = reach_layer(bn, [img_zono], method='approx')
 
@@ -204,10 +204,8 @@ def test_batchnorm_whose_feature_count_does_not_fit_the_set_is_refused(kind):
         "Zono": lambda: Zono.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1)),
         "Hexatope": lambda: Hexatope.from_bounds(lb, ub),
         "Octatope": lambda: Octatope.from_bounds(lb, ub),
-        "ImageStar": lambda: ImageStar.from_bounds(*image, height=1, width=3,
-                                                   num_channels=2),
-        "ImageZono": lambda: ImageZono.from_bounds(*image, height=1, width=3,
-                                                   num_channels=2),
+        "ImageStar": lambda: ImageStar.from_bounds(*image, shape=(1, 3, 2)),
+        "ImageZono": lambda: ImageZono.from_bounds(*image, shape=(1, 3, 2)),
     }
     bn = _make_bn2d(3) if kind.startswith("Image") else _make_bn1d(4)
     with pytest.raises(ModelError):
@@ -267,7 +265,7 @@ class TestBatchNormAutoFuse:
 
         lb = np.zeros((4, 4, 1))
         ub = np.ones((4, 4, 1)) * 0.1
-        input_star = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+        input_star = ImageStar.from_bounds(lb, ub, shape=(4, 4, 1))
 
         net = NeuralNetwork(model)
         result = net.reach(input_star, method='approx')

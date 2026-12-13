@@ -72,7 +72,6 @@ from tests._oracles import rational as R
 from tests.cell_support import (assert_covered, constrained_star, flat_box,
                                 flat_set, reach_model, reach_one_layer,
                                 replay_onnx, replay_torch, samples, save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 _N_IN = 4
 _FAMILIES = ("one", "several", "row")
@@ -538,17 +537,9 @@ def test_onnx_gemm_scales_hold_the_exact_output_of_the_stored_network(
 # --------------------------------------------------------------------------- #
 # Shapes of the input set that only some routes give                            #
 # --------------------------------------------------------------------------- #
-_RANK3_LINEAR_ANSWERED = known_bug(
-    12, "a Linear layer whose in_features is the size of the whole flat set "
-        "but not the last axis of the tensor the set stands for "
-        "(input_shape=(1, 2, 4), Linear(8, 3)) is answered with a 3-entry "
-        "set, where torch cannot apply the layer to that tensor: the walk "
-        "hands the Linear rule no tracked tensor shape", raises=DID_NOT_RAISE)
-
-
 @pytest.mark.parametrize("kind,n_in", [
     ("Star", 4), ("Zono", 4), ("Box", 4), ("Hexatope", 4), ("Octatope", 4),
-    pytest.param("Star", 8, marks=_RANK3_LINEAR_ANSWERED, id="Star-8")])
+    pytest.param("Star", 8, id="Star-8")])
 def test_linear_on_a_flat_set_of_a_rank_three_tensor_refuses_or_is_sound(kind,
                                                                          n_in):
     """A flat set of 8 entries that stands for a (1, 2, 4) tensor
@@ -561,8 +552,8 @@ def test_linear_on_a_flat_set_of_a_rank_three_tensor_refuses_or_is_sound(kind,
     the legal layer (today each refuses it: the weight has 4 columns, the
     set 8 entries). Catches an answer for a network that does not run, and,
     for the legal layer, a map of the 8 entries as one vector or of the
-    first 4 only (a weight padded with zero columns). The illegal layer is
-    marked once, on the Star: the walk hands the rules no tracked shape."""
+    first 4 only (a weight padded with zero columns). The illegal layer
+    has one case, on the Star."""
     model = nn.Sequential(_dyadic_linear(n_in, 3, True, seed=61)).eval()
     lo, hi = flat_box(8, seed=6, zero_width=True)
     if kind == "Star":
@@ -602,10 +593,9 @@ def test_linear_on_a_one_pixel_high_image_refuses_or_holds_every_output(
     flat, pieces, points = _family("Star" if kind == "ImageStar" else "Zono",
                                    "row")
     if kind == "ImageStar":
-        sets = [ImageStar(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                          1, _N_IN, 1) for s in flat]
+        sets = [ImageStar(s.V.reshape(1, _N_IN, 1, -1), s.C, s.d, s.predicate_lb, s.predicate_ub) for s in flat]
     else:
-        sets = [ImageZono(s.c, s.V, 1, _N_IN, 1) for s in flat]
+        sets = [ImageZono(s.center.reshape(1, _N_IN, 1), s.generators.reshape(1, _N_IN, 1, -1)) for s in flat]
     what = f"Linear(4, {n_out}) on a 1 x 1 x 4 {kind} ({method})"
     try:
         result = reach_model(model, sets, method, what)
@@ -675,7 +665,7 @@ def test_exact_linear_model_on_a_set_with_no_exact_method_is_refused(kind):
     lo, hi = flat_box(_N_IN, seed=0, zero_width=True)
     if kind == "ImageZono":
         input_set = ImageZono.from_bounds(lo.reshape(1, _N_IN, 1),
-                                          hi.reshape(1, _N_IN, 1), 1, _N_IN, 1)
+                                          hi.reshape(1, _N_IN, 1), shape=(1, _N_IN, 1))
     else:
         c, G = _box_generators(lo, hi)
         input_set = _build(kind, c, G)
@@ -860,7 +850,7 @@ def _with_radius(s, radius):
     if type(s) is Star:
         return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
                              rounding_radius=radius)
-    return Zono._trusted(s.c, s.V, rounding_radius=radius)
+    return Zono._trusted(s.center.reshape(-1, 1), s.generators, rounding_radius=radius)
 
 
 @pytest.mark.parametrize("kind,method", [("Star", "exact"), ("Zono", "approx")])

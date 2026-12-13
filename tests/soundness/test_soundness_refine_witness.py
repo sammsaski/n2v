@@ -277,7 +277,7 @@ def test_prune_wave_flags_belong_to_their_own_star_in_a_mixed_wave():
     ]
     stars = [s for s, _ in wave]
     for k, (s, want) in enumerate(wave):
-        if want is False and s.predicate_lb is not None and s.nVar and \
+        if want is False and s.predicate_lb is not None and s.num_generators and \
                 not _meets(s, _SPEC1.G, _SPEC1.g):
             pytest.fail(f"wave entry {k}: the instance must meet the region")
     flags = certified_prune_wave(stars, _SPEC1, device="cpu")
@@ -355,7 +355,7 @@ def test_violation_lp_is_the_exact_epigraph_optimum(name, builder, target,
     res = violation_lp(S, _SPEC1, include_Cd=include_Cd)
     assert res is not None, f"{name}: a non-empty star was reported empty"
     alpha, t = res
-    assert alpha.shape == (S.nVar,)
+    assert alpha.shape == (S.num_generators,)
     assert abs(t - float(want)) <= 1e-9, f"{name}: t = {t}, exact {want}"
     lb, ub = S.predicate_lb.ravel(), S.predicate_ub.ravel()
     assert np.all(alpha >= lb - 1e-9) and np.all(alpha <= ub + 1e-9)
@@ -519,7 +519,7 @@ def test_ce_accepts_both_closed_faces_of_the_predicate_box():
 def test_ce_reads_only_the_input_prefix_of_a_longer_witness():
     """A witness of an output star carries the input's predicate variables
     first and the fresh variables of relaxed neurons after them: only the
-    prefix of length ``input_star.nVar`` is the input. Trailing entries far
+    prefix of length ``input_star.num_generators`` is the input. Trailing entries far
     outside any box must neither reject a member nor move the input."""
     S = _star([0.0, 0.0], [[2.0, 0.0], [0.0, 0.5]], np.zeros((0, 2)),
               np.zeros(0), [-1.0, -1.0], [1.0, 1.0])
@@ -570,7 +570,7 @@ def test_clip_snaps_corners_of_a_box_with_a_zero_width_coordinate():
     lb = np.array([0.615, 0.3, 0.384])
     ub = np.array([1.612, 0.3, 1.365])
     S = Star.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1))
-    if S.nVar != 2:
+    if S.num_generators != 2:
         pytest.fail("instance builder: expected two predicate variables")
     for signs in ([1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]):
         x = S.V[:, 0] + S.V[:, 1:] @ np.array(signs)

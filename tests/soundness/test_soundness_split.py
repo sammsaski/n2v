@@ -475,9 +475,9 @@ def test_exact_split_is_the_exact_image(tmp_path, kind, axis, sizes, use):
     pieces = Q.affine(Q.relu(Q.box(lo.reshape(-1), hi.reshape(-1))), M)
     # four input variables, and the exact ReLU adds none: a result with more
     # is wrong, and its vertex enumeration could run for hours
-    assert len(sets) <= 4 and all(s.nVar <= 4 for s in sets), (
+    assert len(sets) <= 4 and all(s.num_generators <= 4 for s in sets), (
         f"exact Split axis {axis}: {len(sets)} sets with "
-        f"{[s.nVar for s in sets]} predicate variables, where the input has "
+        f"{[s.num_generators for s in sets]} predicate variables, where the input has "
         f"four variables and two entries that cross zero")
     computed = [Q.star(s) for s in sets]
     assert Q.straddlers(pieces, *computed) == [], \
@@ -598,7 +598,7 @@ def test_split_kernel_on_an_image_set_holds_every_chunk(kind, hwc_axis,
         s, points = constrained_image_star(lo, hi, n=96, seed=10)
     else:
         z, flat_points = _mixed_zono(30, 8, seed=11)
-        s = ImageZono(z.c, z.V, 3, 5, 2)          # stored (H, W, C) = 3x5x2
+        s = ImageZono(z.center.reshape(3, 5, 2), z.generators.reshape(3, 5, 2, -1))          # stored (H, W, C) = 3x5x2
         order = hwc_index(2, 3, 5)
         points = []
         for p in flat_points:                     # stored order -> tensor

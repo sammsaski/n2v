@@ -16,9 +16,9 @@ def _one_set(kind):
     """A set of 12 entries, (H, W, C) = (2, 3, 2) for an image set."""
     lb, ub = np.zeros((2, 3, 2)), np.ones((2, 3, 2))
     if kind == "ImageStar":
-        return ImageStar.from_bounds(lb, ub, height=2, width=3, num_channels=2)
+        return ImageStar.from_bounds(lb, ub, shape=(2, 3, 2))
     if kind == "ImageZono":
-        return ImageZono.from_bounds(lb, ub, 2, 3, 2)
+        return ImageZono.from_bounds(lb, ub, shape=(2, 3, 2))
     flat = Star if kind == "Star" else Zono
     return flat.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1))
 
@@ -38,12 +38,21 @@ def test_a_pad_rule_refuses_a_set_it_does_not_pad(rule, kind):
 
 
 def _onnx_dynamic(pads=None, mode="constant"):
-    """An OnnxPadDynamic with its pads in ONNX order, stored on the module as
-    the graph walk stores them; None leaves them unresolved."""
+    """An OnnxPadDynamic whose pads, in ONNX order, the test keeps on the
+    module for `_node` to hand over; None leaves them out."""
     layer = OnnxPadDynamic(mode=mode)
     if pads is not None:
         layer.pads = list(pads)
     return layer
+
+
+def _node(layer, **constants):
+    """The node of a direct call of a pad rule. The pads of an
+    OnnxPadDynamic are an input of its node, so they travel in
+    node.constants['pads'], as the graph walk hands them over."""
+    if isinstance(layer, OnnxPadDynamic) and hasattr(layer, "pads"):
+        constants["pads"] = layer.pads
+    return NodeInputs(constants=constants)
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -63,11 +72,12 @@ def _onnx_dynamic(pads=None, mode="constant"):
 def test_a_pad_without_a_rule_is_refused_with_unsupported_error(make, kind):
     """API unit test: a pad that no rule answers (a constant that is not
     finite, a negative amount, a pad of the channel or batch axis, pads that
-    the graph walk did not resolve, a mode that torch does not have) raises
+    the node does not give, a mode that torch does not have) raises
     UnsupportedError on a direct call of either rule."""
     rule = pad_star_exact if kind == "ImageStar" else pad_zono_exact
+    layer = make()
     with pytest.raises(UnsupportedError):
-        rule(make(), [_one_set(kind)], NodeInputs(), RuleOptions())
+        rule(layer, [_one_set(kind)], _node(layer), RuleOptions())
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -99,15 +109,15 @@ def test_a_pad_that_torch_refuses_on_the_set_is_refused_with_model_error(
 def test_a_node_constant_of_several_entries_is_refused_with_model_error(kind):
     """API unit test: the constant of an OnnxPadDynamic in the mode
     'constant' is an input of its node, handed over in
-    node.constants['value']. An array of two entries is not one number, so
+    node.constants['constant_value']. An array of two entries is not one number, so
     a direct call of either rule raises ModelError and never pads with one
     of the entries. The pad itself (top 1, right 1) is one that torch
     accepts on the (2, 3, 2) image."""
     rule = pad_star_exact if kind == "ImageStar" else pad_zono_exact
-    node = NodeInputs(constants={"value": np.array([0.5, 1.0])})
+    layer = _onnx_dynamic([0, 0, 1, 0, 0, 0, 0, 1])
+    node = _node(layer, constant_value=np.array([0.5, 1.0]))
     with pytest.raises(ModelError):
-        rule(_onnx_dynamic([0, 0, 1, 0, 0, 0, 0, 1]), [_one_set(kind)], node,
-             RuleOptions())
+        rule(layer, [_one_set(kind)], node, RuleOptions())
 
 
 class TestZeroPad2dStar:
@@ -117,7 +127,7 @@ class TestZeroPad2dStar:
         """ZeroPad2d should expand spatial dimensions."""
         lb = np.zeros((3, 3, 2))
         ub = np.ones((3, 3, 2))
-        img_star = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=2)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(3, 3, 2))
 
         pad = nn.ZeroPad2d((1, 1, 1, 1))  # left, right, top, bottom
 
@@ -134,7 +144,7 @@ class TestZeroPad2dStar:
         """Original content region should have unchanged bounds; padded region should be zero."""
         lb = np.ones((2, 2, 1)) * 2.0
         ub = np.ones((2, 2, 1)) * 4.0
-        img_star = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
         pad = nn.ZeroPad2d((1, 1, 1, 1))
 
@@ -160,7 +170,7 @@ class TestZeroPad2dStar:
         """Asymmetric padding (different left/right/top/bottom)."""
         lb = np.zeros((2, 3, 1))
         ub = np.ones((2, 3, 1))
-        img_star = ImageStar.from_bounds(lb, ub, height=2, width=3, num_channels=1)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(2, 3, 1))
 
         pad = nn.ZeroPad2d((0, 2, 1, 0))  # left=0, right=2, top=1, bottom=0
 
@@ -177,7 +187,7 @@ class TestZeroPad2dZono:
         """ZeroPad2d should work with ImageZono."""
         lb = np.zeros((3, 3, 1))
         ub = np.ones((3, 3, 1))
-        img_zono = ImageZono.from_bounds(lb, ub, height=3, width=3, num_channels=1)
+        img_zono = ImageZono.from_bounds(lb, ub, shape=(3, 3, 1))
 
         pad = nn.ZeroPad2d((1, 1, 1, 1))
 
@@ -193,7 +203,7 @@ class TestZeroPad2dZono:
         """Padded region should have zero bounds in ImageZono."""
         lb = np.ones((2, 2, 1))
         ub = np.ones((2, 2, 1)) * 3.0
-        img_zono = ImageZono.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        img_zono = ImageZono.from_bounds(lb, ub, shape=(2, 2, 1))
 
         pad = nn.ZeroPad2d(1)  # pad=1 on all sides
 

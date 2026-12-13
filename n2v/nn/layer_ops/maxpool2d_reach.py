@@ -359,14 +359,14 @@ def _zono_approx(layer: nn.MaxPool2d, zono: ImageZono) -> ImageZono:
     center entry, the generator row and the radius of its largest entry; a
     contested window becomes the box of its bounds, as one new generator."""
     height, width, n_ch = zono.height, zono.width, zono.num_channels
-    n_gen = zono.V.shape[1]
+    n_gen = zono.num_generators
     # Bounds that hold the rounding radius: a window decided on them is
     # decided for the exact set, and their box holds the exact maximum.
     lb, ub = zono.bounds()
     windows = _windows(layer, height, width)
     h_out, w_out = len(windows), len(windows[0])
-    center = zono.c.reshape(height, width, n_ch)
-    gens = zono.V.reshape(height, width, n_ch, n_gen)
+    center = zono.center
+    gens = zono.generators
     radius = zono.rounding_radius
 
     decided, contested = [], []
@@ -697,7 +697,7 @@ def _predicate_box_size(star: ImageStar) -> np.ndarray:
     """max(|lb_j|, |ub_j|) for each predicate variable j: a bound on |a_j|
     over the predicate box, +inf where the box is missing or unbounded."""
     if star.predicate_lb is None or star.predicate_ub is None:
-        return np.full(star.nVar, np.inf)
+        return np.full(star.num_generators, np.inf)
     return np.maximum(np.abs(star.predicate_lb), np.abs(star.predicate_ub)).reshape(-1)
 
 
@@ -745,7 +745,7 @@ def _step_split_4d(
     i, j, k = pos
     V_curr = current_star.V  # 4D: (H_out, W_out, C, nVar+1)
     V_orig = original_star.V  # 4D: (H_in, W_in, C, nVar+1)
-    n_pred = current_star.nVar
+    n_pred = current_star.num_generators
     # The radius of the output entry in every piece: the largest radius of
     # the window's candidates.
     r_window = max(original_star.rounding_radius[h, w, k] for h, w in max_indices)
@@ -768,7 +768,7 @@ def _step_split_4d(
             if not np.isfinite(bound):
                 continue
             row = np.zeros(n_pred)
-            row[:original_star.nVar] = V_o[1:] - V_m[1:]
+            row[:original_star.num_generators] = V_o[1:] - V_m[1:]
             rows.append(row)
             rhs.append(float(bound))
 
@@ -781,7 +781,7 @@ def _step_split_4d(
         # The output entry of the window is the candidate's value, with the
         # largest radius of the window's candidates.
         V_out = V_curr.copy()
-        V_out[i, j, k, :original_star.nVar + 1] = V_m
+        V_out[i, j, k, :original_star.num_generators + 1] = V_m
         radius_out = current_star.rounding_radius.copy()
         radius_out[i, j, k] = r_window
 

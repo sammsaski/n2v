@@ -26,7 +26,7 @@ import torch
 import torch.fx
 import torch.nn as nn
 import torch.nn.functional as F
-from onnx import helper
+from onnx import TensorProto, helper
 
 import n2v
 from n2v.nn import NeuralNetwork, ReachConfig
@@ -1197,11 +1197,13 @@ def test_layers_of_an_untraceable_model_are_refused_on_every_access():
 
 def test_layers_are_traced_once_and_repr_never_traces(monkeypatch):
     """The trace runs on the first read of ``layers`` and never again (the
-    second read returns the same list), never for a ``GraphModule`` (its own
+    second read returns the same list; a sound reach and printing the
+    handle read the kept graph), never for a ``GraphModule`` (its own
     graph is read), and never for ``repr``, which shows ``layers=?`` until
-    the trace has run and the count after it, beside ``input_size`` as given.
-    Catches a cache that is never filled or never read, a repr that traces,
-    and a GraphModule traced again."""
+    ``layers`` was read and the count after it, beside ``input_size`` as
+    given. Catches a cache that is never filled or never read, a repr that
+    traces, a reach or a print that traces the model again, and a
+    GraphModule traced again."""
     traced = []
     real_trace = torch.fx.symbolic_trace
 
@@ -1221,8 +1223,44 @@ def test_layers_are_traced_once_and_repr_never_traces(monkeypatch):
     assert [type(layer).__name__ for layer in first] == [
         "Linear", "ReLU", "Linear"]
     assert repr(net) == "NeuralNetwork(layers=3, input_size=(2,))"
+    net.reach(Star.from_bounds(np.zeros((2, 1)), np.ones((2, 1))),
+              method="approx")
+    assert str(net).startswith("NeuralNetwork: 3 layers")
+    assert traced == ["Sequential"]
     graph_net = NeuralNetwork(real_trace(model))
     assert len(graph_net.layers) == 3 and traced == ["Sequential"]
+
+
+def test_from_onnx_is_the_handle_of_the_file(tmp_path):
+    """API unit test of `NeuralNetwork.from_onnx`. A file whose float32
+    input is cast to float64 in front of Gemm, Relu, Gemm with float64
+    weights: the handle's graph is the module the loader returns, an exact
+    reach through the handle holds the outputs of onnxruntime on sampled
+    points, the result states the shape of the output, and the header of
+    the record states the weights' type and the input type of the file,
+    which differ here. Catches a handle of another module than the
+    loader's, and a record that takes the type of the weights for the
+    type of the input."""
+    nodes = [helper.make_node("Cast", ["X"], ["x"], to=TensorProto.DOUBLE),
+             helper.make_node("Gemm", ["x", "W0", "B0"], ["a"], transB=1),
+             helper.make_node("Relu", ["a"], ["r"]),
+             helper.make_node("Gemm", ["r", "W1", "B1"], ["Y"], transB=1)]
+    path = save_onnx(
+        tmp_path, nodes, [1, 2], [1, 1],
+        {"W0": np.array([[1.0, 0.5], [-0.25, 1.0], [2.0, -1.0]]),
+         "B0": np.array([0.5, 0.0, -0.25]),
+         "W1": np.array([[1.0, -2.0, 0.5]]), "B1": np.array([0.125])},
+        name="handle", out_type="DOUBLE")
+    net = NeuralNetwork.from_onnx(path)
+    assert isinstance(net.model, torch.fx.GraphModule) and net.graph is net.model
+    lo, hi = np.array([-1.0, -0.5]), np.array([0.5, 1.0])
+    result = n2v.reach(net, Star.from_bounds(lo.reshape(-1, 1),
+                                             hi.reshape(-1, 1)), "exact")
+    assert_covered(list(result), replay_onnx(path, samples(lo, hi), [1, 2]),
+                   "exact reach through from_onnx")
+    assert result.output_shape == (1, 1)
+    assert result.record.header.endswith(
+        "weights float64; ONNX input type float32")
 
 
 def test_reach_without_a_method_is_the_exact_image():
@@ -1234,9 +1272,9 @@ def test_reach_without_a_method_is_the_exact_image():
     relaxation of ``'approx'`` holds points no input reaches)."""
     star = Star.from_bounds(_LO.reshape(-1, 1), _HI.reshape(-1, 1))
     sets = NeuralNetwork(_two_layer_net()).reach(star)
-    if not (1 <= len(sets) <= 4 and all(s.nVar <= 4 for s in sets)):
+    if not (1 <= len(sets) <= 4 and all(s.num_generators <= 4 for s in sets)):
         pytest.fail(f"{len(sets)} sets, predicate counts "
-                    f"{[s.nVar for s in sets]}: too many to enumerate")
+                    f"{[s.num_generators for s in sets]}: too many to enumerate")
     pieces = rational.affine(rational.relu(rational.affine(
         rational.box(_LO, _HI), _W1, _B1)), _W2, _B2)
     computed = [rational.star(s) for s in sets]
@@ -1280,7 +1318,7 @@ def _star_of_the_box():
                                        lp_solver="higsh"),
                  ValueError, id="unknown-lp-solver"),
     pytest.param(lambda net: net.reach(_star_of_the_box(), method="approx",
-                                       precompute_bounds="symbolic"),
+                                       bounds_prepass="symbolic"),
                  ValueError, id="unknown-bound-prepass"),
     pytest.param(lambda net: net.reach(_star_of_the_box(), method="approx",
                                        config={"relax_factor": 0.5}),

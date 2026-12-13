@@ -8,7 +8,7 @@ families, the exact method on two predicate systems).
 import numpy as np
 import torch
 import torch.nn as nn
-from n2v.nn.reach import _concat_sets
+from tests.cell_support import concat_sets as _concat_sets
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.sets import Zono
 
@@ -746,14 +746,13 @@ def _any_set(kind, lo, hi):
             else flat_set(kind, lo, hi))
 
 
-@pytest.mark.parametrize("kind", ["Star", "ImageStar", "Zono", "ImageZono",
-                                  "Box", "Hexatope", "Octatope"])
+@pytest.mark.parametrize("kind", ["Hexatope", "Octatope"])
 def test_concat_module_handed_to_reach_layer_is_refused(kind):
-    """reach_layer takes one list of sets, which cannot hold the operands of a
-    Concat: an OnnxConcat module handed to it must raise NotImplementedError
-    for every set type. Catches a Concat module passed through (the one
-    operand returned, a set with fewer entries than the output) or answered
-    from that one operand."""
+    """An OnnxConcat handed to reach_layer on a set type without a Concat rule
+    must raise NotImplementedError. Catches a Concat module passed through
+    (the one operand returned, a set with fewer entries than the output). The
+    other set types have a rule, which takes the other operands of the node:
+    the cells above catch one that answers from a single operand."""
     lo, hi = _tensor_box((2, 3, 2), crossing=())
     with pytest.raises(NotImplementedError):
         reach_layer(OnnxConcat(axis=1), [_any_set(kind, lo, hi)], "approx")

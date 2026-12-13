@@ -68,6 +68,7 @@ MOVES = {
     "n2v.utils.vnnlib2": "specs",
     "n2v.utils.model_loader": "models",
     "n2v.utils.model_preprocessing": "models",
+    "n2v.utils.onnx_modules": "models",
     "n2v.utils.onnx_resize": "models",
     "n2v.utils.quant_converters": "models",
     "n2v.utils.bounds_precomputation": "reachability",
@@ -135,8 +136,6 @@ ALLOWLIST = [
      "_check_ceil_mode_divisor shared with the AvgPool kernel; becomes a public helper of the layer registry", "step 23"),
     ("private", "n2v.utils.verify_nonlinear", "n2v.utils.vnnlib2", "eager",
      "_COMPARE, the 2.0 parser's relational-operator table, shared with the nonlinear verifier; becomes part of specs/_expressions.py", "step 10"),
-    ("private", "benchmarks/vit_vnncomp2023/reach.py", "n2v.nn.reach", "eager",
-     "_add_sets used by the ViT benchmark script; replaced by the public set arithmetic of DESIGN section 8", "step 16"),
     ("private", "vnncomp/vnncomp_runner.py", "n2v.utils.falsify", "eager",
      "_extract_halfspace_groups used by the runner; replaced by Spec.to_polytope()", "step 20"),
 ]
@@ -157,7 +156,6 @@ ALLOWED_CYCLES = [
 # and frozen: a new one must be a conscious decision recorded here.
 LAZY_CYCLE_CLOSERS = {
     "reachability": 3,   # bounds_precomputation -> nn.reach x3 (closes nn.reach -> bounds_precomputation)
-    "sets": 4,           # star -> box and image_star; zono -> box and image_zono
 }
 
 # Edges that must be found for the scanner to be trusted on the real tree.

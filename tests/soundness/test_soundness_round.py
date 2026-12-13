@@ -539,7 +539,7 @@ def test_rounding_passes_a_certified_empty_star_on(op, kind):
                 np.array([[-1.0, -1.0], [1.0, 1.0]]), np.array([[-1.5], [1.0]]),
                 -np.ones((2, 1)), np.ones((2, 1)))
     if kind == "ImageStar":
-        star = star.to_image_star(1, 2, 1)
+        star = ImageStar._from_star(star, 1, 2, 1)
     out = reach_layer(OnnxRound(op), [star], "approx")
     assert len(out) == 1 and out[0].dim == 2 and out[0].is_empty(), (len(out), out)
     assert type(out[0]) is type(star), (

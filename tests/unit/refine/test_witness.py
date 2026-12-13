@@ -256,7 +256,7 @@ def test_violation_lp_still_reports_genuine_emptiness(monkeypatch):
     net, S_in = seq_net(2, 6, 6, 2, seed=4), _input_star()
     out, _ = relaxed_reach(S_in, extract_layers(net), {}, bound_mode="box")
     # make the polytope GENUINELY empty: alpha_0 <= -1 and alpha_0 >= 1
-    e0 = np.zeros((1, out.nVar)); e0[0, 0] = 1.0
+    e0 = np.zeros((1, out.num_generators)); e0[0, 0] = 1.0
     out.C = np.vstack([out.C, e0, -e0])
     out.d = np.concatenate([out.d.reshape(-1), [-1.0, -1.0]]).reshape(-1, 1)
     assert wmod.violation_lp(out, _EVERYTHING, include_Cd=True) is None
@@ -537,10 +537,10 @@ def test_witness_wave_t_is_the_worst_margin_at_each_stars_own_alpha():
     g = [Fraction(v) for v in _WAVE_SPEC.g]
     for k, (S, r) in enumerate(zip(stars, res)):
         alpha, t = r
-        assert np.asarray(alpha).shape == (S.nVar,), f"star {k}"
+        assert np.asarray(alpha).shape == (S.num_generators,), f"star {k}"
         a = [Fraction(float(v)) for v in alpha]
         y = [Fraction(float(S.V[i, 0])) + sum(Fraction(float(S.V[i, 1 + j])) * a[j]
-                                              for j in range(S.nVar))
+                                              for j in range(S.num_generators))
              for i in range(S.dim)]
         want = max(sum(gi * yi for gi, yi in zip(row, y)) - gr
                    for row, gr in zip(G, g))

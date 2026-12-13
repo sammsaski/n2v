@@ -44,7 +44,6 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_box, flat_set,
                                 hwc_index, image_set, pixel_box, reach_model,
                                 replay_onnx, replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
 
 _C, _H, _W = 2, 3, 5
 _SHAPE = (1, _C, _H, _W)
@@ -74,7 +73,7 @@ def _image_inputs(kind, form, lo, hi):
         return [image_set(kind, lo, hi)], samples(lo, hi)
     s, points = constrained_image_star(lo, hi)
     if form == "rows-only":
-        s = ImageStar(s.V, s.C, s.d, None, None, _H, _W, _C)
+        s = ImageStar(s.V, s.C, s.d, None, None)
     return [s], points
 
 
@@ -691,7 +690,7 @@ def _linear_part(tmp_path, nodes, in_shape, out_shape, inits, name):
 
 def _assert_exact(out, pieces, what):
     computed = [rational.star(s) for s in out]
-    too_big = [k for k, s in enumerate(out) if s.nVar > 3]
+    too_big = [k for k, s in enumerate(out) if s.num_generators > 3]
     assert not too_big, (f"{what}: returned sets {too_big} have more than "
                          f"the 3 predicate variables of the input, which "
                          f"an exact reshape and ReLU never add")
@@ -717,9 +716,8 @@ def _low_rank_input(kind, x0, E):
         return Star(np.hstack([x0[:, None], E]), np.zeros((0, k)),
                     np.zeros((0, 1)), *box)
     order = hwc_index(_C, _H, _W)
-    return ImageStar(np.hstack([x0[order, None], E[order]]), np.zeros((0, k)),
-                     np.zeros((0, 1)), *box, height=_H, width=_W,
-                     num_channels=_C)
+    return ImageStar(np.hstack([x0[order, None], E[order]]).reshape(_H, _W, _C, -1),
+                     np.zeros((0, k)), np.zeros((0, 1)), *box)
 
 
 @pytest.mark.parametrize("kind", ["Star", "ImageStar"])
@@ -851,17 +849,6 @@ def test_exact_reshape_model_on_a_set_with_no_exact_method_is_refused(
 # --------------------------------------------------------------------------- #
 # A 0 in the target shape: ONNX copies the input's dimension (allowzero = 0)   #
 # --------------------------------------------------------------------------- #
-_ZERO_TARGET_DEFECT = (
-    "ONNX Reshape reads a 0 entry of its target shape, which means 'copy the "
-    "input's dimension' (allowzero=0, the default), as a literal 0: the "
-    "reshape rules raise ValueError (Cannot reshape ... to shape (2, 0, 0)) "
-    "where onnxruntime returns the input's entries in the same order")
-_ZERO_DIVIDE_DEFECT = (
-    "ONNX Reshape with a 0 entry next to -1 in its target shape divides by "
-    "zero in _resolve_shape (the 0, 'copy the input's dimension', is read "
-    "as a literal 0); numpy's divide-by-zero RuntimeWarning is an error")
-
-
 _ZERO_TARGETS = {
     "explicit-1-2-3-5": ([1, 2, 3, 5], False),
     "batch-0-then-minus-1": ([0, -1], False),
@@ -869,18 +856,15 @@ _ZERO_TARGETS = {
     "copy-channels-then-minus-1": ([1, 0, -1], True),
 }
 _ZERO_CELLS = [
-    pytest.param(*_ZERO_TARGETS[t], kind, id=f"{t}-{kind}", marks=marks)
-    for t, kind, marks in [
-        ("explicit-1-2-3-5", "ImageStar", ()),
-        ("explicit-1-2-3-5", "Star", ()),
-        ("batch-0-then-minus-1", "ImageStar", ()),
-        ("batch-0-then-minus-1", "Star", ()),
-        ("copy-height-and-width", "ImageStar",
-         known_bug(7, _ZERO_TARGET_DEFECT, raises=ValueError)),
-        ("copy-height-and-width", "Star",
-         known_bug(7, _ZERO_TARGET_DEFECT, raises=ValueError)),
-        ("copy-channels-then-minus-1", "Star",
-         known_bug(7, _ZERO_DIVIDE_DEFECT, raises=RuntimeWarning))]]
+    pytest.param(*_ZERO_TARGETS[t], kind, id=f"{t}-{kind}")
+    for t, kind in [
+        ("explicit-1-2-3-5", "ImageStar"),
+        ("explicit-1-2-3-5", "Star"),
+        ("batch-0-then-minus-1", "ImageStar"),
+        ("batch-0-then-minus-1", "Star"),
+        ("copy-height-and-width", "ImageStar"),
+        ("copy-height-and-width", "Star"),
+        ("copy-channels-then-minus-1", "Star")]]
 
 
 @pytest.mark.parametrize("target,may_refuse,kind", _ZERO_CELLS)
@@ -890,13 +874,10 @@ def test_reshape_with_a_copied_dimension_holds_every_output(tmp_path, target,
     with a target that copies input dimensions by a 0 entry. The output
     tensor is the input's entries in the same row-major order; the library
     must answer with a set that holds every onnxruntime output, or refuse
-    with NotImplementedError. The image rule and the flat rule fail in
-    different places (numpy's reshape in ``_reshape_imagestar``, the product
-    check of ``_reshape_star``), so each keeps one marked case; the 0 next
-    to -1 fails earlier, in ``_resolve_shape``, on the same line for both,
-    so it is marked once. The explicit target and a 0 in the batch entry
-    (which the walker strips) are the passing neighbours with the same
-    model, replay and check; they must answer, a refusal fails them."""
+    with NotImplementedError. The image rule and the flat rule are separate
+    code, so the copied height and width has a case on each. The explicit
+    target and a 0 in the batch entry must answer, a refusal fails them.
+    Catches a 0 entry read as a dimension with no entries."""
     rng = np.random.default_rng(10)
     nodes = [helper.make_node("Reshape", ["X", "S"], ["R"]),
              helper.make_node("Reshape", ["R", "F"], ["G"]),
@@ -927,24 +908,13 @@ def test_reshape_with_a_copied_dimension_holds_every_output(tmp_path, target,
 # --------------------------------------------------------------------------- #
 # A target whose first entry is not the batch axis                              #
 # --------------------------------------------------------------------------- #
-_LEADING_ENTRY_DEFECT = (
-    "ONNX Reshape and torch view drop the first entry of every target shape "
-    "as the batch axis: a target that moves the batch axis into the first "
-    "dimension, such as [-1, 2, 2], [6, 2, 2] or [2, 12] on a (1, 6, 4) "
-    "tensor, is reshaped to the remaining entries and the rule raises "
-    "ValueError (Cannot reshape Star of dim 24 to shape (2, 2)) where "
-    "onnxruntime returns the input's entries in the same order")
-
-
 _LEADING_CELLS = [
     pytest.param([1, 6, 2, 2], "Star", id="batch-kept-1-6-2-2-Star"),
     pytest.param([1, 6, 2, 2], "Zono", id="batch-kept-1-6-2-2-Zono"),
     pytest.param([1, 24], "Star", id="batch-kept-1-24-Star"),
     pytest.param([1, 24], "Zono", id="batch-kept-1-24-Zono"),
-    pytest.param([-1, 2, 2], "Star", id="first-entry-minus-1-2-2-Star",
-                 marks=known_bug(7, _LEADING_ENTRY_DEFECT, raises=ValueError)),
-    pytest.param([2, 12], "Zono", id="first-entry-2-12-Zono",
-                 marks=known_bug(7, _LEADING_ENTRY_DEFECT, raises=ValueError)),
+    pytest.param([-1, 2, 2], "Star", id="first-entry-minus-1-2-2-Star"),
+    pytest.param([2, 12], "Zono", id="first-entry-2-12-Zono"),
 ]
 
 
@@ -955,12 +925,10 @@ def test_reshape_whose_first_entry_is_not_the_batch_holds_every_output(
     that stands for a (1, 6, 4) tensor (``input_shape`` (6, 4)). A reshape
     keeps the row-major order whatever the target, so the result must hold
     every onnxruntime output, or the call must be refused with
-    NotImplementedError. The targets that keep the batch axis are the
-    passing neighbours with the same model, replay and check. One marked
-    case per flat rule: ``[-1, 2, 2]`` on the Star, ``[2, 12]`` on the Zono
-    (the strip of the first entry in ``_handle_reshape`` is shared; the Box
-    rule raises the same way, a Hexatope or Octatope is passed through and
-    answered soundly)."""
+    NotImplementedError. The targets that keep the batch axis must answer.
+    One case per flat rule has a first entry that is not the batch axis:
+    ``[-1, 2, 2]`` on the Star, ``[2, 12]`` on the Zono. Catches the first
+    entry of a target dropped as the batch axis whatever it is."""
     rng = np.random.default_rng(13)
     nodes = [helper.make_node("Reshape", ["X", "S"], ["R"]),
              helper.make_node("Relu", ["R"], ["Q"]),
@@ -984,33 +952,20 @@ def test_reshape_whose_first_entry_is_not_the_batch_holds_every_output(
     assert_covered(out, outputs, what)
 
 
-_LEADING_IMAGE_DEFECT = (
-    "ONNX Reshape drops the first entry of every target shape as the batch "
-    "axis; on an image set a target whose remaining entries are three, such "
-    "as [2, 15, 1, 1] on a (1, 2, 3, 5) tensor, is reshaped to (15, 1, 1) and "
-    "numpy raises ValueError (cannot reshape array of size 930 into shape "
-    "(15,1,1,31)) where onnxruntime returns the input's entries in the same "
-    "order (a target whose remaining entries are not three is flattened, "
-    "which is right by accident)")
-
-
 @pytest.mark.parametrize("target,kind", [
     pytest.param([1, 2, 15, 1], "ImageStar", id="batch-kept-1-2-15-1-ImageStar"),
     pytest.param([1, 2, 15, 1], "ImageZono", id="batch-kept-1-2-15-1-ImageZono"),
-    pytest.param([2, 15, 1, 1], "ImageStar", id="first-entry-2-15-1-1-ImageStar",
-                 marks=known_bug(7, _LEADING_IMAGE_DEFECT, raises=ValueError)),
-    pytest.param([2, 15, 1, 1], "ImageZono", id="first-entry-2-15-1-1-ImageZono",
-                 marks=known_bug(7, _LEADING_IMAGE_DEFECT, raises=ValueError)),
+    pytest.param([2, 15, 1, 1], "ImageStar", id="first-entry-2-15-1-1-ImageStar"),
+    pytest.param([2, 15, 1, 1], "ImageZono", id="first-entry-2-15-1-1-ImageZono"),
 ])
 def test_reshape_of_an_image_whose_first_entry_is_not_the_batch_holds_every_output(
         tmp_path, target, kind):
     """Reshape(X, target) -> Relu -> Reshape(1, -1) -> Gemm on a (2, 3, 5)
-    image set. The image rules have no product check of their own, so the
-    batch strip of ``_handle_reshape`` fails in numpy's reshape inside
-    ``_reshape_imagestar`` and ``_reshape_imagezono``: one marked case each.
-    The batch-keeping target of the same rank, which makes a (2, 15, 1)
-    image, is the passing neighbour with the same model, replay and check;
-    it must answer, a refusal fails it."""
+    image set, one case for each image rule with the target [2, 15, 1, 1],
+    whose first entry is not the batch axis. The batch-keeping target of
+    the same rank, which makes a (2, 15, 1) image, must answer, a refusal
+    fails it. Catches the first entry of a target dropped as the batch axis
+    on an image set."""
     rng = np.random.default_rng(13)
     nodes = [helper.make_node("Reshape", ["X", "S"], ["R"]),
              helper.make_node("Relu", ["R"], ["Q"]),
@@ -1051,16 +1006,13 @@ class _ViewWithoutBatch(nn.Module):
 
 @pytest.mark.parametrize("how", [
     "x.view(1, 6, 2, 2)",
-    pytest.param("x.view(6, 2, 2)",
-                 marks=known_bug(7, _LEADING_ENTRY_DEFECT, raises=ValueError))])
+    "x.view(6, 2, 2)"])
 def test_torch_view_whose_first_entry_is_not_the_batch_holds_every_output(how):
-    """The torch route of the same defect: ``x.view(6, 2, 2)`` of a flat Star
+    """The torch route of the same target: ``x.view(6, 2, 2)`` of a flat Star
     that stands for a (1, 6, 4) tensor (``input_shape`` (6, 4)), then a ReLU
-    and a Linear. The torch view branch strips the first entry before
-    ``_handle_reshape`` is called (it lets only that entry be a traced size),
-    so a fix in the ONNX branch alone leaves it. ``x.view(1, 6, 2, 2)`` is
-    the passing neighbour with the same model, replay and check; it must
-    answer, a refusal fails it."""
+    and a Linear. The torch view branch reads its target apart from the ONNX
+    branch, so it has its own case. ``x.view(1, 6, 2, 2)`` must answer, a
+    refusal fails it."""
     model = _dyadic_module(_ViewWithoutBatch(how), seed=7)
     lo, hi = flat_box(24, seed=3)
     what = f"{how}/ReLU/Linear on a Star"

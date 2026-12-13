@@ -26,7 +26,7 @@ import pytest
 import torch
 
 from n2v.nn.neural_network import NeuralNetwork
-from n2v.nn.reach import _div_sets, _mul_sets
+from tests.cell_support import div_sets as _div_sets, mul_sets as _mul_sets
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
 from tests.cell_support import assert_covered, replay_torch, samples
@@ -58,7 +58,7 @@ def _pad_model(value_nodes, value_name, initializers=()):
 
 def _reach_point(gm, value=1.0):
     S = ImageStar.from_bounds(np.full((2, 2, 1), value), np.full((2, 2, 1), value),
-                              height=2, width=2, num_channels=1)
+                              shape=(2, 2, 1))
     return NeuralNetwork(gm).reach(S, method='approx')
 
 
@@ -66,9 +66,9 @@ def _reach_point(gm, value=1.0):
 def test_pad_value_from_a_split_of_constants_is_folded(value):
     """The value comes out of Split(constant). Folding could not index the
     Split's tuple, so the value 5 was reached as zero padding (the true
-    border is 5, the reach said 0) and the value 0 was refused. The true
-    output of the point input must be a member of the result (one-sided:
-    a wider set is sound)."""
+    border is 5, the reach said 0) and the value 0 was refused. For both
+    values the true output of the point input must be a member of the
+    result (one-sided: a wider set is sound)."""
     from onnx import helper
     gm = _pad_model(
         [helper.make_node('Split', ['v2'], ['va', 'vb'], axis=0),
@@ -78,10 +78,6 @@ def test_pad_value_from_a_split_of_constants_is_folded(value):
     with torch.no_grad():
         ref = gm(torch.ones(1, 1, 2, 2))[0, 0].numpy()
     assert ref[0, 0] == value
-    if value != 0.0:
-        with pytest.raises(NotImplementedError, match='non-zero constant'):
-            _reach_point(gm)
-        return
     assert_covered(_reach_point(gm), [ref], f"Pad value {value} from a Split",
                    out_chw=(1, 4, 4))
 
@@ -92,7 +88,7 @@ def test_pad_value_that_depends_on_the_input_is_refused():
     from onnx import helper
     gm = _pad_model(
         [helper.make_node('ReduceMean', ['X'], ['v'], keepdims=0)], 'v')
-    with pytest.raises(NotImplementedError, match='could not be resolved'):
+    with pytest.raises(NotImplementedError, match='constant_value'):
         _reach_point(gm)
 
 
@@ -120,14 +116,17 @@ def test_pad_of_a_constant_tensor_is_folded_with_its_value():
                    [[5.0, 1.0, 2.0, 5.0]], "X + Pad(B, pads, 5)")
 
 
-def test_nonzero_pad_value_is_refused_on_every_reach():
-    """The first reach refused the pad value 5 after stashing the pads on the
-    module; a second reach of the same model skipped the check and zero
-    padded."""
+def test_nonzero_pad_value_is_read_on_every_reach():
+    """Two reaches of one model with the pad value 5: each must hold the
+    true output of the point input, whose border is 5. Catches a second
+    reach of the same model that skips the value and pads with zero."""
     gm = _pad_model([], 'v', [('v', np.array(5.0, np.float32))])
-    for _ in range(2):
-        with pytest.raises(NotImplementedError):
-            _reach_point(gm)
+    with torch.no_grad():
+        ref = gm(torch.ones(1, 1, 2, 2))[0, 0].numpy()
+    assert ref[0, 0] == 5.0
+    for attempt in range(2):
+        assert_covered(_reach_point(gm), [ref], f"Pad value 5, reach {attempt}",
+                       out_chw=(1, 4, 4))
 
 
 @pytest.mark.parametrize('case', ['constant_node', 'omitted'])
@@ -244,7 +243,7 @@ def test_mccormick_operand_without_lp_optimum_uses_interval_estimate(
     C, d = out.C, out.d.ravel()
     plb, pub = out.predicate_lb.ravel(), out.predicate_ub.ravel()
     for _ in range(500):
-        a = rng.uniform(-1.0, 1.0, base.nVar)
+        a = rng.uniform(-1.0, 1.0, base.num_generators)
         xv = x.V[:, 0] + x.V[:, 1:] @ a
         yv = y.V[:, 0] + y.V[:, 1:] @ a
         z = xv * yv if op == 'mul' else xv / yv

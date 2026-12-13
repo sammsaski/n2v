@@ -24,8 +24,8 @@ Cells:
   the Neg so that several Stars reach it at once; and the bound pre-pass in
   front of a ReLU that reads the Neg's output (only the Star and ImageStar
   ReLU read the recorded bounds), which exercises the pre-pass rule for
-  ``OnnxNeg``: ``precompute_bounds='ibp'`` and ``'zono'`` on a flat Star, and
-  ``'ibp'`` on an ImageStar whose ReLU inputs all cross zero.
+  ``OnnxNeg``: ``bounds_prepass='interval'`` and ``'zonotope'`` on a flat Star, and
+  ``'interval'`` on an ImageStar whose ReLU inputs all cross zero.
 
 Rows that refuse, with their cells in other files: ``method='exact'`` on a
 Zono, ImageZono, Box, Hexatope or Octatope at the model entry (``ValueError``
@@ -344,9 +344,9 @@ def test_exact_relu_hands_several_stars_to_neg(tmp_path):
     assert_covered(sets, replay_onnx(path, samples(_LO, _HI), [1, _N]), what)
 
 
-@pytest.mark.parametrize("kind,precompute", [("Star", "ibp"), ("Star", "zono")])
+@pytest.mark.parametrize("kind,precompute", [("Star", "interval"), ("Star", "zonotope")])
 def test_neg_before_relu_with_the_bound_prepass(tmp_path, kind, precompute):
-    """Gemm, Neg, ReLU, Gemm on a Star with ``precompute_bounds``: the
+    """Gemm, Neg, ReLU, Gemm on a Star with ``bounds_prepass``: the
     interval pre-pass carries its own rule for ``OnnxNeg`` (``-ub, -lb``),
     the zonotope pre-pass runs the reach's own Zono Neg, and the Star ReLU
     reads the recorded bounds. Catches an interval rule that keeps the
@@ -359,9 +359,9 @@ def test_neg_before_relu_with_the_bound_prepass(tmp_path, kind, precompute):
     Neg are the Gemm, Neg, Gemm cells."""
     path = _flat_chain(tmp_path, [helper.make_node("Neg", ["A"], ["N"]),
                                   helper.make_node("Relu", ["N"], ["Z"])], "gnrg")
-    what = f"Gemm, Neg, ReLU, Gemm on {kind} with precompute_bounds={precompute!r}"
+    what = f"Gemm, Neg, ReLU, Gemm on {kind} with bounds_prepass={precompute!r}"
     sets = reach_model(load_onnx(path), flat_set(kind, _LO, _HI), "approx",
-                       what, precompute_bounds=precompute)
+                       what, bounds_prepass=precompute)
     assert_covered(sets, replay_onnx(path, samples(_LO, _HI), [1, _N]), what)
 
 
@@ -431,7 +431,7 @@ def _conv1_bounds(lo, hi):
 
 def test_conv_neg_relu_conv_with_the_ibp_prepass_on_an_image(tmp_path):
     """Conv, Neg, ReLU, Conv on a (2, 3, 5) ImageStar with
-    ``precompute_bounds='ibp'``: the pre-pass negates the bounds of an image
+    ``bounds_prepass='interval'``: the pre-pass negates the bounds of an image
     in its own channel-first order, keeps the image shape, and hands them to
     the ReLU in the stored (height, width, channel) order. Every ReLU input
     crosses zero with ends of different size, so wrong bounds overlap the
@@ -447,10 +447,10 @@ def test_conv_neg_relu_conv_with_the_ibp_prepass_on_an_image(tmp_path):
     path = _image_chain(tmp_path, [helper.make_node("Neg", ["A"], ["N"]),
                                    helper.make_node("Relu", ["N"], ["Z"])],
                         "cnrc")
-    what = "Conv, Neg, ReLU, Conv on ImageStar with precompute_bounds='ibp'"
+    what = "Conv, Neg, ReLU, Conv on ImageStar with bounds_prepass='interval'"
     sets = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
                        "approx", what, input_shape=(_C, _H, _W),
-                       precompute_bounds="ibp")
+                       bounds_prepass="interval")
     assert_covered(sets, replay_onnx(path, samples(lo, hi), [1, _C, _H, _W]),
                    what, out_chw=_OUT_CHW)
 

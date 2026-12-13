@@ -38,7 +38,7 @@ class TestConv2DReach:
 
         lb = np.zeros((4, 4, 1))
         ub = np.ones((4, 4, 1))
-        img_star = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(4, 4, 1))
 
         result = conv2d_reach.conv2d_star_exact(layer, [img_star], NodeInputs(), RuleOptions())[0]
 
@@ -93,10 +93,10 @@ def _flat(cls):
 _NO_RULE = {
     "star-rule-Star": ("conv2d_star_exact", _flat(Star)),
     "star-rule-ImageZono": ("conv2d_star_exact",
-                            lambda lo, hi: ImageZono.from_bounds(lo, hi, 2, 2, 2)),
+                            lambda lo, hi: ImageZono.from_bounds(lo, hi, shape=(2, 2, 2))),
     "zono-rule-Zono": ("conv2d_zono_exact", _flat(Zono)),
     "zono-rule-ImageStar": ("conv2d_zono_exact",
-                            lambda lo, hi: ImageStar.from_bounds(lo, hi, 2, 2, 2)),
+                            lambda lo, hi: ImageStar.from_bounds(lo, hi, shape=(2, 2, 2))),
     "hexatope-rule-Hexatope": ("conv2d_hexatope_exact", _flat(Hexatope)),
     "octatope-rule-Octatope": ("conv2d_octatope_exact", _flat(Octatope)),
 }
@@ -121,7 +121,7 @@ def _zero_image(kind, h, w, c):
         s = ImageStar(np.zeros((h, w, c, 2)), np.zeros((0, 1)), np.zeros((0, 1)),
                       -np.ones((1, 1)), np.ones((1, 1)))
         return s, conv2d_reach.conv2d_star_exact
-    s = ImageZono(np.zeros((h * w * c, 1)), np.ones((h * w * c, 1)), h, w, c)
+    s = ImageZono(np.zeros((h, w, c)), np.ones((h, w, c, 1)))
     return s, conv2d_reach.conv2d_zono_exact
 
 
@@ -201,9 +201,9 @@ def test_a_conv2d_whose_output_overflows_is_refused(kind):
         layer.bias.zero_()
     lo, hi = np.full((2, 2, 2), 1.0e308), np.full((2, 2, 2), 1.5e308)
     if kind == "ImageStar":
-        s, rule = ImageStar.from_bounds(lo, hi, 2, 2, 2), conv2d_reach.conv2d_star_exact
+        s, rule = ImageStar.from_bounds(lo, hi, shape=(2, 2, 2)), conv2d_reach.conv2d_star_exact
     else:
-        s, rule = ImageZono.from_bounds(lo, hi, 2, 2, 2), conv2d_reach.conv2d_zono_exact
+        s, rule = ImageZono.from_bounds(lo, hi, shape=(2, 2, 2)), conv2d_reach.conv2d_zono_exact
     with pytest.raises(ValueError):
         rule(layer, [s], NodeInputs(), RuleOptions())
 

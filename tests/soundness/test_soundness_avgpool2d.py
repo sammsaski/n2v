@@ -202,13 +202,13 @@ def _ap_low_set(chw, centre, gen, kind, extra=None):
     order = hwc_index(C, H, W)
     c, G = centre[order], gen[order]
     if kind == "ImageZono":
-        return ImageZono(c.reshape(-1, 1), G.copy(), H, W, C)
+        return ImageZono(c.reshape(H, W, C), G.copy().reshape(H, W, C, -1))
     rows = _AP_POLY_A + ([extra[0]] if extra else [])
     rhs = _AP_POLY_B + ([extra[1]] if extra else [])
     A = np.array([[float(v) for v in r] for r in rows])
     b = np.array([float(v) for v in rhs]).reshape(-1, 1)
-    return ImageStar(np.hstack([c[:, None], G]), A, b, -np.ones((2, 1)),
-                     np.ones((2, 1)), H, W, C)
+    return ImageStar(np.hstack([c[:, None], G]).reshape(H, W, C, -1), A, b, -np.ones((2, 1)),
+                     np.ones((2, 1)))
 
 
 def _ap_stored(pieces, out_chw):
@@ -340,11 +340,11 @@ def _ap_rounding_input(kind, data):
     if kind == "ImageStar":
         lb, ub = (np.array(v).reshape(-1, 1) for v in _AP_RADIUS_BOX)
         s = ImageStar(np.concatenate([center, gens], axis=3), np.zeros((0, 3)),
-                      np.zeros((0, 1)), lb, ub, H, W, C)
+                      np.zeros((0, 1)), lb, ub)
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
                                   rounding_radius=radius)
-    z = ImageZono(center.reshape(-1, 1), gens.reshape(-1, 3), H, W, C)
-    return ImageZono._trusted(z.c, z.V, H, W, C, rounding_radius=radius)
+    z = ImageZono(center.reshape(H, W, C), gens.reshape(-1, 3).reshape(H, W, C, -1))
+    return ImageZono._trusted(z.center.reshape(-1, 1), z.generators.reshape(z.dim, -1), H, W, C, rounding_radius=radius)
 
 
 def _ap_exact_pool(layer, chw):
@@ -376,7 +376,7 @@ def _ap_points(s, corners):
     if isinstance(s, ImageStar):
         basis = s.V.reshape(-1, s.V.shape[3])
     else:
-        basis = np.hstack([s.c, s.V])
+        basis = np.hstack([s.center.reshape(-1, 1), s.generators.reshape(s.dim, -1)])
     basis = [[Fraction(float(v)) for v in row] for row in basis]
     return [[row[0] + sum(g * a for g, a in zip(row[1:], corner))
              for row in basis] for corner in corners]
@@ -445,11 +445,11 @@ def _ap_varying_radius_input(kind):
         radius[entry] = r
     if kind == "ImageStar":
         s = ImageStar(basis, np.zeros((0, 2)), np.zeros((0, 1)),
-                      np.array([[-1.0], [-0.5]]), np.array([[1.0], [2.0]]), H, W, C)
+                      np.array([[-1.0], [-0.5]]), np.array([[1.0], [2.0]]))
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
                                   rounding_radius=radius)
-    z = ImageZono(basis[..., 0].reshape(-1, 1), basis[..., 1:].reshape(-1, 2), H, W, C)
-    return ImageZono._trusted(z.c, z.V, H, W, C, rounding_radius=radius)
+    z = ImageZono(basis[..., 0].reshape(H, W, C), basis[..., 1:].reshape(-1, 2).reshape(H, W, C, -1))
+    return ImageZono._trusted(z.center.reshape(-1, 1), z.generators.reshape(z.dim, -1), H, W, C, rounding_radius=radius)
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -493,10 +493,10 @@ def _ap_subnormal_input(kind):
         V = np.zeros((2, 2, 1, 2))
         V[..., 1] = np.array([2.0, 1.0, 1.0, 1.0]).reshape(2, 2, 1) * _AP_SUBNORMAL
         return ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), np.array([[-1000.0]]),
-                         np.array([[1000.0]]), 2, 2, 1)
+                         np.array([[1000.0]]))
     V = np.zeros((4, 64))
     V[0, :] = 2.0 * _AP_SUBNORMAL
-    return ImageZono(np.zeros((4, 1)), V, 2, 2, 1)
+    return ImageZono(np.zeros((4, 1)).reshape(2, 2, 1), V.reshape(2, 2, 1, -1))
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -658,7 +658,8 @@ def test_avgpool_refuses_an_overhanging_ceil_window_with_padding_counted(
         ceil_mode=1, count_include_pad=1)], [1, 2, 3, 5], [1, 2, 3, 3],
         name="avgpool_ceil_overhang")
     with pytest.raises(NotImplementedError):
-        reach_model(load_onnx(path), image_set(kind, lo, hi), "approx",
+        reach_model(load_onnx(path, check_onnxruntime=False), image_set(kind, lo, hi),
+                    "approx",
                     f"overhanging ceil AveragePool on {kind}")
 
 
@@ -678,7 +679,8 @@ def test_avgpool_refuses_an_overhang_with_a_kernel_smaller_than_its_stride(
         name="avgpool_ceil_overhang_height")
     lo, hi = pixel_box(2, 7, 3)
     with pytest.raises(NotImplementedError):
-        reach_model(load_onnx(path), image_set(kind, lo, hi), "approx",
+        reach_model(load_onnx(path, check_onnxruntime=False), image_set(kind, lo, hi),
+                    "approx",
                     f"overhanging ceil AveragePool (kernel < stride) on {kind}")
 
 

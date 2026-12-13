@@ -141,5 +141,5 @@ def cnn_net():
     C = 1
     lb = -0.1 * np.ones((H, W, C))
     ub = 0.1 * np.ones((H, W, C))
-    X = ImageStar.from_bounds(lb, ub, H, W, C)
+    X = ImageStar.from_bounds(lb, ub, shape=(H, W, C))
     return net, X

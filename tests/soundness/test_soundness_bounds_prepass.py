@@ -3,7 +3,7 @@ in the layout the reach reads them in, and is reach with the pre-pass on still
 sound?
 
 The pre-pass (``n2v.utils.bounds_precomputation.compute_intermediate_bounds``,
-switched on in reach by ``precompute_bounds='ibp'``, ``'zono'`` or ``True``)
+switched on in reach by `bounds_prepass='interval'` or `'zonotope'`)
 records, for every nonlinear layer (ReLU, LeakyReLU, Sigmoid, Tanh), an
 interval per neuron of the layer's input. The approximate ReLU and LeakyReLU
 kernels use those intervals as given, and the exact ones use them to skip
@@ -67,6 +67,7 @@ import torch.fx as fx
 import torch.nn as nn
 from onnx import TensorProto, helper, numpy_helper
 
+from n2v.nn.reach import layer_references
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -368,24 +369,14 @@ def _check_recorded(bounds, refs, what):
 _NONLINEAR = (nn.ReLU, nn.LeakyReLU, nn.Sigmoid, nn.Tanh)
 
 
-def _sequential_refs(model, points, keyed):
+def _sequential_refs(model, points):
     """The reference of every nonlinear layer of a Sequential, keyed the way
-    the walker records it: by index for ``keyed='index'``, by the node name
-    of the traced module for a ``GraphModule``."""
+    the pass records it, for the Sequential and for its traced module alike:
+    by n2v's layer reference, the layer's type and its place counted from 1
+    (written out here, not read from the library)."""
     traces = [_layer_inputs(model, x) for x in points]
-    refs = {}
-    for i, layer in enumerate(model):
-        if isinstance(layer, _NONLINEAR):
-            refs[i] = [t[i] for t in traces]
-    if keyed == "index":
-        return refs
-    by_name = {}
-    for node in keyed.graph.nodes:
-        if node.op == "call_module" and node.target.isdigit():
-            i = int(node.target)
-            if i in refs:
-                by_name[node.name] = refs[i]
-    return by_name
+    return {f"{type(layer).__name__}_{i + 1}": [t[i] for t in traces]
+            for i, layer in enumerate(model) if isinstance(layer, _NONLINEAR)}
 
 
 # --------------------------------------------------------------------------- #
@@ -638,22 +629,12 @@ def _image_input(kind, n=N_POINTS // 2):
 _REF_CACHE = {}
 
 
-def _refs_for(family, name, kind, model, points, walker):
-    """The exact references, computed once per (model, input kind) and keyed
-    for the walker."""
+def _refs_for(family, name, kind, model, points):
+    """The exact references, computed once per (model, input kind)."""
     key = (family, name, kind)
     if key not in _REF_CACHE:
-        _REF_CACHE[key] = _sequential_refs(model, points, "index")
-    by_index = _REF_CACHE[key]
-    if walker == "sequential":
-        return by_index
-    names = {}
-    for node in walker.graph.nodes:
-        if node.op == "call_module" and node.target.isdigit():
-            i = int(node.target)
-            if i in by_index:
-                names[node.name] = by_index[i]
-    return names
+        _REF_CACHE[key] = _sequential_refs(model, points)
+    return _REF_CACHE[key]
 
 
 def _nonlinear_count(model):
@@ -671,8 +652,8 @@ def _model_methods(models):
     about 1e-17 for that reason; the pass's own handling behind Sigmoid and
     Tanh is the ROUND-11 cell below."""
     return [(name, method) for name in sorted(models)
-            for method in ("ibp", "zono")
-            if not (name == "smooth" and method == "zono")]
+            for method in ("interval", "zonotope")
+            if not (name == "smooth" and method == "zonotope")]
 
 
 @pytest.mark.parametrize("walker", ["sequential", "traced"])
@@ -697,10 +678,9 @@ def test_flat_recorded_bounds_hold_every_member_point(name, method, kind,
     input_set, points = _flat_input(kind)
     target = model if walker == "sequential" else fx.symbolic_trace(model)
     bounds = compute_intermediate_bounds(target, input_set, method=method)
-    refs = _refs_for("flat", name, kind, model, points,
-                     "sequential" if walker == "sequential" else target)
+    refs = _refs_for("flat", name, kind, model, points)
     what = f"{method} pre-pass, {walker} walker, {name} net, {kind}"
-    if method == "ibp" and len(bounds) != _nonlinear_count(model):
+    if method == "interval" and len(bounds) != _nonlinear_count(model):
         pytest.fail(f"{what}: the interval pass recorded {len(bounds)} of "
                     f"{_nonlinear_count(model)} nonlinear layers")
     if not bounds:
@@ -734,10 +714,9 @@ def test_image_recorded_bounds_hold_every_member_point(name, method, kind,
     target = model if walker == "sequential" else fx.symbolic_trace(model)
     bounds = compute_intermediate_bounds(target, input_set, method=method,
                                          input_shape=IMG_CHW)
-    refs = _refs_for("image", name, kind, model, points,
-                     "sequential" if walker == "sequential" else target)
+    refs = _refs_for("image", name, kind, model, points)
     what = f"{method} pre-pass, {walker} walker, {name} net, {kind}"
-    if method == "ibp" and len(bounds) != _nonlinear_count(model):
+    if method == "interval" and len(bounds) != _nonlinear_count(model):
         pytest.fail(f"{what}: the interval pass recorded {len(bounds)} of "
                     f"{_nonlinear_count(model)} nonlinear layers")
     if not bounds:
@@ -764,7 +743,7 @@ def _not_a_box(kind, seed=19):
         alphas = ([rng.choice([-1.0, 1.0], m) for _ in range(24)]
                   + [rng.integers(-2, 3, m) / 2.0 for _ in range(8)])
         if image:
-            s = ImageZono(c, V, IMG_CHW[1], IMG_CHW[2], IMG_CHW[0])
+            s = ImageZono(c.reshape(IMG_CHW[1], IMG_CHW[2], IMG_CHW[0]), V.reshape(IMG_CHW[1], IMG_CHW[2], IMG_CHW[0], -1))
         else:
             s = Zono(c.reshape(-1, 1), V)
     else:
@@ -778,9 +757,7 @@ def _not_a_box(kind, seed=19):
         d = np.concatenate([pup, -plo, [0.5]]).reshape(-1, 1)
         basis = np.hstack([c[:, None], V])
         if image:
-            s = ImageStar(basis, C, d, plo.reshape(-1, 1), pup.reshape(-1, 1),
-                          height=IMG_CHW[1], width=IMG_CHW[2],
-                          num_channels=IMG_CHW[0])
+            s = ImageStar(basis.reshape(IMG_CHW[1], IMG_CHW[2], IMG_CHW[0], -1), C, d, plo.reshape(-1, 1), pup.reshape(-1, 1))
         else:
             s = Star(basis, C, d, plo.reshape(-1, 1), pup.reshape(-1, 1))
         alphas = []
@@ -802,7 +779,7 @@ def _not_a_box(kind, seed=19):
     return s, points
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["Zono", "Star", "ImageZono", "ImageStar"])
 def test_recorded_bounds_hold_on_input_sets_that_are_not_boxes(kind, method):
     """Every interval the pre-pass records (traced walker, the reach's)
@@ -824,12 +801,12 @@ def test_recorded_bounds_hold_on_input_sets_that_are_not_boxes(kind, method):
         traced, input_set, method=method,
         input_shape=IMG_CHW if image else None)
     what = f"{method} pre-pass, traced walker, {kind} that is not a box"
-    if method == "ibp" and len(bounds) != _nonlinear_count(model):
+    if method == "interval" and len(bounds) != _nonlinear_count(model):
         pytest.fail(f"{what}: the interval pass recorded {len(bounds)} of "
                     f"{_nonlinear_count(model)} nonlinear layers")
     if not bounds:
         pytest.fail(f"{what}: nothing recorded, the cell checks nothing")
-    _check_recorded(bounds, _sequential_refs(model, points, traced), what)
+    _check_recorded(bounds, _sequential_refs(model, points), what)
 
 
 # --------------------------------------------------------------------------- #
@@ -1042,16 +1019,24 @@ ONNX_IMAGE = {"transposes": _graph_image, "residual": _graph_image_residual}
 
 
 def _load_graph(tmp_path, build):
-    """``(n2v model, onnxruntime file, input shape, Relu name -> tensor)``:
+    """``(n2v model, onnxruntime file, input shape, Relu -> tensor)``:
     the graph saved once with the model output only, for n2v, and once with
-    every Relu input as an extra output, for the reference."""
+    every Relu input as an extra output, for the reference. Each Relu is
+    named by n2v's layer reference, the key the pass records under."""
     from n2v.utils.model_loader import load_onnx
     nodes, inits, in_shape, pre, elem = build()
     model_path = _save_graph(tmp_path / "model.onnx", nodes, in_shape, ["Y"],
                              inits, elem)
     ref_path = _save_graph(tmp_path / "ref.onnx", nodes, in_shape,
                            ["Y"] + sorted(set(pre.values())), inits, elem)
-    return load_onnx(model_path), ref_path, in_shape, pre
+    model = load_onnx(model_path)
+    return model, ref_path, in_shape, {
+        _reference(model, act): tensor for act, tensor in pre.items()}
+
+
+def _reference(model, name):
+    """n2v's layer reference of the node called ``name`` in a graph."""
+    return layer_references(model)[name][0]
 
 
 def _onnx_refs(ref_path, in_shape, pre, points):
@@ -1071,7 +1056,7 @@ def _assert_onnx_bounds(model, ref_path, in_shape, pre, input_set, points,
     means the cell checked nothing, a mistake in the test."""
     bounds = compute_intermediate_bounds(model, input_set, method=method,
                                          input_shape=tuple(in_shape[1:]))
-    if (method == "ibp" and expect_all and not allow_none
+    if (method == "interval" and expect_all and not allow_none
             and set(bounds) != set(pre)):
         pytest.fail(f"{what}: the interval pass recorded {sorted(bounds)}, "
                     f"the graph's Relu nodes are {sorted(pre)}")
@@ -1081,7 +1066,7 @@ def _assert_onnx_bounds(model, ref_path, in_shape, pre, input_set, points,
                     what)
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["Box", "Star", "Star+row", "Zono"])
 @pytest.mark.parametrize("graph", sorted(ONNX_FLAT))
 def test_onnx_flat_recorded_bounds_hold_every_member_point(graph, kind,
@@ -1103,7 +1088,7 @@ def test_onnx_flat_recorded_bounds_hold_every_member_point(graph, kind,
                         method, f"{method} pre-pass, ONNX {graph}, {kind}")
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageStar+row", "ImageZono"])
 @pytest.mark.parametrize("graph", sorted(ONNX_IMAGE))
 def test_onnx_image_recorded_bounds_hold_every_member_point(graph, kind,
@@ -1148,7 +1133,7 @@ def test_onnx_cast_recorded_bounds_hold(target, kind, tmp_path):
     hi = np.array([0.75, 0.5, 2.75, -1.25])
     input_set = flat_set(kind, lo, hi)
     _assert_onnx_bounds(model, ref_path, in_shape, pre, input_set,
-                        samples(lo, hi, 32), "ibp",
+                        samples(lo, hi, 32), "interval",
                         f"ibp pre-pass, Cast, {kind}",
                         allow_none=target != TensorProto.DOUBLE)
 
@@ -1347,33 +1332,33 @@ def _case_leaky_slope():
 # Linear, Conv2d, ReLU and Flatten only, so cases through other layers run
 # the interval pass alone (behind the others see ROUND-11 below).
 ROUNDING_CASES = [
-    ("centre-product-up", lambda: _case_centre_product(+1), ("ibp", "zono")),
+    ("centre-product-up", lambda: _case_centre_product(+1), ("interval", "zonotope")),
     ("centre-product-down", lambda: _case_centre_product(-1),
-     ("ibp", "zono")),
-    ("underflow-31", _case_underflow, ("ibp", "zono")),
+     ("interval", "zonotope")),
+    ("underflow-31", _case_underflow, ("interval", "zonotope")),
     ("conv-cancel-w2-p0-c1", lambda: _case_conv_cancel(2, 0, 1),
-     ("ibp", "zono")),
+     ("interval", "zonotope")),
     ("conv-cancel-w3-p1-c0", lambda: _case_conv_cancel(3, 1, 0),
-     ("ibp", "zono")),
+     ("interval", "zonotope")),
     ("conv-cancel-w3-p2-c1", lambda: _case_conv_cancel(3, 2, 1),
-     ("ibp", "zono")),
+     ("interval", "zonotope")),
     ("conv-flatten-w2-p0", lambda: _case_conv_flatten_cancel(2, 0),
-     ("ibp", "zono")),
+     ("interval", "zonotope")),
     ("conv-flatten-w3-p1", lambda: _case_conv_flatten_cancel(3, 1),
-     ("ibp", "zono")),
-    ("conv-bias-sum", lambda: _case_conv_bias_sum(+1), ("ibp", "zono")),
+     ("interval", "zonotope")),
+    ("conv-bias-sum", lambda: _case_conv_bias_sum(+1), ("interval", "zonotope")),
     ("conv-negative-bias-sum", lambda: _case_conv_bias_sum(-1),
-     ("ibp", "zono")),
-    ("conv-nonpositive-input", _case_conv_nonpositive, ("ibp", "zono")),
-    ("sigmoid-underflow", _case_sigmoid_underflow, ("ibp",)),
-    ("avgpool-third", _case_avgpool_third, ("ibp",)),
-    ("batchnorm-shift", _case_batchnorm_shift, ("ibp",)),
-    ("relu-inactive-error", _case_relu_inactive_error, ("ibp", "zono")),
+     ("interval", "zonotope")),
+    ("conv-nonpositive-input", _case_conv_nonpositive, ("interval", "zonotope")),
+    ("sigmoid-underflow", _case_sigmoid_underflow, ("interval",)),
+    ("avgpool-third", _case_avgpool_third, ("interval",)),
+    ("batchnorm-shift", _case_batchnorm_shift, ("interval",)),
+    ("relu-inactive-error", _case_relu_inactive_error, ("interval", "zonotope")),
     ("sigmoid-ends", lambda: _case_smooth_ends(nn.Sigmoid(), _SIGMOID_ENDS),
-     ("ibp",)),
+     ("interval",)),
     ("tanh-ends", lambda: _case_smooth_ends(nn.Tanh(), _TANH_ENDS),
-     ("ibp",)),
-    ("leaky-slope", _case_leaky_slope, ("ibp",)),
+     ("interval",)),
+    ("leaky-slope", _case_leaky_slope, ("interval",)),
 ]
 
 
@@ -1411,8 +1396,7 @@ def test_recorded_bounds_hold_at_rounding_scale(name, build, method, walker):
     model, sets, (lo, hi), n_points = build()
     points = samples(lo, hi, n_points or 64)
     target = model if walker == "sequential" else fx.symbolic_trace(model)
-    refs = _sequential_refs(model, points, "index" if walker == "sequential"
-                            else target)
+    refs = _sequential_refs(model, points)
     for kind, input_set in sets.items():
         what = f"{method} pre-pass, {walker} walker, {name}, {kind}"
         bounds = compute_intermediate_bounds(target, input_set, method=method)
@@ -1453,14 +1437,15 @@ def test_onnx_constant_operand_bounds_round_outward(op, const, kind,
     lo, hi = np.array([1.0, 0.75, -2.0]), np.array([2.0, 1.5, -1.0])
     points = samples(lo, hi, 32)
     c = [_q(v) for v in const]
-    refs = {"act": []}
+    (act,) = pre
+    refs = {act: []}
     for x in points:
         v = np.array([_EXACT_OPS[op](_q(xi), ci) for xi, ci in zip(x, c)],
                      dtype=object)
-        refs["act"].append((v, v))
+        refs[act].append((v, v))
     bounds = compute_intermediate_bounds(model, flat_set(kind, lo, hi),
-                                         method="ibp", input_shape=(3,))
-    if set(bounds) != {"act"}:
+                                         method="interval", input_shape=(3,))
+    if set(bounds) != {act}:
         pytest.fail(f"test data: recorded {sorted(bounds)}")
     _check_recorded(bounds, refs, f"ibp pre-pass, ONNX {op} constant, {kind}")
 
@@ -1498,16 +1483,18 @@ def test_onnx_two_branch_operations_round_outward(op, tmp_path):
     Aq, Bq = _qarr(np.array(A)), _qarr(np.array(B))
     exact = {"Add": lambda a, b: a + b, "Sub": lambda a, b: a - b,
              "Mul": lambda a, b: a * b}[op]
-    refs = {"act": []}
+    model = load_onnx(path)
+    act = _reference(model, "act")
+    refs = {act: []}
     for x in samples(lo, hi, 16):
         xq = _qarr(x)
         a = [xq[0] * Aq[0, j] + xq[1] * Aq[1, j] for j in range(2)]
         b = [xq[0] * Bq[0, j] + xq[1] * Bq[1, j] for j in range(2)]
         v = np.array([exact(a[j], b[j]) for j in range(2)], dtype=object)
-        refs["act"].append((v, v))
-    bounds = compute_intermediate_bounds(load_onnx(path), flat_set("Star", lo, hi),
-                                         method="ibp", input_shape=(2,))
-    if set(bounds) != {"act"}:
+        refs[act].append((v, v))
+    bounds = compute_intermediate_bounds(model, flat_set("Star", lo, hi),
+                                         method="interval", input_shape=(2,))
+    if set(bounds) != {act}:
         pytest.fail(f"test data: recorded {sorted(bounds)}")
     _check_recorded(bounds, refs, f"ibp pre-pass, ONNX {op} of two branches")
 
@@ -1594,7 +1581,7 @@ def _r11_params():
     out = []
     for name in _R11_FRONTS:
         for walker in ("sequential", "traced"):
-            for method in ("zono", "ibp"):
+            for method in ("zonotope", "interval"):
                 out.append(pytest.param(name, walker, method,
                                         id=f"{name}-{walker}-{method}"))
     return out
@@ -1619,8 +1606,7 @@ def test_bounds_behind_every_layer_hold_at_rounding_scale(name, walker,
     target = model if walker == "sequential" else fx.symbolic_trace(model)
     kinds = ("ImageStar", "ImageZono") if image else ("Box", "Star", "Zono")
     points = samples(lo, hi, 16)
-    refs = _sequential_refs(model, points, "index" if walker == "sequential"
-                            else target)
+    refs = _sequential_refs(model, points)
     last = list(refs)[-1]                       # the ReLU at the end
     for kind in kinds:
         input_set = (image_set(kind, lo, hi) if image
@@ -1628,7 +1614,7 @@ def test_bounds_behind_every_layer_hold_at_rounding_scale(name, walker,
         what = f"{method} pre-pass, {walker} walker, behind {name}, {kind}"
         bounds = compute_intermediate_bounds(target, input_set,
                                              method=method)
-        if last not in bounds and not (method == "zono"
+        if last not in bounds and not (method == "zonotope"
                                        and name in _R11_UNBOUNDED):
             pytest.fail(f"{what}: the last ReLU ({last!r}) was not recorded "
                         f"(recorded {sorted(map(str, bounds))})")
@@ -1688,7 +1674,7 @@ _R11_ONNX = ("matmul-add", "reshape", "neg", "mul-const")
 def _r11_onnx_params():
     out = []
     for front in _R11_ONNX + ("gemm",):
-        for method in ("zono", "ibp"):
+        for method in ("zonotope", "interval"):
             out.append(pytest.param(front, method, id=f"{front}-{method}"))
     return out
 
@@ -1709,14 +1695,15 @@ def test_onnx_bounds_behind_graph_operations_hold_at_rounding_scale(
     model, _, _, pre = _load_graph(tmp_path, lambda: _r11_onnx_graph(front))
     lo, hi = np.array([1.0, -1.0]), np.array([1.0, 1.0])
     points = samples(lo, hi, 16)
-    refs = {"act": [(_r11_onnx_exact(front, x),) * 2 for x in points]}
+    (act,) = pre
+    refs = {act: [(_r11_onnx_exact(front, x),) * 2 for x in points]}
     for kind in ("Box", "Star", "Zono"):
         what = f"{method} pre-pass, ONNX {front}, {kind}"
         bounds = compute_intermediate_bounds(
             model, flat_set(kind, lo, hi), method=method, input_shape=(2,))
-        may_skip = (front in _R11_ONNX and method == "zono") or (
-            front == "reshape" and method == "ibp")
-        if "act" not in bounds and not may_skip:
+        may_skip = (front in _R11_ONNX and method == "zonotope") or (
+            front == "reshape" and method == "interval")
+        if act not in bounds and not may_skip:
             pytest.fail(f"{what}: the Relu was not recorded")
         _check_recorded(bounds, refs, what)
 
@@ -1757,7 +1744,7 @@ def _r11_e2e_model(graph, tmp_path):
 def _r11_e2e_params():
     out = []
     for graph in ("onnx-matmul-add", "torch-leakyrelu"):
-        for pre in (None, "ibp", "zono"):
+        for pre in (None, "interval", "zonotope"):
             out.append(pytest.param(graph, pre, id=f"{graph}-{pre}"))
     return out
 
@@ -1779,9 +1766,9 @@ def test_reach_with_zonotope_bounds_holds_outputs_at_rounding_scale(
     bounds outward by it); the interval pass and no pre-pass are the
     passing neighbours with the same reference."""
     model = _r11_e2e_model(graph, tmp_path)
-    options = {} if pre is None else {"precompute_bounds": pre}
+    options = {} if pre is None else {"bounds_prepass": pre}
     sets = reach_model(model, _r11_e2e_star(), "approx",
-                       f"{graph}, precompute_bounds={pre}", **options)
+                       f"{graph}, bounds_prepass={pre}", **options)
     computed = [rational.Membership(rational.star(s)) for s in sets]
     for a in (F(0), F(1, 4), F(1), F(2)):
         x = F(1) + _q(E30) * a
@@ -1789,7 +1776,7 @@ def test_reach_with_zonotope_bounds_holds_outputs_at_rounding_scale(
              max(_q(_R11_K) * x + _q(_R11_B[1]), F(0))]
         if not any(m(y) for m in computed):
             raise AssertionError(
-                f"{graph}, precompute_bounds={pre}: the exact output "
+                f"{graph}, bounds_prepass={pre}: the exact output "
                 f"{[float(v) for v in y]} of the member point x = 1 + "
                 f"2^-30 * {a} is in none of the {len(sets)} returned sets")
 
@@ -1885,7 +1872,7 @@ def _onnx_refs_any(ref_path, in_shape, pre, points):
     return refs
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["Box", "Star", "Zono"])
 @pytest.mark.parametrize("graph, must_record", [
     ("untrusted", {"act1"}), ("unpropagated", {"act0"})])
@@ -1908,6 +1895,7 @@ def test_onnx_untrusted_nodes_record_no_wrong_bounds(graph, must_record,
     build = {"untrusted": _graph_untrusted,
              "unpropagated": _graph_unpropagated}[graph]
     model, ref_path, in_shape, pre = _load_graph(tmp_path, build)
+    must_record = {_reference(model, name) for name in must_record}
     lo = np.array([-1.0, -0.5, 0.25, -0.75])
     hi = np.array([0.5, 1.0, 0.75, 0.25])
     what = f"{method} pre-pass, ONNX {graph}, {kind}"
@@ -1981,14 +1969,14 @@ class _FunctionalTight(_Functional):
 
 
 def _functional_refs(model, traced, points):
-    """The exact input of every functional activation, keyed by the node
-    name of the traced module, in the order of the forward pass."""
+    """The exact input of every functional activation, keyed by n2v's layer
+    reference of its node, in the order of the forward pass."""
     order = []
     for node in traced.graph.nodes:
         if node.op == "call_function" and node.target in (
                 torch.nn.functional.relu, torch.nn.functional.leaky_relu,
                 torch.sigmoid, torch.tanh):
-            order.append(node.name)
+            order.append(_reference(traced, node.name))
     if len(order) != 6:
         pytest.fail(f"test data: functional activations {order}")
     refs = {name: [] for name in order}
@@ -2014,7 +2002,7 @@ def _functional_refs(model, traced, points):
     return refs
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageStar+row", "ImageZono"])
 def test_traced_functional_layers_record_bounds_that_hold(kind, method):
     """Every interval the pre-pass records for a functional activation of a
@@ -2039,7 +2027,7 @@ def test_traced_functional_layers_record_bounds_that_hold(kind, method):
         what = (f"{method} pre-pass, traced {type(model).__name__} module, "
                 f"{kind}")
         needed = set(list(refs)[:4])
-        if method == "ibp" and not needed <= set(bounds):
+        if method == "interval" and not needed <= set(bounds):
             pytest.fail(f"{what}: recorded {sorted(bounds)}, expected at "
                         f"least {sorted(needed)}")
         if not bounds:
@@ -2047,14 +2035,14 @@ def test_traced_functional_layers_record_bounds_that_hold(kind, method):
         _check_recorded(bounds, refs, what)
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["Box", "Star", "Zono"])
 @pytest.mark.parametrize("layer", [nn.LeakyReLU(-0.5), nn.Sigmoid(),
                                    nn.ReLU()], ids=lambda m: type(m).__name__)
 def test_a_bare_nonlinear_module_records_its_input(layer, kind, method):
     """A model that is a single nonlinear module (no children) gets the
-    bounds of its input recorded under index 0, and they hold every member
-    point.
+    bounds of its input recorded as the first layer (``ReLU_1`` for a ReLU),
+    and they hold every member point.
 
     Catches the walkers' fallback for a model without children dropping the
     module or recording something other than the input."""
@@ -2062,11 +2050,12 @@ def test_a_bare_nonlinear_module_records_its_input(layer, kind, method):
     bounds = compute_intermediate_bounds(layer, flat_set(kind, lo, hi),
                                          method=method)
     what = f"{method} pre-pass, bare {type(layer).__name__}, {kind}"
-    if set(bounds) != {0}:
+    key = f"{type(layer).__name__}_1"
+    if set(bounds) != {key}:
         raise AssertionError(f"{what}: recorded {sorted(bounds)}, the "
-                             f"module is layer 0")
+                             f"module is {key}")
     points = samples(lo, hi, 32)
-    _check_recorded(bounds, {0: [(_qarr(x), _qarr(x)) for x in points]},
+    _check_recorded(bounds, {key: [(_qarr(x), _qarr(x)) for x in points]},
                     what)
 
 
@@ -2106,7 +2095,7 @@ def _graph_flat_transposes():
         TensorProto.DOUBLE
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("graph, kinds, must", [
     ("image", ("ImageStar", "ImageStar+row", "ImageZono"),
      {"act1", "act2", "act3"}),
@@ -2126,13 +2115,14 @@ def test_onnx_constants_and_transposes_record_bounds_that_hold(
     The interval pass must record the Relus in front of them."""
     build = {"image": _graph_layout_ops, "flat": _graph_flat_transposes}
     model, ref_path, in_shape, pre = _load_graph(tmp_path, build[graph])
+    must = {_reference(model, name) for name in must}
     for kind in kinds:
         input_set, points = (_image_input(kind, n=32) if graph == "image"
                              else _flat_input(kind, n=32))
         what = f"{method} pre-pass, ONNX {graph} layout ops, {kind}"
         bounds = compute_intermediate_bounds(
             model, input_set, method=method, input_shape=tuple(in_shape[1:]))
-        if method == "ibp" and not must <= set(bounds):
+        if method == "interval" and not must <= set(bounds):
             pytest.fail(f"{what}: recorded {sorted(bounds)}, expected at "
                         f"least {sorted(must)}")
         if not bounds:
@@ -2189,7 +2179,7 @@ def _conv1d_model():
                          nn.ReLU()).double().eval()
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["Box", "Star", "Star+row", "Zono"])
 def test_conv1d_recorded_bounds_hold_every_member_point(kind, method):
     """Every interval the pre-pass records for a network of Conv1d layers on
@@ -2212,18 +2202,18 @@ def test_conv1d_recorded_bounds_hold_every_member_point(kind, method):
     for x in points:
         v = _qarr(np.asarray(x).reshape(2, 6))
         a, z = _conv1d(model[0], v, v)
-        refs.setdefault(1, []).append((a, z))
+        refs.setdefault("ReLU_2", []).append((a, z))
         a, z = _exact_layer(nn.ReLU(), a, z)
         a, z = _conv1d(model[2], a, z)
         a, z = a.reshape(-1), z.reshape(-1)
-        refs.setdefault(4, []).append((a, z))
+        refs.setdefault("ReLU_5", []).append((a, z))
         a, z = _exact_layer(model[5], *_exact_layer(nn.ReLU(), a, z))
-        refs.setdefault(6, []).append((a, z))
+        refs.setdefault("ReLU_7", []).append((a, z))
     refs = {k: [(np.asarray(a).reshape(-1), np.asarray(z).reshape(-1))
                 for a, z in v] for k, v in refs.items()}
     what = f"{method} pre-pass, Conv1d net, {kind}"
     bounds = compute_intermediate_bounds(model, input_set, method=method)
-    if method == "ibp" and set(bounds) != {1, 4, 6}:
+    if method == "interval" and set(bounds) != {"ReLU_2", "ReLU_5", "ReLU_7"}:
         pytest.fail(f"{what}: recorded {sorted(bounds)}")
     if not bounds:
         pytest.fail(f"{what}: nothing recorded, the cell checks nothing")
@@ -2258,12 +2248,13 @@ def test_conv_on_a_flat_input_set_uses_the_given_image_shape(chw, kind):
     hi = lo + 0.25
     input_set = flat_set(kind, lo, hi)
     try:
-        bounds = compute_intermediate_bounds(model, input_set, method="ibp",
+        bounds = compute_intermediate_bounds(model, input_set, method="interval",
                                              input_shape=chw)
     except NotImplementedError:
         return                                  # a refusal is a right answer
     points = samples(lo, hi, 32)
-    refs = {1: [_exact_layer(model[0], _qarr(x), _qarr(x)) for x in points]}
+    refs = {"ReLU_2": [_exact_layer(model[0], _qarr(x), _qarr(x))
+                       for x in points]}
     _check_recorded(bounds, refs, f"ibp pre-pass, Conv2d on a flat "
                                   f"{kind} of a {chw} image")
 
@@ -2289,20 +2280,21 @@ def test_zonotope_pass_on_a_flat_input_in_front_of_a_conv_refuses_or_holds(
     hi = lo + 0.25
     input_set = flat_set(kind, lo, hi)
     try:
-        bounds = compute_intermediate_bounds(model, input_set, method="zono",
+        bounds = compute_intermediate_bounds(model, input_set, method="zonotope",
                                              input_shape=chw)
     except (ValueError, NotImplementedError):
         return                                  # a refusal is a right answer
     points = samples(lo, hi, 32)
-    refs = {1: [_exact_layer(model[0], _qarr(x), _qarr(x)) for x in points]}
+    refs = {"ReLU_2": [_exact_layer(model[0], _qarr(x), _qarr(x))
+                       for x in points]}
     _check_recorded(bounds, refs, f"zono pre-pass, Conv2d on a flat {kind} "
                                   f"of a {chw} image")
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 def test_an_unknown_bounds_method_is_refused(method):
-    """``compute_intermediate_bounds`` with a method other than 'ibp' or
-    'zono', and reach with such a ``precompute_bounds``, raise ValueError.
+    """``compute_intermediate_bounds`` with a method other than 'interval' or
+    'zonotope', and reach with such a ``bounds_prepass``, raise ValueError.
 
     Catches a misspelt method silently running one of the passes (or none)
     instead of refusing."""
@@ -2312,19 +2304,19 @@ def test_an_unknown_bounds_method_is_refused(method):
         compute_intermediate_bounds(model, star, method=method.upper())
     with pytest.raises(ValueError):
         reach_model(model, star, "approx", "unknown pre-pass",
-                    precompute_bounds=method + "x")
+                    bounds_prepass=method + "x")
 
 
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", [
     pytest.param("Hexatope"),
     pytest.param("Octatope"),
     "Star"])
 def test_the_pre_pass_refuses_hexatope_and_octatope(kind, method):
     """The pre-pass has no rule for a Hexatope or Octatope input: reach with
-    ``precompute_bounds`` and a direct call refuse with
+    ``bounds_prepass`` and a direct call refuse with
     ``NotImplementedError`` or ``ValueError`` (which of the two is the
     owner's open question; DESIGN section 7 names a refusal of the option)
     rather than answer with bounds of some other set or crash. The reach is
@@ -2338,19 +2330,19 @@ def test_the_pre_pass_refuses_hexatope_and_octatope(kind, method):
     s = flat_set(kind, FLAT_LO, FLAT_HI)
     if kind == "Star":
         sets = reach_model(model, s, "approx", "Star with the pre-pass",
-                           precompute_bounds=method)
+                           bounds_prepass=method)
         points = samples(FLAT_LO, FLAT_HI, 32)
         assert_covered(sets, replay_torch(model, points, (1, 4)),
-                       f"Star, approx, precompute_bounds={method}")
+                       f"Star, approx, bounds_prepass={method}")
         bounds = compute_intermediate_bounds(model, s, method=method)
         if not bounds:
             pytest.fail("the Star neighbour recorded nothing")
-        _check_recorded(bounds, _sequential_refs(model, points, "index"),
+        _check_recorded(bounds, _sequential_refs(model, points),
                         f"{method} pre-pass on the Star neighbour")
         return
     with pytest.raises((NotImplementedError, ValueError)):
         reach_model(model, s, "approx", f"{kind} with the pre-pass",
-                    precompute_bounds=method)
+                    bounds_prepass=method)
     with pytest.raises((NotImplementedError, ValueError)):
         compute_intermediate_bounds(model, s, method=method)
 
@@ -2377,17 +2369,15 @@ def test_a_layer_without_an_interval_rule_is_refused_or_skipped():
     model = _softmax_model()
     star = flat_set("Star", FLAT_LO, FLAT_HI)
     with pytest.raises(NotImplementedError):
-        compute_intermediate_bounds(model, star, method="ibp")
+        compute_intermediate_bounds(model, star, method="interval")
     traced = fx.symbolic_trace(model)
-    bounds = compute_intermediate_bounds(traced, star, method="ibp")
-    names = {n.target: n.name for n in traced.graph.nodes
-             if n.op == "call_module"}
-    if names["1"] not in bounds:
+    bounds = compute_intermediate_bounds(traced, star, method="interval")
+    if "ReLU_2" not in bounds:
         pytest.fail(f"the ReLU in front of the Softmax was not recorded "
                     f"(recorded {sorted(bounds)})")
-    if names["5"] in bounds:
+    if "ReLU_6" in bounds:
         lo, hi = (np.asarray(v, np.float64).reshape(-1)
-                  for v in bounds[names["5"]])
+                  for v in bounds["ReLU_6"])
         for x in samples(FLAT_LO, FLAT_HI, 64):
             v = replay_torch(model[:5], [x], (1, 4))[0]
             if np.any(v < lo - 1e-12) or np.any(v > hi + 1e-12):
@@ -2421,8 +2411,8 @@ def _walker_model(name):
         model = _ReluBeforeLinear().double().eval()
 
         def refs(points):
-            return {0: [_exact_layer(model.fc, _qarr(x), _qarr(x))
-                        for x in points]}
+            return {"ReLU_1": [_exact_layer(model.fc, _qarr(x), _qarr(x))
+                               for x in points]}
         return model, refs
     layers = [_set(nn.Linear(2, 2).double(), [[1, 0], [0, 1]], [0, 0]),
               nn.ReLU(),
@@ -2431,10 +2421,10 @@ def _walker_model(name):
               _set(nn.Linear(2, 2).double(), [[1, 1], [-1, 1]], [0.25, 0]),
               nn.Sigmoid()]
     model = nn.Sequential(*layers).double().eval()
-    return model, lambda points: _sequential_refs(model, points, "index")
+    return model, lambda points: _sequential_refs(model, points)
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("name", [
     "plain",
     pytest.param("custom"),
@@ -2464,9 +2454,9 @@ def test_the_sequential_walker_follows_the_forward_order(name, method):
         if name == "plain":
             raise
         return                                  # a refusal is a right answer
-    if name == "plain" and set(bounds) != {1, 3, 5}:
+    if name == "plain" and set(bounds) != {"ReLU_2", "ReLU_4", "Sigmoid_6"}:
         pytest.fail(f"{what}: recorded {sorted(bounds)}, the nonlinear "
-                    f"layers are 1, 3, 5")
+                    f"layers are ReLU_2, ReLU_4, Sigmoid_6")
     _check_recorded(bounds, refs(samples(lo, hi, 32)), what)
 
 
@@ -2493,7 +2483,7 @@ def test_the_sequential_walker_refuses_what_it_cannot_walk(name):
                               nn.ReLU()).double().eval()
     star = flat_set("Star", np.array([-1.0, 0.5]), np.array([0.75, 1.5]))
     with pytest.raises(NotImplementedError):
-        compute_intermediate_bounds(model, star, method="ibp")
+        compute_intermediate_bounds(model, star, method="interval")
 
 
 class _Indexed(nn.Module):
@@ -2529,13 +2519,14 @@ def test_a_getitem_on_a_tensor_records_no_wrong_bounds(index):
     traced = fx.symbolic_trace(model)
     lo, hi = np.array([-1.0, 0.5]), np.array([0.75, 1.5])
     points = samples(lo, hi, 32)
-    refs = {"relu": []}
+    act = _reference(traced, "relu")
+    refs = {act: []}
     for x in points:
         a, z = _exact_layer(model.fc, _qarr(x), _qarr(x))
-        refs["relu"].append((a[index], z[index]))
+        refs[act].append((a[index], z[index]))
     bounds = compute_intermediate_bounds(traced, flat_set("Star", lo, hi),
-                                         method="ibp")
-    if index == [0, 1, 2] and "relu" not in bounds:
+                                         method="interval")
+    if index == [0, 1, 2] and act not in bounds:
         pytest.fail(f"the identity index recorded nothing ({sorted(bounds)})")
     _check_recorded(bounds, refs, f"ibp pre-pass, getitem {index}")
 
@@ -2567,8 +2558,8 @@ def test_onnx_constant_that_broadcasts_to_a_larger_tensor_records_no_wrong_bound
         tmp_path, lambda: _graph_broadcast_const(shape))
     lo, hi = np.array([-1.0, 0.5, -2.0]), np.array([0.5, 1.0, -1.0])
     bounds = compute_intermediate_bounds(model, flat_set("Star", lo, hi),
-                                         method="ibp", input_shape=(3,))
-    if shape == (1, 3) and "act" not in bounds:
+                                         method="interval", input_shape=(3,))
+    if shape == (1, 3) and not set(pre) <= set(bounds):
         pytest.fail(f"the same-shape Add recorded nothing ({sorted(bounds)})")
     _check_recorded(bounds, _onnx_refs_any(ref_path, in_shape, pre,
                                            samples(lo, hi, 16)),
@@ -2590,12 +2581,13 @@ def test_onnx_div_by_a_constant_with_a_zero_entry_records_no_wrong_bounds(
     path = _save_graph(tmp_path / "div.onnx", nodes, [1, 3], ["Y"],
                        {"C": np.array([2.0, 0.0, 4.0])})
     lo, hi = np.array([-1.0, 0.5, -2.0]), np.array([0.5, 1.0, 3.0])
-    bounds = compute_intermediate_bounds(load_onnx(path),
-                                         flat_set("Star", lo, hi),
-                                         method="ibp", input_shape=(3,))
-    if "act" not in bounds:
+    model = load_onnx(path)
+    act = _reference(model, "act")
+    bounds = compute_intermediate_bounds(model, flat_set("Star", lo, hi),
+                                         method="interval", input_shape=(3,))
+    if act not in bounds:
         return                                  # skipping the Relu is right
-    rec_lo, rec_hi = (np.ravel(v) for v in bounds["act"])
+    rec_lo, rec_hi = (np.ravel(v) for v in bounds[act])
     if not (rec_hi[1] == np.inf and not np.isnan(rec_lo[1])):
         raise AssertionError(f"the quotient by 0 is +inf, recorded "
                              f"[{rec_lo[1]}, {rec_hi[1]}]")
@@ -2656,13 +2648,11 @@ def _e2e_flat_params():
                                           or kind not in ("Star",
                                                           "Star+row")):
                     continue
-                for pre in ("ibp", "zono"):
+                for pre in ("interval", "zonotope"):
                     out.append(pytest.param(
                         name, kind, method, pre,
                         id=f"{name}-{kind}-{method}-{pre}"))
-    out.append(pytest.param("relu", "Star", "approx", True,
-                            id="relu-Star-approx-True"))
-    for pre in ("ibp", "zono"):
+    for pre in ("interval", "zonotope"):
         out.append(pytest.param("bn-unfused", "Star", "approx", pre,
                                 id=f"bn-unfused-Star-approx-{pre}"))
     return out
@@ -2673,7 +2663,7 @@ def test_reach_with_the_pre_pass_holds_every_flat_model_output(name, kind,
                                                                 method, pre):
     """Reach of a flat network (ReLU layers, LeakyReLU of slopes 1/4 and
     -1/2, Linear plus BatchNorm, Sigmoid and Tanh) with
-    ``precompute_bounds`` 'ibp', 'zono' or True holds every true output, for
+    `bounds_prepass` 'interval' or 'zonotope' holds every true output, for
     one Star, a Star with a binding row, three Stars that cover the box, a
     Zono and a Box, approx and exact.
 
@@ -2685,9 +2675,9 @@ def test_reach_with_the_pre_pass_holds_every_flat_model_output(name, kind,
     model = E2E_FLAT_MODELS[name]()
     input_sets, points = _e2e_flat_input(kind, 48 if method == "approx"
                                          else 12)
-    what = f"{name} net, {kind}, {method}, precompute_bounds={pre}"
+    what = f"{name} net, {kind}, {method}, bounds_prepass={pre}"
     sets = reach_model(model, input_sets, method, what,
-                       precompute_bounds=pre)
+                       bounds_prepass=pre)
     assert_covered(sets, replay_torch(model, points, (1, 4)), what)
 
 
@@ -2721,10 +2711,10 @@ def _e2e_image_params():
     out = []
     for name in ("conv", "pool", "smooth", "padmodes"):
         for kind in ("ImageStar", "ImageStar+row", "ImageZono"):
-            for pre in ("ibp", "zono"):
+            for pre in ("interval", "zonotope"):
                 out.append(pytest.param(name, kind, "approx", pre,
                                         id=f"{name}-{kind}-approx-{pre}"))
-    for pre in ("ibp", "zono"):
+    for pre in ("interval", "zonotope"):
         out.append(pytest.param("relu-first", "ImageStar", "approx", pre,
                                 id=f"relu-first-ImageStar-approx-{pre}"))
         out.append(pytest.param("conv", "ImageStar-split", "approx", pre,
@@ -2760,13 +2750,13 @@ def test_reach_with_the_pre_pass_holds_every_image_model_output(
         points = samples(lo, hi, 64)
     else:
         input_sets, points = _image_input(kind, n=64)
-    what = f"{name} image net, {kind}, {method}, precompute_bounds={pre}"
+    what = f"{name} image net, {kind}, {method}, bounds_prepass={pre}"
     sets = reach_model(model, input_sets, method, what,
-                       precompute_bounds=pre)
+                       bounds_prepass=pre)
     assert_covered(sets, replay_torch(model, points, (1,) + IMG_CHW), what)
 
 
-@pytest.mark.parametrize("pre", ["ibp", "zono"])
+@pytest.mark.parametrize("pre", ["interval", "zonotope"])
 def test_reach_with_the_pre_pass_holds_conv1d_model_outputs(pre):
     """Reach of the Conv1d network (two convolutions, a ReLU after each and
     after the Flatten) on a flat Star of 2 channels by 6 with
@@ -2780,13 +2770,13 @@ def test_reach_with_the_pre_pass_holds_conv1d_model_outputs(pre):
     lo = (np.arange(12) % 5 - 2).reshape(2, 6) / 4.0
     hi = lo + (np.arange(12) % 3 + 1).reshape(2, 6) / 4.0
     points = samples(lo.reshape(-1), hi.reshape(-1), 64)
-    what = f"Conv1d net, Star, approx, precompute_bounds={pre}"
+    what = f"Conv1d net, Star, approx, bounds_prepass={pre}"
     sets = reach_model(model, flat_set("Star", lo, hi), "approx", what,
-                       precompute_bounds=pre, input_shape=(2, 6))
+                       bounds_prepass=pre, input_shape=(2, 6))
     assert_covered(sets, replay_torch(model, points, (1, 2, 6)), what)
 
 
-@pytest.mark.parametrize("pre", ["ibp", "zono"])
+@pytest.mark.parametrize("pre", ["interval", "zonotope"])
 @pytest.mark.parametrize("graph, kind, method", [
     ("flat", "Star", "approx"), ("flat", "Star+row", "approx"),
     ("flat", "Star", "exact"), ("residual", "Star", "approx"),
@@ -2811,8 +2801,8 @@ def test_reach_with_the_pre_pass_holds_every_onnx_model_output(
     else:
         input_set, points = _flat_input(kind, n=64 if method == "approx"
                                         else 16)
-    what = f"ONNX {graph}, {kind}, {method}, precompute_bounds={pre}"
-    sets = reach_model(model, input_set, method, what, precompute_bounds=pre,
+    what = f"ONNX {graph}, {kind}, {method}, bounds_prepass={pre}"
+    sets = reach_model(model, input_set, method, what, bounds_prepass=pre,
                        input_shape=tuple(in_shape[1:]),
                        **joins_as_approx(method))
     assert_covered(sets, replay_onnx(model_path, points, in_shape), what)
@@ -2830,7 +2820,7 @@ def _softmax_crossing_model():
     return nn.Sequential(l1, nn.Softmax(dim=1), l3, nn.ReLU()).double().eval()
 
 
-@pytest.mark.parametrize("pre", ["ibp", "zono"])
+@pytest.mark.parametrize("pre", ["interval", "zonotope"])
 def test_reach_behind_a_layer_without_an_interval_rule_holds_outputs(pre):
     """Reach with the pre-pass on, of Linear, ReLU, Linear, Softmax, Linear,
     ReLU on a Star of four inputs, and of the one-input network of
@@ -2847,8 +2837,8 @@ def test_reach_behind_a_layer_without_an_interval_rule_holds_outputs(pre):
              ("softmax crossing net", _softmax_crossing_model(),
               flat_set("Star", lo1, hi1), samples(lo1, hi1, 64), (1, 1))]
     for name, model, star, points, in_shape in cases:
-        what = f"{name}, Star, approx, precompute_bounds={pre}"
-        sets = reach_model(model, star, "approx", what, precompute_bounds=pre)
+        what = f"{name}, Star, approx, bounds_prepass={pre}"
+        sets = reach_model(model, star, "approx", what, bounds_prepass=pre)
         assert_covered(sets, replay_torch(model, points, in_shape), what)
 
 
@@ -2859,11 +2849,11 @@ def _relaxed_params():
                                   ("bound", 0.5, ("Star", "Star+row")),
                                   ("area", 1.0, ("Star",))):
         for kind in kinds:
-            for pre in ("ibp", "zono"):
+            for pre in ("interval", "zonotope"):
                 out.append(pytest.param(
                     kind, {"relax_method": method, "relax_factor": factor},
                     pre, id=f"{kind}-{method}-{factor}-{pre}"))
-    for pre in ("ibp", "zono"):
+    for pre in ("interval", "zonotope"):
         out.append(pytest.param("Star", {"layer_methods": {"ReLU": "exact"}},
                                 pre, id=f"Star-exact-relu-{pre}"))
     return out
@@ -2882,8 +2872,8 @@ def test_relaxed_relu_with_the_pre_pass_holds_every_output(kind, options,
     relaxation."""
     model = FLAT_MODELS["relu"]()
     star, points = _flat_input(kind, 32 if "relax_factor" in options else 12)
-    what = f"relu net, {kind}, approx {options}, precompute_bounds={pre}"
-    sets = reach_model(model, star, "approx", what, precompute_bounds=pre,
+    what = f"relu net, {kind}, approx {options}, bounds_prepass={pre}"
+    sets = reach_model(model, star, "approx", what, bounds_prepass=pre,
                        **options)
     assert_covered(sets, replay_torch(model, points, (1, 4)), what)
 
@@ -2899,7 +2889,7 @@ def _split_then_mixed_model():
     return nn.Sequential(l1, nn.ReLU(), l2, nn.ReLU()).double().eval()
 
 
-@pytest.mark.parametrize("pre", ["ibp", "zono"])
+@pytest.mark.parametrize("pre", ["interval", "zonotope"])
 def test_parallel_exact_relu_with_the_pre_pass_holds_every_output(pre):
     """Exact reach with ``parallel=True`` (two workers) and the pre-pass on
     holds every true output of the three-ReLU network and of the network of
@@ -2914,8 +2904,8 @@ def test_parallel_exact_relu_with_the_pre_pass_holds_every_output(pre):
              ("split-then-mixed net", _split_then_mixed_model(),
               flat_set("Star", lo2, hi2), samples(lo2, hi2, 32), (1, 2))]
     for name, model, star, points, in_shape in cases:
-        what = f"{name}, Star, exact parallel, precompute_bounds={pre}"
-        sets = reach_model(model, star, "exact", what, precompute_bounds=pre,
+        what = f"{name}, Star, exact parallel, bounds_prepass={pre}"
+        sets = reach_model(model, star, "exact", what, bounds_prepass=pre,
                            parallel=True, n_workers=2)
         assert_covered(sets, replay_torch(model, points, in_shape), what)
 
@@ -2942,9 +2932,9 @@ def test_zonotope_pass_on_a_float32_zono_bounds_its_rounding(dtype):
     zono = Zono(np.array([[x0], [0.0]], dtype=dtype),
                 np.array([[0.0], [1.0]], dtype=dtype))
     points = [np.array([x0, a]) for a in (-1.0, -0.5, 0.0, 0.5, 1.0)]
-    refs = _sequential_refs(model, points, "index")
-    bounds = compute_intermediate_bounds(model, zono, method="zono")
-    if 2 not in bounds and dtype == np.float64:
+    refs = _sequential_refs(model, points)
+    bounds = compute_intermediate_bounds(model, zono, method="zonotope")
+    if "ReLU_3" not in bounds and dtype == np.float64:
         pytest.fail(f"the ReLU was not recorded (recorded {sorted(bounds)})")
     _check_recorded(bounds, refs, f"zono pre-pass, {dtype.__name__} Zono")
 
@@ -3094,7 +3084,7 @@ class _FunctionalFlat(nn.Module):
         return self.l4(torch.relu(self.l3(h)))
 
 
-@pytest.mark.parametrize("pre", ["ibp", "zono"])
+@pytest.mark.parametrize("pre", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind, method", [
     ("Star", "approx"), ("Star+row", "approx"), ("Star", "exact")])
 def test_reach_with_the_pre_pass_holds_functional_model_outputs(kind,
@@ -3107,8 +3097,8 @@ def test_reach_with_the_pre_pass_holds_functional_model_outputs(kind,
     slope or another function)."""
     model = _FunctionalFlat().double().eval()
     star, points = _flat_input(kind, 64 if method == "approx" else 16)
-    what = f"functional net, {kind}, {method}, precompute_bounds={pre}"
-    sets = reach_model(model, star, method, what, precompute_bounds=pre)
+    what = f"functional net, {kind}, {method}, bounds_prepass={pre}"
+    sets = reach_model(model, star, method, what, bounds_prepass=pre)
     assert_covered(sets, replay_torch(model, points, (1, 4)), what)
 
 
@@ -3126,8 +3116,8 @@ def test_interval_pass_through_an_average_pool_with_a_negative_divisor():
     pool = nn.AvgPool2d(2, divisor_override=-2).double()
     model = nn.Sequential(pool, nn.ReLU()).double().eval()
     bounds = compute_intermediate_bounds(
-        model, ImageStar.from_bounds(lo, hi, 4, 4, 1), method="ibp")
-    lb, ub = (np.asarray(b).ravel() for b in bounds[1])
+        model, ImageStar.from_bounds(lo, hi, shape=(4, 4, 1)), method="interval")
+    lb, ub = (np.asarray(b).ravel() for b in bounds["ReLU_2"])
     points = [lo, hi] + [lo + (hi - lo) * rng.integers(0, 5, size=lo.shape) / 4.0
                          for _ in range(62)]
     for x in points:

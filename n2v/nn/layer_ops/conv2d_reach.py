@@ -365,20 +365,19 @@ def _conv2d_single_imagezono(layer: nn.Conv2d, input_zono: ImageZono) -> ImageZo
     _check_image_fits(layer, h_in, w_in, c_in)
 
     # Zono: x = c + V*alpha, where -1 <= alpha_i <= 1
-    # c shape: (h*w*c, 1), V shape: (h*w*c, n_gen)
 
-    n_gen = input_zono.V.shape[1]
+    n_gen = input_zono.num_generators
 
     weight, bias = _parameters(layer)
     conv = _conv2d_op(layer, weight)
 
     # Convolve center (plus bias) and generators in float64, image layout
-    c_out = map_basis_columns(conv, input_zono.c.reshape(h_in, w_in, c_in, 1))
+    c_out = map_basis_columns(conv, input_zono.center[..., np.newaxis])
     if bias is not None:
         with np.errstate(over='ignore', invalid='ignore'):
             c_out[:, :, :, 0] += bias.numpy()
     h_out, w_out, c_out_channels = c_out.shape[:3]
-    V_out = map_basis_columns(conv, input_zono.V.reshape(h_in, w_in, c_in, n_gen),
+    V_out = map_basis_columns(conv, input_zono.generators,
                               kernel_area(layer))
 
     _check_finite(layer, c_out, V_out)

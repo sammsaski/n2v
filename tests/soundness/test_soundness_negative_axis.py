@@ -157,7 +157,7 @@ def _entries(s):
     if isinstance(s, ImageStar):
         return int(np.prod(np.shape(s.V)[:3]))
     if isinstance(s, (Zono, ImageZono)):
-        return int(np.asarray(s.c).size)
+        return int(np.asarray(s.center.reshape(-1, 1)).size)
     if isinstance(s, Star):
         return int(np.shape(s.V)[0])
     if isinstance(s, Box):

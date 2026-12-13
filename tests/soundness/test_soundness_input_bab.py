@@ -587,9 +587,9 @@ def test_input_sensitivity_is_the_largest_spec_row_coefficient(spec):
     replaced by the last one."""
     out = NeuralNetwork(_S_NET.torch()).reach(Star.from_bounds(_S_LB, _S_UB),
                                               method="approx")
-    if [s.nVar for s in out] != [4]:
+    if [s.num_generators for s in out] != [4]:
         pytest.fail(f"expected one star with 3 input and 1 relaxation "
-                    f"variable, got {[s.nVar for s in out]}")
+                    f"variable, got {[s.num_generators for s in out]}")
     want = _sensitivity_by_hand((2, F(1, 8), 2))
     assert want == [4, F(1, 2), 4]
     got = star_input_sensitivity(out, spec, 3)
@@ -962,7 +962,7 @@ def test_bab_with_an_image_reach_answers_on_a_convolutional_model():
         if np.shape(lb) != (1, 2, 3):
             pytest.fail(f"the sub-box has shape {np.shape(lb)}")
         return net.reach(ImageStar.from_bounds(
-            np.transpose(lb, (1, 2, 0)), np.transpose(ub, (1, 2, 0)), 2, 3, 1),
+            np.transpose(lb, (1, 2, 0)), np.transpose(ub, (1, 2, 0)), shape=(2, 3, 1)),
             method="approx")
     for t, allowed in ((top + F(1, 64), ("VERIFIED", "UNKNOWN")),
                        (top - F(1, 64), ("UNKNOWN",))):

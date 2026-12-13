@@ -401,9 +401,8 @@ def test_exact_gather_on_an_image_star_then_relu_is_the_exact_image(tmp_path):
     order = hwc_index(C, H, W)
     V = np.hstack([x0[order, None], E[order]])
     k = E.shape[1]
-    image = ImageStar(V, np.zeros((0, k)), np.zeros((0, 1)),
-                      -np.ones((k, 1)), np.ones((k, 1)),
-                      height=H, width=W, num_channels=C)
+    image = ImageStar(V.reshape(H, W, C, -1), np.zeros((0, k)), np.zeros((0, 1)),
+                      -np.ones((k, 1)), np.ones((k, 1)))
     what = "exact Gather/Gemm/ReLU/Gemm on a low-rank ImageStar"
     out = reach_model(load_onnx(path), image, "exact", what)
     pieces = rational.box([-1] * k, [1] * k)

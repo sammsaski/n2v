@@ -386,7 +386,7 @@ def _relu_layer_relaxed(
     ub = np.asarray(ub, dtype=np.float64).flatten()
     used_bounds = (lb.copy(), ub.copy())   # recorded for exact reuse by children
     dim = S.dim
-    nVar = S.nVar
+    nVar = S.num_generators
 
     Vpre = S.V  # pre-ReLU basis (read pre-activations from here, before edits)
     V = S.V.copy()

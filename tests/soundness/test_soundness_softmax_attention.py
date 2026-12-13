@@ -1029,8 +1029,7 @@ def test_onnx_softmax_of_a_set_with_an_infinite_bound_holds_every_output(
         else:
             lower, upper = np.full((k, 1), -np.inf), np.full((k, 1), np.inf)
         try:
-            input_set = ImageStar(image.V, image.C, image.d, lower, upper,
-                                  3, 2, 2)
+            input_set = ImageStar(image.V, image.C, image.d, lower, upper)
         except Exception as error:     # a broken setup is not the defect
             pytest.fail(f"building the ImageStar failed: {error!r}")
         options, in_shape = {}, (1, 2, 3, 2)

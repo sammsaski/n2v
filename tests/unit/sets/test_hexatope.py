@@ -10,7 +10,7 @@ class TestHexatope:
     def test_creation(self, simple_hexatope):
         """Test Hexatope creation."""
         assert simple_hexatope.dim == 3
-        assert simple_hexatope.nVar == 3  # one variable per dimension
+        assert simple_hexatope.num_generators == 3  # one variable per dimension
         pytest.assert_hexatope_valid(simple_hexatope)
 
     def test_from_bounds(self):
@@ -20,7 +20,7 @@ class TestHexatope:
         hexatope = Hexatope.from_bounds(lb, ub)
 
         assert hexatope.dim == 3
-        assert hexatope.nVar == 3
+        assert hexatope.num_generators == 3
         pytest.assert_hexatope_valid(hexatope)
 
         # Check bounds are preserved
@@ -37,7 +37,7 @@ class TestHexatope:
         result = simple_hexatope.affine_map(W, b)
 
         assert result.dim == 2
-        assert result.nVar == simple_hexatope.nVar
+        assert result.num_generators == simple_hexatope.num_generators
         pytest.assert_hexatope_valid(result)
 
     def test_estimate_bounds(self, simple_hexatope):
@@ -356,7 +356,7 @@ class TestHexatope:
         hexatope = Hexatope.from_bounds(lb, ub)
 
         assert hexatope.dim == 1
-        assert hexatope.nVar == 1
+        assert hexatope.num_generators == 1
 
         computed_lb, computed_ub = hexatope.bounds()
         np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
@@ -483,7 +483,7 @@ class TestHexatope:
 
         # Check dimensions
         assert H.dim == 2, f"Expected dim=2, got {H.dim}"
-        assert H.nVar == 2, f"Expected nVar=2, got {H.nVar}"
+        assert H.num_generators == 2, f"Expected nVar=2, got {H.num_generators}"
 
         # The generators are the diagonal of half-widths
         expected_gen = np.array([[1.0, 0.0],
@@ -516,7 +516,7 @@ class TestHexatope:
 
         # Check dimensions preserved
         assert H2.dim == 2
-        assert H2.nVar == 2, "Affine map should preserve nVar"
+        assert H2.num_generators == 2, "Affine map should preserve nVar"
 
         # Check transformed generators
         # Original: diag([0.5, 0.5])
@@ -897,7 +897,7 @@ def test_constructor_keeps_its_data_and_refuses_inconsistent_shapes():
     assert h.center.dtype == np.float64 and h.generators.dtype == np.float64
     assert h.center.tolist() == [1.0 + 2.0 ** -40, -2.5]
     assert h.generators.tolist() == [[0.0, 0.5, -1.25], [0.0, 2.0, 0.75]]
-    assert (h.dim, h.nVar) == (2, 3)
+    assert (h.dim, h.num_generators) == (2, 3)
     column = Hexatope(np.zeros(3), np.array([0.0, 1.0, -2.0]), DifferenceConstraintSystem(1))
     assert column.generators.tolist() == [[0.0], [1.0], [-2.0]]
     with pytest.raises(ValueError):
@@ -911,8 +911,8 @@ def test_repr_names_its_entries_variables_and_rows():
     each its own number (after a map to two entries the three differ).
     Catches two of them swapped."""
     h = Hexatope.from_bounds(np.array([-1.0, 0.0, 2.0]), np.array([1.0, 4.0, 2.5]))
-    assert repr(h) == "Hexatope(dim=3, nVar=3, nConstraints=6)"
-    assert repr(h.affine_map(np.ones((2, 3)))) == "Hexatope(dim=2, nVar=3, nConstraints=6)"
+    assert repr(h) == "Hexatope(dim=3, num_generators=3, nConstraints=6)"
+    assert repr(h.affine_map(np.ones((2, 3)))) == "Hexatope(dim=2, num_generators=3, nConstraints=6)"
 
 
 def test_contains_reads_its_tolerance():

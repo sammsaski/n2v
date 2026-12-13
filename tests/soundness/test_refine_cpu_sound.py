@@ -616,7 +616,7 @@ def test_degenerate_input_coordinate(instance, config, cpu_engine):
     assert _exactly_reached(pieces, [spec]) == (instance == "region"), \
         "test setup"
     S = Star.from_bounds(np.array(lb), np.array(ub))
-    assert S.nVar == 2, "test setup: the fixed coordinate has no variable"
+    assert S.num_generators == 2, "test setup: the fixed coordinate has no variable"
     net = _dyadic_net(layers)
     with torch.no_grad():
         probe = torch.tensor([[-3.0, -0.5, 0.5], [1.0, 2.5, 0.5],

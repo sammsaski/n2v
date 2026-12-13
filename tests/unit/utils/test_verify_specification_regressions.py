@@ -103,7 +103,7 @@ def test_imagezono_spec_uses_chw_order():
     # radius 0.5, so CHW ranges are [0,1], [0,1], [5,6], [5,6] while the HWC
     # ones are [0,1], [5,6], [0,1], [5,6].
     c = np.array([0.5, 5.5, 0.5, 5.5]).reshape(-1, 1)
-    Z = ImageZono(c, 0.5 * np.eye(4), height=1, width=2, num_channels=2)
+    Z = ImageZono(c.reshape(1, 2, 2), (0.5 * np.eye(4)).reshape(1, 2, 2, -1))
     # CHW y2 >= 5.5 is reachable (HWC row 2 is in [0, 1]).
     reachable = HalfSpace(np.array([[0.0, 0.0, -1.0, 0.0]]), np.array([[-5.5]]))
     assert verify_specification([Z], reachable).verdict == "UNKNOWN"
@@ -121,7 +121,7 @@ def test_imagezono_conv_output_matches_torch_order():
         net[0].bias.copy_(torch.tensor([0.0, 10.0]))
     y = net(torch.zeros(1, 1, 1, 2)).detach().numpy().ravel()   # CHW
     assert np.allclose(y, [0.0, 0.0, 10.0, 10.0])
-    S = ImageZono.from_bounds(np.zeros((1, 2, 1)), np.ones((1, 2, 1)), 1, 2, 1)
+    S = ImageZono.from_bounds(np.zeros((1, 2, 1)), np.ones((1, 2, 1)), shape=(1, 2, 1))
     R = NeuralNetwork(net).reach(S, method="approx")
     assert isinstance(R[0], ImageZono)
     G = np.array([[0.0, 0.0, -1.0, 0.0]])
@@ -250,7 +250,7 @@ def test_imagestar_spec_uses_chw_order():
         pytest.fail("the CHW to HWC index map of the case is wrong")
     lo = np.zeros((2, 3, 2))
     lo[:, :, 1] = 5.0
-    S = ImageStar.from_bounds(lo, lo + 1.0, 2, 3, 2)
+    S = ImageStar.from_bounds(lo, lo + 1.0, shape=(2, 3, 2))
     G = np.zeros((1, 12))
     G[0, 6] = -1.0                       # CHW y6 >= 5.5: reachable
     assert verify_specification([S], HalfSpace(G, np.array([[-5.5]]))).verdict \
@@ -272,7 +272,7 @@ def test_imagestar_conv_output_matches_torch_order():
     y = net(torch.zeros(1, 1, 2, 3)).detach().numpy().ravel()   # CHW
     if not np.array_equal(y, [0.0] * 6 + [10.0] * 6):
         pytest.fail(f"the network computes {y}")
-    S = ImageStar.from_bounds(np.zeros((2, 3, 1)), np.ones((2, 3, 1)), 2, 3, 1)
+    S = ImageStar.from_bounds(np.zeros((2, 3, 1)), np.ones((2, 3, 1)), shape=(2, 3, 1))
     R = NeuralNetwork(net).reach(S, method="approx")
     assert all(isinstance(r, ImageStar) for r in R)
     G = np.zeros((1, 12))

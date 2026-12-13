@@ -305,10 +305,10 @@ def avgpool2d_zono_exact(layer: nn.AvgPool2d, sets: List[ImageZono], node: NodeI
         if not isinstance(zono, ImageZono):
             raise _no_image_shape(layer, zono, "ImageZono")
         h_in, w_in, c_in = zono.height, zono.width, zono.num_channels
-        n_gen = zono.V.shape[1]
+        n_gen = zono.num_generators
 
         # Pool the center and the generators in one pass, image layout (H, W, C, n)
-        basis = np.hstack([zono.c, zono.V]).reshape(h_in, w_in, c_in, n_gen + 1)
+        basis = np.concatenate([zono.center[..., np.newaxis], zono.generators], axis=-1)
         pooled = _pool_columns(layer, _avg_pool, basis)
         _refuse_overflow(layer, pooled)
         h_out, w_out = pooled.shape[:2]

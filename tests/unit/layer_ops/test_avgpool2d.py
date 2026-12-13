@@ -31,7 +31,7 @@ class TestAvgPool2DReach:
         """Test that AvgPool2D never splits stars (key property)."""
         lb = np.zeros((8, 8, 1))
         ub = np.ones((8, 8, 1))
-        img_star = ImageStar.from_bounds(lb, ub, height=8, width=8, num_channels=1)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(8, 8, 1))
 
         layer = nn.AvgPool2d(2, 2)
 
@@ -44,7 +44,7 @@ class TestAvgPool2DReach:
         """Test that AvgPool2D is exact."""
         # Create known image
         image = np.ones((4, 4, 1))
-        img_star = ImageStar.from_bounds(image, image, height=4, width=4, num_channels=1)
+        img_star = ImageStar.from_bounds(image, image, shape=(4, 4, 1))
 
         layer = nn.AvgPool2d(2, 2)
 
@@ -76,9 +76,9 @@ def _set_of(kind, chw=_CHW):
     C, H, W = chw
     lb, ub = np.zeros((H, W, C)), np.ones((H, W, C))
     if kind == "ImageStar":
-        return ImageStar.from_bounds(lb, ub, height=H, width=W, num_channels=C)
+        return ImageStar.from_bounds(lb, ub, shape=(H, W, C))
     if kind == "ImageZono":
-        return ImageZono.from_bounds(lb, ub, H, W, C)
+        return ImageZono.from_bounds(lb, ub, shape=(H, W, C))
     lb, ub = lb.reshape(-1), ub.reshape(-1)
     if kind == "Box":
         return Box(lb, ub)
@@ -166,7 +166,7 @@ def _empty_image_set(kind, chw):
     if kind == "ImageStar":
         return ImageStar(np.zeros((H, W, C, 3)), np.zeros((0, 2)), np.zeros((0, 1)),
                          -np.ones((2, 1)), np.ones((2, 1)))
-    return ImageZono(np.zeros((0, 1)), np.zeros((0, 2)), H, W, C)
+    return ImageZono(np.zeros((H, W, C)), np.zeros((H, W, C, 2)))
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -202,8 +202,8 @@ def test_a_pool_whose_sum_overflows_is_refused(kind):
     under divisor_override=1) raises ValueError instead of returning a set
     with an infinite entry."""
     lb = np.full((2, 2, 1), 1e308)
-    s = (ImageStar.from_bounds(lb, lb * 1.0000001, height=2, width=2, num_channels=1)
-         if kind == "ImageStar" else ImageZono.from_bounds(lb, lb * 1.0000001, 2, 2, 1))
+    s = (ImageStar.from_bounds(lb, lb * 1.0000001, shape=(2, 2, 1))
+         if kind == "ImageStar" else ImageZono.from_bounds(lb, lb * 1.0000001, shape=(2, 2, 1)))
     rule = (avgpool2d_reach.avgpool2d_star_exact if kind == "ImageStar"
             else avgpool2d_reach.avgpool2d_zono_exact)
     with pytest.raises(ValueError, match="overflows"):

@@ -150,7 +150,7 @@ def s_curve_star(star: Union[Star, ImageStar], curve: SCurve,
     """
     if isinstance(star, ImageStar):
         result = _relaxed_star(star.to_star(), curve, lp_solver)
-        return result.to_image_star(star.height, star.width, star.num_channels)
+        return ImageStar._from_star(result, star.height, star.width, star.num_channels)
     return _relaxed_star(star, curve, lp_solver)
 
 
@@ -160,7 +160,7 @@ def _relaxed_star(I: Star, curve: SCurve, lp_solver: str) -> Star:
         return Star._trusted(I.V, I.C, I.d, I.predicate_lb, I.predicate_ub,
                              rounding_radius=I.rounding_radius)
     l, u = _ranges(I, lp_solver)
-    n = I.nVar
+    n = I.num_generators
     radius = I.rounding_radius
     no_generator = ~np.any(I.V[:, 1:] != 0.0, axis=1)
     bounded = np.isfinite(l) & np.isfinite(u)
@@ -262,7 +262,7 @@ def _relaxation_rows(I: Star, curve: SCurve, e: _Ends, entries: np.ndarray,
         (usable & np.isfinite(upper), upper, l, e.fl_hi, 1.0),
     ]
     magnitude, weight = I._term_magnitude()
-    n = I.nVar
+    n = I.num_generators
     blocks, rhs_blocks = [], []
     for chosen, slope, anchor, value, side in lines:
         k = np.flatnonzero(chosen)
@@ -375,16 +375,16 @@ def s_curve_zono(zono: Union[Zono, ImageZono], curve: SCurve) -> Union[Zono, Ima
     """
     if isinstance(zono, ImageZono):
         result = _enclosed_zono(zono.to_zono(), curve)
-        return result.to_image_zono(zono.height, zono.width, zono.num_channels)
+        return ImageZono._from_zono(result, zono.height, zono.width, zono.num_channels)
     return _enclosed_zono(zono, curve)
 
 
 def _enclosed_zono(Z: Zono, curve: SCurve) -> Zono:
     """s_curve_zono of a flat zonotope."""
     l, u = Z.bounds()
-    c = Z.c[:, 0]
+    c = Z.center
     radius = Z.rounding_radius
-    no_generator = ~np.any(Z.V != 0.0, axis=1)
+    no_generator = ~np.any(Z.generators != 0.0, axis=1)
     bounded = np.isfinite(l) & np.isfinite(u)
     constant = no_generator & bounded
     relaxed = ~no_generator & bounded
@@ -403,8 +403,8 @@ def _enclosed_zono(Z: Zono, curve: SCurve) -> Zono:
     bias[constant] = curve.value(c[constant])
 
     center = factor * c + bias
-    V = factor[:, None] * Z.V
-    out_radius = radius_after_scaling(factor, bias, Z._term_magnitude(), 1.0 + Z.V.shape[1],
+    V = factor[:, None] * Z.generators
+    out_radius = radius_after_scaling(factor, bias, Z._term_magnitude(), 1.0 + Z.num_generators,
                                       np.where(bounded, radius, 0.0))
     out_radius[constant] = _constant_radius(curve, c[constant], bias[constant], l[constant],
                                             u[constant], radius[constant])

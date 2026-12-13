@@ -350,7 +350,7 @@ class TestBox:
         # Center should match
         np.testing.assert_array_equal(zono.center, box.center)
         # Generators should match
-        np.testing.assert_array_equal(zono.V, box.generators)
+        np.testing.assert_array_equal(zono.generators, box.generators)
 
     def test_to_star(self):
         """Test conversion to Star."""

@@ -60,13 +60,13 @@ def flat_box(n=3):
 def img_star(h=4, w=4, c=2):
     lb = -0.3 * np.ones((h, w, c))
     ub = 0.3 * np.ones((h, w, c))
-    return ImageStar.from_bounds(lb, ub, h, w, c)
+    return ImageStar.from_bounds(lb, ub, shape=(h, w, c))
 
 
 def img_zono(h=4, w=4, c=2):
     lb = -0.3 * np.ones((h, w, c))
     ub = 0.3 * np.ones((h, w, c))
-    return ImageZono.from_bounds(lb, ub, h, w, c)
+    return ImageZono.from_bounds(lb, ub, shape=(h, w, c))
 
 
 def img_star_one_window():
@@ -74,7 +74,7 @@ def img_star_one_window():
     bounded 2 stars (a full image would explode exponentially under exact)."""
     lb = np.array([[[0.4], [0.4]], [[-1.0], [-1.0]]])
     ub = np.array([[[0.6], [0.6]], [[-0.8], [-0.8]]])
-    return ImageStar.from_bounds(lb, ub, 2, 2, 1)
+    return ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
 
 def _linear(nin, nout):
@@ -165,7 +165,7 @@ _CASES = _cases()
 
 def _repr_arrays(s):
     out = []
-    for attr in ("V", "C", "d", "c", "lb", "ub", "center", "generators"):
+    for attr in ("V", "C", "d", "lb", "ub", "center", "generators"):
         v = getattr(s, attr, None)
         if isinstance(v, np.ndarray):
             out.append((attr, v))

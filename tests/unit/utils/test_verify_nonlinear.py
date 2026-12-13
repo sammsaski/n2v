@@ -170,7 +170,7 @@ def test_appended_predicates_padding_and_coupling():
     # y = 0.5 + 0.5 a0 + 1.0 a1, a0 in [-1,1], a1 in [0,1]  ->  y - x = -1 + a1
     out = Star(V=np.array([[0.5, 0.5, 1.0]]), C=None, d=None,
                predicate_lb=np.array([-1.0, 0.0]), predicate_ub=np.array([1.0, 1.0]))
-    assert out.nVar == 2 and iset.nVar == 1  # genuinely an appended predicate
+    assert out.num_generators == 2 and iset.num_generators == 1  # genuinely an appended predicate
     assert verify_nonlinear_reach([out], iset, p,
                                   input_predicates_shared=True) == "UNSAT"
 
@@ -189,7 +189,7 @@ def test_pinned_input_dimension_still_decides():
         "(assert (>= (* X[0,0] X[0,0]) 0.0))\n"
     )
     iset = Star.from_bounds(np.array([[1.0], [5.0]]), np.array([[2.0], [5.0]]))
-    assert iset.nVar == 1  # the pinned dim's generator was dropped
+    assert iset.num_generators == 1  # the pinned dim's generator was dropped
     # identity reach: Y == X, so Y[0,1] == 5 < 10 -> provably safe.
     assert verify_nonlinear_reach([iset], iset, p) == "UNSAT"
 

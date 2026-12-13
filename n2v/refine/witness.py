@@ -95,7 +95,7 @@ def _epigraph_system(S: Star, spec: LinearSpec, include_Cd: bool = True):
     ``min t  s.t.  GV alpha - t <= rhs ; [C alpha <= d] ; box ; |t| <= big-M``.
     Returns ``(A, b, lb, ub, f)``. Single source of truth for the exact solver
     (``violation_lp``) and the batched GPU witness
-    (``violation_witness_wave``). Requires ``S.nVar > 0`` and finite predicate
+    (``violation_witness_wave``). Requires ``S.num_generators > 0`` and finite predicate
     bounds.
     """
     # rows G V' alpha - t <= g - G c, with the rhs inflated outward by the
@@ -116,7 +116,7 @@ def _epigraph_system(S: Star, spec: LinearSpec, include_Cd: bool = True):
     lb = np.concatenate([S.predicate_lb.flatten(), [-M]])
     ub = np.concatenate([S.predicate_ub.flatten(), [M]])
 
-    f = np.zeros(S.nVar + 1)
+    f = np.zeros(S.num_generators + 1)
     f[-1] = 1.0  # minimize t
     return A, b, lb, ub, f
 
@@ -140,7 +140,7 @@ def violation_lp(
     raises ``LPFailure``: it is not evidence of emptiness, and the caller
     degrades to UNKNOWN.
     """
-    nVar = S.nVar
+    nVar = S.num_generators
     if nVar == 0:
         return np.zeros(0), float(np.max(spec.margins(S.V[:, 0])))
 
@@ -206,7 +206,7 @@ def certified_prune_wave(stars: List[Star], spec: LinearSpec,
 
     idxs, mats = [], []
     for i, S in enumerate(stars):
-        if S.nVar == 0:
+        if S.num_generators == 0:
             # degenerate point: disjoint iff some unsafe row is violated at
             # it, decided on the outward-inflated rhs (the same rounding
             # discipline as the general path) so a point exactly on the
@@ -292,7 +292,7 @@ def violation_witness_wave(
     results: List[Optional[Tuple[np.ndarray, float]]] = [None] * len(stars)
     idxs, mats = [], []
     for i, S in enumerate(stars):
-        if S.nVar == 0 or S.predicate_lb is None or S.predicate_ub is None:
+        if S.num_generators == 0 or S.predicate_lb is None or S.predicate_ub is None:
             results[i] = violation_lp(S, spec, include_Cd=True,
                                       lp_solver=lp_solver)
             continue
@@ -320,7 +320,7 @@ def violation_witness_wave(
                                        max_iters=max_iters, device=device)
     for j, i in enumerate(idxs):
         S = stars[i]
-        alpha = X[j, :S.nVar]
+        alpha = X[j, :S.num_generators]
         y = S.V[:, 0] + S.V[:, 1:] @ alpha
         results[i] = (alpha, float(np.max(spec.margins(y))))
     return results
@@ -354,7 +354,7 @@ def binding_row(S: Star, spec: LinearSpec, alpha: np.ndarray) -> int:
     so the row achieving it -- the one obstructing safety -- is the argmax, NOT
     the argmin (which is the most-satisfied, least-relevant row).
     """
-    y = S.V[:, 0] + S.V[:, 1:] @ alpha if S.nVar > 0 else S.V[:, 0]
+    y = S.V[:, 0] + S.V[:, 1:] @ alpha if S.num_generators > 0 else S.V[:, 0]
     return int(np.argmax(spec.margins(y)))
 
 
@@ -370,7 +370,7 @@ def is_true_counterexample(
     forward, and test membership in the unsafe region.
 
     Returns ``(is_ce, x_in, y)``. The input components are the predicate prefix
-    ``alpha[:input_star.nVar]`` (the shared prefix property).
+    ``alpha[:input_star.num_generators]`` (the shared prefix property).
 
     Membership is CHECKED, not assumed: approximate witnesses
     (``violation_witness_wave``) are only box-feasible, so a SAT claim
@@ -386,7 +386,7 @@ def is_true_counterexample(
     """
     import torch
 
-    n_in = input_star.nVar
+    n_in = input_star.num_generators
     a_in = alpha[:n_in]
     in_set = _is_input_member(a_in, input_star)
     x_in = input_star.V[:, 0] + input_star.V[:, 1:] @ a_in

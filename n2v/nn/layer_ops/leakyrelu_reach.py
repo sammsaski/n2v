@@ -78,7 +78,7 @@ def _carried_radius(radius: np.ndarray, gamma: float) -> np.ndarray:
 def _preserve_imagestar_type(original: Star, new_star: Star) -> Star:
     """If original was ImageStar, convert new_star back."""
     if isinstance(original, ImageStar):
-        return new_star.to_image_star(original.height, original.width, original.num_channels)
+        return ImageStar._from_star(new_star, original.height, original.width, original.num_channels)
     return new_star
 
 
@@ -255,7 +255,7 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, own: np.ndarray,
         # Split into two cases
         count("n_split", 1)
         c = I.V[index, 0]
-        V_row = I.V[index, 1:I.nVar + 1].reshape(1, -1)
+        V_row = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
 
         # Case 1: x[index] < 0 (inactive) — add constraint V*alpha <= -c, scale by gamma
         new_C1 = np.vstack([I.C, V_row])
@@ -508,7 +508,7 @@ def _apply_leakyrelu_approx_multi(
     """
     N = I.dim
     m = len(indices)
-    n = I.nVar
+    n = I.num_generators
 
     # New basis matrix: zero out original, add new pred vars
     V1 = I.V.copy()
@@ -621,7 +621,7 @@ def leakyrelu_zono_approx(layer, sets: List[Zono], node: NodeInputs, options: Ru
     for z in sets:
         if isinstance(z, ImageZono):
             result = _leakyrelu_single_zono(z.to_zono(), gamma)
-            result = result.to_image_zono(z.height, z.width, z.num_channels)
+            result = ImageZono._from_zono(result, z.height, z.width, z.num_channels)
         else:
             result = _leakyrelu_single_zono(z, gamma)
         output.append(result)
@@ -668,21 +668,21 @@ def _leakyrelu_single_zono(I: Zono, gamma: float) -> Zono:
 
     factor = np.ones(I.dim)
     offset = None
-    new_c = I.c.copy()
-    new_V = I.V.copy()
+    new_c = I.center.copy()
+    new_V = I.generators.copy()
     with np.errstate(over='ignore', invalid='ignore'):
         # Always inactive: scale by gamma
         factor[negative] = gamma
-        new_c[negative, 0] = gamma * I.c[negative, 0]
-        new_V[negative, :] = gamma * I.V[negative, :]
+        new_c[negative] = gamma * I.center[negative]
+        new_V[negative, :] = gamma * I.generators[negative, :]
 
         if crossing.size:
             A, m, h = _zono_band(l[crossing], u[crossing], gamma)
             factor[crossing] = A
             offset = np.zeros(I.dim)
             offset[crossing] = m
-            new_c[crossing, 0] = A * I.c[crossing, 0] + m
-            new_V[crossing, :] = A.reshape(-1, 1) * I.V[crossing, :]
+            new_c[crossing] = A * I.center[crossing] + m
+            new_V[crossing, :] = A.reshape(-1, 1) * I.generators[crossing, :]
             kept = crossing[h != 0.0]
             if kept.size:
                 error_gens = np.zeros((I.dim, kept.size))
@@ -696,7 +696,7 @@ def _leakyrelu_single_zono(I: Zono, gamma: float) -> Zono:
     # A crossing entry adds the offset m to its center even where its slope
     # A rounds to exactly 1, so that sum is charged whatever the factors.
     if crossing.size or np.any(factor != 1.0):
-        own = radius_after_scaling(factor, offset, I._term_magnitude(), 1.0 + I.V.shape[1],
+        own = radius_after_scaling(factor, offset, I._term_magnitude(), 1.0 + I.num_generators,
                                    np.zeros(I.dim))
         radius = _add_dir(radius, own, 1.0)
     return Zono._trusted(new_c, new_V, rounding_radius=radius)

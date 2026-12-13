@@ -587,8 +587,8 @@ def test_zono_relu_keeps_small_error_generator():
     R = relu_zono_approx(None, [Z], NodeInputs(), RuleOptions())[0]
     # neuron 0 must own a NEW nonzero generator (neuron 1, whose exact lower
     # bound is 0, may legitimately get one too under the outward enclosure)
-    assert R.V.shape[1] >= Z.V.shape[1] + 1, "error generator was dropped"
-    assert np.any(R.V[0, Z.V.shape[1]:] != 0.0), "neuron 0 error generator dropped"
+    assert R.num_generators >= Z.num_generators + 1, "error generator was dropped"
+    assert np.any(R.generators[0, Z.num_generators:] != 0.0), "neuron 0 error generator dropped"
     # semantic check: the point x = 0 maps to relu(0) = 0, which the
     # generator-less (line) approximation cannot represent.
     lb, ub = R.bounds()

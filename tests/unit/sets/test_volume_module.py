@@ -497,11 +497,9 @@ _SETS = {
     'Hexatope': lambda: Hexatope.from_bounds(_column(_LB), _column(_UB)),
     'Octatope': lambda: Octatope.from_bounds(_column(_LB), _column(_UB)),
     'ImageStar': lambda: ImageStar.from_bounds(
-        _LB.reshape(1, 2, 1), _UB.reshape(1, 2, 1), height=1, width=2,
-        num_channels=1),
+        _LB.reshape(1, 2, 1), _UB.reshape(1, 2, 1), shape=(1, 2, 1)),
     'ImageZono': lambda: ImageZono.from_bounds(
-        _LB.reshape(1, 2, 1), _UB.reshape(1, 2, 1), height=1, width=2,
-        num_channels=1),
+        _LB.reshape(1, 2, 1), _UB.reshape(1, 2, 1), shape=(1, 2, 1)),
 }
 
 

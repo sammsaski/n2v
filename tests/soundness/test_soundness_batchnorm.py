@@ -441,11 +441,11 @@ def _bn_low_image(chw, kind, seed=3):
     order = hwc_index(C, H, W)
     c, G = centre[order], gen[order]
     if kind == "ImageZono":
-        return ImageZono(c.reshape(-1, 1), G.copy(), H, W, C), centre, gen
+        return ImageZono(c.reshape(H, W, C), G.copy().reshape(H, W, C, -1)), centre, gen
     A = np.array([[float(v) for v in r] for r in _BN_POLY_A])
     b = np.array([float(v) for v in _BN_POLY_B]).reshape(-1, 1)
-    return (ImageStar(np.hstack([c[:, None], G]), A, b, -np.ones((2, 1)),
-                      np.ones((2, 1)), H, W, C), centre, gen)
+    return (ImageStar(np.hstack([c[:, None], G]).reshape(H, W, C, -1), A, b, -np.ones((2, 1)),
+                      np.ones((2, 1))), centre, gen)
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -535,7 +535,7 @@ def _bn_wide_input(kind, lo, hi, chw=None, seed=0):
         if kind == "Zono":
             return Zono(c, V), points
         C, H, W = chw
-        return ImageZono(c, V, H, W, C), points
+        return ImageZono(c.reshape(H, W, C), V.reshape(H, W, C, -1)), points
     k = n + 2
     rows = np.vstack([np.eye(k), -np.eye(k), row[None, :]])
     d = np.concatenate([np.ones(2 * k), [rhs]]).reshape(-1, 1)
@@ -543,7 +543,7 @@ def _bn_wide_input(kind, lo, hi, chw=None, seed=0):
     if kind == "Star":
         return Star(np.hstack([c, V]), rows, d, *pred), points
     C, H, W = chw
-    return ImageStar(np.hstack([c, V]), rows, d, *pred, H, W, C), points
+    return ImageStar(np.hstack([c, V]).reshape(H, W, C, -1), rows, d, *pred), points
 
 
 @pytest.mark.parametrize("kind", _BN_FLAT_KINDS + ("ImageStar", "ImageZono"))
@@ -1209,7 +1209,7 @@ def test_batchnorm_keeps_the_rounding_radius_of_its_input(kind):
         before = before.affine_map(np.array([3.0]), np.array([-1.0]))
     elif kind == "ImageZono":
         before = before.to_zono().affine_map(np.array([[3.0]]), np.array([-1.0]))
-        before = before.to_image_zono(1, 1, 1)
+        before = ImageZono._from_zono(before, 1, 1, 1)
     else:
         before = before.affine_map(np.array([[3.0]]), np.array([-1.0]))
     exact = 3 * Fraction(third) - 1

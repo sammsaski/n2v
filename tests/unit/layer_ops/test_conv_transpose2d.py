@@ -27,8 +27,7 @@ from n2v.reachability.rule import NodeInputs, RuleOptions
 def _point_imagestar(vec_chw, C, H, W):
     img = vec_chw.reshape(C, H, W).transpose(1, 2, 0)
     flat = img.reshape(-1, 1)
-    return ImageStar.from_bounds(flat, flat, height=H, width=W,
-                                 num_channels=C)
+    return ImageStar.from_bounds(flat, flat, shape=(H, W, C))
 
 
 def _torch_hwc(layer, vec_chw, C, H, W):
@@ -69,8 +68,7 @@ class TestConvTranspose2dStar:
 
         img_lb = lb.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
         img_ub = ub.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
-        s = ImageStar.from_bounds(img_lb, img_ub, height=H, width=W,
-                                  num_channels=C)
+        s = ImageStar.from_bounds(img_lb, img_ub, shape=(H, W, C))
         out = reach_layer(layer, [s], 'approx')[0]
         lo, hi = out.bounds()
         lo = np.asarray(lo).flatten()
@@ -96,7 +94,7 @@ class TestConvTranspose2dZono:
         layer = nn.ConvTranspose2d(C, 2, 3, stride=2)
         vec = np.arange(C * H * W, dtype=np.float64) / 5.0
         img = vec.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
-        z = ImageZono(img, np.zeros((C * H * W, 0)), H, W, C)
+        z = ImageZono(img.reshape(H, W, C), np.zeros((C * H * W, 0)).reshape(H, W, C, -1))
         out = reach_layer(layer, [z], 'approx')[0]
         lo, hi = out.bounds()
         expected = _torch_hwc(layer, vec, C, H, W)
@@ -117,10 +115,8 @@ def _image(kind):
     C, H, W = _CHW
     lo = np.arange(C * H * W, dtype=np.float64).reshape(H, W, C) / 8.0
     if kind == "ImageStar":
-        return ImageStar.from_bounds(lo, lo + 0.25, height=H, width=W,
-                                     num_channels=C)
-    return ImageZono.from_bounds(lo, lo + 0.25, height=H, width=W,
-                                 num_channels=C)
+        return ImageStar.from_bounds(lo, lo + 0.25, shape=(H, W, C))
+    return ImageZono.from_bounds(lo, lo + 0.25, shape=(H, W, C))
 
 
 def _rule(kind):
@@ -239,9 +235,9 @@ def test_rule_whose_result_overflows_raises_value_error(kind):
     if kind == "ImageStar":
         V = np.concatenate([center[..., None], np.ones((2, 2, 1, 1))], axis=3)
         s = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), -np.ones((1, 1)),
-                      np.ones((1, 1)), height=2, width=2, num_channels=1)
+                      np.ones((1, 1)))
     else:
-        s = ImageZono(center.reshape(-1, 1), np.ones((4, 1)), 2, 2, 1)
+        s = ImageZono(center.reshape(2, 2, 1), np.ones((4, 1)).reshape(2, 2, 1, -1))
     with pytest.raises(ValueError, match="overflows") as raised:
         _rule(kind)(layer, [s], NodeInputs(), RuleOptions())
     assert raised.type is ValueError

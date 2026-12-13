@@ -1,8 +1,15 @@
-"""The product of two sets: `scale * (left @ right)` where both operands
-depend on the input, as the products Q @ K^T and A @ V of an attention block.
+"""MatMul: the matrix product of two operands.
 
-A product of two sets is not an affine map, so no rule here returns the
-exact image. Each rule reads the interval of every entry of both operands,
+The product with a constant matrix (x @ W or W @ x) is an affine map of the
+set, the exact image for a Star, a Zono, a Hexatope and an Octatope. The
+constant is `node.operands[0]`, and `node.position` is 1 where it is the
+first operand of the node. A flat set stands for its tensor in row-major
+order: with the tracked shape `node.shapes[0]`, W is applied to every matrix
+of the leading axes.
+
+The product of two sets, `scale * (left @ right)` where both operands depend
+on the input, as the products Q @ K^T and A @ V of an attention block, is
+not an affine map, so no rule returns its exact image. Each approx rule reads the interval of every entry of both operands,
 multiplies the two boxes with an interval matrix product in midpoint and
 radius form, and returns the result as a box. The result holds
 `scale * (x @ y)` for every member x of the left operand and every member y
@@ -31,7 +38,7 @@ import numpy as np
 
 from n2v.errors import UnsupportedError
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets import Star, Zono, Box
+from n2v.sets import Box, Star, Zono
 from n2v.sets._rounding import widened
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
 from n2v.utils.ns_certificate import _add_dir, _mul_dir, rounded_sum_error
@@ -147,6 +154,156 @@ def _reject_unimplemented_mode(mode: str) -> None:
         raise ValueError(f"unknown bilinear_matmul mode {mode!r}")
 
 
+def _operand_shapes(node: NodeInputs) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
+    """The tensor shapes of the left and the right operand of a product of
+    two sets.
+
+    Raises:
+        NotImplementedError: The shapes are not tracked.
+    """
+    if len(node.shapes) < 2:
+        raise NotImplementedError(
+            "MatMul of two computed sets: the tensor shapes of its operands are not tracked; "
+            "give input_shape")
+    return node.shapes[0], node.shapes[1]
+
+
+def _matmul_by_constant(sets: List, node: NodeInputs) -> List:
+    """The sets times the constant matrix of the node, each by its own
+    affine map, which bounds its rounding.
+
+    Raises:
+        NotImplementedError: A constant of more than two axes; W @ x on a
+            set that is not one column of W's size, without a tracked shape.
+        ValueError: The tracked shape does not have the set's number of
+            entries, or does not fit the matrix.
+    """
+    weight = np.asarray(node.operands[0]).astype(np.float64)
+    constant_first = node.position == 1
+    in_shape = node.shapes[0] if node.shapes else None
+
+    # A 1-D operand contracts that axis (vector dot). It is promoted to 2-D,
+    # (K,) -> (K, 1) on the right and (K,) -> (1, K) on the left; squeezing
+    # the contracted axis does not reorder the remaining entries.
+    while weight.ndim > 2 and weight.shape[0] == 1:
+        weight = weight[0]
+    if weight.ndim > 2:
+        raise NotImplementedError(
+            f"ONNX MatMul with {weight.ndim}-D weight of shape {weight.shape} not supported")
+    if weight.ndim == 1:
+        weight = weight.reshape(1, -1) if constant_first else weight.reshape(-1, 1)
+
+    size = sets[0].dim
+    if constant_first:
+        # y = W (M, K) @ x (..., K, N): on the flat set, one copy of
+        # kron(W, I_N) for every index of the leading axes. Written through
+        # the x @ W' path below, with W' the transpose of that matrix.
+        K = weight.shape[1]
+        if size == K:
+            eff = weight        # x is one column of K entries
+        else:
+            if in_shape is None:
+                raise NotImplementedError(
+                    f"MatMul(W, x) with W of shape {weight.shape} on a set of {size} entries: "
+                    f"the tensor shape of x is not tracked, so the columns and the leading axes "
+                    f"of x cannot be told apart; give input_shape")
+            in_shape = tuple(int(v) for v in in_shape)
+            if int(np.prod(in_shape)) != size:
+                raise ValueError(
+                    f"the tracked shape {in_shape} of the MatMul input does not have the "
+                    f"{size} entries of the set")
+            if len(in_shape) < 2 or in_shape[-2] != K:
+                raise ValueError(
+                    f"MatMul(W, x) shape mismatch: weight {weight.shape} vs data {in_shape}")
+            copies = int(np.prod(in_shape[:-2]))
+            eff = np.kron(np.eye(copies), np.kron(weight, np.eye(in_shape[-1])))
+        weight = eff.T
+        in_shape = None  # the expansion below is for a constant on the right
+
+    # Batched MatMul: data (1, R, K) @ W (K, M) applies W per row. On the
+    # flat set (dim R*K) this is the block-diagonal affine map kron(I_R, W^T).
+    if in_shape is not None:
+        entries = int(np.prod(in_shape))
+        if entries != size:
+            raise ValueError(
+                f"the tracked shape {tuple(in_shape)} of the MatMul input does not have the "
+                f"{size} entries of the set")
+        rows = entries // int(weight.shape[0])
+        if rows * weight.shape[0] != entries:
+            raise ValueError(
+                f"MatMul shape mismatch: input {in_shape} vs weight {weight.shape}")
+        if rows > 1:
+            weight = np.kron(np.eye(rows), weight.T).T
+
+    # y = x @ W is y = W^T x on the column of entries.
+    transposed = np.ascontiguousarray(weight.T)
+    if all(type(s) is Star for s in sets):
+        return Star._affine_map_each(sets, transposed, None)
+    return [s.affine_map(transposed) for s in sets]
+
+
+def _other_operand(node: NodeInputs):
+    """The second operand of the node: a constant matrix or a list of sets.
+
+    Raises:
+        NotImplementedError: The node gives no second operand.
+    """
+    if not node.operands:
+        raise NotImplementedError("MatMul: the node gives no second operand")
+    return node.operands[0]
+
+
+def _refuse_two_sets(node: NodeInputs) -> None:
+    if isinstance(_other_operand(node), list):
+        raise UnsupportedError(
+            "The exact method has no rule for the matrix product of two computed sets. "
+            "Pass layer_methods={'MatMul': 'approx'}")
+
+
+def matmul_star_exact(layer, sets: List[Star], node: NodeInputs, options: RuleOptions) -> List[Star]:
+    """MatMul of stars and a constant matrix: the exact image.
+
+    Args:
+        layer: Not read.
+        sets: The input stars.
+        node: operands[0] is the constant matrix. position is 1 where it is
+            the first operand of the node (W @ x). shapes[0] is the tracked
+            shape of the tensor of sets, where it is known.
+        options: Not read.
+
+    Returns:
+        One star per input star.
+
+    Raises:
+        UnsupportedError: The other operand is a list of sets.
+        NotImplementedError: The node gives no second operand.
+        NotImplementedError, ValueError: As _matmul_by_constant.
+    """
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
+def matmul_zono_exact(layer, sets: List[Zono], node: NodeInputs, options: RuleOptions) -> List[Zono]:
+    """MatMul of zonotopes and a constant matrix: the exact image. Arguments
+    and refusals as in matmul_star_exact."""
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
+def matmul_hexatope_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) -> List:
+    """MatMul of hexatopes and a constant matrix: the exact image. Arguments
+    and refusals as in matmul_star_exact."""
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
+def matmul_octatope_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) -> List:
+    """MatMul of octatopes and a constant matrix: the exact image. Arguments
+    and refusals as in matmul_star_exact."""
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
 def _refuse_other_classes(rule: str, cls: type, left: Sequence, right: Sequence) -> None:
     """Raise UnsupportedError unless every set of both operand lists is of
     the class `cls` itself. A set of another family, a subclass, an image
@@ -193,6 +350,9 @@ def matmul_box_approx(
     so the Box holds the product in exact arithmetic; a Box carries no
     rounding radius.
 
+    A constant matrix in `operands[0]` gives the interval image of each Box
+    under that matrix instead (_matmul_by_constant), which holds the image.
+
     Args:
         layer: Not read; the product of two sets has no parameters.
         sets: The left operands, a list of Boxes.
@@ -217,11 +377,13 @@ def matmul_box_approx(
             shape whose entries are not the set's or that has fewer than two
             axes.
     """
+    if not isinstance(_other_operand(node), list):
+        return _matmul_by_constant(sets, node)
     mode = node.arguments.get("mode", "concretize")
     _reject_unimplemented_mode(mode)
     right_boxes = node.operands[0]
     _refuse_other_classes("matmul_box_approx", Box, sets, right_boxes)
-    left_shape, right_shape = node.shapes[0], node.shapes[1]
+    left_shape, right_shape = _operand_shapes(node)
     scale = node.constants.get("scale", 1.0)
     if len(sets) != len(right_boxes):
         raise ValueError(
@@ -278,11 +440,13 @@ def matmul_zono_approx(
             of the product that overflows (no zonotope holds an infinite
             interval).
     """
+    if not isinstance(_other_operand(node), list):
+        return _matmul_by_constant(sets, node)
     mode = node.arguments.get("mode", "concretize")
     _reject_unimplemented_mode(mode)
     right_zonos = node.operands[0]
     _refuse_other_classes("matmul_zono_approx", Zono, sets, right_zonos)
-    left_shape, right_shape = node.shapes[0], node.shapes[1]
+    left_shape, right_shape = _operand_shapes(node)
     scale = node.constants.get("scale", 1.0)
     if len(sets) != len(right_zonos):
         raise ValueError(
@@ -354,11 +518,13 @@ def matmul_star_approx(
             `Star.with_finite_predicate_box`; an entry of the product that
             overflows.
     """
+    if not isinstance(_other_operand(node), list):
+        return _matmul_by_constant(sets, node)
     mode = node.arguments.get("mode", "concretize")
     _reject_unimplemented_mode(mode)
     right_stars = node.operands[0]
     _refuse_other_classes("matmul_star_approx", Star, sets, right_stars)
-    left_shape, right_shape = node.shapes[0], node.shapes[1]
+    left_shape, right_shape = _operand_shapes(node)
     scale = node.constants.get("scale", 1.0)
     if len(sets) != len(right_stars):
         raise ValueError(

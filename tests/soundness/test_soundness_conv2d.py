@@ -240,9 +240,9 @@ def _few_var_inputs(chw, seed, count=2, bits=20):
         lb, ub, A, b = _star_predicate(rng, index, k)
         box_A = np.vstack([np.eye(k), -np.eye(k)])
         V = np.hstack([c[order][:, None], G[order]])
-        star = ImageStar(V, A, b.reshape(-1, 1), lb.reshape(-1, 1),
-                         ub.reshape(-1, 1), height=H, width=W, num_channels=C)
-        zono = ImageZono(c[order].reshape(-1, 1), G[order].copy(), H, W, C)
+        star = ImageStar(V.reshape(H, W, C, -1), A, b.reshape(-1, 1), lb.reshape(-1, 1),
+                         ub.reshape(-1, 1))
+        zono = ImageZono(c[order].reshape(H, W, C), G[order].copy().reshape(H, W, C, -1))
         out.append((star, zono, c, G, (A, b), (box_A, np.ones(2 * k))))
     return out
 
@@ -514,9 +514,9 @@ def _sets_on_four_variables(chw, seed, bits=20):
         A = np.vstack([np.eye(k), -np.eye(k), row])
         b = np.concatenate([ub, -lb, [rhs]])
         V = np.hstack([c[order][:, None], G[order]])
-        star = ImageStar(V, A, b.reshape(-1, 1), lb.reshape(-1, 1),
-                         ub.reshape(-1, 1), height=H, width=W, num_channels=C)
-        zono = ImageZono(c[order].reshape(-1, 1), G[order].copy(), H, W, C)
+        star = ImageStar(V.reshape(H, W, C, -1), A, b.reshape(-1, 1), lb.reshape(-1, 1),
+                         ub.reshape(-1, 1))
+        zono = ImageZono(c[order].reshape(H, W, C), G[order].copy().reshape(H, W, C, -1))
         out.append((star, zono, c, G, (A, b), cube))
     return out
 
@@ -797,7 +797,7 @@ def _stored_vertices(s):
         lo, hi = s.predicate_lb.reshape(-1), s.predicate_ub.reshape(-1)
         rows = R.matrix(s.C.tolist()), R.vector(s.d.reshape(-1))
     else:
-        c, G = s.c.reshape(-1), s.V
+        c, G = s.center.reshape(-1), s.generators.reshape(s.dim, -1)
         lo, hi = -np.ones(G.shape[1]), np.ones(G.shape[1])
         rows = [], []
     out = []
@@ -847,8 +847,8 @@ def _rounded_input(kind, case):
             weight = torch.tensor([0.1, 1.0 / 3.0], dtype=torch.float64).reshape(C, 1, 1, 1)
         with torch.no_grad():
             layer.weight.copy_(weight)
-        s = (ImageStar.from_bounds(lo, hi, H, W, C) if kind == "ImageStar"
-             else ImageZono.from_bounds(lo, hi, H, W, C))
+        s = (ImageStar.from_bounds(lo, hi, shape=(H, W, C)) if kind == "ImageStar"
+             else ImageZono.from_bounds(lo, hi, shape=(H, W, C)))
         if np.any(s.rounding_radius):
             pytest.fail("test setup: the input set carries a rounding radius")
         return s, _stored_vertices(s), layer
@@ -856,8 +856,8 @@ def _rounded_input(kind, case):
         lo = (1e8 if case == "own-rounding" else 0.3) + 0.3 * np.arange(n) + 0.1
         hi = lo.copy()
         hi[list(_WIDE)] += 0.5
-        s = (ImageStar.from_bounds(lo, hi, H, W, C) if kind == "ImageStar"
-             else ImageZono.from_bounds(lo, hi, H, W, C))
+        s = (ImageStar.from_bounds(lo, hi, shape=(H, W, C)) if kind == "ImageStar"
+             else ImageZono.from_bounds(lo, hi, shape=(H, W, C)))
         layer = nn.Conv2d(C, 1, 1).double()
         with torch.no_grad():
             layer.weight.copy_(torch.tensor([0.1, -0.1]).reshape(1, C, 1, 1))
@@ -869,17 +869,17 @@ def _rounded_input(kind, case):
     f = np.array([0.7, 1.3, -0.45, 1.55, 2.1, -1.35, 0.55, 1.85])
     B = 1e8 + 0.1 * np.arange(1, n + 1)
     if kind == "ImageStar":
-        s0 = ImageStar.from_bounds(lo, hi, H, W, C)
+        s0 = ImageStar.from_bounds(lo, hi, shape=(H, W, C))
         s = s0.affine_map(f, B).affine_map(np.ones(n), -B)
     else:
         s0 = Zono.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
         s = s0.affine_map(np.diag(f), B).affine_map(np.eye(n), -B)
-        s = s.to_image_zono(H, W, C)
+        s = ImageZono._from_zono(s, H, W, C)
     if not np.any(s.rounding_radius):
         pytest.fail("test setup: the input set carries no rounding radius")
     points = [[R.frac(fi) * x for fi, x in zip(f, v)]
               for v in _stored_vertices(s0 if kind == "ImageStar"
-                                        else s0.to_image_zono(H, W, C))]
+                                        else ImageZono._from_zono(s0, H, W, C))]
     layer = nn.Conv2d(C, C, 1, bias=False).double()
     with torch.no_grad():
         layer.weight.copy_(-torch.eye(C, dtype=torch.float64).reshape(C, C, 1, 1))

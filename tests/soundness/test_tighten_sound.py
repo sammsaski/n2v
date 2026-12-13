@@ -330,7 +330,7 @@ def test_contract_input_boxes_outward_of_exact(seed, engine_device):
                             np.array([0.5, 1.0, 1.0]))
     root, _ = relaxed_reach(S_in, extract_layers(net), {}, bound_mode="box")
     assert root.C.size > 0
-    k0 = S_in.nVar
+    k0 = S_in.num_generators
 
     (clb, cub, empty), = contract_input_boxes(
         [(root.C, root.d)], [(root.predicate_lb, root.predicate_ub)], k0)
@@ -338,7 +338,7 @@ def test_contract_input_boxes_outward_of_exact(seed, engine_device):
     # exact range of each input dim over P (HiGHS on the alpha-space objectives)
     objectives, flags = [], []
     for i in range(k0):
-        e = np.zeros(root.nVar)
+        e = np.zeros(root.num_generators)
         e[i] = 1.0
         objectives.extend([e, e])
         flags.extend([True, False])
@@ -595,7 +595,7 @@ def test_population_bounds_hold_the_exact_range(warm, engine_device):
              _relaxed_star(), _no_rows_star()]
     warm_arg = None
     if warm == "warm":
-        warm_arg = [None if S.nVar == 0 else _arbitrary_warm(S)
+        warm_arg = [None if S.num_generators == 0 else _arbitrary_warm(S)
                     for S in stars]
         warm_arg[4] = None              # a solved star with no warm entry
     res = neuron_bounds_population(stars, warm=warm_arg)
@@ -603,7 +603,7 @@ def test_population_bounds_hold_the_exact_range(warm, engine_device):
     for j, (S, r) in enumerate(zip(stars, res)):
         assert r is not None, f"star {j}: no result"
         lb, ub, duals = r
-        if S.nVar == 0:
+        if S.num_generators == 0:
             assert np.array_equal(np.asarray(lb).reshape(-1), S.V[:, 0])
             assert np.array_equal(np.asarray(ub).reshape(-1), S.V[:, 0])
             continue
@@ -908,8 +908,8 @@ def _witness_at(S, S_in, x):
     from n2v.refine.types import Witness
 
     a_in = np.linalg.solve(S_in.V[:, 1:], np.asarray(x) - S_in.V[:, 0])
-    alpha = np.zeros(S.nVar)
-    alpha[:S_in.nVar] = a_in
+    alpha = np.zeros(S.num_generators)
+    alpha[:S_in.num_generators] = a_in
     return Witness(alpha, 1.0, 0, "faithful")
 
 

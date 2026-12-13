@@ -1,8 +1,14 @@
 """
 Pow(x, p): the power of a set by a constant whole exponent p.
 
-The exponent is a constant of the graph node, not an attribute of a module,
-so the graph walk reads it and hands it over in `node.constants['exponent']`.
+The exponent is a constant of the graph node, not an attribute of a module.
+The graph walk hands it over as the second operand of the node,
+`node.operands[0]`: an array that must hold one whole number in every entry,
+and whose shape may broadcast the base to a larger tensor, read from the
+tracked shape of the base. A caller without a graph gives the whole number
+itself in `node.constants['exponent']`. The exponents 0 and 1 are answered
+without a relaxation: x ** 1 is the set itself and x ** 0 is the constant 1,
+which has a rule for stars only.
 All Pow nodes of the VNN-COMP corpus are of this form (p = 2 for ml4acopf,
 collins and smart_turn, p = 3 for nn4sys pensieve); the base is always a
 computed set, and there is no exponential form `c ** x`.
@@ -54,6 +60,7 @@ import numpy as np
 from typing import List, Optional
 
 from n2v.errors import UnsupportedError
+from n2v.reachability.layers._layout import select_entries
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
@@ -146,6 +153,118 @@ def _slope_times(m: np.ndarray, p: int, r: np.ndarray) -> np.ndarray:
 # Star
 # --------------------------------------------------------------------------
 
+def _node_exponent(sets: List, node: NodeInputs):
+    """The sets and the whole exponent of the node. Where the exponent's
+    shape broadcasts the base to a larger tensor, the sets are expanded to
+    it by an exact selection of entries.
+
+    Raises:
+        NotImplementedError: The node gives no exponent; the exponent is a
+            computed set (base ** x); an integer beyond 2**53; of several
+            entries with no tracked shape of the base; not the same in
+            every entry; or no non-negative whole number.
+    """
+    if not node.operands:
+        if 'exponent' not in node.constants:
+            raise NotImplementedError("Pow: the node gives no exponent")
+        return sets, _validate_p(node.constants['exponent'])
+    exponent = node.operands[0]
+    if isinstance(exponent, list) or node.position == 1:
+        raise NotImplementedError(
+            "Pow with a non-constant exponent (base**x) is not supported")
+    exponent = np.asarray(exponent)
+    if exponent.dtype.kind in 'iu' and np.any((exponent > 2 ** 53) | (exponent < -(2 ** 53))):
+        raise NotImplementedError(
+            "Pow with an integer exponent beyond 2**53, which float64 does not hold")
+    exp_arr = exponent.astype(np.float64)
+    if exp_arr.size != 1:
+        first = sets[0]
+        base_shape = node.shapes[0] if node.shapes else None
+        if base_shape is None and isinstance(first, (ImageStar, ImageZono)):
+            base_shape = (1, first.num_channels, first.height, first.width)
+        if base_shape is None:
+            raise NotImplementedError(
+                f"Pow with an exponent of shape {exp_arr.shape}: the tensor shape of the base "
+                f"is not tracked, so the broadcast cannot be read; give input_shape")
+        base_shape = tuple(int(v) for v in base_shape)
+        out_shape = np.broadcast_shapes(base_shape, exp_arr.shape)
+        size = int(np.prod(base_shape))
+        if int(np.prod(out_shape)) != size:
+            rows = np.broadcast_to(np.arange(size).reshape(base_shape), out_shape).flatten()
+            sets = select_entries(sets, rows, size)
+    uniq = np.unique(exp_arr)
+    if uniq.size != 1:
+        raise NotImplementedError(
+            f"Pow with a non-uniform exponent {uniq.tolist()} is not supported")
+    p = float(uniq[0])
+    if not p.is_integer() or p < 0:
+        raise NotImplementedError(
+            f"Pow exponent {p} not supported (only non-negative integers)")
+    return sets, int(p)
+
+
+def _refuse_zero(p: int) -> None:
+    """x ** 0 has a rule for stars only."""
+    if p == 0:
+        raise NotImplementedError("Pow with exponent 0 only supported for star sets")
+
+
+def _constant_one(sets: List) -> List:
+    """x ** 0 on stars and image stars: the constant 1, over the predicate
+    system of each input."""
+    out = []
+    for s in sets:
+        V = np.zeros_like(s.V)
+        if isinstance(s, ImageStar):
+            V[:, :, :, 0] = 1.0
+            out.append(ImageStar(V, s.C, s.d, s.predicate_lb, s.predicate_ub))
+        else:
+            V[:, 0] = 1.0
+            out.append(Star(V, s.C, s.d, s.predicate_lb, s.predicate_ub))
+    return out
+
+
+def pow_star_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) -> List:
+    """x ** p on stars and image stars for p = 1 and p = 0: the exact image,
+    the star itself and the constant 1.
+
+    Args:
+        layer: Not read.
+        sets: The input stars.
+        node: The exponent, as _node_exponent reads it.
+        options: Not read.
+
+    Returns:
+        One star per input star.
+
+    Raises:
+        UnsupportedError: An exponent of 2 or more, whose rule is an
+            over-approximation.
+        NotImplementedError: As _node_exponent.
+    """
+    sets, p = _node_exponent(sets, node)
+    if p == 1:
+        return list(sets)
+    if p == 0:
+        return _constant_one(sets)
+    raise UnsupportedError(
+        f"The exact method has no rule for the power {p} of a star. "
+        f"Pass layer_methods={{'Pow': 'approx'}}")
+
+
+def pow_zono_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) -> List:
+    """x ** 1 on zonotopes and image zonotopes: the zonotope itself. The
+    exponent 0 is refused with NotImplementedError and every other exponent
+    with UnsupportedError. Arguments as in pow_star_exact."""
+    sets, p = _node_exponent(sets, node)
+    if p == 1:
+        return list(sets)
+    _refuse_zero(p)
+    raise UnsupportedError(
+        f"The exact method has no rule for the power {p} of a zonotope. "
+        f"Pass layer_methods={{'Pow': 'approx'}}")
+
+
 def pow_star_approx(layer, sets: List, node: NodeInputs,
                     options: RuleOptions) -> List:
     """x ** p on stars and image stars: an enclosure of the image.
@@ -168,8 +287,8 @@ def pow_star_approx(layer, sets: List, node: NodeInputs,
             the graph node, not an attribute of the module.
         sets: The input stars. An image star is flattened, mapped and
             rebuilt in its own height, width and channels.
-        node: Reads `node.constants['exponent']`, the exponent p, which must
-            be a non-negative whole number. Reads nothing else.
+        node: The exponent p, which must be a non-negative whole number, as
+            _node_exponent reads it.
         options: Reads `options.lp_solver`, the solver asked for the range
             LPs of the entries (None for the solver of the settings; these
             LPs run on HiGHS whatever is asked, since their optima are used
@@ -192,13 +311,17 @@ def pow_star_approx(layer, sets: List, node: NodeInputs,
             estimate over the predicate box, and the rows of the star stay in
             front.
     """
-    p = _validate_p(node.constants['exponent'])
+    sets, p = _node_exponent(sets, node)
+    if p == 1:
+        return list(sets)
+    if p == 0:
+        return _constant_one(sets)
     out = []
     for s in sets:
         star = s.to_star() if isinstance(s, ImageStar) else s
         res = _pow_single_star(star, p, options.lp_solver)
         if isinstance(s, ImageStar):
-            res = res.to_image_star(s.height, s.width, s.num_channels)
+            res = ImageStar._from_star(res, s.height, s.width, s.num_channels)
         out.append(res)
     return out
 
@@ -247,7 +370,7 @@ def _beyond_float64(p: int, i: int, l: float, u: float) -> ValueError:
 def _pow_single_star(I: Star, p: int, lp_solver: str) -> Optional[Star]:
     if I is None or I.dim == 0:
         return I
-    N, n = I.dim, I.nVar
+    N, n = I.dim, I.num_generators
     lbs, ubs = _entry_ranges(I, lp_solver)
     radius_in = np.asarray(I.rounding_radius, dtype=np.float64).reshape(-1)
 
@@ -444,21 +567,24 @@ def pow_zono_approx(layer, sets: List, node: NodeInputs,
             the graph node, not an attribute of the module.
         sets: The input zonotopes. An image zonotope gives an image
             zonotope of the same height, width and channels.
-        node: Reads `node.constants['exponent']`, the exponent p, which must
-            be a non-negative whole number. Reads nothing else.
+        node: The exponent p, which must be a non-negative whole number, as
+            _node_exponent reads it.
         options: Not read.
 
     Returns:
         One zonotope per input zonotope, in the order of the input.
 
     Raises:
-        NotImplementedError: The exponent is not a non-negative whole number;
+        NotImplementedError: The exponent is 0 or no non-negative whole number;
             UnsupportedError (a NotImplementedError) where it is an integer
             that float64 does not hold (an odd one above 2**53, for example).
         ValueError: The range of x ** p on an entry is beyond float64, which
             a zonotope cannot hold.
     """
-    p = _validate_p(node.constants['exponent'])
+    sets, p = _node_exponent(sets, node)
+    if p == 1:
+        return list(sets)
+    _refuse_zero(p)
     out = []
     for z in sets:
         lb, ub = z.bounds()
@@ -495,19 +621,22 @@ def pow_box_exact(layer, sets: List, node: NodeInputs,
         layer: The module of the node. Not read: the exponent is an input of
             the graph node, not an attribute of the module.
         sets: The input boxes.
-        node: Reads `node.constants['exponent']`, the exponent p, which must
-            be a non-negative whole number. Reads nothing else.
+        node: The exponent p, which must be a non-negative whole number, as
+            _node_exponent reads it.
         options: Not read.
 
     Returns:
         One box per input box, in the order of the input.
 
     Raises:
-        NotImplementedError: The exponent is not a non-negative whole number;
+        NotImplementedError: The exponent is 0 or no non-negative whole number;
             UnsupportedError (a NotImplementedError) where it is an integer
             that float64 does not hold (an odd one above 2**53, for example).
     """
-    p = _validate_p(node.constants['exponent'])
+    sets, p = _node_exponent(sets, node)
+    if p == 1:
+        return list(sets)
+    _refuse_zero(p)
     out = []
     for b in sets:
         lo = np.asarray(b.lb, dtype=np.float64).flatten()

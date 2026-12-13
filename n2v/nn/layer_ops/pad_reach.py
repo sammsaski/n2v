@@ -11,8 +11,8 @@ center and generators are moved in the same way: the rules are exact.
 
 The rules answer nn.ZeroPad2d, nn.ConstantPad2d, nn.ReflectionPad2d,
 nn.ReplicationPad2d, nn.CircularPad2d and the two Pad modules that
-onnx2torch builds (OnnxPadStatic, and OnnxPadDynamic with the pads that the
-graph walk resolved and stored on it). Which input entry each output entry
+onnx2torch builds (OnnxPadStatic, and OnnxPadDynamic, whose pads and constant
+are inputs of its node). Which input entry each output entry
 copies is found by torch itself: the layer's pad runs on a tensor of the
 stored indices. A constant that is not finite (the -inf that onnx2torch puts
 in front of an asymmetrically padded MaxPool), a negative amount (torch
@@ -50,13 +50,13 @@ _MODES = ('constant', 'reflect', 'replicate', 'circular')
 
 def _node_constant(node: NodeInputs) -> float:
     """The constant of a Pad node whose constant is an input of the node:
-    node.constants['value'], or 0 when the key is absent, which is the ONNX
-    default for a node without that input.
+    node.constants['constant_value'], or 0 when the key is absent, which is
+    the ONNX default for a node without that input.
 
     Raises:
         ModelError: The value is not one number.
     """
-    value = node.constants.get('value')
+    value = node.constants.get('constant_value')
     if value is None:
         return 0.0
     value = np.asarray(value, dtype=np.float64)
@@ -78,8 +78,8 @@ def _extract_padding(layer: nn.Module, node: NodeInputs) -> Tuple[List[int], str
             axes, an odd number of amounts, a negative amount, a constant
             that is not finite or not a float32 number under the mode
             'constant', or an
-            OnnxPadDynamic whose pads were not resolved to the eight
-            amounts of an (N, C, H, W) tensor.
+            OnnxPadDynamic whose node does not give the eight amounts of an
+            (N, C, H, W) tensor in node.constants['pads'].
         ModelError: The constant of the node is not one number.
         TypeError: The layer is not a pad (possible only on a direct call).
     """
@@ -93,11 +93,11 @@ def _extract_padding(layer: nn.Module, node: NodeInputs) -> Tuple[List[int], str
         # it puts in front of an asymmetrically padded Conv1d holds two.
         pads, mode, value = [int(v) for v in layer.pads], layer.mode, float(layer.constant_value)
     elif isinstance(layer, OnnxPadDynamic):
-        onnx_pads = getattr(layer, 'pads', None)
+        onnx_pads = node.constants.get('pads')
         if onnx_pads is None or len(onnx_pads) != 8:
             raise UnsupportedError(
-                f"Cannot extract pad amounts from {name}; the pads input was not resolved to the 8 "
-                f"entries of an (N, C, H, W) pad")
+                f"Cannot extract pad amounts from {name}; its node does not give the 8 entries of "
+                f"an (N, C, H, W) pad in node.constants['pads']")
         # ONNX order, all begins then all ends: [N, C, top, left] then
         # [N, C, bottom, right]. The module hands torch the reverse order and,
         # in the modes reflect and replicate, drops the amounts of the channel
@@ -187,13 +187,13 @@ def pad_star_exact(layer: nn.Module, sets: List, node: NodeInputs,
     Args:
         layer: The pad module (nn.ZeroPad2d, nn.ConstantPad2d,
             nn.ReflectionPad2d, nn.ReplicationPad2d, nn.CircularPad2d,
-            OnnxPadStatic, or OnnxPadDynamic with the pads that the graph
-            walk resolved and stored on it, in ONNX order). The amounts, the
-            mode and the constant are read from it, except the constant of
-            an OnnxPadDynamic.
+            OnnxPadStatic, or OnnxPadDynamic). The amounts, the mode and the
+            constant are read from it, except the amounts and the constant
+            of an OnnxPadDynamic.
         sets: The input ImageStars.
-        node: For an OnnxPadDynamic, node.constants['value'] is the constant
-            of the node; when the key is absent the constant is 0. Nothing
+        node: For an OnnxPadDynamic, node.constants['pads'] holds the
+            amounts in ONNX order and node.constants['constant_value'] the
+            constant; when that key is absent the constant is 0. Nothing
             else is read.
         options: Not read.
 
@@ -217,11 +217,11 @@ def pad_star_exact(layer: nn.Module, sets: List, node: NodeInputs,
             raise UnsupportedError(
                 f"pad_star_exact pads an ImageStar, not a {type(s).__name__}")
         source, (h, w, c) = _source_entries(pads, mode, value, s.height, s.width, s.num_channels)
-        V = _moved(s.V.reshape(-1, s.nVar + 1), source, 0.0)
+        V = _moved(s.V.reshape(-1, s.num_generators + 1), source, 0.0)
         V[source < 0, 0] = fill
         radius = _moved(s.rounding_radius.reshape(-1, 1), source, 0.0)
         output_sets.append(ImageStar._trusted(
-            V.reshape(h, w, c, s.nVar + 1), s.C, s.d, s.predicate_lb, s.predicate_ub,
+            V.reshape(h, w, c, s.num_generators + 1), s.C, s.d, s.predicate_lb, s.predicate_ub,
             rounding_radius=radius.reshape(h, w, c)))
 
     return output_sets
@@ -244,8 +244,9 @@ def pad_zono_exact(layer: nn.Module, sets: List, node: NodeInputs,
     Args:
         layer: The pad module, as for pad_star_exact.
         sets: The input ImageZonos.
-        node: For an OnnxPadDynamic, node.constants['value'] is the constant
-            of the node; when the key is absent the constant is 0. Nothing
+        node: For an OnnxPadDynamic, node.constants['pads'] holds the
+            amounts in ONNX order and node.constants['constant_value'] the
+            constant; when that key is absent the constant is 0. Nothing
             else is read.
         options: Not read.
 
@@ -267,8 +268,10 @@ def pad_zono_exact(layer: nn.Module, sets: List, node: NodeInputs,
                 f"pad_zono_exact pads an ImageZono, not a {type(z).__name__}")
         source, (h, w, c) = _source_entries(pads, mode, value, z.height, z.width, z.num_channels)
         radius = _moved(z.rounding_radius.reshape(-1, 1), source, 0.0)
+        flat = z.to_zono()
         output_sets.append(ImageZono._trusted(
-            _moved(z.c, source, fill), _moved(z.V, source, 0.0), h, w, c,
+            _moved(flat.center[:, np.newaxis], source, fill),
+            _moved(flat.generators, source, 0.0), h, w, c,
             rounding_radius=radius.reshape(h, w, c)))
 
     return output_sets

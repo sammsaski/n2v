@@ -543,7 +543,7 @@ def test_slice_kernel_on_an_image_set_holds_every_sliced_point(kind, which):
         s, points = constrained_image_star(lo, hi, n=96, seed=6)
     else:
         z, flat_points = _mixed_zono(30, 8, seed=7)
-        s = ImageZono(z.c, z.V, 3, 5, 2)          # stored (H, W, C) = 3x5x2
+        s = ImageZono(z.center.reshape(3, 5, 2), z.generators.reshape(3, 5, 2, -1))          # stored (H, W, C) = 3x5x2
         order = hwc_index(2, 3, 5)
         points = []
         for p in flat_points:                     # stored order -> tensor
@@ -613,16 +613,20 @@ _ALL_KINDS = ["Star", "Zono", "Box", "Hexatope", "Octatope", "ImageStar",
 
 @pytest.mark.parametrize("kind", _ALL_KINDS)
 def test_slice_module_handed_to_reach_layer_is_refused(kind):
-    """``reach_layer`` has no rule for a Slice: its starts, ends, axes and
-    steps live in the graph (``OnnxSlice``) or in attributes the dispatcher
-    does not read (``OnnxSliceV9``). Both modules, under both methods, must
-    raise NotImplementedError for every set type. Catches a Slice module
-    answered as a shape no-op (the identity), whose result keeps every input
-    entry and so holds none of the sliced outputs."""
+    """`reach_layer` handed a Slice module without what the graph gives its
+    rule. An `OnnxSlice` has its starts and ends in the graph, so the bare
+    module must raise NotImplementedError for every set type. An
+    `OnnxSliceV9` holds its slices itself, and a flat set comes without the
+    tensor shape on which its axes are read, so it must raise
+    NotImplementedError for every flat set. On an image set the rule answers
+    it, and `test_slice_of_opset_9_holds_every_output` checks that answer.
+    Both methods are run. Catches a Slice module answered as a shape no-op
+    (the identity), whose result keeps every input entry and so holds none
+    of the sliced outputs."""
     lo, hi = _tensor_box((2, 3, 5), crossing=(0, 7))
     v9 = OnnxSliceV9(starts=np.array([1]), ends=np.array([3]),
                      axes=np.array([3]))
-    for module in (OnnxSlice(), v9):
+    for module in (OnnxSlice(),) if kind.startswith("Image") else (OnnxSlice(), v9):
         for method in ("approx", "exact"):
             with pytest.raises(NotImplementedError):
                 reach_one_layer(module, _any_set(kind, lo, hi), method,

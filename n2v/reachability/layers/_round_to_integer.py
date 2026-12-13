@@ -142,7 +142,7 @@ def star_relaxation(sets: List, function: Callable, error: Tuple[float, float],
     output_sets = []
     for s in sets:
         star = s.to_star() if isinstance(s, ImageStar) else s
-        N, n = star.dim, star.nVar
+        N, n = star.dim, star.num_generators
 
         ranges = _entry_ranges(star, _bound_lp_solver(lp_solver))
         if ranges is None:
@@ -224,7 +224,7 @@ def star_relaxation(sets: List, function: Callable, error: Tuple[float, float],
         result = Star._trusted(new_V, new_C, new_d, new_pred_lb, new_pred_ub,
                                rounding_radius=np.zeros(N))
         if isinstance(s, ImageStar):
-            result = result.to_image_star(
+            result = ImageStar._from_star(result, 
                 s.height, s.width, s.num_channels)
         output_sets.append(result)
     return output_sets
@@ -265,7 +265,7 @@ def zono_relaxation(sets: List, function: Callable, error: Tuple[float, float]) 
         radius = flat.rounding_radius.reshape(-1)
         mid, rad = outward_center_radius(_add_dir(e_lo, -radius, -1.0),
                                          _add_dir(e_hi, radius, 1.0))
-        c = np.asarray(flat.c, dtype=np.float64).reshape(-1)
+        c = flat.center
         c_out = np.where(const, z_lb, c + mid)
         # c + mid is stored rounded to nearest: the exact sum lies between
         # the sum rounded down and the sum rounded up, and the generator of
@@ -273,7 +273,7 @@ def zono_relaxation(sets: List, function: Callable, error: Tuple[float, float]) 
         shift = _add_dir(_add_dir(c, mid, 1.0), -_add_dir(c, mid, -1.0), 1.0)
         generator = _add_dir(rad, shift, 1.0)
         _require_finite(c_out, np.where(const, 0.0, generator))
-        old = flat.V.copy()
+        old = flat.generators.copy()
         old[const] = 0.0
         new = np.zeros((c.size, vary.size))
         new[vary, np.arange(vary.size)] = generator[vary]
@@ -282,7 +282,7 @@ def zono_relaxation(sets: List, function: Callable, error: Tuple[float, float]) 
         result = Zono._trusted(c_out.reshape(-1, 1), np.hstack([old, new]),
                                rounding_radius=np.zeros(c.size))
         if isinstance(z, ImageZono):
-            result = result.to_image_zono(z.height, z.width, z.num_channels)
+            result = ImageZono._from_zono(result, z.height, z.width, z.num_channels)
         output_sets.append(result)
     return output_sets
 

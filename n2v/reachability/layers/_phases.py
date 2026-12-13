@@ -164,7 +164,7 @@ def phase_sliver_star(I: Star, index: int, row_scale: float, width: float) -> St
         new_pred_ub = np.vstack([I.predicate_ub, [[t_ub]]])
     else:
         # no predicate box to carry the bounds of t: add them as rows
-        rows = np.zeros((2, I.nVar + 1))
+        rows = np.zeros((2, I.num_generators + 1))
         rows[0, -1] = -1.0
         rows[1, -1] = 1.0
         new_C = np.vstack([new_C, rows])
@@ -190,7 +190,7 @@ def thin_neuron_side(I: Star, index: int, xmin: float, xmax: float,
     """
     solver = _bound_lp_solver(lp_solver)
     c = I.V[index, 0]
-    row = I.V[index, 1:I.nVar + 1].reshape(1, -1)
+    row = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
     for side, raw_on_side, a, b in ((1, xmin + pad_lo >= 0, row, -c),
                                     (-1, xmax - pad_hi <= 0, -row, c)):
         if raw_on_side:

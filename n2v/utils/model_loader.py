@@ -22,6 +22,7 @@ from n2v.utils.onnx_resize import COORDINATE_RULES, NEAREST_RULES, is_block_copy
 
 # Registers QuantizeLinear/DequantizeLinear converters with onnx2torch (it
 # ships none), letting QDQ-quantized models convert. Import for side effect.
+from n2v.utils import onnx_modules  # noqa: F401
 from n2v.utils import quant_converters  # noqa: F401
 
 # Opset to upgrade old models to when onnx2torch lacks a converter for
@@ -434,17 +435,23 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
         does not.
 
     Raises:
-        UnsupportedError: An input of the file is not a floating tensor.
+        UnsupportedError: An input of the file is not a floating tensor, or
+            onnxruntime cannot run the file.
+        ModelError: The module raises on an input that onnxruntime answers.
     """
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
-    session = ort.InferenceSession(str(onnx_path), options, providers=['CPUExecutionProvider'])
+    try:
+        session = ort.InferenceSession(str(onnx_path), options, providers=['CPUExecutionProvider'])
+    except Exception as exc:  # noqa: BLE001 — onnxruntime raises classes of its own
+        raise UnsupportedError(
+            f"onnxruntime cannot run {onnx_path}: {str(exc).splitlines()[0]}") from exc
     inputs = session.get_inputs()
     for declared in inputs:
         if declared.type not in _ORT_INPUT_TYPES:
             raise UnsupportedError(
-                f"input {declared.name!r} of {onnx_path} has type {declared.type}; the "
-                f"comparison draws floating inputs only")
+                f"input {declared.name!r} of {onnx_path} has type {declared.type} and the "
+                f"comparison with onnxruntime draws floating inputs only")
     rng = np.random.default_rng(seed)
     worst = 0.0
     for _ in range(n_points):
@@ -452,10 +459,19 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
                                                         for d in declared.shape]
                                             ).astype(_ORT_INPUT_TYPES[declared.type])
                  for declared in inputs}
-        expected = np.concatenate([np.asarray(out, dtype=np.float64).ravel()
-                                   for out in session.run(None, feeds)])
-        with torch.no_grad():
-            returned = model(*[torch.from_numpy(feeds[declared.name]) for declared in inputs])
+        try:
+            answers = session.run(None, feeds)
+        except Exception as exc:  # noqa: BLE001 — onnxruntime raises classes of its own
+            raise UnsupportedError(
+                f"onnxruntime cannot run {onnx_path}: {str(exc).splitlines()[0]}") from exc
+        expected = np.concatenate([np.asarray(out, dtype=np.float64).ravel() for out in answers])
+        try:
+            with torch.no_grad():
+                returned = model(*[torch.from_numpy(feeds[declared.name]) for declared in inputs])
+        except Exception as exc:  # noqa: BLE001 — whatever the forward of a module raises
+            raise ModelError(
+                f"the module loaded from {onnx_path} raises {type(exc).__name__} on an input that "
+                f"onnxruntime answers: {str(exc).splitlines()[0]}") from exc
         if isinstance(returned, torch.Tensor):
             returned = (returned,)
         got = np.concatenate([out.double().numpy().ravel() for out in returned])
@@ -470,7 +486,7 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
 
 def load_onnx(
     onnx_path: Union[str, Path],
-    check_onnxruntime: bool = False,
+    check_onnxruntime: bool = True,
 ) -> nn.Module:
     """
     Load an ONNX model and convert it to a PyTorch module in eval mode.
@@ -487,18 +503,21 @@ def load_onnx(
         onnx_path: Path to the ONNX file.
         check_onnxruntime: Compare the loaded module with onnxruntime on
             random inputs (compare_with_onnxruntime) and refuse a module
-            that differs by more than float32 rounding. Off by default.
+            that differs by more than float32 rounding. On by default.
 
     Returns:
         The module, in eval mode. Its `meta['onnx_input_shape']` is the
-        input shape the file declares (None for an open axis), or None for
-        a file with several inputs.
+        input shape the file declares (None for an open axis) and its
+        `meta['onnx_input_dtype']` the number type of that input, such as
+        'float32'. Both are None for a file with several inputs.
 
     Raises:
         FileNotFoundError: The file does not exist.
         UnsupportedError: A node the converter misreads or has no rule for.
         ModelError: With check_onnxruntime, a module that differs from
-            onnxruntime.
+            onnxruntime or raises where onnxruntime answers.
+        UnsupportedError: With check_onnxruntime, a file that onnxruntime
+            cannot run or with an input that is not a floating tensor.
     """
     onnx_path = Path(onnx_path)
     if not onnx_path.exists():
@@ -509,8 +528,9 @@ def load_onnx(
     onnx.checker.check_model(onnx_model)
     _refuse_misread_nodes(onnx_model)
     initializers = {init.name for init in onnx_model.graph.initializer}
+    inputs = [value for value in onnx_model.graph.input if value.name not in initializers]
     declared = [tuple(d.dim_value if d.dim_value > 0 else None for d in value.type.tensor_type.shape.dim)
-                for value in onnx_model.graph.input if value.name not in initializers]
+                for value in inputs]
 
     # Transformer-style models (vit) compute reshape/transpose targets
     # with Shape / ConstantOfShape ops that the set-based reach cannot
@@ -555,14 +575,21 @@ def load_onnx(
     # The input shape the file declares, None for an open axis. The reach
     # reads it for the tensor an input set stands for.
     pytorch_model.meta['onnx_input_shape'] = declared[0] if len(declared) == 1 else None
+    # The number type of that input, which the record of a run states.
+    element = inputs[0].type.tensor_type.elem_type if len(inputs) == 1 else 0
+    pytorch_model.meta['onnx_input_dtype'] = (
+        helper.tensor_dtype_to_np_dtype(element).name if element else None)
 
     if check_onnxruntime:
-        difference = compare_with_onnxruntime(onnx_path, pytorch_model)
+        without = f"load_onnx({str(onnx_path)!r}, check_onnxruntime=False) loads it without the comparison"
+        try:
+            difference = compare_with_onnxruntime(onnx_path, pytorch_model)
+        except (UnsupportedError, ModelError) as exc:
+            raise type(exc)(f"{exc}. {without}") from exc
         if not difference <= _ONNXRUNTIME_TOLERANCE:
             raise ModelError(
                 f"the module loaded from {onnx_path} differs from onnxruntime by {difference:.3g} "
-                f"(relative, on random inputs), more than {_ONNXRUNTIME_TOLERANCE:g}: the "
-                f"conversion does not compute the file's function")
+                f"(relative, on random inputs), more than {_ONNXRUNTIME_TOLERANCE:g}. {without}")
 
     return pytorch_model
 

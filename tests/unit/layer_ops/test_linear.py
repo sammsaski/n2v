@@ -18,7 +18,7 @@ def _image_set(kind, height, width, channels):
     [-1/2, 1/2] in every entry."""
     lo = np.full((height, width, channels), -0.5)
     cls = ImageStar if kind == "ImageStar" else ImageZono
-    return cls.from_bounds(lo, -lo, height, width, channels)
+    return cls.from_bounds(lo, -lo, shape=(height, width, channels))
 
 
 _FLAT_RULES = {

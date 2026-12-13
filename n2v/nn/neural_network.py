@@ -5,14 +5,18 @@ Wraps PyTorch models to enable reachability analysis and verification.
 """
 
 import itertools
+from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
 import torch.fx as fx
 
-from n2v.nn.reach import _function_node_to_module, network_breakdown, reach_pytorch_model
+from n2v.nn.reach import (
+    _function_node_to_module, network_breakdown, reach_pytorch_model, trace_model,
+)
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.utils.model_loader import load_onnx
 from n2v.utils.model_preprocessing import refuse_training_mode
 
 
@@ -30,13 +34,16 @@ class NeuralNetwork:
         weight_dtypes: The floating types of the model's parameters and
             buffers, read once here (for example (torch.float32,)); empty
             for a model without one.
-        layers: List of individual layers, populated lazily on first
-            access. Triggers ``torch.fx.symbolic_trace`` on the model,
-            which can fail for models with data-dependent control flow
-            (e.g. ``if x.dim() == 2:``). Probabilistic verification
-            methods (``flow_matching`` / ``conformal``) never read this
-            attribute, so wrapping an untraceable model is fine as long
-            as you don't call sound methods on it.
+        graph: The model as a torch.fx graph, traced on the first read and
+            kept. The sound reach, the printed breakdown and `layers` read
+            this one graph, so the layer references that are printed are
+            those of every run. Tracing can fail for models with
+            data-dependent control flow (e.g. ``if x.dim() == 2:``).
+            Probabilistic verification methods (``flow_matching`` /
+            ``conformal``) never read it, so wrapping an untraceable model
+            is fine as long as you don't call sound methods on it.
+        layers: List of individual layers of a model that is a chain,
+            read from `graph` on the first access.
         input_size: Expected input size
         output_size: Output size
     """
@@ -57,6 +64,7 @@ class NeuralNetwork:
         self.weight_dtypes: Tuple[torch.dtype, ...] = tuple(sorted(
             {t.dtype for t in itertools.chain(model.parameters(), model.buffers())
              if t.is_floating_point()}, key=str))
+        self._graph: Optional[fx.GraphModule] = None
         self._layers_cache: Optional[List[nn.Module]] = None
 
         # Determine input/output sizes
@@ -66,53 +74,50 @@ class NeuralNetwork:
         if input_size is not None:
             self._validate_input_size(input_size)
 
-    @property
-    def layers(self) -> List[nn.Module]:
-        """Lazily-populated list of layers from ``torch.fx.symbolic_trace``.
-
-        Raises ``TypeError`` on first access if the model has
-        data-dependent control flow (or other torch.fx-untraceable
-        constructs). Probabilistic methods never touch this property —
-        only sound methods need a per-layer inventory.
+    @classmethod
+    def from_onnx(cls, onnx_path: Union[str, Path], *,
+                  check_onnxruntime: bool = True) -> 'NeuralNetwork':
         """
-        if self._layers_cache is None:
-            self._layers_cache = self._extract_layers(self.model)
-        return self._layers_cache
-
-    def _extract_layers(self, model: nn.Module) -> List[nn.Module]:
-        """
-        Extract individual layers from the model using torch.fx tracing.
-
-        Traces the model's forward() to capture all operations including
-        functional calls (e.g., ``F.relu``).
+        The NeuralNetwork of an ONNX file, loaded by `load_onnx`.
 
         Args:
-            model: PyTorch model
-
-        Returns:
-            List of layers
+            onnx_path: Path to the ONNX file.
+            check_onnxruntime: Compare the loaded module with onnxruntime
+                on random inputs and refuse a module that differs by more
+                than float32 rounding. On by default.
 
         Raises:
-            TypeError: If the model cannot be traced by torch.fx
+            FileNotFoundError, UnsupportedError, ModelError: As `load_onnx`
+                raises them.
         """
-        # GraphModules (from onnx2torch or prior tracing)
-        #   already have a graph
-        if isinstance(model, fx.GraphModule):
-            return self._extract_layers_from_graph(model)
+        return cls(load_onnx(onnx_path, check_onnxruntime=check_onnxruntime))
 
-        try:
-            gm = torch.fx.symbolic_trace(model)
-            return self._extract_layers_from_graph(gm)
-        except Exception as e:
-            raise TypeError(
-                f"n2v requires models to be traceable by torch.fx. "
-                f"Models with data-dependent control flow (e.g., "
-                f"'if x.sum() > 0') or inline module instantiation "
-                f"(e.g., 'nn.ReLU()(x)') are not supported. "
-                f"For inline activations, use functional equivalents "
-                f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
-                f"Tracing failed with: {e}"
-            ) from e
+    @property
+    def graph(self) -> fx.GraphModule:
+        """The model as a torch.fx graph, traced on the first read and kept.
+
+        Raises:
+            TypeError: torch.fx cannot trace the model (data-dependent
+                control flow, for example). Probabilistic methods never
+                read the graph.
+        """
+        if self._graph is None:
+            self._graph = trace_model(self.model)
+        return self._graph
+
+    @property
+    def layers(self) -> List[nn.Module]:
+        """The layers of a model that is a chain, read from `graph` on the
+        first access.
+
+        Raises:
+            TypeError: torch.fx cannot trace the model.
+            NotImplementedError: The model is not a chain, or an operation
+                has no layer.
+        """
+        if self._layers_cache is None:
+            self._layers_cache = self._extract_layers_from_graph(self.graph)
+        return self._layers_cache
 
     def _extract_layers_from_graph(
         self, gm: fx.GraphModule,
@@ -265,7 +270,7 @@ class NeuralNetwork:
                     f"input_shape={tuple(given)} is not the input_size "
                     f"{tuple(self.input_size)} of this NeuralNetwork")
         return reach_pytorch_model(
-            self.model,
+            self.graph if method in ('exact', 'approx') else self.model,
             input_set,
             method=method,
             **kwargs
@@ -275,14 +280,11 @@ class NeuralNetwork:
         """The breakdown of the network: one line per layer with n2v's
         reference of the layer (a key of `layer_methods`), its type, its
         output shape where the input size is known, and what it reads.
-        Printing traces the model; a model that torch.fx cannot trace
-        prints as its repr."""
-        graph = self.model
-        if not isinstance(graph, fx.GraphModule):
-            try:
-                graph = fx.symbolic_trace(graph)
-            except Exception:  # noqa: BLE001 - not traceable: no breakdown
-                return repr(self)
+        A model that torch.fx cannot trace prints as its repr."""
+        try:
+            graph = self.graph
+        except TypeError:   # not traceable: no breakdown
+            return repr(self)
         table = network_breakdown(graph, self.input_size)
         weights = ' and '.join(str(t).replace('torch.', '') for t in self.weight_dtypes) or 'none'
         return (f"NeuralNetwork: {len(table.splitlines()) - 1} layers, weights {weights}"
@@ -290,9 +292,7 @@ class NeuralNetwork:
                 + '\n' + table)
 
     def __repr__(self) -> str:
-        # Don't trigger the lazy ``layers`` property — that would
-        # ``torch.fx``-trace the model just to render a string. Show '?'
-        # until something else has caused the trace to run.
+        # Never traces and never reads `layers`: '?' until `layers` was read.
         n_layers = (
             len(self._layers_cache) if self._layers_cache is not None else '?'
         )

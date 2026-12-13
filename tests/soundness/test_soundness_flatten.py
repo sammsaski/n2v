@@ -143,13 +143,13 @@ def _image_build(kind, c, G, row=None):
     if kind == "ImageZono":
         if row is not None:
             raise ValueError("an ImageZono has no rows")
-        return ImageZono(c_hwc.reshape(-1, 1), G_hwc, _H, _W, _C)
+        return ImageZono(c_hwc.reshape(_H, _W, _C), G_hwc.reshape(_H, _W, _C, -1))
     row = _full_row(row, k)
     C = np.vstack([np.eye(k), -np.eye(k)]
                   + ([] if row is None else [row[None, :]]))
-    return ImageStar(np.hstack([c_hwc[:, None], G_hwc]), C,
+    return ImageStar(np.hstack([c_hwc[:, None], G_hwc]).reshape(_H, _W, _C, -1), C,
                      np.ones((C.shape[0], 1)), -np.ones((k, 1)),
-                     np.ones((k, 1)), height=_H, width=_W, num_channels=_C)
+                     np.ones((k, 1)))
 
 
 def _image_family(kind, family):
@@ -365,11 +365,11 @@ def _radius_input(kind):
     lb, ub = (np.array(v).reshape(-1, 1) for v in _RADIUS_BOX)
     no_rows = (np.zeros((0, 2)), np.zeros((0, 1)))
     if kind == "ImageZono":
-        z = ImageZono(_RADIUS_V[:, :1], _RADIUS_V[:, 1:], H, W, C)
-        return ImageZono._trusted(z.c, z.V, H, W, C,
+        z = ImageZono(_RADIUS_V[:, :1].reshape(H, W, C), _RADIUS_V[:, 1:].reshape(H, W, C, -1))
+        return ImageZono._trusted(z.center.reshape(-1, 1), z.generators.reshape(z.dim, -1), H, W, C,
                                   rounding_radius=_RADIUS.reshape(H, W, C))
     if kind == "ImageStar":
-        s = ImageStar(_RADIUS_V.reshape(H, W, C, 3), *no_rows, lb, ub, H, W, C)
+        s = ImageStar(_RADIUS_V.reshape(H, W, C, 3), *no_rows, lb, ub)
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb,
                                   s.predicate_ub,
                                   rounding_radius=_RADIUS.reshape(H, W, C))

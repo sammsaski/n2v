@@ -56,7 +56,7 @@ def test_imagestar_from_bounds_contains_the_box(seed):
     rng = np.random.default_rng(seed)
     lb, ub = _random_intervals(rng, 2 * 3 * 4)
     lb[::5] = ub[::5]  # point dimensions stay constants
-    S = ImageStar.from_bounds(lb, ub, 2, 3, 4)
+    S = ImageStar.from_bounds(lb, ub, shape=(2, 3, 4))
     V = S.V.reshape(-1, S.V.shape[3])
     c = V[:, 0]
     r = np.abs(V[:, 1:]).sum(axis=1)  # one generator per perturbed pixel
@@ -64,7 +64,7 @@ def test_imagestar_from_bounds_contains_the_box(seed):
     point = lb == ub
     assert np.array_equal(c[point], lb[point])
     assert np.all(r[point] == 0)
-    assert S.nVar == int((~point).sum())
+    assert S.num_generators == int((~point).sum())
     member = Membership(star(S))
     assert member(lb) and member(ub)
 
@@ -78,8 +78,8 @@ def test_zono_from_bounds_contains_the_box(seed):
     rng = np.random.default_rng(seed)
     lb, ub = _random_intervals(rng, 40)
     Z = Zono.from_bounds(lb, ub)
-    c = Z.c.reshape(-1)
-    r = np.abs(Z.V).sum(axis=1)
+    c = Z.center
+    r = np.abs(Z.generators).sum(axis=1)
     assert _contains_exactly(c, r, lb, ub)
 
 
@@ -114,7 +114,7 @@ def test_imagestar_stored_estimate_without_predicate_box_is_an_enclosure():
     d2 = np.array([[3.0], [0.0], [2.0], [1.0], [2.5]])
     for Vs, Cs, ds, (h, w, c) in ((V, C, d, (1, 2, 1)),
                                   (V2, C2, d2, (1, 2, 2))):
-        S = ImageStar(Vs, Cs, ds, None, None, h, w, c)
+        S = ImageStar(Vs, Cs, ds, None, None)
         verts = vertices(matrix(Cs), vector(np.ravel(ds)))
         lb, ub = S._stored_estimate()
         assert lb.shape == (h * w * c,)

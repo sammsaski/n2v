@@ -93,7 +93,7 @@ def test_an_image_set_holds_its_samples_in_its_stored_order(kind):
     as_tensor = M.uncovered([s], [p.reshape(-1) for p in points])
     assert len(as_tensor) >= 0.9 * len(points)
     cls = {"ImageStar": ImageStar, "ImageZono": ImageZono}[kind]
-    mislabelled = cls.from_bounds(lo.reshape(-1), hi.reshape(-1), H3, W3, C3)
+    mislabelled = cls.from_bounds(lo.reshape(-1), hi.reshape(-1), shape=(H3, W3, C3))
     assert len(M.uncovered([mislabelled], _stored(points))) >= 0.9 * len(points)
 
 
@@ -559,13 +559,13 @@ def test_assert_covered_rejects_a_wrong_image_result(kind, plant):
         low[1, 2, 3] -= (hi - lo)[1, 2, 3] / 4
         sets = [CS.image_set(kind, lo, low)]
     elif plant == "stored-chw":
-        sets = [cls.from_bounds(lo.reshape(-1), hi.reshape(-1), H3, W3, C3)]
+        sets = [cls.from_bounds(lo.reshape(-1), hi.reshape(-1), shape=(H3, W3, C3))]
     elif plant == "swapped-labels":
         sets = [cls.from_bounds(M.hwc(lo, C3, H3, W3), M.hwc(hi, C3, H3, W3),
-                                W3, H3, C3)]
+                                shape=(W3, H3, C3))]
     elif plant == "swapped-image":
         sets = [cls.from_bounds(lo.transpose(2, 1, 0), hi.transpose(2, 1, 0),
-                                W3, H3, C3)]
+                                shape=(W3, H3, C3))]
     else:
         sets = []
     with pytest.raises(AssertionError):
@@ -588,7 +588,8 @@ def test_assert_covered_reports_what_was_missed():
     assert "2 x ImageStar stored 3x5x2 (height x width x channels)" in message
     with pytest.raises(AssertionError, match="stored 5x3x2"):
         CS.assert_covered([ImageStar.from_bounds(
-            M.hwc(lo, C3, H3, W3), M.hwc(hi, C3, H3, W3), W3, H3, C3)],
+            M.hwc(lo, C3, H3, W3).reshape(-1), M.hwc(hi, C3, H3, W3).reshape(-1),
+            shape=(W3, H3, C3))],
             CS.samples(lo, hi, n=8), "labels", out_chw=(C3, H3, W3))
 
 
@@ -703,9 +704,9 @@ def test_reach_model_fails_on_an_empty_result_and_lets_a_refusal_through(
     EMPTY = [object()]
     monkeypatch.setattr(CS, "reach_pytorch_model", echo)
     out = CS.reach_model("net", parts, "exact", "echo",
-                         precompute_bounds="ibp", input_shape=(2,))
+                         bounds_prepass="interval", input_shape=(2,))
     assert len(out) == 3 and all(a is b for a, b in zip(out, parts))
-    assert calls == [(p, "exact", {"precompute_bounds": "ibp",
+    assert calls == [(p, "exact", {"bounds_prepass": "interval",
                                    "input_shape": (2,)}) for p in parts]
     assert CS.reach_model("net", parts[0], "approx", "one")[0] is parts[0]
     EMPTY[0] = parts[1]

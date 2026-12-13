@@ -14,8 +14,8 @@ class TestZonoMatMul:
         W_identity = np.eye(n)  # x @ I = x, so W^T = I^T = I
         result = simple_zono.affine_map(W_identity.T)
 
-        np.testing.assert_array_almost_equal(result.c, simple_zono.c)
-        np.testing.assert_array_almost_equal(result.V, simple_zono.V)
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1), simple_zono.center.reshape(-1, 1))
+        np.testing.assert_array_almost_equal(result.generators, simple_zono.generators)
 
     def test_projection_weight_reduces_dimension(self, simple_zono):
         """MatMul with a projection weight should reduce output dimension."""
@@ -26,8 +26,8 @@ class TestZonoMatMul:
         result = simple_zono.affine_map(W.T)
 
         assert result.dim == 2
-        assert result.c.shape == (2, 1)
-        assert result.V.shape[0] == 2
+        assert result.center.shape == (2,)
+        assert result.generators.shape[0] == 2
 
     def test_soundness_samples_within_bounds(self):
         """Random samples through matmul should stay within Zono output bounds."""
@@ -63,10 +63,10 @@ class TestZonoMatMul:
         W = np.diag([2.0, 3.0])
         result = zono.affine_map(W.T)
 
-        np.testing.assert_array_almost_equal(result.c, np.array([[2.0], [6.0]]))
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1), np.array([[2.0], [6.0]]))
         expected_V = np.array([[0.2, 0.0],
                                [0.0, 0.6]])
-        np.testing.assert_array_almost_equal(result.V, expected_V)
+        np.testing.assert_array_almost_equal(result.generators, expected_V)
 
 
 class TestBoxMatMul:

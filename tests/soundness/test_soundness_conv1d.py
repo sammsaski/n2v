@@ -44,7 +44,6 @@ from tests.cell_support import (
     assert_covered, constrained_image_star, constrained_star, flat_box,
     flat_set, image_set, pixel_box, reach_model, reach_one_layer,
     replay_onnx, replay_torch, samples, save_onnx, split_cover)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 from tests.soundness.test_soundness_conv2d import (
     _assert_exact_image, _distinct, _many_bits, _piece, _set_params, _source,
     _star_predicate)
@@ -842,7 +841,7 @@ def test_conv1d_after_a_relu_relaxation_holds_every_torch_output(kind):
     what = f"relu (approx) > Conv1d groups-no-bias > flatten > linear on {kind}"
     (relaxed,) = reach_one_layer(nn.ReLU(), [flat_set(kind, lo, hi)],
                                  "approx", what)
-    n_var = relaxed.nVar if kind == "Star" else relaxed.V.shape[1]
+    n_var = relaxed.num_generators
     assert n_var > n, (f"{what}: setup: the relaxation leaves {n_var} "
                        f"variables for {n} entries")
     result = reach_model(model, flat_set(kind, lo, hi), "approx", what,
@@ -919,16 +918,7 @@ def test_conv1d_on_an_image_input_after_its_pixels_are_flattened_holds_every_out
     assert_covered(result, outputs, what)
 
 
-_RANK_FOUR_ANSWERED = known_bug(
-    12, "a flat set that stands for a (1, 2, 3, 4) tensor (input_shape given) "
-        "through a model whose first layer is a Conv1d, which torch cannot "
-        "apply to a rank-4 tensor, is answered as if its 24 entries were a "
-        "(2, 12) signal; no Conv1d path reads the tracked tensor shape "
-        "(registry AFFINE-6)", raises=DID_NOT_RAISE)
-
-
-@pytest.mark.parametrize("route", [
-    pytest.param("conv1d", marks=_RANK_FOUR_ANSWERED), "flatten-conv1d"])
+@pytest.mark.parametrize("route", ["conv1d", "flatten-conv1d"])
 def test_conv1d_on_a_flat_set_of_a_rank_four_tensor_refuses_or_holds_every_output(
         route):
     """A flat Star that stands for a (1, 2, 3, 4) tensor (``input_shape``

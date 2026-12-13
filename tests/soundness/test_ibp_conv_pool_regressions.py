@@ -90,9 +90,9 @@ def _check_image_map_exact(layer, star_fn, zono_fn, H, W, C, scale=1.0,
     lb = rng.uniform(0.0, scale, (H, W, C))
     ub = lb + rng.uniform(0.0, 0.05 * scale + 1e-3, (H, W, C))
 
-    S = ImageStar.from_bounds(lb, ub, height=H, width=W, num_channels=C)
+    S = ImageStar.from_bounds(lb, ub, shape=(H, W, C))
     out = star_fn(layer, [S], NodeInputs(), RuleOptions())[0]
-    Z = ImageZono.from_bounds(lb, ub, H, W, C)
+    Z = ImageZono.from_bounds(lb, ub, shape=(H, W, C))
     zout = zono_fn(layer, [Z], NodeInputs(), RuleOptions())[0]
     for _ in range(n_points):
         a = rng.uniform(S.predicate_lb.ravel(), S.predicate_ub.ravel())
@@ -104,9 +104,9 @@ def _check_image_map_exact(layer, star_fn, zono_fn, H, W, C, scale=1.0,
         assert y.shape == y_ref.shape
         np.testing.assert_allclose(y, y_ref, rtol=0, atol=atol)
 
-        b = rng.uniform(-1.0, 1.0, Z.V.shape[1])
-        xz = (Z.c.ravel() + Z.V @ b).reshape(H, W, C)
-        yz = (zout.c.ravel() + zout.V @ b).reshape(
+        b = rng.uniform(-1.0, 1.0, Z.num_generators)
+        xz = (Z.center.reshape(-1) + Z.generators.reshape(Z.dim, -1) @ b).reshape(H, W, C)
+        yz = (zout.center.reshape(-1) + zout.generators.reshape(zout.dim, -1) @ b).reshape(
             zout.height, zout.width, zout.num_channels)
         with torch.no_grad():
             yz_ref = ref(torch.from_numpy(xz.transpose(2, 0, 1)[None].copy()))
@@ -137,14 +137,14 @@ def test_ibp_transpose_on_flat_set_is_not_identity():
         y_wit = gm(torch.tensor([0.0, 5.0, -6.0, 0.0]).reshape(1, 2, 2))
     assert float(y_wit) == pytest.approx(0.5)
 
-    bounds = bp.compute_intermediate_bounds(gm, Star.from_bounds(lb, ub), 'ibp')
+    bounds = bp.compute_intermediate_bounds(gm, Star.from_bounds(lb, ub), 'interval')
     for lo, hi in bounds.values():   # any recorded bound must hold the truth
         assert lo.min() <= -0.5 and hi.max() >= 0.5   # exact ends, no slack
 
     net = NeuralNetwork(gm)
     for method in ('exact', 'approx'):
         out = net.reach(Star.from_bounds(lb, ub), method=method,
-                        input_shape=(2, 2), precompute_bounds='ibp')
+                        input_shape=(2, 2), bounds_prepass='interval')
         assert _output_range(out)[1] >= 0.5 - 1e-9
         assert _verdict(out, [[-1.0]], [-0.25]) != 'UNSAT'
 
@@ -174,9 +174,9 @@ def test_ibp_transpose_on_image_matches_reach(perm):
     rng = np.random.default_rng(0)
     lb = rng.integers(-8, 8, (H, W, C)) / 4.0                 # stored (H, W, C)
     ub = lb + rng.integers(1, 5, (H, W, C)) / 4.0
-    S = ImageStar.from_bounds(lb, ub, height=H, width=W, num_channels=C)
+    S = ImageStar.from_bounds(lb, ub, shape=(H, W, C))
 
-    bounds = bp.compute_intermediate_bounds(gm, S, 'ibp')
+    bounds = bp.compute_intermediate_bounds(gm, S, 'interval')
     assert len(bounds) == 1
     ibp_lb, ibp_ub = next(iter(bounds.values()))
 
@@ -251,14 +251,14 @@ def test_unpropagated_producer_is_not_trusted(model_cls, lb, ub, x_wit,
     lb, ub = np.array(lb), np.array(ub)
 
     gm = torch.fx.symbolic_trace(model)
-    bounds = bp.compute_intermediate_bounds(gm, Star.from_bounds(lb, ub), 'ibp')
-    if 'act' in bounds:   # the act pre-activation at the witness is y_wit
-        lo, hi = bounds['act']
+    bounds = bp.compute_intermediate_bounds(gm, Star.from_bounds(lb, ub), 'interval')
+    if 'ReLU_4' in bounds:   # the act pre-activation at the witness is y_wit
+        lo, hi = bounds['ReLU_4']
         lo, hi = np.asarray(lo).item(), np.asarray(hi).item()
         assert lo <= y_wit and hi >= y_wit   # an exact value, no slack
 
     out = NeuralNetwork(model).reach(Star.from_bounds(lb, ub), method='approx',
-                                     precompute_bounds='ibp')
+                                     bounds_prepass='interval')
     assert _output_range(out)[1] >= y_wit - 1e-9
     assert _verdict(out, [[-1.0]], [-threshold]) != 'UNSAT'
 
@@ -272,16 +272,16 @@ def test_functional_relu_bounds_are_propagated():
     exact, so the recorded intervals are exactly these (compared with no
     slack in either direction).
 
-    Catches the functional ReLU not followed (no 'relu' entry, or 'act'
-    recorded from the network input box), a ReLU interval rule that moves
+    Catches the functional ReLU not followed (no 'ReLU_2' entry, or 'ReLU_4',
+    the entry of ``act``, recorded from the network input box), a ReLU interval rule that moves
     an end inward or away from the exact value (a doubled upper end), and a
     Linear without its bias."""
     gm = torch.fx.symbolic_trace(_FunctionalRelu().eval())
     bounds = bp.compute_intermediate_bounds(
-        gm, Star.from_bounds(np.array([-1.0]), np.array([0.0])), 'ibp')
-    assert set(bounds) == {'relu', 'act'}
-    assert np.ravel(bounds['relu']).tolist() == [0.0, 1.0]
-    assert np.ravel(bounds['act']).tolist() == [-0.5, 0.5]
+        gm, Star.from_bounds(np.array([-1.0]), np.array([0.0])), 'interval')
+    assert set(bounds) == {'ReLU_2', 'ReLU_4'}
+    assert np.ravel(bounds['ReLU_2']).tolist() == [0.0, 1.0]
+    assert np.ravel(bounds['ReLU_4']).tolist() == [-0.5, 0.5]
 
 
 @pytest.mark.parametrize('cast', [False, True])
@@ -306,7 +306,7 @@ def test_constant_operand_is_a_constant(cast):
     gm = _onnx_graph_module(nodes, (1, 1), (1, 1))
     S = Star.from_bounds(np.array([-1.0]), np.array([0.0]))
 
-    bounds = bp.compute_intermediate_bounds(gm, S, 'ibp')
+    bounds = bp.compute_intermediate_bounds(gm, S, 'interval')
     assert len(bounds) == 1   # the constant is folded, as the reach folds it
     lo, hi = next(iter(bounds.values()))
     # -1 + 0.5 and 0 + 0.5 are exact in float64 and an exact sum stays exact
@@ -314,7 +314,7 @@ def test_constant_operand_is_a_constant(cast):
     assert [np.asarray(lo).item(), np.asarray(hi).item()] == [-0.5, 0.5]
 
     for method in ('exact', 'approx'):
-        out = NeuralNetwork(gm).reach(S, method=method, precompute_bounds='ibp')
+        out = NeuralNetwork(gm).reach(S, method=method, bounds_prepass='interval')
         assert _output_range(out)[1] >= 0.5 - 1e-6
         assert _verdict(out, [[-1.0]], [-0.25]) != 'UNSAT'
 
@@ -340,14 +340,14 @@ def test_binary_op_needs_every_operand_trusted():
         y_wit = gm(torch.tensor([0.0, 5.0, -6.0, 0.0]).reshape(1, 2, 2))
     assert float(y_wit) == pytest.approx(1.0)
 
-    bounds = bp.compute_intermediate_bounds(gm, Star.from_bounds(lb, ub), 'ibp')
+    bounds = bp.compute_intermediate_bounds(gm, Star.from_bounds(lb, ub), 'interval')
     for lo, hi in bounds.values():   # the witness pre-activation is 1
         assert lo.min() <= 1.0 and hi.max() >= 1.0   # exact, no slack
 
     net = NeuralNetwork(gm)
     for method in ('exact', 'approx'):
         out = net.reach(Star.from_bounds(lb, ub), method=method,
-                        input_shape=(2, 2), precompute_bounds='ibp')
+                        input_shape=(2, 2), bounds_prepass='interval')
         assert _output_range(out)[1] >= 1.0 - 1e-9
         assert _verdict(out, [[-1.0]], [-0.5]) != 'UNSAT'
 
@@ -433,7 +433,7 @@ def test_onnx_average_pool_default_excludes_padding():
     assert pool.count_include_pad is False
 
     lb, ub = np.full((3, 3, 1), 0.9), np.full((3, 3, 1), 1.0)
-    S = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=1)
+    S = ImageStar.from_bounds(lb, ub, shape=(3, 3, 1))
     out = NeuralNetwork(gm).reach(S, method='approx')
     lo, hi = out[0].to_star().estimate_bounds()
     assert np.all(np.ravel(lo) <= 0.9 + 1e-12) and np.all(np.ravel(hi) >= 1.0 - 1e-12)
@@ -441,7 +441,7 @@ def test_onnx_average_pool_default_excludes_padding():
     G[0, 0] = -1.0
     assert _verdict(out, G, [-0.8]) != 'UNSAT'
 
-    Z = ImageZono.from_bounds(lb, ub, 3, 3, 1)
+    Z = ImageZono.from_bounds(lb, ub, shape=(3, 3, 1))
     zlo, zhi = NeuralNetwork(gm).reach(Z, method='approx')[0].bounds()
     assert np.all(np.ravel(zlo) <= 0.9 + 1e-12) and np.all(np.ravel(zhi) >= 1.0 - 1e-12)
 
@@ -459,9 +459,9 @@ def test_avgpool_ibp_feeds_relu_correctly():
         model[2].weight.copy_(torch.eye(9))
         model[2].bias.fill_(-0.5)
     S = ImageStar.from_bounds(np.full((3, 3, 1), 0.9), np.full((3, 3, 1), 1.0),
-                              height=3, width=3, num_channels=1)
+                              shape=(3, 3, 1))
     for method in ('exact', 'approx'):
-        out = NeuralNetwork(model).reach(S, method=method, precompute_bounds='ibp')
+        out = NeuralNetwork(model).reach(S, method=method, bounds_prepass='interval')
         lo, hi = _output_range(out, 0)
         assert lo <= 0.4 + 1e-9 and hi >= 0.5 - 1e-9
 
@@ -542,8 +542,8 @@ def test_ceil_mode_overhang_with_count_include_pad_is_refused():
     assert pool.ceil_mode and pool.count_include_pad
 
     lb, ub = np.full((3, 3, 1), 1.0), np.full((3, 3, 1), 1.01)
-    S = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=1)
-    Z = ImageZono.from_bounds(lb, ub, 3, 3, 1)
+    S = ImageStar.from_bounds(lb, ub, shape=(3, 3, 1))
+    Z = ImageZono.from_bounds(lb, ub, shape=(3, 3, 1))
     with pytest.raises(NotImplementedError):
         avgpool2d_reach.avgpool2d_star_exact(pool, [S], NodeInputs(), RuleOptions())
     with pytest.raises(NotImplementedError):
@@ -551,7 +551,7 @@ def test_ceil_mode_overhang_with_count_include_pad_is_refused():
     with pytest.raises(NotImplementedError):
         bp._ibp_pool(np.full(9, 1.0), np.full(9, 1.01), pool, (1, 3, 3))
     # The graph pass stops trusting the bounds after the pool
-    assert bp.compute_intermediate_bounds(gm, S, 'ibp') == {}
+    assert bp.compute_intermediate_bounds(gm, S, 'interval') == {}
     with pytest.raises(NotImplementedError):
         NeuralNetwork(gm).reach(S, method='approx')
 
@@ -561,7 +561,7 @@ def test_ceil_mode_overhang_with_count_include_pad_is_refused():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize('method', ['exact', 'approx'])
-@pytest.mark.parametrize('precompute', [False, 'ibp'])
+@pytest.mark.parametrize('precompute', ['none', 'interval'])
 def test_conv_large_center_no_false_unsat(method, precompute):
     """y = relu(x - 1000) with x in [1000.00001, 1000.00005]: y0 = 5e-5 at
     the upper corner. In float32 the center rounds to 1000.0 and the reach
@@ -573,8 +573,8 @@ def test_conv_large_center_no_false_unsat(method, precompute):
     model = nn.Sequential(conv, nn.ReLU()).eval()
     S = ImageStar.from_bounds(np.full((2, 2, 1), 1000.00001),
                               np.full((2, 2, 1), 1000.00005),
-                              height=2, width=2, num_channels=1)
-    out = NeuralNetwork(model).reach(S, method=method, precompute_bounds=precompute)
+                              shape=(2, 2, 1))
+    out = NeuralNetwork(model).reach(S, method=method, bounds_prepass=precompute)
     stars = [s.flatten_to_star() for s in out]
     hi = max(float(np.ravel(s.bounds()[1])[0]) for s in stars)
     assert hi >= 1000.00005 - 1000.0 - 1e-9
@@ -640,7 +640,7 @@ def test_column_batches_match_single_batch(monkeypatch):
     layer = nn.Conv2d(2, 3, 3, padding=1)
     rng = np.random.default_rng(1)
     lb = rng.uniform(0, 1, (4, 5, 2))
-    S = ImageStar.from_bounds(lb, lb + 0.1, height=4, width=5, num_channels=2)
+    S = ImageStar.from_bounds(lb, lb + 0.1, shape=(4, 5, 2))
     whole = conv2d_reach.conv2d_star_exact(layer, [S], NodeInputs(), RuleOptions())[0].V
     monkeypatch.setattr(_image_maps, '_COLUMN_BATCH_BYTES', 1)
     _check_image_map_exact(layer, conv2d_reach.conv2d_star_exact,
@@ -668,11 +668,11 @@ def test_ibp_rounds_outward_on_a_cancelling_neuron():
     S = Star.from_bounds(np.zeros((2, 1)), np.array([[0.1], [0.7]]))
     true_max = (Fraction(0.1) + Fraction(0.7) + Fraction(-0.7999999999999999))
     assert true_max > 0
-    _, ub = bp.compute_intermediate_bounds(net, S)[1]
+    _, ub = bp.compute_intermediate_bounds(net, S)['ReLU_2']
     assert Fraction(float(ub[0, 0])) >= true_max
     for kw in ({}, {'relax_method': 'area', 'relax_factor': 0.5}):
         out = NeuralNetwork(net).reach(S, method='approx',
-                                       precompute_bounds='ibp', **kw)
+                                       bounds_prepass='interval', **kw)
         hi = max(r.estimate_bounds()[1][0] for r in out)
         assert Fraction(float(hi)) >= true_max * Fraction(1e17)
 
@@ -728,9 +728,9 @@ def test_ibp_keeps_exact_zero_bounds_exact():
         net[2].bias.zero_()
     S = Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1)))
     bounds = bp.compute_intermediate_bounds(net, S)
-    lb1, ub1 = bounds[1]
+    lb1, ub1 = bounds['ReLU_2']
     assert lb1[1, 0] == 0.0 and ub1[1, 0] == 0.0
-    lb3, _ = bounds[3]
+    lb3, _ = bounds['ReLU_4']
     assert np.all(lb3 == 0.0)
 
 
@@ -745,8 +745,8 @@ def test_maxpool_padding_is_never_the_max():
     from n2v.nn.layer_ops import maxpool2d_reach
     layer = nn.MaxPool2d(2, stride=1, padding=1)
     lb, ub = np.full((2, 2, 1), -1.0), np.full((2, 2, 1), -0.9)
-    S = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
-    Z = ImageZono.from_bounds(lb, ub, 2, 2, 1)
+    S = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
+    Z = ImageZono.from_bounds(lb, ub, shape=(2, 2, 1))
     rng = np.random.default_rng(0)
     xs = rng.uniform(lb, ub, (200, 2, 2, 1))
     ys = layer(torch.from_numpy(xs.transpose(0, 3, 1, 2))).numpy().transpose(0, 2, 3, 1)
@@ -771,13 +771,13 @@ def test_maxpool_star_refuses_windows_it_does_not_build(kw):
     padding only; ceil_mode is accepted where it adds no window."""
     from n2v.nn.layer_ops import maxpool2d_reach
     S = ImageStar.from_bounds(np.zeros((5, 5, 1)), np.ones((5, 5, 1)),
-                              height=5, width=5, num_channels=1)
+                              shape=(5, 5, 1))
     with pytest.raises(NotImplementedError):
         maxpool2d_reach.maxpool2d_star_approx(nn.MaxPool2d(2, 2, **kw), [S],
                                               NodeInputs(), RuleOptions())
     if 'ceil_mode' in kw:
         S4 = ImageStar.from_bounds(np.zeros((4, 4, 1)), np.ones((4, 4, 1)),
-                                   height=4, width=4, num_channels=1)
+                                   shape=(4, 4, 1))
         out = maxpool2d_reach.maxpool2d_star_approx(nn.MaxPool2d(2, 2, **kw), [S4],
                                                     NodeInputs(), RuleOptions())
         assert (out[0].height, out[0].width) == (2, 2)
@@ -796,7 +796,7 @@ def test_batchnorm_without_affine_or_running_stats():
         model[1].running_var.uniform_(0.5, 2)
     x = torch.rand(20, 1, 4, 4)
     S = ImageStar.from_bounds(np.zeros((4, 4, 1)), np.ones((4, 4, 1)),
-                              height=4, width=4, num_channels=1)
+                              shape=(4, 4, 1))
     out = NeuralNetwork(model).reach(S, method='approx')
     lo = np.min([o.estimate_bounds()[0].ravel() for o in out], axis=0)
     hi = np.max([o.estimate_bounds()[1].ravel() for o in out], axis=0)
@@ -828,7 +828,7 @@ def test_maxpool_star_reach_takes_lp_solver_and_verbose():
     model = nn.Sequential(nn.Conv2d(1, 2, 3), nn.ReLU(), nn.MaxPool2d(2),
                           nn.Flatten(), nn.Linear(8, 2)).eval()
     S = ImageStar.from_bounds(np.zeros((6, 6, 1)), np.full((6, 6, 1), 0.125),
-                              height=6, width=6, num_channels=1)
+                              shape=(6, 6, 1))
     points = samples(np.zeros((1, 6, 6)), np.full((1, 6, 6), 0.125), 128)
     y = replay_torch(model, points, (1, 1, 6, 6))
     for form, out in (
@@ -853,7 +853,7 @@ def test_maxpool_star_approx_starts_at_the_largest_lower_bound():
     layer = nn.MaxPool2d(2)
     lb = np.array([0.0, 1.0, -5.0, -3.0]).reshape(2, 2, 1)
     ub = np.array([2.0, 1.5, -4.0, 3.0]).reshape(2, 2, 1)
-    S = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+    S = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
     out = maxpool2d_reach.maxpool2d_star_approx(layer, [S], NodeInputs(), RuleOptions())[0]
     lo, hi = out.estimate_bounds()
     # one-sided: the window's max ranges over [1, 3] (tightness is not checked)
@@ -886,8 +886,16 @@ def _onnx_pad_static(onnx_pads, mode='constant', value=0.0):
 def _onnx_pad_dynamic(onnx_pads, mode='constant'):
     from onnx2torch.node_converters.pad import OnnxPadDynamic
     layer = OnnxPadDynamic(mode=mode)
-    layer.pads = list(onnx_pads)   # as n2v.nn.reach resolves them
+    layer.pads = list(onnx_pads)   # kept for _pad_node, which hands them over
     return layer
+
+
+def _pad_node(layer):
+    """The node of a direct call: the pads of an OnnxPadDynamic are an input
+    of its node and travel in node.constants['pads']."""
+    pads = getattr(layer, 'pads', None)
+    dynamic = type(layer).__name__ == 'OnnxPadDynamic'
+    return NodeInputs(constants={'pads': pads}) if dynamic else NodeInputs()
 
 
 @pytest.mark.parametrize('make', [
@@ -906,10 +914,9 @@ def test_pad_with_an_infinite_constant_a_crop_or_a_channel_pad_is_refused(make):
     layer = make()
     lb, ub = np.full((3, 3, 2), -2.0), np.full((3, 3, 2), -1.0)
     with pytest.raises(NotImplementedError):
-        pad_star_exact(layer, [ImageStar.from_bounds(lb, ub, height=3, width=3,
-                                               num_channels=2)], NodeInputs(), RuleOptions())
+        pad_star_exact(layer, [ImageStar.from_bounds(lb, ub, shape=(3, 3, 2))], _pad_node(layer), RuleOptions())
     with pytest.raises(NotImplementedError):
-        pad_zono_exact(layer, [ImageZono.from_bounds(lb, ub, 3, 3, 2)], NodeInputs(), RuleOptions())
+        pad_zono_exact(layer, [ImageZono.from_bounds(lb, ub, shape=(3, 3, 2))], _pad_node(layer), RuleOptions())
 
 
 def test_minus_inf_pad_before_maxpool_is_refused_end_to_end():
@@ -917,7 +924,7 @@ def test_minus_inf_pad_before_maxpool_is_refused_end_to_end():
     model = nn.Sequential(nn.ConstantPad2d((0, 1, 0, 1), float('-inf')),
                           nn.MaxPool2d(2, 2)).eval()
     S = ImageStar.from_bounds(np.full((3, 3, 1), -2.1), np.full((3, 3, 1), -1.7),
-                              height=3, width=3, num_channels=1)
+                              shape=(3, 3, 1))
     with pytest.raises(NotImplementedError):
         NeuralNetwork(model).reach(S, method='approx')
 

@@ -30,7 +30,7 @@ from n2v.nn.layer_ops.bilinear_matmul_reach import (
     matmul_star_approx, matmul_zono_approx, matmul_box_approx)
 from n2v.nn.layer_ops.softmax_reach import (
     softmax_star_approx, softmax_zono_approx, softmax_box_approx)
-from n2v.nn.reach import _add_sets
+from n2v.reachability.layers.add import add_box_approx, add_star_approx, add_zono_approx
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
@@ -45,7 +45,7 @@ def _prefix_add(x: Star, full: Star) -> Star:
     full's (the attention/MLP case: the branch only appends relaxation
     predicates to the shared stream). Keeps the residual correlation that a
     block-diagonal join drops (design SS6.2 / I-35)."""
-    nx, nf = x.nVar, full.nVar
+    nx, nf = x.num_generators, full.num_generators
     if nx > nf or x.dim != full.dim:
         raise ValueError("prefix_add: x is not a prefix-compatible operand")
     Vx = np.zeros((x.dim, 1 + nf))
@@ -60,7 +60,7 @@ def _permute_rows(s, shape, axes):
     if isinstance(s, Star):
         return Star(s.V[idx, :].copy(), s.C, s.d, s.predicate_lb, s.predicate_ub)
     if isinstance(s, Zono):
-        return Zono(s.c.reshape(-1, 1)[idx].copy(), s.V[idx, :].copy())
+        return Zono(s.center[idx].copy(), s.generators[idx, :].copy())
     # Box
     lb = np.asarray(s.lb).reshape(-1)[idx]
     ub = np.asarray(s.ub).reshape(-1)[idx]
@@ -78,8 +78,8 @@ def _prepend_const_token(s, cls_vec: np.ndarray):
         V[d:, :] = s.V
         return Star(V, s.C, s.d, s.predicate_lb, s.predicate_ub)
     if isinstance(s, Zono):
-        c = np.vstack([cls_vec.reshape(-1, 1), s.c.reshape(-1, 1)])
-        V = np.vstack([np.zeros((d, s.V.shape[1])), s.V])
+        c = np.concatenate([cls_vec, s.center])
+        V = np.vstack([np.zeros((d, s.num_generators)), s.generators])
         return Zono(c, V)
     lb = np.concatenate([cls_vec, np.asarray(s.lb).reshape(-1)])
     ub = np.concatenate([cls_vec, np.asarray(s.ub).reshape(-1)])
@@ -105,7 +105,7 @@ def av_envelope_star(
     if np.any(a_lb < -1e-12):
         raise ValueError("av_envelope_star requires a_lb >= 0 (softmax invariant)")
     vlo, vhi = (b.reshape(H, K, D) for b in v_star._stored_estimate())
-    n_old = v_star.nVar
+    n_old = v_star.num_generators
     cV = v_star.V[:, 0].reshape(H, K, D)
     GV = v_star.V[:, 1:].reshape(H, K, D, n_old)
 
@@ -221,7 +221,8 @@ class ViTReacher:
                 return _prefix_add(x, branch)
             except ValueError:
                 pass
-        return _add_sets([x], [branch], "add")[0]
+        add = {Star: add_star_approx, Zono: add_zono_approx, Box: add_box_approx}[type(x)]
+        return add(None, [x], NodeInputs(operands=([branch],)), RuleOptions())[0]
 
     def _patch_embed(self, lb_chw, ub_chw):
         """Conv patch-embed -> token-major flat set of self.set_type."""
@@ -229,11 +230,11 @@ class ViTReacher:
         lb_hwc = np.transpose(lb_chw, (1, 2, 0)).reshape(-1)
         ub_hwc = np.transpose(ub_chw, (1, 2, 0)).reshape(-1)
         if self.set_type is Zono:
-            iz = ImageZono.from_bounds(lb_hwc, ub_hwc, H, W, Cin)
+            iz = ImageZono.from_bounds(lb_hwc, ub_hwc, shape=(H, W, Cin))
             cz = conv2d_zono_exact(self.m.projection, [iz], NodeInputs(), RuleOptions())[0]
             return cz.to_zono(), cz.height, cz.width, cz.num_channels
         # Star and Box both route the (exact) conv through ImageStar.
-        ist = ImageStar.from_bounds(lb_hwc, ub_hwc, H, W, Cin)
+        ist = ImageStar.from_bounds(lb_hwc, ub_hwc, shape=(H, W, Cin))
         cs = conv2d_star_exact(self.m.projection, [ist], NodeInputs(), RuleOptions())[0]
         star = cs.to_star()
         if self.set_type is Box:

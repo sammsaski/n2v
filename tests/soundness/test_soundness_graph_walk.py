@@ -379,12 +379,10 @@ _TWO_CALL_SLOPES = {"nn.ReLU": 0, "F.relu": 0, "nn.LeakyReLU": 0.25,
                     "F.leaky_relu": 0.25}
 
 
-# ``precompute_bounds=True`` means "ibp"; it is checked on one spelling.
 _TWO_CALL_CELLS = (
     [(how, pre, method, False) for how in _TWO_CALL_SLOPES
-     for pre in ("ibp", "zono") for method in ("approx", "exact")]
-    + [("nn.ReLU", True, method, False) for method in ("approx", "exact")]
-    + [("nn.ReLU", "ibp", method, True) for method in ("approx", "exact")])
+     for pre in ("interval", "zonotope") for method in ("approx", "exact")]
+    + [("nn.ReLU", "interval", method, True) for method in ("approx", "exact")])
 
 
 @pytest.mark.parametrize("how,precompute,method,crossing_first",
@@ -403,11 +401,11 @@ def test_each_call_of_a_reused_activation_gets_its_own_bounds(
     The order with the crossing call first is the passing neighbour in which
     a mixed-up lookup is harmless."""
     model = _TwoCalls(how, crossing_first)
-    what = (f"{how} called twice, precompute_bounds={precompute!r}, "
+    what = (f"{how} called twice, bounds_prepass={precompute!r}, "
             f"{method}, crossing {'first' if crossing_first else 'second'}")
     lo, hi = np.array([-1.0, -1.0]), np.array([1.0, 1.0])
     out = reach_model(model, flat_set("Star", lo, hi), method, what,
-                      precompute_bounds=precompute)
+                      bounds_prepass=precompute)
     slope = _TWO_CALL_SLOPES[how]
 
     def act(p):
@@ -765,7 +763,8 @@ def test_join_of_sin_and_cos_of_one_value(tmp_path, form):
     lo, hi = np.array([-4.0, -5.0]), np.array([4.0, 3.0])
     sets, points = _flat_inputs("Star", form, lo, hi)
     what = f"Gemm(Sin(x) - Cos(x)) on a {form} Star"
-    out = reach_model(load_onnx(path), sets, "approx", what)
+    out = reach_model(load_onnx(path, check_onnxruntime=False), sets,
+                      "approx", what)
     assert_covered(out, [W @ (np.sin(p) - np.cos(p)) + b for p in points],
                    what)
 
@@ -783,10 +782,9 @@ def _image_inputs(kind, form, lo, hi):
         return [s], points
     if form == "rows-only":
         s = image_set("ImageStar", lo, hi)
-        k = int(s.nVar)
+        k = int(s.num_generators)
         bare = ImageStar(s.V, np.vstack([np.eye(k), -np.eye(k)]),
-                         np.ones((2 * k, 1)), None, None, height=s.height,
-                         width=s.width, num_channels=s.num_channels)
+                         np.ones((2 * k, 1)), None, None)
         return [bare], samples(lo, hi)
     return image_split_cover(kind, lo, hi), samples(lo, hi)
 
@@ -1053,12 +1051,12 @@ def _pad_model(tmp_path, value, rng):
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-@pytest.mark.parametrize("value", [None, 0.0])
-def test_zero_pad_holds_every_output(tmp_path, value, kind):
-    """ONNX Pad with the constant value left out or given as 0, asymmetric
-    pads on a (2, 3, 5) image: the passing neighbour of the refusal below,
-    with the same model, replay and check. Catches pads read from the wrong
-    input."""
+@pytest.mark.parametrize("value", [None, 0.0, 0.5, -0.25])
+def test_constant_pad_holds_every_output(tmp_path, value, kind):
+    """ONNX Pad with the constant value left out, given as 0 or given as
+    another number, asymmetric pads on a (2, 3, 5) image. Catches pads read
+    from the wrong input, and a constant that is dropped on the way to the
+    rule and answered as zero padding."""
     path = _pad_model(tmp_path, value, np.random.default_rng(62))
     lo, hi = pixel_box(2, 3, 5, seed=13)
     what = f"Pad value {value} on a {kind}"
@@ -1066,20 +1064,6 @@ def test_zero_pad_holds_every_output(tmp_path, value, kind):
                       what)
     assert_covered(out, replay_onnx(path, samples(lo, hi), (1, 2, 3, 5)),
                    what)
-
-
-@pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-@pytest.mark.parametrize("value", [0.5, -0.25])
-def test_pad_with_a_nonzero_constant_is_refused(tmp_path, value, kind):
-    """The Pad rule reaches only zero padding: a non-zero constant value must
-    be refused with NotImplementedError, never answered as a zero pad.
-    Catches a check of the value input that is skipped (an argument count
-    off by one)."""
-    path = _pad_model(tmp_path, value, np.random.default_rng(62))
-    lo, hi = pixel_box(2, 3, 5, seed=13)
-    with pytest.raises(NotImplementedError):
-        reach_model(load_onnx(path), image_set(kind, lo, hi), "approx",
-                    f"Pad value {value}")
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -1514,7 +1498,8 @@ def test_moved_entries_behind_a_rounded_affine_map_hold_the_real_output(
                 for w, v in zip(row, x)) + rational.frac(float(c))
             for row, c in zip(W, b)]
     what = f"Gemm, then {move}, from a point {kind}"
-    out = reach_model(load_onnx(path), flat_set(kind, x, x), "approx", what,
+    out = reach_model(load_onnx(path, check_onnxruntime=False),
+                      flat_set(kind, x, x), "approx", what,
                       input_shape=(1, 6))
     assert any(rational.member(rational.star(s), [real[k] for k in order])
                for s in out), (
@@ -1857,12 +1842,12 @@ def test_entry_with_a_configuration_object_holds_every_output(method):
 # _extract_bounds and the zono pre-pass in _convert_to_zono, the same way for
 # a Hexatope and an Octatope.
 @pytest.mark.parametrize("precompute,kind", [
-    pytest.param("ibp", "Zono", id="ibp-Zono"),
-    pytest.param("zono", "Zono", id="zono-Zono"),
-    pytest.param("ibp", "Box", id="ibp-Box"),
-    pytest.param("zono", "Box", id="zono-Box"),
-    pytest.param("ibp", "Hexatope", id="ibp-Hexatope"),
-    pytest.param("zono", "Octatope", id="zono-Octatope")])
+    pytest.param("interval", "Zono", id="interval-Zono"),
+    pytest.param("zonotope", "Zono", id="zonotope-Zono"),
+    pytest.param("interval", "Box", id="interval-Box"),
+    pytest.param("zonotope", "Box", id="zonotope-Box"),
+    pytest.param("interval", "Hexatope", id="interval-Hexatope"),
+    pytest.param("zonotope", "Octatope", id="zonotope-Octatope")])
 def test_reused_activation_with_the_pre_pass_on_other_flat_kinds(precompute,
                                                                   kind):
     """The reused-ReLU model of section 2 on a Zono, Box, Hexatope or
@@ -1880,19 +1865,19 @@ def test_reused_activation_with_the_pre_pass_on_other_flat_kinds(precompute,
     reach then answers)."""
     model = _TwoCalls("nn.ReLU")
     lo, hi = np.array([-1.0, -1.0]), np.array([1.0, 1.0])
-    what = f"reused ReLU, precompute_bounds={precompute!r}, {kind}"
+    what = f"reused ReLU, bounds_prepass={precompute!r}, {kind}"
     if kind in ("Hexatope", "Octatope"):
         with pytest.raises((ValueError, NotImplementedError)):
             reach_model(model, flat_set(kind, lo, hi), "approx", what,
-                        precompute_bounds=precompute)
+                        bounds_prepass=precompute)
         return
     out = reach_model(model, split_cover(kind, lo, hi), "approx", what,
-                      precompute_bounds=precompute)
+                      bounds_prepass=precompute)
     assert_covered(out, replay_torch(model, samples(lo, hi), (1, 2)), what)
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-@pytest.mark.parametrize("precompute", ["ibp", "zono"])
+@pytest.mark.parametrize("precompute", ["interval", "zonotope"])
 def test_image_model_with_the_pre_pass_holds_every_output(tmp_path,
                                                           precompute, kind):
     """Conv 1x1 -> Relu -> Conv 1x1 -> Relu -> Reshape -> Gemm on a (2, 3, 5)
@@ -1917,9 +1902,9 @@ def test_image_model_with_the_pre_pass_holds_every_output(tmp_path,
              "W": _dyadic(rng, 3, 30), "b": _dyadic(rng, 3)}
     path = save_onnx(tmp_path, nodes, [1, 2, 3, 5], [1, 3], inits=inits)
     lo, hi = pixel_box(2, 3, 5, seed=17)
-    what = f"Conv/Relu/Conv/Relu with precompute_bounds={precompute!r}, {kind}"
+    what = f"Conv/Relu/Conv/Relu with bounds_prepass={precompute!r}, {kind}"
     out = reach_model(load_onnx(path), image_set(kind, lo, hi), "approx",
-                      what, precompute_bounds=precompute)
+                      what, bounds_prepass=precompute)
     assert_covered(out, replay_onnx(path, samples(lo, hi), (1, 2, 3, 5)),
                    what)
 
@@ -2093,12 +2078,11 @@ def test_input_image_star_given_by_rows_only_holds_every_output(tmp_path, box,
     path = save_onnx(tmp_path, nodes, [1, 2, 3, 5], [1, 3], inits=inits)
     lo, hi = pixel_box(2, 3, 5, seed=19)
     s = image_set("ImageStar", lo, hi)
-    k = int(s.nVar)
+    k = int(s.num_generators)
     bounds = ((np.full((k, 1), -np.inf), np.full((k, 1), np.inf))
               if box == "infinite" else (None, None))
     image = ImageStar(s.V, np.vstack([np.eye(k), -np.eye(k)]),
-                      np.ones((2 * k, 1)), *bounds, height=3, width=5,
-                      num_channels=2)
+                      np.ones((2 * k, 1)), *bounds)
     what = f"{method} on an ImageStar with rows only, predicate box {box}"
     out = reach_model(load_onnx(path), image, method, what)
     for j, o in enumerate(out):
@@ -2126,8 +2110,7 @@ def _image_star_from(V_chw, k, lb=None, ub=None):
     h, w, c = V.shape[:3]
     return ImageStar(V, np.zeros((0, k)), np.zeros((0, 1)),
                      -np.ones((k, 1)) if lb is None else lb,
-                     np.ones((k, 1)) if ub is None else ub,
-                     height=h, width=w, num_channels=c)
+                     np.ones((k, 1)) if ub is None else ub)
 
 
 _GATHERS = {
@@ -2758,12 +2741,12 @@ def test_one_model_reached_again_with_another_input_and_pre_pass(tmp_path):
     model = load_onnx(path)
     lo, hi = flat_box(3, seed=36)
     narrow = (lo + hi) / 2, (lo + hi) / 2 + 0.125
-    for kind, pre, (a, b) in (("Star", "ibp", narrow), ("Star", "ibp",
+    for kind, pre, (a, b) in (("Star", "interval", narrow), ("Star", "interval",
                                                         (4 * lo, 4 * hi)),
-                              ("Zono", "zono", (4 * lo, 4 * hi))):
+                              ("Zono", "zonotope", (4 * lo, 4 * hi))):
         what = f"reach of {kind} on [{a}, {b}] with {pre}, same model"
         out = reach_model(model, flat_set(kind, a, b), "approx", what,
-                          precompute_bounds=pre)
+                          bounds_prepass=pre)
         assert_covered(out, replay_onnx(path, samples(a, b), (1, 3)), what)
 
 
@@ -2910,7 +2893,7 @@ def test_the_torch_reshape_function_is_refused():
                     "torch.reshape function")
 
 
-@pytest.mark.parametrize("precompute", ["ibp", "zono"])
+@pytest.mark.parametrize("precompute", ["interval", "zonotope"])
 def test_image_pre_pass_bounds_are_laid_out_like_the_image_set(
         tmp_path, caplog, precompute):
     """Conv 1x1 identity -> Relu -> Conv 1x1 -> Relu on a (2, 3, 5)
@@ -2938,7 +2921,7 @@ def test_image_pre_pass_bounds_are_laid_out_like_the_image_set(
     what = f"identity Conv/Relu/Conv/Relu with {precompute} on an ImageStar"
     with caplog.at_level(logging.WARNING):
         out = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
-                          "approx", what, precompute_bounds=precompute)
+                          "approx", what, bounds_prepass=precompute)
     missed = [r.getMessage() for r in caplog.records
               if "precomputed bounds miss" in r.getMessage()]
     assert not missed, f"{what}: {missed[0]}"

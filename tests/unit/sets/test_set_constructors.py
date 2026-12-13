@@ -35,7 +35,8 @@ def _arrays(name, dtype=np.float64):
 
 def _build(name, arrays):
     if name == "ImageZono":
-        return ImageZono(*arrays, _H, _W, _C)
+        center, generators = arrays
+        return ImageZono(center.reshape(_H, _W, _C), generators.reshape(_H, _W, _C, -1))
     return {"Box": Box, "Zono": Zono, "Star": Star, "ImageStar": ImageStar}[name](*arrays)
 
 
@@ -44,7 +45,7 @@ def _stored(name, s):
     if name == "Box":
         return [s.lb, s.ub]
     if name in ("Zono", "ImageZono"):
-        return [s.c, s.V]
+        return [s.center.reshape(-1, 1), s.generators.reshape(s.dim, -1)]
     return [s.V, s.C, s.d, s.predicate_lb, s.predicate_ub]
 
 
@@ -132,7 +133,7 @@ def test_trusted_constructor_stores_the_arrays_it_is_given(name):
     if name != "Box":
         extra["rounding_radius"] = np.zeros((_H, _W, _C) if name.startswith("Image") else 4)
     s = cls._trusted(*arrays, *sizes, **extra)
-    assert all(stored is array for stored, array in zip(_stored(name, s), arrays))
+    assert all(np.shares_memory(stored, array) for stored, array in zip(_stored(name, s), arrays))
     assert s.center.shape == ((_H, _W, _C) if name.startswith("Image") else (4,))
     for missing in extra:
         with pytest.raises(TypeError):
@@ -171,7 +172,7 @@ def test_an_affine_map_and_a_change_of_shape_keep_the_predicate_system():
     rng = np.random.default_rng(7)
     kept = {
         "Star.affine_map": (star, star.affine_map(rng.uniform(-1, 1, (3, 4)), rng.uniform(-1, 1, 3))),
-        "Star.to_image_star": (star, star.to_image_star(_H, _W, _C)),
+        "ImageStar._from_star": (star, ImageStar._from_star(star, _H, _W, _C)),
         "ImageStar.affine_map by factors": (image, image.affine_map(rng.uniform(0.5, 1.5, 4))),
         "ImageStar.affine_map by a matrix": (image, image.affine_map(rng.uniform(-1, 1, (4, 4)))),
         "ImageStar.to_star": (image, image.to_star()),

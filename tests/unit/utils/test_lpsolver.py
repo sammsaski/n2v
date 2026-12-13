@@ -334,7 +334,7 @@ class TestHighspyUndecidedRetry:
     def test_star_range_and_mccormick_product(self, monkeypatch):
         """The failure surfaced as Star._stored_range -> (None, None) and a
         ValueError from the McCormick product of two stars."""
-        from n2v.nn.reach import _mul_stars_mccormick
+        from n2v.reachability.layers._mccormick import mccormick_product as _mul_stars_mccormick
         from n2v.sets import Star
 
         _report_undecided(monkeypatch)

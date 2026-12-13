@@ -558,7 +558,7 @@ def test_contract_input_boxes_on_cpu_torch_is_outward_of_exact(
                             np.array([0.5, 1.0, 1.0]))
     root, _ = relaxed_reach(S_in, extract_layers(net), {}, bound_mode="box")
     assert root.C.size > 0
-    k0 = S_in.nVar
+    k0 = S_in.num_generators
 
     (clb, cub, empty), = contract_input_boxes(
         [(root.C, root.d)], [(root.predicate_lb, root.predicate_ub)], k0,
@@ -566,7 +566,7 @@ def test_contract_input_boxes_on_cpu_torch_is_outward_of_exact(
 
     objectives, flags = [], []
     for i in range(k0):
-        e = np.zeros(root.nVar)
+        e = np.zeros(root.num_generators)
         e[i] = 1.0
         objectives.extend([e, e])
         flags.extend([True, False])

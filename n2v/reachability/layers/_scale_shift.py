@@ -66,12 +66,12 @@ def scaled_zono(zono: Zono, factor: np.ndarray, offset: np.ndarray, es: np.ndarr
     generators times its factor, the offset added to the center."""
     refuse_overflow(factor, offset)
     with np.errstate(over='ignore', invalid='ignore'):
-        c = zono.c * factor[:, np.newaxis]
-        c[:, 0] += offset
-        V = zono.V * factor[:, np.newaxis]
+        c = zono.center * factor
+        c += offset
+        V = zono.generators * factor[:, np.newaxis]
     if not (np.all(np.isfinite(c)) and np.all(np.isfinite(V))):
         raise ValueError("The image of the zonotope under the scale and shift has an entry that overflows")
-    radius = scale_shift_radius(factor, offset, zono._term_magnitude(), 1.0 + zono.V.shape[1],
+    radius = scale_shift_radius(factor, offset, zono._term_magnitude(), 1.0 + zono.num_generators,
                      zono.rounding_radius, es, et)
     return Zono._trusted(c, V, rounding_radius=radius)
 
@@ -135,10 +135,10 @@ def scale_shift(s: Union[Star, Zono, Box], factor: np.ndarray, offset: np.ndarra
     et = np.zeros_like(factor) if et is None else np.asarray(et, dtype=np.float64).reshape(-1)
     if isinstance(s, ImageStar):
         flat = scaled_star(s.to_star(), factor, offset, es, et)
-        return flat.to_image_star(s.height, s.width, s.num_channels)
+        return ImageStar._from_star(flat, s.height, s.width, s.num_channels)
     if isinstance(s, ImageZono):
         flat = scaled_zono(s.to_zono(), factor, offset, es, et)
-        return flat.to_image_zono(s.height, s.width, s.num_channels)
+        return ImageZono._from_zono(flat, s.height, s.width, s.num_channels)
     if isinstance(s, Star):
         return scaled_star(s, factor, offset, es, et)
     if isinstance(s, Zono):

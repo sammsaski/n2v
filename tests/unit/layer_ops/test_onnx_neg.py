@@ -57,12 +57,12 @@ class TestOnnxNegZono:
         layer = OnnxNeg()
         result = reach_layer(layer, [simple_zono], method='approx')
         assert len(result) == 1
-        np.testing.assert_allclose(result[0].c, -simple_zono.c)
+        np.testing.assert_allclose(result[0].center.reshape(-1, 1), -simple_zono.center.reshape(-1, 1))
 
     def test_neg_zono_generators_are_negated(self, simple_zono):
         layer = OnnxNeg()
         result = reach_layer(layer, [simple_zono], method='approx')
-        np.testing.assert_allclose(result[0].V, -simple_zono.V)
+        np.testing.assert_allclose(result[0].generators, -simple_zono.generators)
 
 
 class TestOnnxNegBox:
@@ -103,14 +103,14 @@ def _with_radius(kind):
         return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
                              rounding_radius=radius)
     if kind == "ImageStar":
-        s = ImageStar.from_bounds(lo, hi, 2, 2, 1)
+        s = ImageStar.from_bounds(lo, hi, shape=(2, 2, 1))
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
                                   rounding_radius=radius.reshape(2, 2, 1))
     if kind == "Zono":
         s = Zono.from_bounds(lo, hi)
-        return Zono._trusted(s.c, s.V, rounding_radius=radius)
-    s = ImageZono.from_bounds(lo, hi, 2, 2, 1)
-    return ImageZono._trusted(s.c, s.V, 2, 2, 1,
+        return Zono._trusted(s.center.reshape(-1, 1), s.generators, rounding_radius=radius)
+    s = ImageZono.from_bounds(lo, hi, shape=(2, 2, 1))
+    return ImageZono._trusted(s.center.reshape(-1, 1), s.generators.reshape(s.dim, -1), 2, 2, 1,
                               rounding_radius=radius.reshape(2, 2, 1))
 
 

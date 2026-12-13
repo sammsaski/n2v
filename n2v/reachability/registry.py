@@ -16,24 +16,42 @@ from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
 import torch
 import torch.nn as nn
+from onnx2torch.node_converters.activations import OnnxSoftmaxV1V11
+from onnx2torch.node_converters.binary_math_operations import OnnxBinaryMathOperation
 from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.concat import OnnxConcat
 from onnx2torch.node_converters.dropout import OnnxDropoutDynamic
 from onnx2torch.node_converters.flatten import OnnxFlatten
 from onnx2torch.node_converters.functions import OnnxFunction
+from onnx2torch.node_converters.gather import OnnxGather
 from onnx2torch.node_converters.identity import OnnxCopyIdentity
 from onnx2torch.node_converters.global_average_pool import (
     OnnxGlobalAveragePool,
     OnnxGlobalAveragePoolWithKnownInputShape,
 )
+from onnx2torch.node_converters.matmul import OnnxMatMul
 from onnx2torch.node_converters.neg import OnnxNeg
+from onnx2torch.node_converters.pow import OnnxPow
 from onnx2torch.node_converters.reduce import OnnxReduceStaticAxes, OnnxReduceSumStaticAxes
+from onnx2torch.node_converters.reshape import OnnxReshape
 from onnx2torch.node_converters.resize import OnnxResize
 from onnx2torch.node_converters.roundings import OnnxRound
+from onnx2torch.node_converters.slice import OnnxSlice, OnnxSliceV9
+from onnx2torch.node_converters.split import OnnxSplit, OnnxSplit13
 from onnx2torch.node_converters.squeeze import OnnxSqueezeDynamicAxes, OnnxSqueezeStaticAxes
 from onnx2torch.node_converters.transpose import OnnxTranspose
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeDynamicAxes, OnnxUnsqueezeStaticAxes
 
 from n2v.nn.layer_ops.avgpool2d_reach import avgpool2d_star_exact, avgpool2d_zono_exact
+from n2v.nn.layer_ops.bilinear_matmul_reach import (
+    matmul_box_approx,
+    matmul_hexatope_exact,
+    matmul_octatope_exact,
+    matmul_star_approx,
+    matmul_star_exact,
+    matmul_zono_approx,
+    matmul_zono_exact,
+)
 from n2v.nn.layer_ops.batchnorm_reach import (
     batchnorm_box_exact,
     batchnorm_hexatope_exact,
@@ -67,6 +85,13 @@ from n2v.nn.layer_ops.linear_reach import (
 )
 from n2v.nn.layer_ops.maxpool2d_reach import maxpool2d_star_approx, maxpool2d_star_exact, maxpool2d_zono_approx
 from n2v.nn.layer_ops.pad_reach import _PAD_TYPES, pad_star_exact, pad_zono_exact
+from n2v.nn.layer_ops.pow_reach import (
+    pow_box_exact,
+    pow_star_approx,
+    pow_star_exact,
+    pow_zono_approx,
+    pow_zono_exact,
+)
 from n2v.nn.layer_ops.relu_reach import (
     relu_box_exact,
     relu_hexatope_approx,
@@ -78,9 +103,19 @@ from n2v.nn.layer_ops.relu_reach import (
 from n2v.nn.layer_ops.round_reach import round_box_approx, round_star_approx, round_zono_approx
 from n2v.nn.layer_ops.sigmoid_reach import sigmoid_box_exact, sigmoid_star_approx, sigmoid_zono_approx
 from n2v.nn.layer_ops.sign_reach import sign_box_approx, sign_star_approx, sign_star_exact, sign_zono_approx
-from n2v.nn.layer_ops.softmax_reach import softmax_box_approx, softmax_star_approx
+from n2v.nn.layer_ops.softmax_reach import softmax_box_approx, softmax_star_approx, softmax_zono_approx
 from n2v.nn.layer_ops.tanh_reach import tanh_box_exact, tanh_star_approx, tanh_zono_approx
 from n2v.nn.layer_ops.upsample_reach import upsample_star_exact, upsample_zono_exact
+from n2v.reachability.layers.add import (
+    add_box_approx,
+    add_box_exact,
+    add_hexatope_exact,
+    add_octatope_exact,
+    add_star_approx,
+    add_star_exact,
+    add_zono_approx,
+    add_zono_exact,
+)
 from n2v.reachability.layers.cast import (
     cast_box_exact,
     cast_hexatope_exact,
@@ -89,7 +124,20 @@ from n2v.reachability.layers.cast import (
     cast_zono_exact,
 )
 from n2v.reachability.layers.ceil import ceil_box_approx, ceil_star_approx, ceil_zono_approx
+from n2v.reachability.layers.concat import (
+    concat_box_approx,
+    concat_star_approx,
+    concat_star_exact,
+    concat_zono_approx,
+)
 from n2v.reachability.layers.cos import cos_box_exact, cos_star_approx, cos_zono_approx
+from n2v.reachability.layers.div import (
+    div_box_approx,
+    div_box_exact,
+    div_star_approx,
+    div_star_exact,
+    div_zono_exact,
+)
 from n2v.reachability.layers.dropout import (
     dropout_box_exact,
     dropout_hexatope_exact,
@@ -98,12 +146,21 @@ from n2v.reachability.layers.dropout import (
     dropout_zono_exact,
 )
 from n2v.reachability.layers.floor import floor_box_approx, floor_star_approx, floor_zono_approx
+from n2v.reachability.layers.gather import gather_box_exact, gather_star_exact, gather_zono_exact
 from n2v.reachability.layers.identity import (
     identity_box_exact,
     identity_hexatope_exact,
     identity_octatope_exact,
     identity_star_exact,
     identity_zono_exact,
+)
+from n2v.reachability.layers.mul import (
+    mul_box_approx,
+    mul_box_exact,
+    mul_star_approx,
+    mul_star_exact,
+    mul_zono_approx,
+    mul_zono_exact,
 )
 from n2v.reachability.layers.neg import (
     neg_box_exact,
@@ -122,13 +179,33 @@ from n2v.reachability.layers.reduce_mean import reduce_mean_box_exact, reduce_me
 from n2v.reachability.layers.reduce_min import reduce_min_box_exact, reduce_min_star_exact, reduce_min_zono_exact
 from n2v.reachability.layers.reduce_prod import reduce_prod_box_exact, reduce_prod_star_exact, reduce_prod_zono_exact
 from n2v.reachability.layers.reduce_sum import reduce_sum_box_exact, reduce_sum_star_exact, reduce_sum_zono_exact
+from n2v.reachability.layers.reshape import (
+    TensorReshape,
+    reshape_box_exact,
+    reshape_hexatope_exact,
+    reshape_octatope_exact,
+    reshape_star_exact,
+    reshape_zono_exact,
+)
 from n2v.reachability.layers.sin import sin_box_exact, sin_star_approx, sin_zono_approx
+from n2v.reachability.layers.slice import slice_box_exact, slice_star_exact, slice_zono_exact
+from n2v.reachability.layers.split import split_box_exact, split_star_exact, split_zono_exact
 from n2v.reachability.layers.squeeze import (
     squeeze_box_exact,
     squeeze_hexatope_exact,
     squeeze_octatope_exact,
     squeeze_star_exact,
     squeeze_zono_exact,
+)
+from n2v.reachability.layers.sub import (
+    sub_box_approx,
+    sub_box_exact,
+    sub_hexatope_exact,
+    sub_octatope_exact,
+    sub_star_approx,
+    sub_star_exact,
+    sub_zono_approx,
+    sub_zono_exact,
 )
 from n2v.reachability.layers.transpose import transpose_box_exact, transpose_star_exact, transpose_zono_exact
 from n2v.reachability.layers.unsqueeze import (
@@ -139,6 +216,7 @@ from n2v.reachability.layers.unsqueeze import (
     unsqueeze_zono_exact,
 )
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.utils import onnx_modules
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 
@@ -154,6 +232,10 @@ _FUNCTION_WORDS = (
 # The rounding function that an OnnxRound module carries, by its name, and
 # the word of the layer.
 _ROUNDING_WORDS = {'round': 'Round', 'floor': 'Floor', 'ceil': 'Ceil'}
+
+# The function that an ONNX node of two operands, entry by entry, carries, by
+# its name, and the word of the layer.
+_BINARY_WORDS = {'add': 'Add', 'sub': 'Sub', 'mul': 'Mul', '_onnx_div': 'Div'}
 
 # The words of the reductions that a rule answers. ReduceSum and ReduceMean
 # are affine maps. The other four are answered only over axes of size 1,
@@ -184,6 +266,8 @@ def layer_word(layer: nn.Module) -> Optional[str]:
         return None
     if isinstance(layer, nn.Softmax):
         return 'Softmax'
+    if isinstance(layer, OnnxSoftmaxV1V11):
+        return None if layer.is_log else 'Softmax'
     if isinstance(layer, nn.Conv2d):
         return 'Conv2d'
     if isinstance(layer, nn.Conv1d):
@@ -196,7 +280,7 @@ def layer_word(layer: nn.Module) -> Optional[str]:
         return 'AvgPool2d'
     if isinstance(layer, (nn.AdaptiveAvgPool2d, OnnxGlobalAveragePool, OnnxGlobalAveragePoolWithKnownInputShape)):
         return 'GlobalAvgPool'
-    if isinstance(layer, (nn.Flatten, OnnxFlatten)):
+    if isinstance(layer, (nn.Flatten, OnnxFlatten, onnx_modules.OnnxFlatten)):
         return 'Flatten'
     if isinstance(layer, (nn.BatchNorm1d, nn.BatchNorm2d)):
         return 'BatchNorm'
@@ -225,6 +309,22 @@ def layer_word(layer: nn.Module) -> Optional[str]:
         return 'Identity'
     if isinstance(layer, (nn.Dropout, nn.Dropout2d, nn.Dropout3d, OnnxDropoutDynamic)):
         return 'Dropout'
+    if isinstance(layer, OnnxBinaryMathOperation):
+        return _BINARY_WORDS.get(getattr(getattr(layer, 'math_op_function', None), '__name__', None))
+    if isinstance(layer, OnnxMatMul):
+        return 'MatMul'
+    if isinstance(layer, OnnxPow):
+        return 'Pow'
+    if isinstance(layer, OnnxConcat):
+        return 'Concat'
+    if isinstance(layer, (OnnxReshape, TensorReshape)):
+        return 'Reshape'
+    if isinstance(layer, (OnnxSlice, onnx_modules.OnnxSlice, OnnxSliceV9)):
+        return 'Slice'
+    if isinstance(layer, OnnxGather):
+        return 'Gather'
+    if isinstance(layer, (OnnxSplit, OnnxSplit13)):
+        return 'Split'
     return None
 
 
@@ -281,6 +381,7 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Cos', Box, 'exact'): cos_box_exact,
 
     ('Softmax', Star, 'approx'): softmax_star_approx,
+    ('Softmax', Zono, 'approx'): softmax_zono_approx,
     ('Softmax', Box, 'approx'): softmax_box_approx,
 
     ('Conv2d', ImageStar, 'exact'): conv2d_star_exact,
@@ -436,6 +537,104 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Dropout', Box, 'exact'): dropout_box_exact,
     ('Dropout', Hexatope, 'exact'): dropout_hexatope_exact,
     ('Dropout', Octatope, 'exact'): dropout_octatope_exact,
+
+    ('Reshape', Star, 'exact'): reshape_star_exact,
+    ('Reshape', ImageStar, 'exact'): reshape_star_exact,
+    ('Reshape', Zono, 'exact'): reshape_zono_exact,
+    ('Reshape', ImageZono, 'exact'): reshape_zono_exact,
+    ('Reshape', Box, 'exact'): reshape_box_exact,
+    ('Reshape', Hexatope, 'exact'): reshape_hexatope_exact,
+    ('Reshape', Octatope, 'exact'): reshape_octatope_exact,
+
+    ('Slice', Star, 'exact'): slice_star_exact,
+    ('Slice', ImageStar, 'exact'): slice_star_exact,
+    ('Slice', Zono, 'exact'): slice_zono_exact,
+    ('Slice', ImageZono, 'exact'): slice_zono_exact,
+    ('Slice', Box, 'exact'): slice_box_exact,
+
+    ('Gather', Star, 'exact'): gather_star_exact,
+    ('Gather', ImageStar, 'exact'): gather_star_exact,
+    ('Gather', Zono, 'exact'): gather_zono_exact,
+    ('Gather', ImageZono, 'exact'): gather_zono_exact,
+    ('Gather', Box, 'exact'): gather_box_exact,
+
+    ('Split', Star, 'exact'): split_star_exact,
+    ('Split', ImageStar, 'exact'): split_star_exact,
+    ('Split', Zono, 'exact'): split_zono_exact,
+    ('Split', ImageZono, 'exact'): split_zono_exact,
+    ('Split', Box, 'exact'): split_box_exact,
+
+    ('Concat', Star, 'exact'): concat_star_exact,
+    ('Concat', Star, 'approx'): concat_star_approx,
+    ('Concat', ImageStar, 'exact'): concat_star_exact,
+    ('Concat', ImageStar, 'approx'): concat_star_approx,
+    ('Concat', Zono, 'approx'): concat_zono_approx,
+    ('Concat', ImageZono, 'approx'): concat_zono_approx,
+    ('Concat', Box, 'approx'): concat_box_approx,
+
+    ('Add', Star, 'exact'): add_star_exact,
+    ('Add', Star, 'approx'): add_star_approx,
+    ('Add', ImageStar, 'exact'): add_star_exact,
+    ('Add', ImageStar, 'approx'): add_star_approx,
+    ('Add', Zono, 'exact'): add_zono_exact,
+    ('Add', Zono, 'approx'): add_zono_approx,
+    ('Add', ImageZono, 'exact'): add_zono_exact,
+    ('Add', ImageZono, 'approx'): add_zono_approx,
+    ('Add', Box, 'exact'): add_box_exact,
+    ('Add', Box, 'approx'): add_box_approx,
+    ('Add', Hexatope, 'exact'): add_hexatope_exact,
+    ('Add', Octatope, 'exact'): add_octatope_exact,
+
+    ('Sub', Star, 'exact'): sub_star_exact,
+    ('Sub', Star, 'approx'): sub_star_approx,
+    ('Sub', ImageStar, 'exact'): sub_star_exact,
+    ('Sub', ImageStar, 'approx'): sub_star_approx,
+    ('Sub', Zono, 'exact'): sub_zono_exact,
+    ('Sub', Zono, 'approx'): sub_zono_approx,
+    ('Sub', ImageZono, 'exact'): sub_zono_exact,
+    ('Sub', ImageZono, 'approx'): sub_zono_approx,
+    ('Sub', Box, 'exact'): sub_box_exact,
+    ('Sub', Box, 'approx'): sub_box_approx,
+    ('Sub', Hexatope, 'exact'): sub_hexatope_exact,
+    ('Sub', Octatope, 'exact'): sub_octatope_exact,
+
+    ('Mul', Star, 'exact'): mul_star_exact,
+    ('Mul', Star, 'approx'): mul_star_approx,
+    ('Mul', ImageStar, 'exact'): mul_star_exact,
+    ('Mul', ImageStar, 'approx'): mul_star_approx,
+    ('Mul', Zono, 'exact'): mul_zono_exact,
+    ('Mul', Zono, 'approx'): mul_zono_approx,
+    ('Mul', ImageZono, 'exact'): mul_zono_exact,
+    ('Mul', ImageZono, 'approx'): mul_zono_approx,
+    ('Mul', Box, 'exact'): mul_box_exact,
+    ('Mul', Box, 'approx'): mul_box_approx,
+
+    ('Div', Star, 'exact'): div_star_exact,
+    ('Div', Star, 'approx'): div_star_approx,
+    ('Div', ImageStar, 'exact'): div_star_exact,
+    ('Div', ImageStar, 'approx'): div_star_approx,
+    ('Div', Zono, 'exact'): div_zono_exact,
+    ('Div', ImageZono, 'exact'): div_zono_exact,
+    ('Div', Box, 'exact'): div_box_exact,
+    ('Div', Box, 'approx'): div_box_approx,
+
+    ('MatMul', Star, 'exact'): matmul_star_exact,
+    ('MatMul', Star, 'approx'): matmul_star_approx,
+    ('MatMul', Zono, 'exact'): matmul_zono_exact,
+    ('MatMul', Zono, 'approx'): matmul_zono_approx,
+    ('MatMul', Box, 'approx'): matmul_box_approx,
+    ('MatMul', Hexatope, 'exact'): matmul_hexatope_exact,
+    ('MatMul', Octatope, 'exact'): matmul_octatope_exact,
+
+    ('Pow', Star, 'exact'): pow_star_exact,
+    ('Pow', Star, 'approx'): pow_star_approx,
+    ('Pow', ImageStar, 'exact'): pow_star_exact,
+    ('Pow', ImageStar, 'approx'): pow_star_approx,
+    ('Pow', Zono, 'exact'): pow_zono_exact,
+    ('Pow', Zono, 'approx'): pow_zono_approx,
+    ('Pow', ImageZono, 'exact'): pow_zono_exact,
+    ('Pow', ImageZono, 'approx'): pow_zono_approx,
+    ('Pow', Box, 'exact'): pow_box_exact,
 }
 
 

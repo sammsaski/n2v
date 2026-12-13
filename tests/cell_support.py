@@ -51,8 +51,12 @@ import torch
 from onnx import TensorProto, helper, numpy_helper
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.nn.reach import (_image_from_index_tensor, _image_index_tensor, _select_rows,
-                          reach_pytorch_model)
+from n2v.nn.reach import _pair_set_lists, reach_pytorch_model
+from n2v.reachability.layers._elementwise import sum_sets
+from n2v.reachability.layers._layout import image_from_index_tensor, image_index_tensor, select_entries
+from n2v.reachability.layers.concat import concat_pieces
+from n2v.reachability.layers.div import quotient_sets
+from n2v.reachability.layers.mul import product_sets
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
@@ -128,7 +132,7 @@ def image_set(kind, lo_chw, hi_chw):
     if cls is None:
         raise ValueError(f"unknown image kind {kind!r}; one of {IMAGE_KINDS}")
     return cls.from_bounds(lo_chw.transpose(1, 2, 0), hi_chw.transpose(1, 2, 0),
-                           height, width, channels)
+                           shape=(height, width, channels))
 
 
 # --------------------------------------------------------------------------- #
@@ -269,8 +273,7 @@ def constrained_image_star(lo_chw, hi_chw, n=N_SAMPLES, seed=0):
     V, C, d, k, points = _constrained(
         hwc(lo_chw, channels, height, width), hwc(hi_chw, channels, height,
                                                   width), n, seed)
-    image = ImageStar(V, C, d, -np.ones((k, 1)), np.ones((k, 1)),
-                      height=height, width=width, num_channels=channels)
+    image = ImageStar(V.reshape(height, width, channels, -1), C, d, -np.ones((k, 1)), np.ones((k, 1)))
     order = hwc_index(channels, height, width)
     tensors = []
     for p in points:
@@ -368,8 +371,7 @@ def coupled_star(kind, lo, hi, kept, n=N_SAMPLES, seed=0):
         raise ValueError("could not draw enough member points")
     pred = (-np.ones((k, 1)), np.ones((k, 1)))
     if kind == "ImageStar":
-        star = ImageStar(V, C, d, *pred, height=shape[1], width=shape[2],
-                         num_channels=shape[0])
+        star = ImageStar(V.reshape(shape[1], shape[2], shape[0], -1), C, d, *pred)
     else:
         star = Star(V, C, d, *pred)
     return star, points
@@ -612,7 +614,7 @@ def reach_model(model, input_sets, method, what, **options):
     ``input_sets`` is one set or a list. The entry point takes one input set,
     so each set of a list is reached on its own and the results are joined in
     order. ``options`` go to the entry point unchanged, for example
-    ``precompute_bounds="ibp"`` or ``"zono"`` (the bound pre-pass),
+    ``bounds_prepass="interval"`` or ``"zonotope"`` (the bound pre-pass),
     ``input_shape=(2, 2)`` (the tensor shape of a flat set), ``lp_solver``.
     Every input set the builders here make is non-empty, so an empty result
     for any one of them, which the specification check would read as a proof,
@@ -645,16 +647,18 @@ def reach_model(model, input_sets, method, what, **options):
 
 def _node_and_options(options):
     """The node inputs and the rule options of a ``reach_layer`` call from
-    the keywords a test gives: ``precomputed_bounds`` and the constants of a
-    Resize (``resize_sizes``, ``resize_scales``) describe the node, every
-    other keyword is a field of ``RuleOptions``."""
+    the keywords a test gives: ``precomputed_bounds``, the constants of a
+    Resize (``resize_sizes``, ``resize_scales``) and any other constants of
+    the node (``node_constants``, by name) describe the node, every other
+    keyword is a field of ``RuleOptions``."""
     options = dict(options)
     bounds = options.pop("precomputed_bounds", None)
     sizes = options.pop("resize_sizes", None)
     scales = options.pop("resize_scales", None)
-    constants = {name: value for name, value in (("sizes", sizes),
-                                                 ("scales", scales))
-                 if value is not None}
+    constants = dict(options.pop("node_constants", None) or {})
+    constants.update({name: value for name, value in (("sizes", sizes),
+                                                      ("scales", scales))
+                      if value is not None})
     return NodeInputs(constants=constants, bounds=bounds), RuleOptions(**options)
 
 
@@ -791,15 +795,15 @@ _STORED_TO_TENSOR_AXIS = {0: 2, 1: 3, 2: 1}      # stored (H, W, C) -> (1, C, H,
 
 def slice_of_set(s, slices_by_axis):
     """The set the Slice handler builds for these slices, without a model.
-    A flat set takes `{0: slice}` over its entries (`_select_rows`); an
+    A flat set takes `{0: slice}` over its entries (`select_entries`); an
     image set takes slices by stored axis, 0 the height, 1 the width and 2
-    the channels (`_image_from_index_tensor`)."""
+    the channels (`image_from_index_tensor`)."""
     if isinstance(s, (ImageStar, ImageZono)):
         index = [slice(None)] * 4
         for stored_axis, sl in slices_by_axis.items():
             index[_STORED_TO_TENSOR_AXIS[stored_axis]] = sl
-        return _image_from_index_tensor(s, _image_index_tensor(s)[tuple(index)], "slice")
-    return _select_rows([s], np.arange(s.dim)[slices_by_axis[0]], s.dim)[0]
+        return image_from_index_tensor(s, image_index_tensor(s)[tuple(index)], "slice")
+    return select_entries([s], np.arange(s.dim)[slices_by_axis[0]], s.dim)[0]
 
 
 def split_of_set(s, sizes, axis):
@@ -808,6 +812,39 @@ def split_of_set(s, sizes, axis):
     an image set (0 the height, 1 the width, 2 the channels)."""
     cuts = np.cumsum(sizes)[:-1]
     if isinstance(s, (ImageStar, ImageZono)):
-        chunks = np.split(_image_index_tensor(s), cuts, axis=_STORED_TO_TENSOR_AXIS[axis])
-        return [_image_from_index_tensor(s, chunk, "split") for chunk in chunks]
-    return [_select_rows([s], rows, s.dim)[0] for rows in np.split(np.arange(s.dim), cuts)]
+        chunks = np.split(image_index_tensor(s), cuts, axis=_STORED_TO_TENSOR_AXIS[axis])
+        return [image_from_index_tensor(s, chunk, "split") for chunk in chunks]
+    return [select_entries([s], rows, s.dim)[0] for rows in np.split(np.arange(s.dim), cuts)]
+
+
+# --- two operands without a graph ---------------------------------------------
+#
+# In a network the walk pairs the pieces of two operands (`_pair_set_lists`)
+# and the rule of the node combines each pair. These four functions do the
+# same two steps on lists of sets, for the tests that have no graph.
+
+def add_sets(sets_a, sets_b, op_name, exact=False):
+    """The sum (op_name 'add') or the difference ('sub') of two lists of sets,
+    pieces paired as the walk pairs them."""
+    pairs = _pair_set_lists([sets_a, sets_b])
+    subtract = 'add' not in op_name
+    return sum_sets([a for a, _ in pairs], [b for _, b in pairs], subtract, exact,
+                    'Sub' if subtract else 'Add')
+
+
+def mul_sets(sets_a, sets_b, lp_solver=None):
+    """The product of two lists of sets, pieces paired as the walk pairs them."""
+    pairs = _pair_set_lists([sets_a, sets_b])
+    return product_sets([a for a, _ in pairs], [b for _, b in pairs], lp_solver)
+
+
+def div_sets(sets_a, sets_b, lp_solver=None):
+    """The quotient of two lists of sets, pieces paired as the walk pairs them."""
+    pairs = _pair_set_lists([sets_a, sets_b])
+    return quotient_sets([a for a, _ in pairs], [b for _, b in pairs], lp_solver)
+
+
+def concat_sets(set_lists, axis, exact=False):
+    """The concatenation of several lists of sets along a stored axis, pieces
+    paired as the walk pairs them."""
+    return [concat_pieces(list(pieces), axis, exact) for pieces in _pair_set_lists(set_lists)]

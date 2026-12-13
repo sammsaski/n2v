@@ -52,7 +52,7 @@ class TestFlattenReach:
         ImageZono with no entry (height 0) with one flat Zono of dimension 0.
         Catches a rule or a set operation that refuses or drops an image of
         dimension 0."""
-        image = ImageZono(np.zeros((0, 1)), np.zeros((0, 2)), 0, 3, 2)
+        image = ImageZono(np.zeros((0, 3, 2)), np.zeros((0, 3, 2, 2)))
 
         result = flatten_reach.flatten_zono_exact(nn.Flatten(), [image], NodeInputs(), RuleOptions())
 

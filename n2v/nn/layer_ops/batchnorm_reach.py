@@ -292,7 +292,7 @@ def batchnorm_star_exact(
     for star in sets:
         if isinstance(star, ImageStar):
             flat = scaled_star(star.to_star(), *_per_entry(layer, star, node, fold))
-            output_stars.append(flat.to_image_star(star.height, star.width, star.num_channels))
+            output_stars.append(ImageStar._from_star(flat, star.height, star.width, star.num_channels))
         elif isinstance(star, Star):
             output_stars.append(scaled_star(star, *_per_entry(layer, star, node, fold)))
         else:
@@ -340,7 +340,7 @@ def batchnorm_zono_exact(
     for zono in sets:
         if isinstance(zono, ImageZono):
             flat = scaled_zono(zono.to_zono(), *_per_entry(layer, zono, node, fold))
-            output_zonos.append(flat.to_image_zono(zono.height, zono.width, zono.num_channels))
+            output_zonos.append(ImageZono._from_zono(flat, zono.height, zono.width, zono.num_channels))
         elif isinstance(zono, Zono):
             output_zonos.append(scaled_zono(zono, *_per_entry(layer, zono, node, fold)))
         else:

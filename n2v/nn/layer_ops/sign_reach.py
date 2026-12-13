@@ -167,9 +167,9 @@ def _in_shape_of(s, result):
     `s`: a flat set in an image's (height, width, channel) order would make a
     following Flatten skip its reorder."""
     if isinstance(s, ImageStar):
-        return result.to_image_star(s.height, s.width, s.num_channels)
+        return ImageStar._from_star(result, s.height, s.width, s.num_channels)
     if isinstance(s, ImageZono):
-        return result.to_image_zono(s.height, s.width, s.num_channels)
+        return ImageZono._from_zono(result, s.height, s.width, s.num_channels)
     return result
 
 
@@ -223,7 +223,7 @@ def _sign_single_star_approx(I: Star, lp_solver: Optional[str] = None) -> Option
     Returns None only when `I` is certified empty.
     """
     N = I.dim
-    n = I.nVar
+    n = I.num_generators
 
     ranges = _sign_ranges(I, lp_solver)
     if ranges is None:
@@ -296,7 +296,7 @@ def _tie_rows(I: Star, varying: np.ndarray, lbs: np.ndarray, ubs: np.ndarray):
         sides, (k, 1), entry by entry in the order of `varying`, the row with
         u before the row with l.
     """
-    n, m = I.nVar, len(varying)
+    n, m = I.num_generators, len(varying)
     columns = np.arange(m)
     lo, hi = lbs[varying], ubs[varying]
     with np.errstate(over='ignore', invalid='ignore'):
@@ -404,7 +404,7 @@ def _step_sign(
     # point with c + V a >= -r: the rows are widened by r, rounded upward.
     c = I.V[index, 0]
     r = I.rounding_radius[index]
-    V = I.V[index, 1:I.nVar + 1].reshape(1, -1)
+    V = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
     le_C, le_d = V, (-c if r == 0 else _add_dir(-c, r, 1.0)) * np.ones((1, 1))
     ge_C, ge_d = -V, (c if r == 0 else _add_dir(c, r, 1.0)) * np.ones((1, 1))
 

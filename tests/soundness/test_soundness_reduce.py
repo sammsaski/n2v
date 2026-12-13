@@ -288,13 +288,12 @@ def _extra_column_image(kind, lo_chw, hi_chw, extra=3, seed=0, n=N_SAMPLES):
                    rng.integers(-4, 5, size=(half.size, extra)) / 8.0])
     k = G.shape[1]
     if kind == "ImageZono":
-        made = ImageZono(centre.reshape(-1, 1), G, height, width, channels)
+        made = ImageZono(centre.reshape(height, width, channels), G.reshape(height, width, channels, -1))
     else:
-        made = ImageStar(np.hstack([centre[:, None], G]),
+        made = ImageStar(np.hstack([centre[:, None], G]).reshape(height, width, channels, -1),
                          np.vstack([np.eye(k), -np.eye(k)]),
                          np.ones((2 * k, 1)), -np.ones((k, 1)),
-                         np.ones((k, 1)), height=height, width=width,
-                         num_channels=channels)
+                         np.ones((k, 1)))
     points = []
     for j in range(n):
         a = (rng.choice([-1.0, 1.0], size=k) if j % 2
@@ -948,12 +947,11 @@ def _low_rank_image(kind, seed=3):
     b = np.ones(6)
     channels, height, width = _XCHW
     if kind == "ImageZono":
-        made = ImageZono(c.reshape(-1, 1), G, height, width, channels)
+        made = ImageZono(c.reshape(height, width, channels), G.reshape(height, width, channels, -1))
     else:
         A, b = np.vstack([A, [1.0, 1.0, -1.0]]), np.append(b, 0.5)
-        made = ImageStar(np.hstack([c[:, None], G]), A, b.reshape(-1, 1),
-                         -np.ones((3, 1)), np.ones((3, 1)), height=height,
-                         width=width, num_channels=channels)
+        made = ImageStar(np.hstack([c[:, None], G]).reshape(height, width, channels, -1), A, b.reshape(-1, 1),
+                         -np.ones((3, 1)), np.ones((3, 1)))
     return made, c, G, A, b
 
 
@@ -1755,9 +1753,9 @@ def test_reduce_of_a_flat_set_with_its_shape_given_holds_the_exact_image(kind, o
     out = _reach_with_shape(layer, [made], "approx", what, shape)
     assert len(out) == 1 and out[0].dim == out_n, (
         f"{what}: {len(out)} sets of {[s.dim for s in out]} entries, the output has {out_n}")
-    stored_in = (np.hstack([made.c, made.V]) if kind == "Zono" else made.V)
+    stored_in = (np.column_stack([made.center, made.generators]) if kind == "Zono" else made.V)
     res = out[0]
-    stored_out = (np.hstack([res.c, res.V]) if kind == "Zono" else res.V)
+    stored_out = (np.column_stack([res.center, res.generators]) if kind == "Zono" else res.V)
     radius = [Fraction(float(v)) for v in np.asarray(res.rounding_radius).reshape(-1)]
     for vertex in itertools.product([-1, 1], repeat=stored_in.shape[1] - 1):
         a = [Fraction(1)] + [Fraction(v) for v in vertex]
@@ -1788,8 +1786,8 @@ def _stored_columns(s):
     if isinstance(s, (ImageStar, Star)):
         V = np.asarray(s.V)
         return V.reshape(-1, V.shape[-1])
-    c = np.asarray(s.c).reshape(-1, 1)
-    return np.concatenate([c, np.asarray(s.V).reshape(c.size, -1)], axis=1)
+    c = np.asarray(s.center.reshape(-1, 1)).reshape(-1, 1)
+    return np.concatenate([c, np.asarray(s.generators.reshape(s.dim, -1)).reshape(c.size, -1)], axis=1)
 
 
 def _radius_input(kind, carried, rng):
@@ -1807,19 +1805,19 @@ def _radius_input(kind, carried, rng):
     n = H * W * C
     if kind == "ImageStar":
         s0 = ImageStar(np.concatenate([c[..., None], G / 1000.0], axis=-1), np.zeros((0, N)),
-                       np.zeros(0), -1000.0 * np.ones(N), 1000.0 * np.ones(N), H, W, C)
+                       np.zeros(0), -1000.0 * np.ones(N), 1000.0 * np.ones(N))
         vertices = [1000.0 * np.array(v) for v in itertools.product([-1, 1], repeat=N)]
         flat = s0.to_star()
     else:
-        s0 = ImageZono(c.reshape(-1, 1), G.reshape(-1, N), H, W, C)
+        s0 = ImageZono(c.reshape(H, W, C), G.reshape(-1, N).reshape(H, W, C, -1))
         vertices = [np.array(v, dtype=float) for v in itertools.product([-1, 1], repeat=N)]
         flat = s0.to_zono()
     if not carried:
         return s0, s0, Fraction(1), vertices
     # to_star and to_zono are the flat views in the stored (height, width,
-    # channel) order, which to_image_star and to_image_zono read back.
+    # channel) order, which ImageStar._from_star and ImageZono._from_zono read back.
     f = flat.affine_map(0.1 * np.eye(n), np.full(n, 1e8)).affine_map(np.eye(n), np.full(n, -1e8))
-    back = f.to_image_star(H, W, C) if kind == "ImageStar" else f.to_image_zono(H, W, C)
+    back = ImageStar._from_star(f, H, W, C) if kind == "ImageStar" else ImageZono._from_zono(f, H, W, C)
     return back, s0, Fraction(1, 10), vertices
 
 
@@ -1877,11 +1875,11 @@ def test_reduce_of_an_image_zono_without_generators_holds_its_center(keepdims):
     reshapes that cannot place zero generator columns (a crash)."""
     H, W, C = 2, 3, 2
     c = np.arange(H * W * C, dtype=np.float64) / 3.0
-    z = ImageZono(c.reshape(-1, 1), np.zeros((H * W * C, 0)), H, W, C)
+    z = ImageZono(c.reshape(H, W, C), np.zeros((H * W * C, 0)).reshape(H, W, C, -1))
     what = f"ReduceMean(axes=[2, 3], keepdims={keepdims}) on a point ImageZono"
     out = reach_one_layer(_reducer("ReduceMean", [2, 3], keepdims), [z], "approx", what)[0]
     exact = _exact_image_reduction(_fractions(c.reshape(H, W, C)), "ReduceMean", [2, 3], keepdims)
-    got = _fractions(np.asarray(out.c).reshape(-1))
+    got = _fractions(np.asarray(out.center.reshape(-1, 1)).reshape(-1))
     radius = _fractions(np.asarray(out.rounding_radius).reshape(-1))
     assert len(got) == C, f"{what}: {len(got)} entries, the output has {C}"
     bad = [i for i in range(C) if abs(exact[i] - got[i]) > radius[i]]
@@ -1913,15 +1911,15 @@ def _radius_only_input(name):
     if name == "subnormal-star":
         V = np.zeros((1, 1, 2, 2))
         V[0, 0, 0, 1] = _ETA
-        made = ImageStar(V, np.zeros((0, 1)), np.zeros(0), -np.ones(1), np.ones(1), 1, 1, 2)
+        made = ImageStar(V, np.zeros((0, 1)), np.zeros(0), -np.ones(1), np.ones(1))
         return made, [1], [np.ones(1), -np.ones(1)]
     if name == "subnormal-zono":
         G = np.zeros((2, 20))
         G[0] = _ETA
-        return ImageZono(np.zeros((2, 1)), G, 1, 1, 2), [1], [np.ones(20), -np.ones(20)]
+        return ImageZono(np.zeros((2, 1)).reshape(1, 1, 2), G.reshape(1, 1, 2, -1)), [1], [np.ones(20), -np.ones(20)]
     sizes = np.arange(1, 7, dtype=np.float64).reshape(2, 3)
     c = np.stack([sizes * 1e6 / 3, sizes / 3], axis=-1)
-    return ImageZono(c.reshape(-1, 1), np.zeros((12, 0)), 2, 3, 2), [3], [np.zeros(0)]
+    return ImageZono(c.reshape(2, 3, 2), np.zeros((12, 0)).reshape(2, 3, 2, -1)), [3], [np.zeros(0)]
 
 
 @pytest.mark.parametrize("name", ["subnormal-star", "subnormal-zono", "point-zono"])
@@ -1944,7 +1942,7 @@ def test_reduce_mean_holds_the_true_outputs_that_only_its_radius_covers(name):
     if isinstance(made, ImageStar):
         columns = _fractions(made.V.reshape(-1, made.V.shape[-1]))
     else:
-        columns = _fractions(np.hstack([made.c.reshape(-1, 1), made.V]))
+        columns = _fractions(np.hstack([made.center.reshape(-1, 1), made.generators.reshape(made.dim, -1)]))
     shape = (made.height, made.width, made.num_channels)
     missed = []
     for a in points:

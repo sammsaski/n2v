@@ -1,6 +1,6 @@
 """Zonotope bound pre-pass: the recorded bounds enclose the real-number range.
 
-With precompute_bounds='zono' the pre-pass recorded the bounds of zonotopes
+With bounds_prepass='zonotope' the pre-pass recorded the bounds of zonotopes
 computed in round-to-nearest, which could sit an ulp inside the exact range
 of a ReLU input (about 1 in 8 random Linear -> ReLU cases whose range ends
 near 0). The pass now carries a rigorous bound on the distance between its
@@ -31,6 +31,7 @@ import torch.fx as fx
 import torch.nn as nn
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.nn.reach import layer_references
 from n2v.sets import Box, ImageStar, Star, Zono
 from n2v.utils.bounds_precomputation import (
     _convert_to_zono, compute_intermediate_bounds,
@@ -47,7 +48,7 @@ def _dot(w, x):
 
 def _last_relu_bounds(model, input_set, **kwargs):
     """Recorded (lo, hi) of the last ReLU input, as rationals."""
-    pre = compute_intermediate_bounds(model, input_set, method='zono',
+    pre = compute_intermediate_bounds(model, input_set, method='zonotope',
                                       **kwargs)
     lo, hi = pre[list(pre)[-1]]
     return _q(lo[0, 0]), _q(hi[0, 0])
@@ -152,7 +153,7 @@ def test_conv_flatten_bounds_enclose_exact_range(case):
     _set_params(net[3], [c['W3']], [c['b3']])
     lb = np.array(c['lb']).reshape(2, 2, 1)
     ub = np.array(c['ub']).reshape(2, 2, 1)
-    S = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+    S = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
     lo, hi = _last_relu_bounds(fx.symbolic_trace(net), S,
                                input_shape=(1, 2, 2))
     assert lo <= min(vals) and hi >= max(vals)
@@ -226,7 +227,7 @@ def test_subnormal_products_are_enclosed(kind):
         net = nn.Sequential(nn.Conv2d(1, 1, 1), nn.ReLU()).double()
         _set_params(net[0], [[[[0.3]]]], [0.0])
         lb, ub = np.full((1, 1, 1), -_ETA), np.full((1, 1, 1), _ETA)
-        S = ImageStar.from_bounds(lb, ub, height=1, width=1, num_channels=1)
+        S = ImageStar.from_bounds(lb, ub, shape=(1, 1, 1))
         lo, hi = _last_relu_bounds(fx.symbolic_trace(net), S,
                                    input_shape=(1, 1, 1))
     else:
@@ -258,11 +259,12 @@ def test_deep_net_margin_stays_small():
                 m.bias.normal_(0, 0.3, generator=g)
     x0 = np.linspace(0, 1, 20).reshape(-1, 1)
     S = Star.from_bounds(x0 - 1e-3, x0 + 1e-3)
-    pre = compute_intermediate_bounds(net, S, method='zono')
+    pre = compute_intermediate_bounds(net, S, method='zonotope')
     raw, sets = {}, [_convert_to_zono(S)]
     for i, layer in enumerate(net):
         if isinstance(layer, nn.ReLU):
-            raw[i] = tuple(end.reshape(-1, 1) for end in sets[0]._stored_bounds())
+            raw[f"ReLU_{i + 1}"] = tuple(
+                end.reshape(-1, 1) for end in sets[0]._stored_bounds())
         sets = reach_layer(layer, sets, method='approx')
     assert pre.keys() == raw.keys()
     for k in pre:
@@ -330,8 +332,8 @@ def test_centre_and_signed_shares_of_a_linear_layer_are_enclosed(kind,
     S = {'Box': Box(lo, hi),
          'Star': Star.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1)),
          'Zono': Zono.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))}[kind]
-    pre = compute_intermediate_bounds(_target(net, walker), S, method='zono')
-    key = 3 if walker == 'sequential' else '_3'
+    pre = compute_intermediate_bounds(_target(net, walker), S, method='zonotope')
+    key = 'ReLU_4'
     exact = [[-_q(_A) * _q(_A), x1 - 1] for x1 in (F(-1, 4), F(1, 4))]
     _assert_recorded_hold(pre, {key: exact}, f"{kind}, {walker} walker")
 
@@ -362,8 +364,8 @@ def test_underflowing_products_of_every_generator_are_enclosed(kind,
     S = (Box(lo, hi) if kind == 'Box'
          else Star.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1)))
     target = _target(net, walker)
-    pre = compute_intermediate_bounds(target, S, method='zono')
-    key = 2 if walker == 'sequential' else '_2'
+    pre = compute_intermediate_bounds(target, S, method='zonotope')
+    key = 'ReLU_3'
     reach = 16 * 32 * F(2) ** -1075
     _assert_recorded_hold(pre, {key: [[-reach], [reach]]},
                           f"{kind}, {walker} walker")
@@ -437,7 +439,7 @@ def _cancel_input(kind):
     cls = ImageStar if kind == 'ImageStar' else ImageZono
     return cls.from_bounds(_CANCEL_LO.transpose(1, 2, 0),
                            _CANCEL_HI.transpose(1, 2, 0),
-                           height=1, width=2, num_channels=2)
+                           shape=(1, 2, 2))
 
 
 def _cancel_onnx(tmp_path, flatten, pads=(0, 0, 0, 0)):
@@ -462,14 +464,13 @@ def _cancel_onnx(tmp_path, flatten, pads=(0, 0, 0, 0)):
     path = save_onnx(tmp_path, nodes, [1, 2, 1, 2], out_shape,
                      {'K': np.array(_CANCEL_K).reshape(2, 2, 1, 1)},
                      in_type=TensorProto.DOUBLE, out_type=TensorProto.DOUBLE)
-    return load_onnx(path)
+    return load_onnx(path, check_onnxruntime=False)
 
 
 def _relu_key(model):
-    """The node name of the one ReLU of a graph."""
-    named = dict(model.named_modules())
-    keys = [n.name for n in model.graph.nodes if n.op == 'call_module'
-            and isinstance(named[n.target], nn.ReLU)]
+    """The layer reference of the one ReLU of a graph."""
+    keys = [reference for reference, word in layer_references(model).values()
+            if word == 'ReLU']
     assert len(keys) == 1, keys
     return keys[0]
 
@@ -498,10 +499,9 @@ def test_conv_and_flatten_allowances_follow_the_rows(flatten, walker,
             key = _relu_key(target)
         else:
             target = _target(_cancel_net(flatten), walker)
-            key = 2 if flatten else 1
-            key = key if walker == 'sequential' else f'_{key}'
+            key = 'ReLU_3' if flatten else 'ReLU_2'
         pre = compute_intermediate_bounds(target, _cancel_input(kind),
-                                          method='zono',
+                                          method='zonotope',
                                           input_shape=(2, 1, 2))
         _assert_recorded_hold(pre, {key: _cancel_exact(flatten)},
                               f"Flatten {flatten}, {walker}, {kind}")
@@ -524,10 +524,11 @@ def test_traced_flatten_spellings_carry_the_allowance(flatten):
     (registry ROUND-11 for the method spellings)."""
     target = fx.symbolic_trace(_cancel_net(flatten))
     pre = compute_intermediate_bounds(target, _cancel_input('ImageStar'),
-                                      method='zono', input_shape=(2, 1, 2))
-    if 'act' not in pre:
+                                      method='zonotope', input_shape=(2, 1, 2))
+    key = _relu_key(target)
+    if key not in pre:
         pytest.fail(f"{flatten}: nothing recorded for the ReLU")
-    _assert_recorded_hold(pre, {'act': _cancel_exact(flatten)},
+    _assert_recorded_hold(pre, {key: _cancel_exact(flatten)},
                           f"Flatten spelled {flatten}")
 
 
@@ -547,7 +548,7 @@ def test_onnx_conv_with_padding_carries_the_allowance(pads, tmp_path):
     ROUND-11)."""
     model = _cancel_onnx(tmp_path, None, pads)
     pre = compute_intermediate_bounds(model, _cancel_input('ImageStar'),
-                                      method='zono', input_shape=(2, 1, 2))
+                                      method='zonotope', input_shape=(2, 1, 2))
     key = _relu_key(model)
     if key not in pre:
         pytest.fail("nothing recorded for the Relu")

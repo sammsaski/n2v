@@ -185,7 +185,7 @@ def neuron_bounds(
     overshoot; the result stays a sound over-approximation (the intersection
     of two enclosures), which is all stabilisation requires.
     """
-    if S.nVar == 0:
+    if S.num_generators == 0:
         col = S.V[:, 0].reshape(-1, 1)
         return (col.copy(), col.copy(), {}) if collect_duals else (col.copy(), col.copy())
 
@@ -237,7 +237,7 @@ def neuron_bounds_population(stars, gpu_iters=None, warm=None, device=None):
     results: list = [None] * len(stars)
     idxs, prep = [], []
     for i, S in enumerate(stars):
-        if S.nVar == 0:
+        if S.num_generators == 0:
             col = S.V[:, 0].reshape(-1, 1)
             results[i] = (col.copy(), col.copy(), {})
             continue
@@ -258,7 +258,7 @@ def neuron_bounds_population(stars, gpu_iters=None, warm=None, device=None):
     B = len(idxs)
     kd_max = max(p[3].size for p in prep)
     m_max = max(p[0].C.shape[0] for p in prep) or 1
-    n_max = max(p[0].nVar for p in prep)
+    n_max = max(p[0].num_generators for p in prep)
     k = 2 * kd_max
     Ap = np.zeros((B, m_max, n_max))
     bp = np.zeros((B, m_max))
@@ -267,7 +267,7 @@ def neuron_bounds_population(stars, gpu_iters=None, warm=None, device=None):
     Cp = np.zeros((B, n_max, k))
     Y0 = np.zeros((B, m_max, k)) if warm is not None else None
     for j, (S, _, _, dims) in enumerate(prep):
-        mi, ni = S.C.shape[0], S.nVar
+        mi, ni = S.C.shape[0], S.num_generators
         if S.C.size:
             Ap[j, :mi, :ni] = S.C
             bp[j, :mi] = S.d.flatten()

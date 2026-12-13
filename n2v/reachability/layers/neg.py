@@ -59,10 +59,10 @@ def neg_zono_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) ->
     for s in sets:
         if isinstance(s, ImageZono):
             output.append(ImageZono._trusted(
-                -s.c, -s.V, s.height, s.width, s.num_channels,
+                -s.center, -s.generators, s.height, s.width, s.num_channels,
                 rounding_radius=s.rounding_radius))
         else:
-            output.append(Zono._trusted(-s.c, -s.V, rounding_radius=s.rounding_radius))
+            output.append(Zono._trusted(-s.center, -s.generators, rounding_radius=s.rounding_radius))
     return output
 
 

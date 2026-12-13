@@ -435,7 +435,7 @@ def test_thin_neuron_on_one_side_of_zero_keeps_its_side(sign):
              -np.ones((2, 1)), np.ones((2, 1)))
     for out, gamma in ((_step_relu(S, 0), 0.0),
                        (leakyrelu_star_exact(nn.LeakyReLU(0.01), [S], NodeInputs(), RuleOptions()), 0.01)):
-        assert all(o.nVar == S.nVar for o in out)
+        assert all(o.num_generators == S.num_generators for o in out)
         if lpsolver._HAS_HIGHSPY:
             assert len(out) == 1
             assert np.array_equal(out[0].V, V if sign > 0 else gamma * V)
@@ -696,7 +696,7 @@ def test_exact_relu_keeps_a_neuron_whose_max_is_inside_the_solver_shortfall(inex
     X = Star.from_bounds(-np.ones((n, 1)), np.ones((n, 1)))
     W = rng.normal(size=(8, n))
     b = rng.normal(size=(8, 1))
-    Cx = rng.normal(size=(5, X.nVar))
+    Cx = rng.normal(size=(5, X.num_generators))
     dx = rng.uniform(0.2, 1.0, size=(5, 1))
     Xc = Star(X.V, np.vstack([X.C, Cx]), np.vstack([X.d, dx]),
               X.predicate_lb, X.predicate_ub)
@@ -759,7 +759,7 @@ def test_relu_triangle_contains_the_graph(lo, hi):
     and a lower face of the wrong sign."""
     S = _x_star(lo, hi)
     out = relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_method="standard"))[0]
-    assert out.nVar == 2
+    assert out.num_generators == 2
     _graph_points_satisfy(out, S, lambda x: max(F(0), x))
 
 
@@ -778,7 +778,7 @@ def test_leakyrelu_triangle_contains_the_graph(lo, hi, gamma):
     g = F(gamma)
     S = _x_star(lo, hi)
     out = leakyrelu_star_approx(nn.LeakyReLU(gamma), [S], NodeInputs(), RuleOptions())[0]
-    assert out.nVar == 2
+    assert out.num_generators == 2
     _graph_points_satisfy(out, S, lambda x: x if x >= 0 else g * x)
 
 
@@ -864,7 +864,7 @@ def test_sign_exact_split_keeps_the_imagestar_type():
     which a following Flatten reads as (C, H, W)."""
     lb = np.array([-1.0, 0.5]).reshape(1, 2, 1)
     ub = np.array([1.0, 1.5]).reshape(1, 2, 1)
-    S = ImageStar.from_bounds(lb, ub, height=1, width=2, num_channels=1)
+    S = ImageStar.from_bounds(lb, ub, shape=(1, 2, 1))
     out = sign_star_exact(None, [S], NodeInputs(), RuleOptions())
     assert len(out) == 3
     assert all(isinstance(o, ImageStar) for o in out)
@@ -886,7 +886,7 @@ def test_relu_on_imagezono_keeps_hwc_order_for_flatten():
     x_chw = torch.tensor([[[[1.0, 2.0]], [[3.0, 4.0]]]], dtype=torch.float64)
     y = m(x_chw).item()                                         # 2.0
     hwc = x_chw[0].permute(1, 2, 0).numpy()
-    Z = ImageZono.from_bounds(hwc, hwc, 1, 2, 2)
+    Z = ImageZono.from_bounds(hwc, hwc, shape=(1, 2, 2))
     assert isinstance(relu_zono_approx(None, [Z], NodeInputs(), RuleOptions())[0], ImageZono)
     out = NeuralNetwork(m).reach(Z, method="approx")
     # one LP on the returned zonotope's own generators, not its bounds

@@ -7,12 +7,17 @@ two ONNX GlobalAveragePool classes, on an ImageStar and on an ImageZono.
 The mean is a linear map without a bias, so the result is the exact image
 of the input in real arithmetic; the float64 rounding of the mean is carried
 on the result's rounding radius.
+
+An nn.AdaptiveAvgPool2d whose output is larger than one pixel and divides
+the image is the average pool over equal blocks, and is answered by the
+AvgPool2d rule of the set type.
 """
 
 import numpy as np
 import torch.nn as nn
-from typing import List
+from typing import List, Optional
 from n2v.errors import ModelError, UnsupportedError
+from n2v.nn.layer_ops.avgpool2d_reach import avgpool2d_star_exact, avgpool2d_zono_exact
 from n2v.sets import ImageStar, ImageZono
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets._rounding import radius_after_linear_map
@@ -46,12 +51,14 @@ def global_avgpool_star_exact(
             star with a finite predicate box (see below for one without).
 
     Returns:
-        One ImageStar of height and width 1 per input star, in order.
+        One ImageStar per input star, in order: of height and width 1, or of
+        the output size of an nn.AdaptiveAvgPool2d that divides the image
+        into equal blocks.
 
     Raises:
         UnsupportedError: A set is not an ImageStar (a flat set has no image
-            shape), or the output of nn.AdaptiveAvgPool2d on the image is
-            not one pixel (there is no rule yet for a pool over blocks).
+            shape), or the output size of nn.AdaptiveAvgPool2d does not
+            divide the image into equal blocks.
         ModelError: The output size of nn.AdaptiveAvgPool2d is one that
             torch cannot apply.
         ValueError: An image has height or width 0, or the float64 sum of a
@@ -70,7 +77,10 @@ def global_avgpool_star_exact(
     output_stars = []
     for star in sets:
         _require_image_set(layer, star, ImageStar)
-        _require_one_output_pixel(layer, star.height, star.width)
+        blocks = _block_pool(layer, star.height, star.width)
+        if blocks is not None:
+            output_stars.extend(avgpool2d_star_exact(blocks, [star], node, options))
+            continue
         with region("global_avgpool", OPERATION):
             output_star = _global_avgpool_imagestar(star)
         output_stars.append(output_star)
@@ -102,12 +112,14 @@ def global_avgpool_zono_exact(
         options: Not read: the rule solves no LP and reports nothing.
 
     Returns:
-        One ImageZono of height and width 1 per input zonotope, in order.
+        One ImageZono per input zonotope, in order: of height and width 1,
+        or of the output size of an nn.AdaptiveAvgPool2d that divides the
+        image into equal blocks.
 
     Raises:
         UnsupportedError: A set is not an ImageZono (a flat set has no image
-            shape), or the output of nn.AdaptiveAvgPool2d on the image is
-            not one pixel (there is no rule yet for a pool over blocks).
+            shape), or the output size of nn.AdaptiveAvgPool2d does not
+            divide the image into equal blocks.
         ModelError: The output size of nn.AdaptiveAvgPool2d is one that
             torch cannot apply.
         ValueError: An image has height or width 0, or the float64 sum of a
@@ -121,7 +133,10 @@ def global_avgpool_zono_exact(
     output_zonos = []
     for zono in sets:
         _require_image_set(layer, zono, ImageZono)
-        _require_one_output_pixel(layer, zono.height, zono.width)
+        blocks = _block_pool(layer, zono.height, zono.width)
+        if blocks is not None:
+            output_zonos.extend(avgpool2d_zono_exact(blocks, [zono], node, options))
+            continue
         output_zono = _global_avgpool_imagezono(zono)
         output_zonos.append(output_zono)
     return output_zonos
@@ -137,13 +152,23 @@ def _require_image_set(layer, s, image_class) -> None:
             f"{type(s).__name__}; a flat set has no image shape to average over")
 
 
-def _require_one_output_pixel(layer, height: int, width: int) -> None:
-    """Refuse an nn.AdaptiveAvgPool2d whose output on an image of height x
-    width is not one pixel. The output size is read as torch reads it: an
-    int k is (k, k), and None keeps the length of that axis. The two ONNX
-    classes have no output size: they average the whole image."""
+def _block_pool(layer, height: int, width: int) -> Optional[nn.AvgPool2d]:
+    """The average pool over equal blocks that an nn.AdaptiveAvgPool2d is on
+    an image of height x width, or None when the layer averages the whole
+    image. The output size is read as torch reads it: an int k is (k, k),
+    and None keeps the length of that axis. Where the output size divides
+    the image, output pixel i of an axis reads the block
+    [i * k, (i + 1) * k) of k = length / size entries, which is an average
+    pool with that kernel and stride. The two ONNX classes have no output
+    size: they average the whole image.
+
+    Raises:
+        ModelError: The output size is one that torch cannot apply.
+        UnsupportedError: The output size does not divide the image into
+            equal blocks.
+    """
     if not isinstance(layer, nn.AdaptiveAvgPool2d):
-        return
+        return None
     size = layer.output_size
     pair = (size, size) if isinstance(size, int) else size
     if not (isinstance(pair, (tuple, list)) and len(pair) == 2
@@ -153,11 +178,13 @@ def _require_one_output_pixel(layer, height: int, width: int) -> None:
             f"{layer!r}: torch cannot apply this output size; an adaptive average pool "
             f"needs an int or a pair of ints at least 0, each of which may be None")
     out = (height if pair[0] is None else int(pair[0]), width if pair[1] is None else int(pair[1]))
-    if out != (1, 1):
+    if out == (1, 1):
+        return None
+    if 0 in out or height % out[0] or width % out[1]:
         raise UnsupportedError(
-            f"{layer!r} on an image of {height} x {width}: n2v has no rule yet for an "
-            f"adaptive average pool to an output of {out[0]} x {out[1]}; it answers only "
-            f"an output of 1 x 1, the mean of the whole image")
+            f"{layer!r} on an image of {height} x {width} has no rule: an output of "
+            f"{out[0]} x {out[1]} does not divide the image into equal blocks")
+    return nn.AvgPool2d(kernel_size=(height // out[0], width // out[1]))
 
 
 def _require_pixels(s) -> None:
@@ -239,11 +266,10 @@ def _global_avgpool_imagezono(input_zono: ImageZono) -> ImageZono:
     """
     _require_pixels(input_zono)
     h, w, c = input_zono.height, input_zono.width, input_zono.num_channels
-    n_gen = input_zono.V.shape[1]
+    n_gen = input_zono.num_generators
 
-    # Reshape to image format
-    c_img = input_zono.c.reshape(h, w, c)        # (H, W, C)
-    V_img = input_zono.V.reshape(h, w, c, n_gen)  # (H, W, C, n_gen)
+    c_img = input_zono.center       # (H, W, C)
+    V_img = input_zono.generators   # (H, W, C, n_gen)
 
     # Average over spatial dims
     with np.errstate(over='ignore', invalid='ignore'):

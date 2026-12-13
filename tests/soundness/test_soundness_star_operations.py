@@ -21,7 +21,7 @@ Covered, each with the promise checked:
   through ``verify_specification`` where a wrong True is a false UNSAT.
 - `Star.contains`: True for every member point and False for every point
   outside by a margin, one point or a batch.
-- ``Star.to_image_star``: the flat order read as height, width, channel
+- ``ImageStar._from_star``: the flat order read as height, width, channel
   (direct, and through ReLU then pooling on a tall two-channel image).
 - ``Star.sample``: member points only, also when the star stores wrong state
   bounds; star_vertices of n2v.sets.plot: points of
@@ -305,7 +305,8 @@ def test_join_of_sin_and_cos_tells_their_new_variables_apart(tmp_path):
                      in_type="DOUBLE", out_type="DOUBLE", name="sin-cos")
     lo, hi = np.array([-4.0, -5.0]), np.array([4.0, 3.0])
     star = Star.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
-    out = reach_model(load_onnx(path), star, "approx", "Sin - Cos join")
+    out = reach_model(load_onnx(path, check_onnxruntime=False), star,
+                      "approx", "Sin - Cos join")
     points = samples(lo, hi)
     assert_covered(out, [W @ (np.sin(p) - np.cos(p)) + b for p in points],
                    "Gemm(Sin(x) - Cos(x)) on a Star")
@@ -821,10 +822,10 @@ def test_contains_keeps_the_members_of_a_large_tall_star(scale):
 
 
 # --------------------------------------------------------------------------- #
-# to_image_star                                                                 #
+# ImageStar._from_star                                                                 #
 # --------------------------------------------------------------------------- #
 def test_to_image_star_reads_the_flat_order_as_height_width_channel():
-    """``Star.to_image_star(H, W, C)`` with H != W and two channels stores
+    """``ImageStar._from_star(star, H, W, C)`` with H != W and two channels stores
     height H and width W and puts flat entry (h W + w) C + c at pixel
     (h, w, c), with the rows and the predicate box of the star. A dimension
     that does not match is refused with ``ValueError``."""
@@ -833,7 +834,7 @@ def test_to_image_star_reads_the_flat_order_as_height_width_channel():
     V = rng.integers(-8, 9, size=(H * W * C, 4)) / 8.0
     star = Star(V, np.array([[1.0, -1.0, 0.5]]), np.array([[0.25]]),
                 -np.ones(3), 2 * np.ones(3))
-    image = star.to_image_star(H, W, C)
+    image = ImageStar._from_star(star, H, W, C)
     assert (image.height, image.width, image.num_channels) == (H, W, C)
     for h, w, c in np.ndindex(H, W, C):
         assert np.array_equal(image.V[h, w, c], V[(h * W + w) * C + c])
@@ -841,12 +842,12 @@ def test_to_image_star_reads_the_flat_order_as_height_width_channel():
     assert np.array_equal(image.predicate_lb, star.predicate_lb)
     assert np.array_equal(image.predicate_ub, star.predicate_ub)
     with pytest.raises(ValueError):
-        star.to_image_star(H, W, C + 1)
+        ImageStar._from_star(star, H, W, C + 1)
 
 
 def test_relu_then_pooling_on_a_tall_two_channel_image_star():
     """Approx ReLU on a (2, 3, 5) ImageStar works on the flat star and comes
-    back through ``Star.to_image_star``; an asymmetric AvgPool2d after it
+    back through ``ImageStar._from_star``; an asymmetric AvgPool2d after it
     pools the pixels the conversion recorded. Every float64 output of the
     model on 128 points is in the result, whose stored shape is checked.
     Catches height and width swapped by the conversion, through a model
@@ -1129,7 +1130,7 @@ def test_image_star_with_finite_predicate_box_gives_the_box_of_its_flat_star(
     rebuilt from copies, and the input changed in
     place."""
     _, star = _finite_box_case(name)
-    image = star.to_image_star(1, star.dim, 1)
+    image = ImageStar._from_star(star, 1, star.dim, 1)
     image.rounding_radius = np.full((1, star.dim, 1), 2.0 ** -40)
     box_before = (image.predicate_lb, image.predicate_ub)
     flat, flat_empty = star.with_finite_predicate_box()
@@ -1151,15 +1152,15 @@ def test_image_star_with_finite_predicate_box_keeps_a_finite_box_reports_empty_a
     with a variable unbounded over its rows is refused with `ValueError`.
     Catches an LP run on a finite box, an empty set answered with a box,
     and an unbounded variable answered."""
-    finite = Exact.of(*_EMPTINESS["empty-by-rows"]).star().to_image_star(
+    finite = ImageStar._from_star(Exact.of(*_EMPTINESS["empty-by-rows"]).star(), 
         1, 1, 2)
     assert finite.with_finite_predicate_box() == (finite, False)
-    empty = Exact.of(*_EMPTINESS["empty-by-rows-no-box"]).star(
-        ).to_image_star(2, 1, 1)
+    empty = ImageStar._from_star(Exact.of(*_EMPTINESS["empty-by-rows-no-box"]).star(
+        ), 2, 1, 1)
     out, is_empty = empty.with_finite_predicate_box()
     assert out is empty and is_empty is True
-    open_star = Star(np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0]]),
-                     np.array([[1.0]])).to_image_star(1, 1, 1)
+    open_star = ImageStar._from_star(Star(np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0]]),
+                     np.array([[1.0]])), 1, 1, 1)
     with pytest.raises(ValueError):
         open_star.with_finite_predicate_box()
 
@@ -1218,7 +1219,7 @@ def test_finite_predicate_box_of_a_badly_scaled_star_holds_its_members(method):
     ``Star.with_finite_predicate_box`` must hold every member, and the
     verdict for the region on the far side of a member must not be UNSAT."""
     star, members = _scaled_star_with_members(seed=2, trial=2231)
-    if len(members) < star.nVar:
+    if len(members) < star.num_generators:
         pytest.fail(f"setup: only {len(members)} members were found")
     boxed, empty = star.with_finite_predicate_box()
     assert not empty

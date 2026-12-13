@@ -7,7 +7,7 @@ the method in the table of rules (n2v.reachability.registry).
 """
 
 from dataclasses import replace
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 import torch.nn as nn
@@ -21,15 +21,6 @@ from n2v.sets.base import is_probabilistic
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 
-# The arrays of a set that make up the memory it carries. tracemalloc does not
-# see them (numpy buffers are allocated in C), so the profiler measures the
-# memory from the arrays themselves. An attribute that a set does not have is
-# skipped.
-_SET_ARRAY_ATTRS = (
-    "V", "C", "d", "c", "lb", "ub", "predicate_lb", "predicate_ub",
-    "center", "generators",
-)
-
 # The reach methods that the entry answers.
 _METHODS = ('exact', 'approx')
 
@@ -42,13 +33,19 @@ _SET_CLASSES = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope)
 
 
 def _set_nbytes(s) -> int:
-    """Total bytes of a set's representation arrays (the memory it carries)."""
-    total = 0
-    for attr in _SET_ARRAY_ATTRS:
-        arr = getattr(s, attr, None)
-        if isinstance(arr, np.ndarray):
-            total += arr.nbytes
-    return total
+    """Total bytes of the arrays a set stores (the memory it carries).
+
+    tracemalloc does not see them (numpy buffers are allocated in C), so the
+    profiler measures the memory from the arrays themselves. A star stores
+    V, of which its center and its generators are views.
+    """
+    if isinstance(s, Box):
+        arrays = (s.lb, s.ub)
+    elif isinstance(s, (Star, ImageStar)):
+        arrays = (s.V, s.C, s.d, s.predicate_lb, s.predicate_ub)
+    else:
+        arrays = (s.center, s.generators)
+    return sum(a.nbytes for a in arrays if isinstance(a, np.ndarray))
 
 
 def _table_class(input_sets: List) -> type:
@@ -111,26 +108,28 @@ def _check_layer(layer: nn.Module) -> None:
             f"the rule models; call .eval() on the network first")
 
 
-def _with_finite_predicate_boxes(input_sets: List, set_class: type, lp_solver) -> List:
+def with_finite_predicate_boxes(input_sets: List, lp_solver) -> Tuple[List, List[int]]:
     """The stars of the list, each over a finite predicate box; a star proven
     empty is left out. A star whose box is finite is kept as it is, with no
     LP; the sets of the other classes are returned as they are.
 
+    Returns:
+        The sets, and the place each of them had in input_sets.
+
     Raises:
         ValueError: A star has no proven finite predicate box.
     """
-    if set_class not in (Star, ImageStar):
-        return input_sets
-    out = []
-    for s in input_sets:
-        if (s.predicate_lb is not None and s.predicate_ub is not None
+    out, kept = [], []
+    for place, s in enumerate(input_sets):
+        if isinstance(s, (Star, ImageStar)) and not (
+                s.predicate_lb is not None and s.predicate_ub is not None
                 and np.isfinite(s.predicate_lb).all() and np.isfinite(s.predicate_ub).all()):
-            out.append(s)
-            continue
-        star, empty = s.with_finite_predicate_box(lp_solver=lp_solver)
-        if not empty:
-            out.append(star)
-    return out
+            s, empty = s.with_finite_predicate_box(lp_solver=lp_solver)
+            if empty:
+                continue
+        out.append(s)
+        kept.append(place)
+    return out, kept
 
 
 def reach_layer(
@@ -150,7 +149,8 @@ def reach_layer(
     for exact where the layer only has an approximate rule is refused.
     Before the rule runs, every Star and ImageStar whose
     predicate box is missing or not finite gets a finite box, found with the
-    LP solver of options; a star proven empty is left out, and when every
+    LP solver of options; a star proven empty is left out, with its piece
+    of every operand of node that is paired with the sets, and when every
     star is proven empty the result is the empty list. A Sequential is
     answered child by child: the bounds in node describe the input of the
     container and go to no child, and the walk stops at the first empty
@@ -162,8 +162,9 @@ def reach_layer(
         input_sets: The input sets, all of one class (Star, ImageStar, Zono,
             ImageZono, Box, Hexatope or Octatope).
         method: 'exact' or 'approx'.
-        node: What the network says about the layer's node: the bounds of
-            its input and the constants of an ONNX Resize. None means none.
+        node: What the node of the layer carries besides the sets: its
+            other operands, its constants and plain arguments, the tracked
+            tensor shapes and the bounds of its input. None means none.
         options: The options of the rules. None means the defaults.
 
     Returns:
@@ -202,7 +203,14 @@ def reach_layer(
     with region(type(layer).__name__, LAYER, layer_type=type(layer).__name__):
         count("n_sets_in", len(input_sets))
 
-        input_sets = _with_finite_predicate_boxes(input_sets, set_class, options.lp_solver)
+        given = len(input_sets)
+        input_sets, kept = with_finite_predicate_boxes(input_sets, options.lp_solver)
+        if len(kept) < given:
+            # An operand that is paired with the sets piece by piece loses
+            # the pieces of the stars that were left out.
+            node = replace(node, operands=tuple(
+                [operand[place] for place in kept] if isinstance(operand, list) else operand
+                for operand in node.operands))
         out = _apply_rule(layer, input_sets, set_class, method, node, options) if input_sets else []
 
         count("n_sets_out", len(out))

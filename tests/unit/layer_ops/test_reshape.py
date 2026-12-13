@@ -5,7 +5,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono
-from n2v.nn.reach import _handle_reshape
+from n2v.reachability.layers.reshape import reshape_sets as _handle_reshape
 
 
 class TestReshapeImageStar:
@@ -15,7 +15,7 @@ class TestReshapeImageStar:
         """Reshape to flat should produce Star (not ImageStar)."""
         lb = np.zeros((3, 3, 2))
         ub = np.ones((3, 3, 2))
-        img_star = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=2)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(3, 3, 2))
 
         # Target shape (1, -1) means flatten (batch=1, rest flat)
         result = _handle_reshape([img_star], (1, -1))
@@ -31,7 +31,7 @@ class TestReshapeImageStar:
         # Create a 1x1x4 ImageStar (like output of GlobalAvgPool with 4 channels)
         lb = np.zeros((1, 1, 4))
         ub = np.ones((1, 1, 4))
-        img_star = ImageStar.from_bounds(lb, ub, height=1, width=1, num_channels=4)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(1, 1, 4))
 
         # Reshape to (1, 4) — flatten spatial dims
         result = _handle_reshape([img_star], (1, 4))
@@ -44,7 +44,7 @@ class TestReshapeImageStar:
         """Reshape should not change the bounds, just the layout."""
         lb = np.array([[[1.0, 2.0], [3.0, 4.0]]])  # (1, 2, 2)
         ub = np.array([[[5.0, 6.0], [7.0, 8.0]]])
-        img_star = ImageStar.from_bounds(lb, ub, height=1, width=2, num_channels=2)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(1, 2, 2))
 
         result = _handle_reshape([img_star], (1, -1))
 
@@ -64,7 +64,7 @@ class TestReshapeImageZono:
         """Reshape to flat should produce Zono (not ImageZono)."""
         lb = np.zeros((3, 3, 2))
         ub = np.ones((3, 3, 2))
-        img_zono = ImageZono.from_bounds(lb, ub, height=3, width=3, num_channels=2)
+        img_zono = ImageZono.from_bounds(lb, ub, shape=(3, 3, 2))
 
         result = _handle_reshape([img_zono], (1, -1))
 
@@ -78,7 +78,7 @@ class TestReshapeImageZono:
         """Reshape should not change the bounds."""
         lb = np.zeros((2, 2, 1))
         ub = np.ones((2, 2, 1))
-        img_zono = ImageZono.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        img_zono = ImageZono.from_bounds(lb, ub, shape=(2, 2, 1))
 
         result = _handle_reshape([img_zono], (1, -1))
 

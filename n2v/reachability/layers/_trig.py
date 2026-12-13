@@ -186,7 +186,7 @@ def reach_stars(trig: Trig, sets: List, lp_solver: Optional[str]) -> List:
         star = s.to_star() if isinstance(s, ImageStar) else s
         res = _one_star(trig, star, lp_solver)
         if isinstance(s, ImageStar):
-            res = res.to_image_star(s.height, s.width, s.num_channels)
+            res = ImageStar._from_star(res, s.height, s.width, s.num_channels)
         out.append(res)
     return out
 
@@ -196,7 +196,7 @@ def _one_star(trig: Trig, I: Star, lp_solver: Optional[str]) -> Optional[Star]:
     one new variable per entry that is not constant."""
     if I is None or I.dim == 0:
         return I
-    N, n = I.dim, I.nVar
+    N, n = I.dim, I.num_generators
 
     # The LP ranges, padded outward (_outward_lp_ranges): they are the box of
     # the relaxation. An LP with no optimum (an unbounded entry, a star that

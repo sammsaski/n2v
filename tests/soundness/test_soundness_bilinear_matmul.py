@@ -474,7 +474,7 @@ def _six_entry_set(kind):
         return _SubBox(own.lb, own.ub)
     if kind == "SubZono":
         own = flat_set("Zono", lo, hi)
-        return _SubZono(own.c, own.V)
+        return _SubZono(own.center.reshape(-1, 1), own.generators)
     if kind == "SubStar":
         own = flat_set("Star", lo, hi)
         return _SubStar(own.V, own.C, own.d, own.predicate_lb,
@@ -997,8 +997,7 @@ def test_set_matmul_of_an_image_operand_holds_every_model_output(tmp_path,
     lo, hi = pixel_box(2, 3, 3, seed=0)
     if kind == "ImageStar-rows-only":
         full, points = constrained_image_star(lo, hi, seed=2)
-        input_set = ImageStar(full.V, full.C, full.d, height=3, width=3,
-                              num_channels=2)
+        input_set = ImageStar(full.V, full.C, full.d)
     else:
         input_set = (image_set(kind, lo, hi) if kind.startswith("Image")
                      else flat_set(kind, lo, hi))

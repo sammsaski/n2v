@@ -64,10 +64,15 @@ class RunRecord:
         result: The number and the type of the output sets, and whether
             they are exact in real arithmetic; where not, the first layer
             that ran an over-approximating rule.
+        output_shape: The shape of the tensor the model returns for one
+            input, as the forward gives it (with its batch axis of 1 where
+            the model has one). None when the run does not know the
+            shapes of the model's tensors.
     """
     header: str = ''
     layers: List[LayerRecord] = field(default_factory=list)
     result: str = ''
+    output_shape: Optional[Tuple[int, ...]] = None
 
     @property
     def exact(self) -> bool:
@@ -98,6 +103,8 @@ class ReachResult(Sequence):
             sets is then the image of the input set in real arithmetic.
         seconds: The wall time of the run.
         record: The RunRecord of the run.
+        output_shape: The shape of the tensor the model returns for one
+            input (see RunRecord), or None.
     """
 
     def __init__(self, sets: Sequence, method: str, record: RunRecord, seconds: float) -> None:
@@ -105,6 +112,7 @@ class ReachResult(Sequence):
         self.method = method
         self.record = record
         self.exact: bool = record.exact
+        self.output_shape: Optional[Tuple[int, ...]] = record.output_shape
         self.seconds = float(seconds)
 
     def __len__(self) -> int:

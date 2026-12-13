@@ -466,8 +466,8 @@ _STAR_OPTIONS = [("exact", {}), ("approx", {})] + [
 def _option_id(method, opts):
     if "relax_method" in opts:
         return f"{method}-{opts['relax_method']}-{opts['relax_factor']}"
-    if "precompute_bounds" in opts:
-        return f"{method}-pre-{opts['precompute_bounds']}"
+    if "bounds_prepass" in opts:
+        return f"{method}-pre-{opts['bounds_prepass']}"
     return method if method == "exact" else "approx-standard"
 
 
@@ -773,10 +773,10 @@ def test_relu_relax_factor_zero_is_the_exact_image_or_refused():
             continue
         assert out, f"{what}: no set returned for non-empty input stars"
         _assert_holds_image(pieces, out, what)
-        added = sorted({s.nVar for s in out} - {s.nVar for s in sets})
+        added = sorted({s.num_generators for s in out} - {s.num_generators for s in sets})
         assert not added, (
             f"{what}: returned stars with {added} predicate variables for "
-            f"input stars with {sorted({s.nVar for s in sets})}: a "
+            f"input stars with {sorted({s.num_generators for s in sets})}: a "
             f"relaxation, not the exact reach")
         _assert_no_extra_point(pieces, out, what)
 
@@ -975,7 +975,7 @@ _CHAIN_CELLS = [
                  id=f"{k}-{_option_id(m, o)}-{'two' if t else 'one'}-relu")
     for k, m, o in _CHAIN_CELLS for t in (False, True)
     if not (k == "Zono" and t)] + [
-    pytest.param("Star", "exact", {"precompute_bounds": "ibp"}, True,
+    pytest.param("Star", "exact", {"bounds_prepass": "interval"}, True,
                  id="Star-exact-pre-ibp-two-relu")])
 def test_relu_chain_through_the_model_entry(kind, method, opts, two_relus):
     """Linear, ReLU, Linear (and a second ReLU and Linear, which then receives
@@ -985,7 +985,7 @@ def test_relu_chain_through_the_model_entry(kind, method, opts, two_relus):
     through the model entry to the kernel (plumbing). For ``exact``, every
     returned point is an output too.
 
-    With ``precompute_bounds`` the graph walker hands each ReLU node the
+    With ``bounds_prepass`` the graph walker hands each ReLU node the
     bounds the pre-pass recorded for it, and the exact kernel widens them by
     the LP pad and intersects them with each star's own enclosure before
     they decide a phase (``intersect_precomputed``). Catches given bounds
@@ -1063,10 +1063,10 @@ class _ReusedActivation(nn.Module):
 
 # (activation, approx options, pre-pass): every approx rule once with the
 # pre-pass, each spelling of the activation and of the pre-pass at least once.
-_REUSED_CELLS = [("nn.ReLU", {}, "ibp"), ("F.relu", {}, "zono"),
-                 ("torch.relu", _APPROX_HALF[1], "ibp"),
-                 ("nn.ReLU", _APPROX_HALF[2], "zono"),
-                 ("F.relu", _APPROX_HALF[3], True)]
+_REUSED_CELLS = [("nn.ReLU", {}, "interval"), ("F.relu", {}, "zonotope"),
+                 ("torch.relu", _APPROX_HALF[1], "interval"),
+                 ("nn.ReLU", _APPROX_HALF[2], "zonotope"),
+                 ("F.relu", _APPROX_HALF[3], "interval")]
 
 
 @pytest.mark.parametrize("how,opts,pre", [
@@ -1075,7 +1075,7 @@ _REUSED_CELLS = [("nn.ReLU", {}, "ibp"), ("F.relu", {}, "zono"),
 def test_relu_approx_called_twice_behind_a_fan_out_with_the_pre_pass(
         how, opts, pre):
     """Approx reach through ``reach_pytorch_model`` with the bound pre-pass
-    (``precompute_bounds``) of a model in which one activation is called at
+    (``bounds_prepass``) of a model in which one activation is called at
     two places and a second consumer of its input runs before it. The walker
     must hand each call the sets of its own input node and the bounds the
     pre-pass recorded for that node (a module node and a function node each),
@@ -1092,8 +1092,8 @@ def test_relu_approx_called_twice_behind_a_fan_out_with_the_pre_pass(
     model = _ReusedActivation(how).eval()
     star, points = constrained_star(_RE_LO, _RE_HI, seed=3)
     what = (f"{how} called twice behind a fan-out, approx {opts}, "
-            f"precompute_bounds={pre!r}")
-    out = reach_model(model, star, "approx", what, precompute_bounds=pre,
+            f"bounds_prepass={pre!r}")
+    out = reach_model(model, star, "approx", what, bounds_prepass=pre,
                       **opts)
     pieces = R.relu(R.affine(_pieces(star), _RE_W1, _RE_B1))
     pieces = R.relu(R.affine(pieces, _RE_W2, _RE_B2))
@@ -1310,12 +1310,12 @@ def _tied_image_star():
     def variable(c, y, x):
         return int(np.flatnonzero(image.V[y, x, c, 1:])[0])
 
-    row = np.zeros((1, image.nVar))
+    row = np.zeros((1, image.num_generators))
     row[0, variable(0, 2, 1)] = -1.0
     row[0, variable(1, 0, 3)] = 1.0
     return ImageStar(image.V, np.vstack([image.C, row]),
                      np.vstack([image.d, [[0.25]]]), image.predicate_lb,
-                     image.predicate_ub, _H, _W, _C)
+                     image.predicate_ub)
 
 
 def test_exact_relu_on_an_image_star_with_a_binding_row():

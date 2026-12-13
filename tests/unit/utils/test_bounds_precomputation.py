@@ -25,7 +25,7 @@ class TestComputeIntermediateBounds:
         return model
 
     def test_returns_bounds_at_each_relu(self):
-        """Pre-pass should return bounds keyed by layer index for each ReLU."""
+        """Pre-pass should return bounds keyed by layer reference for each ReLU."""
         from n2v.utils.bounds_precomputation import compute_intermediate_bounds
 
         model = self._make_fc_model()
@@ -35,10 +35,10 @@ class TestComputeIntermediateBounds:
 
         layer_bounds = compute_intermediate_bounds(model, input_set)
 
-        # model layers: 0=Linear, 1=ReLU, 2=Linear, 3=ReLU, 4=Linear
-        # Should have bounds at layer indices 1 and 3 (the two ReLUs)
-        assert 1 in layer_bounds, "Should have bounds for first ReLU (layer 1)"
-        assert 3 in layer_bounds, "Should have bounds for second ReLU (layer 3)"
+        # model layers: Linear_1, ReLU_2, Linear_3, ReLU_4, Linear_5
+        # Should have bounds at the two ReLUs
+        assert 'ReLU_2' in layer_bounds, "Should have bounds for the first ReLU"
+        assert 'ReLU_4' in layer_bounds, "Should have bounds for the second ReLU"
         assert len(layer_bounds) == 2
 
     def test_bounds_shapes_match_layer_dims(self):
@@ -53,12 +53,12 @@ class TestComputeIntermediateBounds:
         layer_bounds = compute_intermediate_bounds(model, input_set)
 
         # First ReLU input has dim 5 (output of Linear(3,5))
-        pre_lb, pre_ub = layer_bounds[1]
+        pre_lb, pre_ub = layer_bounds['ReLU_2']
         assert pre_lb.shape == (5, 1)
         assert pre_ub.shape == (5, 1)
 
         # Second ReLU input has dim 3 (output of Linear(5,3))
-        pre_lb, pre_ub = layer_bounds[3]
+        pre_lb, pre_ub = layer_bounds['ReLU_4']
         assert pre_lb.shape == (3, 1)
         assert pre_ub.shape == (3, 1)
 
@@ -83,10 +83,11 @@ class TestComputeIntermediateBounds:
         for s in range(n_samples):
             x = torch.tensor(samples[:, s:s+1].T, dtype=torch.float32)
             for i, layer in enumerate(layers):
-                if i in layer_bounds:
+                key = f"{type(layer).__name__}_{i + 1}"
+                if key in layer_bounds:
                     # Check: activation at this point is within bounds
                     activation = x.detach().numpy().flatten()
-                    pre_lb, pre_ub = layer_bounds[i]
+                    pre_lb, pre_ub = layer_bounds[key]
                     assert np.all(activation >= pre_lb.flatten() - 1e-6), \
                         f"Sample {s} below lower bound at layer {i}"
                     assert np.all(activation <= pre_ub.flatten() + 1e-6), \
@@ -147,8 +148,8 @@ class TestComputeIntermediateBounds:
         input_set = Star.from_bounds(lb, ub)
 
         layer_bounds = compute_intermediate_bounds(model, input_set)
-        assert 1 in layer_bounds  # LeakyReLU at index 1
-        pre_lb, pre_ub = layer_bounds[1]
+        assert 'LeakyReLU_2' in layer_bounds
+        pre_lb, pre_ub = layer_bounds['LeakyReLU_2']
         assert pre_lb.shape == (4, 1)
 
     def test_stable_neurons_identified(self):
@@ -172,7 +173,7 @@ class TestComputeIntermediateBounds:
         input_set = Star.from_bounds(lb, ub)
 
         layer_bounds = compute_intermediate_bounds(model, input_set)
-        pre_lb, pre_ub = layer_bounds[1]
+        pre_lb, pre_ub = layer_bounds['ReLU_2']
 
         # Neuron 0: bias=10, weight*input in [-0.1, 0.1] -> always active (lb >= 0)
         assert pre_lb[0, 0] >= 0, "Neuron 0 should be provably active"
@@ -237,7 +238,7 @@ class TestPrePassHelpers:
         (1, -1), ReLU) over x in [-1, 1] the zonotope pass keeps the
         correlation and records an interval within 1e-12 of [0, 0], where
         intervals give [-2, 2]: the observable of the option. Catches
-        ``method='zono'`` running the interval pass (an ignored option)."""
+        ``method='zonotope'`` running the interval pass (an ignored option)."""
         l1 = nn.Linear(1, 2, bias=False).double()
         l2 = nn.Linear(2, 1, bias=False).double()
         with torch.no_grad():
@@ -246,9 +247,9 @@ class TestPrePassHelpers:
         model = nn.Sequential(l1, l2, nn.ReLU())
         S = Star.from_bounds(np.array([[-1.0]]), np.array([[1.0]]))
         for target in (model, fx.symbolic_trace(model)):
-            zono = list(bp.compute_intermediate_bounds(target, S, 'zono')
+            zono = list(bp.compute_intermediate_bounds(target, S, 'zonotope')
                         .values())[0]
-            ibp = list(bp.compute_intermediate_bounds(target, S, 'ibp')
+            ibp = list(bp.compute_intermediate_bounds(target, S, 'interval')
                        .values())[0]
             assert zono[0][0, 0] <= 0.0 <= zono[1][0, 0]
             assert zono[1][0, 0] - zono[0][0, 0] <= 1e-12
@@ -277,9 +278,9 @@ class TestPrePassHelpers:
         S = Star.from_bounds(np.array([[-1.0], [-2.0]]),
                              np.array([[3.0], [1.0]]))
         bounds = bp.compute_intermediate_bounds(fx.symbolic_trace(net), S,
-                                                method='zono')
-        assert list(bounds) == ['act1']
-        lo, hi = bounds['act1']
+                                                method='zonotope')
+        assert list(bounds) == ['ReLU_2']
+        lo, hi = bounds['ReLU_2']
         # fc1 over the box: row 0 in [-1.75, 5.25], row 1 in [-5, 3]
         assert lo[0, 0] <= -1.75 and hi[0, 0] >= 5.25
         assert lo[1, 0] <= -5.0 and hi[1, 0] >= 3.0

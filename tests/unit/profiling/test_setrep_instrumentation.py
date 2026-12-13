@@ -16,10 +16,10 @@ def _as_list(out):
 
 
 def _repr_arrays(s):
-    """Representation arrays present on a set (Star V/C/d, Zono c/V,
-    Hexatope/Octatope center/generators) for bit-identity comparison."""
+    """Representation arrays present on a set (Star V/C/d, center and
+    generators of every type) for bit-identity comparison."""
     out = []
-    for attr in ("c", "V", "C", "d", "center", "generators"):
+    for attr in ("V", "C", "d", "center", "generators"):
         v = getattr(s, attr, None)
         if isinstance(v, np.ndarray):
             out.append((attr, v))
@@ -69,9 +69,8 @@ def test_hexa_octa_relu_classification(fixture, request):
     "fixture", ["zono_split_net", "hexa_split_net", "octa_split_net"]
 )
 def test_setrep_set_bytes_nonzero(fixture, request):
-    """Memory (set_bytes_out) must be measured for every representation -- in
-    particular Hexatope/Octatope, whose center/generators arrays were omitted
-    from _SET_ARRAY_ATTRS, so peak_set_bytes silently read 0."""
+    """Memory (set_bytes_out) must be measured for every representation, a
+    Hexatope and an Octatope included (peak_set_bytes once read 0 for them)."""
     net, X = request.getfixturevalue(fixture)
     with profile(level="layer") as p:
         net.reach(X, method="approx")

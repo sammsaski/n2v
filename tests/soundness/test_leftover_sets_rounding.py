@@ -31,7 +31,8 @@ import numpy as np
 import pytest
 
 from n2v.config import config_context
-from n2v.nn.reach import _mul_boxes, _mul_sets_by_constant
+from n2v.reachability.layers._elementwise import scale_sets as _mul_sets_by_constant
+from n2v.reachability.layers.mul import product_of_boxes as _mul_boxes
 from n2v.sets import Box, Star
 from n2v.utils.lpsolver import solve_lp
 from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
@@ -199,7 +200,7 @@ def test_box_to_zono_contains_the_box_exactly():
             ub = rng.uniform(0, 1, size=4) * 10.0 ** rng.integers(-8, 2, size=4)
         box = Box(lb, ub)
         Z = box.to_zono()
-        assert _covers(box, Z.c, Z.V)
+        assert _covers(box, Z.center.reshape(-1, 1), Z.generators)
         S = box.to_star()
         assert _covers(box, S.V[:, 0], S.V[:, 1:])
 
@@ -215,21 +216,21 @@ def test_box_to_zono_edge_cases():
     Star built from such a box) keeps the promise too."""
     # Exact midpoint and half-width: unchanged.
     Z = Box([0.0, 0.0, 3.0], [1.0, 2.0, 3.0]).to_zono()
-    assert np.array_equal(Z.c.ravel(), [0.5, 1.0, 3.0])
-    assert np.array_equal(Z.V, [[0.5, 0.0], [0.0, 1.0], [0.0, 0.0]])
+    assert np.array_equal(Z.center, [0.5, 1.0, 3.0])
+    assert np.array_equal(Z.generators, [[0.5, 0.0], [0.0, 1.0], [0.0, 0.0]])
     # A midpoint whose sum overflows, and a width near the largest double.
     for lb, ub in (([1e308], [1.7e308]), ([-1.7e308], [1.79e308])):
         box = Box(lb, ub)
         Z = box.to_zono()
-        assert np.isfinite(Z.c).all() and _covers(box, Z.c, Z.V)
+        assert np.isfinite(Z.center.reshape(-1, 1)).all() and _covers(box, Z.center.reshape(-1, 1), Z.generators)
     # Unbounded coordinates: a refusal, or a finite center (0, as
     # documented) and an infinite radius.
     try:
         Z = Box([0.0, -np.inf], [np.inf, np.inf]).to_zono()
     except (ValueError, NotImplementedError):
         return
-    assert np.array_equal(Z.c.ravel(), [0.0, 0.0])
-    assert np.all(np.abs(Z.V).sum(axis=1) == np.inf)
+    assert np.array_equal(Z.center, [0.0, 0.0])
+    assert np.all(np.abs(Z.generators).sum(axis=1) == np.inf)
 
 
 def test_box_single_partition_covers_the_box():
@@ -252,12 +253,12 @@ def _hull_point(H, S1, S2, a1, a2, lam):
     of ``S1`` at ``a1`` plus ``1 - lam`` times that of ``S2`` at ``a2``:
     ``[lam a1, (1 - lam) a2, lam, lam s]``, the slack ``s`` solving each
     inexact center difference exactly."""
-    k = H.nVar - S1.nVar - S2.nVar - 1
+    k = H.num_generators - S1.num_generators - S2.num_generators - 1
     s = []
     for j in range(k):
         i = int(np.flatnonzero(H.V[:, -k + j])[0])
         r = (Fraction(float(S1.V[i, 0])) - Fraction(float(S2.V[i, 0]))
-             - Fraction(float(H.V[i, S1.nVar + S2.nVar + 1])))
+             - Fraction(float(H.V[i, S1.num_generators + S2.num_generators + 1])))
         s.append(r / Fraction(float(H.V[i, -k + j])))
     return ([lam * a for a in a1] + [(1 - lam) * a for a in a2] + [lam]
             + [lam * v for v in s])
@@ -305,7 +306,7 @@ def test_star_convex_hull_contains_both_operands_exactly():
             # the operand's predicate points at the corners of a box that
             # contains its predicate polytope, kept when feasible exactly
             lo, hi = (S.predicate_lb, S.predicate_ub) if S.predicate_lb is not None \
-                else (np.full((S.nVar, 1), 0.5), np.full((S.nVar, 1), 1.0))
+                else (np.full((S.num_generators, 1), 0.5), np.full((S.num_generators, 1), 1.0))
             for corner in (lo, hi):
                 a = [Fraction(float(v)) for v in corner.ravel()]
                 if any(_dot_frac(r, a) > Fraction(float(di))
@@ -313,8 +314,8 @@ def test_star_convex_hull_contains_both_operands_exactly():
                     continue
                 y = [Fraction(float(S.V[i, 0])) + _dot_frac(S.V[i, 1:], a)
                      for i in range(S.dim)]
-                zeros1 = [Fraction(0)] * S1.nVar
-                zeros2 = [Fraction(0)] * S2.nVar
+                zeros1 = [Fraction(0)] * S1.num_generators
+                zeros2 = [Fraction(0)] * S2.num_generators
                 z = (_hull_point(H, S1, S2, a, zeros2, Fraction(1)) if which
                      else _hull_point(H, S1, S2, zeros1, a, Fraction(0)))
                 assert _in_star_exactly(H, z, y)

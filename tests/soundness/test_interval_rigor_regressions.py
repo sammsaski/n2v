@@ -165,13 +165,13 @@ def test_zono_order_reduction_hull_encloses_removed_generators(dtype):
         V = rng.standard_normal((2, 12)) * 10.0 ** rng.integers(-3, 4, (2, 12))
         Z = Zono(rng.standard_normal((2, 1)).astype(dtype), V.astype(dtype))
         R = Z.order_reduction_box(3 + Z.dim)      # the three largest stay
-        assert R.V.dtype == np.float64
-        order = np.argsort(-np.linalg.norm(Z.V, axis=0))
-        np.testing.assert_array_equal(R.V[:, :3], Z.V[:, order[:3]])
+        assert R.generators.dtype == np.float64
+        order = np.argsort(-np.linalg.norm(Z.generators, axis=0))
+        np.testing.assert_array_equal(R.generators[:, :3], Z.generators[:, order[:3]])
         removed = order[3:]
-        radius = np.abs(R.V[:, 3:]).sum(axis=1)   # one nonzero per row
+        radius = np.abs(R.generators[:, 3:]).sum(axis=1)   # one nonzero per row
         for i in range(2):
-            exact = sum(abs(Fraction(float(Z.V[i, j]))) for j in removed)
+            exact = sum(abs(Fraction(float(Z.generators[i, j]))) for j in removed)
             assert Fraction(float(radius[i])) >= exact, (t, i)
 
 
@@ -209,7 +209,7 @@ def test_unit_box_star_bounds_are_exact():
     lb, ub = Box(lo, hi).to_star()._stored_estimate()
     np.testing.assert_array_equal(lb.ravel(), lo)
     np.testing.assert_array_equal(ub.ravel(), hi)
-    I = ImageStar.from_bounds(np.zeros((2, 2, 1)), np.ones((2, 2, 1)), 2, 2, 1)
+    I = ImageStar.from_bounds(np.zeros((2, 2, 1)), np.ones((2, 2, 1)), shape=(2, 2, 1))
     lb, ub = I._stored_estimate()
     np.testing.assert_array_equal(lb, np.zeros(4))
     np.testing.assert_array_equal(ub, np.ones(4))
@@ -240,7 +240,7 @@ def test_relu_on_nonneg_box_is_one_star_in_approx_reach():
     model = nn.Sequential(nn.ReLU(), nn.ReLU()).double()
     S = Star.from_bounds(np.zeros((4, 1)), np.ones((4, 1)))
     out = reach_pytorch_model(model, S, "approx")
-    assert len(out) == 1 and out[0].nVar == S.nVar
+    assert len(out) == 1 and out[0].num_generators == S.num_generators
 
 
 # ---------------------------------------------------------------------------

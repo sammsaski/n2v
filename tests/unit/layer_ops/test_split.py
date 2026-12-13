@@ -99,13 +99,13 @@ class TestSplitZono:
 
         assert isinstance(chunks[0], Zono)
         assert chunks[0].dim == 2
-        assert np.allclose(chunks[0].c, c[0:2, :])
-        assert np.allclose(chunks[0].V, V[0:2, :])
+        assert np.allclose(chunks[0].center.reshape(-1, 1), c[0:2, :])
+        assert np.allclose(chunks[0].generators, V[0:2, :])
 
         assert isinstance(chunks[1], Zono)
         assert chunks[1].dim == 2
-        assert np.allclose(chunks[1].c, c[2:4, :])
-        assert np.allclose(chunks[1].V, V[2:4, :])
+        assert np.allclose(chunks[1].center.reshape(-1, 1), c[2:4, :])
+        assert np.allclose(chunks[1].generators, V[2:4, :])
 
 
 class TestSplitBox:
@@ -139,7 +139,7 @@ class TestSplitImageStarChannel:
         """Split 4-channel ImageStar into [2,2] along axis=2 (C in HWC)."""
         lb = np.zeros((3, 3, 4))
         ub = np.ones((3, 3, 4))
-        istar = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=4)
+        istar = ImageStar.from_bounds(lb, ub, shape=(3, 3, 4))
 
         # Split along channel axis (axis=2 in HWC)
         chunks = split_of_set(istar, [2, 2], axis=2)

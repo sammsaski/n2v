@@ -229,8 +229,9 @@ def _star_image(layer, weight, bias, s: Star, length: int, l_out: int) -> Star:
 
 def _zono_image(layer, weight, bias, s: Zono, length: int, l_out: int) -> Zono:
     """The image of a zonotope."""
-    out = _map_columns(layer, weight, bias, np.hstack([s.c, s.V]), length, "zonotope")
-    radius = _radius(layer, weight, bias, s._term_magnitude(), 1.0 + s.V.shape[1],
+    out = _map_columns(layer, weight, bias, np.column_stack([s.center, s.generators]), length,
+                       "zonotope")
+    radius = _radius(layer, weight, bias, s._term_magnitude(), 1.0 + s.num_generators,
                      s.rounding_radius, length, l_out)
     return Zono._trusted(np.ascontiguousarray(out[:, :1]), np.ascontiguousarray(out[:, 1:]),
                          rounding_radius=radius)

@@ -110,7 +110,7 @@ class TestLeakyReLUZono:
         zono = Zono.from_bounds(np.array([[1.0], [2.0]]), np.array([[2.0], [3.0]]))
         result = leakyrelu_reach.leakyrelu_zono_approx(nn.LeakyReLU(0.1), [zono], NodeInputs(), RuleOptions())
         assert len(result) == 1
-        np.testing.assert_allclose(result[0].c, zono.c, atol=1e-6)
+        np.testing.assert_allclose(result[0].center.reshape(-1, 1), zono.center.reshape(-1, 1), atol=1e-6)
 
     def test_dispatch_zono(self):
         """Zono routed through dispatcher."""

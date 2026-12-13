@@ -12,7 +12,7 @@ from n2v.sets import Star, Box
 from n2v.sets.image_star import ImageStar
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.layer_ops import sign_reach, softmax_reach
-from n2v.nn.reach import _mul_sets_by_constant
+from n2v.reachability.layers._elementwise import scale_sets as _mul_sets_by_constant
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
@@ -72,8 +72,7 @@ class TestSignImageStar:
         H = W = 2
         C = 1
         vals = np.array([-1.5, -0.2, 0.3, 2.0]).reshape(-1, 1)
-        s = ImageStar.from_bounds(vals, vals, height=H, width=W,
-                                  num_channels=C)
+        s = ImageStar.from_bounds(vals, vals, shape=(H, W, C))
         out = sign_reach.sign_star_approx(None, [s], NodeInputs(),
                                           RuleOptions(lp_solver='highs'))[0]
         assert isinstance(out, ImageStar)
@@ -92,8 +91,7 @@ class TestImageStarConstantOps:
 
     def _point_imagestar(self, vec_chw, C, H, W):
         img = vec_chw.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
-        return ImageStar.from_bounds(img, img, height=H, width=W,
-                                     num_channels=C)
+        return ImageStar.from_bounds(img, img, shape=(H, W, C))
 
     def test_mul_full_size_constant_is_nchw(self):
         C, H, W = 2, 2, 3

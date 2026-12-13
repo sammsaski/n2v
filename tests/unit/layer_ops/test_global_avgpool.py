@@ -18,7 +18,7 @@ class TestGlobalAvgPoolReach:
         """GlobalAvgPool on uniform [0,1] ImageStar should give [0,1] per channel."""
         lb = np.zeros((4, 4, 1))
         ub = np.ones((4, 4, 1))
-        img_star = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(4, 4, 1))
 
         layer = nn.AdaptiveAvgPool2d(1)
 
@@ -35,7 +35,7 @@ class TestGlobalAvgPoolReach:
         """GlobalAvgPool on [2,4] should give bounds containing [2,4]."""
         lb = np.ones((3, 3, 2)) * 2
         ub = np.ones((3, 3, 2)) * 4
-        img_star = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=2)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(3, 3, 2))
 
         layer = nn.AdaptiveAvgPool2d(1)
 
@@ -57,7 +57,7 @@ class TestGlobalAvgPoolReach:
         """GlobalAvgPool on ImageZono."""
         lb = np.zeros((4, 4, 1))
         ub = np.ones((4, 4, 1))
-        img_zono = ImageZono.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+        img_zono = ImageZono.from_bounds(lb, ub, shape=(4, 4, 1))
 
         layer = nn.AdaptiveAvgPool2d(1)
 
@@ -74,7 +74,7 @@ class TestGlobalAvgPoolReach:
         """GlobalAvgPool preserves channel count."""
         lb = np.zeros((3, 3, 4))
         ub = np.ones((3, 3, 4))
-        img_star = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=4)
+        img_star = ImageStar.from_bounds(lb, ub, shape=(3, 3, 4))
 
         layer = nn.AdaptiveAvgPool2d(1)
 
@@ -93,8 +93,8 @@ def _box_sets():
     return {
         "Star": Star.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1)),
         "Zono": Zono.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1)),
-        "ImageStar": ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=3),
-        "ImageZono": ImageZono.from_bounds(lb, ub, height=2, width=2, num_channels=3),
+        "ImageStar": ImageStar.from_bounds(lb, ub, shape=(2, 2, 3)),
+        "ImageZono": ImageZono.from_bounds(lb, ub, shape=(2, 2, 3)),
     }
 
 
@@ -120,8 +120,8 @@ def _image_set(kind, V):
     H, W, C, k = V.shape
     if kind == "ImageStar":
         return ImageStar(V, np.zeros((0, k - 1)), np.zeros((0, 1)),
-                         -np.ones((k - 1, 1)), np.ones((k - 1, 1)), H, W, C)
-    return ImageZono(V[..., 0].reshape(-1, 1), V[..., 1:].reshape(H * W * C, k - 1), H, W, C)
+                         -np.ones((k - 1, 1)), np.ones((k - 1, 1)))
+    return ImageZono(V[..., 0], V[..., 1:])
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])

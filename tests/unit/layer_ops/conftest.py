@@ -64,7 +64,7 @@ def simple_image_star():
     """Create a simple 4x4x1 ImageStar."""
     lb = np.zeros((4, 4, 1))
     ub = np.ones((4, 4, 1))
-    return ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+    return ImageStar.from_bounds(lb, ub, shape=(4, 4, 1))
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ def simple_image_zono():
     """Create a simple 4x4x1 ImageZono."""
     lb = np.zeros((4, 4, 1))
     ub = np.ones((4, 4, 1))
-    return ImageZono.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+    return ImageZono.from_bounds(lb, ub, shape=(4, 4, 1))
 
 
 # ============================================================================
@@ -84,16 +84,14 @@ def assert_star_valid(star):
     assert star.V is not None
     assert star.C is not None
     assert star.d is not None
-    assert star.V.shape[1] == star.nVar + 1
-    assert star.C.shape[1] == star.nVar
+    assert star.V.shape[1] == star.num_generators + 1
+    assert star.C.shape[1] == star.num_generators
 
 
 def assert_zono_valid(zono):
     """Assert that a Zonotope is valid."""
-    assert zono.c is not None
-    assert zono.V is not None
-    assert len(zono.c.shape) == 2
-    assert zono.c.shape[1] == 1
+    assert zono.center.shape == (zono.dim,)
+    assert zono.generators.shape[0] == zono.dim
 
 
 def assert_hexatope_valid(hexatope):
@@ -102,7 +100,7 @@ def assert_hexatope_valid(hexatope):
     assert hexatope.generators is not None
     assert hexatope.dcs is not None
     assert hexatope.generators.shape[0] == hexatope.dim
-    assert hexatope.generators.shape[1] == hexatope.nVar
+    assert hexatope.generators.shape[1] == hexatope.num_generators
 
 
 def assert_octatope_valid(octatope):
@@ -111,7 +109,7 @@ def assert_octatope_valid(octatope):
     assert octatope.generators is not None
     assert octatope.utvpi is not None
     assert octatope.generators.shape[0] == octatope.dim
-    assert octatope.generators.shape[1] == octatope.nVar
+    assert octatope.generators.shape[1] == octatope.num_generators
 
 
 # Make helpers available via pytest

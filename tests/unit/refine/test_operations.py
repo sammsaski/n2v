@@ -44,7 +44,7 @@ def test_relaxed_reach_attaches_metadata(seed):
     assert getattr(S_out, "bound_mode") == "box"
     # every meta entry's predicate column is within the star's predicate space
     for nm in meta:
-        assert 0 <= nm.pred_col < S_out.nVar
+        assert 0 <= nm.pred_col < S_out.num_generators
 
 
 def test_plain_star_has_none_relax_meta():
@@ -173,7 +173,7 @@ def test_pin_rows_match_forced_phase_reach():
         spec = LinearSpec(G=np.array([[1.0, -1.0]]), g=np.array([0.1]))
         for nm in meta:
             for active, phase in ((True, Phase.ACTIVE), (False, Phase.INACTIVE)):
-                A, b = _pin_rows(nm, S_out.nVar, active=active)
+                A, b = _pin_rows(nm, S_out.num_generators, active=active)
                 pinned_star = Star(S_out.V, np.vstack([S_out.C, A]),
                                    np.vstack([S_out.d, b.reshape(-1, 1)]),
                                    S_out.predicate_lb, S_out.predicate_ub)
@@ -235,8 +235,8 @@ def _witness_for_input(S, S_in, x):
     other predicate variables 0)."""
     from n2v.refine.types import Witness
 
-    alpha = np.zeros(S.nVar)
-    alpha[:S_in.nVar] = np.linalg.solve(S_in.V[:, 1:], x - S_in.V[:, 0])
+    alpha = np.zeros(S.num_generators)
+    alpha[:S_in.num_generators] = np.linalg.solve(S_in.V[:, 1:], x - S_in.V[:, 0])
     return Witness(alpha, 1.0, 0, "faithful")
 
 

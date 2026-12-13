@@ -885,7 +885,7 @@ _CHAIN_CELLS = (
     + [pytest.param("torch", "Star with a binding row", m, None, g,
                     id=f"torch-Star with a binding row-{m}-{g}")
        for m, g in (("approx", 2.0), ("exact", 0.25))]
-    + [pytest.param("torch", "Star", m, "ibp", g, id=f"torch-Star-{m}-ibp-{g}")
+    + [pytest.param("torch", "Star", m, "interval", g, id=f"torch-Star-{m}-interval-{g}")
        for m, g in (("approx", -0.5), ("exact", 0.25))]
     + [pytest.param(e, "Star", "exact", None, g, id=f"{e}-Star-exact-{g}")
        for e, g in (("torch", -0.5), ("onnx", 2.0))]
@@ -909,7 +909,7 @@ def test_leakyrelu_between_two_affine_layers_holds_the_exact_image(
     and a function node's slope read from the wrong argument."""
     input_set, points = _chain_input(kind)
     what = f"Linear, LeakyReLU({slope}), Linear ({entry}) on {kind}, {method}"
-    options = {} if prepass is None else {"precompute_bounds": prepass}
+    options = {} if prepass is None else {"bounds_prepass": prepass}
     if entry.startswith("torch"):
         model = _torch_model(entry, slope)
         out = reach_model(model, input_set, method, what, **options)
@@ -1094,11 +1094,11 @@ def _set_with_a_radius(kind, c):
     if kind in ("Zono", "ImageZono"):
         zono = Zono._trusted(np.array([[c], [2.0]]), np.array([[0.5], [1.0]]),
                              rounding_radius=radius)
-        return zono if kind == "Zono" else zono.to_image_zono(1, 1, 2)
+        return zono if kind == "Zono" else ImageZono._from_zono(zono, 1, 1, 2)
     star = Star._trusted(np.array([[c, 0.5], [2.0, 1.0]]), np.zeros((0, 1)),
                          np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)),
                          rounding_radius=radius)
-    return star if kind == "Star" else star.to_image_star(1, 1, 2)
+    return star if kind == "Star" else ImageStar._from_star(star, 1, 1, 2)
 
 
 @pytest.mark.parametrize("slope", [0.1, -0.5, 2.0, -3.0])
@@ -1204,7 +1204,7 @@ def test_leakyrelu_approx_star_rows_hold_a_subnormal_product_over_a_wide_box(giv
 def _finite_arrays(s):
     """Every array a returned set stores is finite."""
     if isinstance(s, Zono):
-        arrays = [s.c, s.V]
+        arrays = [s.center.reshape(-1, 1), s.generators]
     else:
         arrays = [s.V, s.C, s.d] + [b for b in (s.predicate_lb, s.predicate_ub)
                                     if b is not None]
@@ -1339,7 +1339,7 @@ def _wide_set(kind):
     c = _WIDE_C.reshape(-1, 1)
     if kind == "Zono":
         return Zono(c, _WIDE_G.copy()), points
-    return ImageZono(c, _WIDE_G.copy(), 1, 2, 2), points
+    return ImageZono(c.reshape(1, 2, 2), _WIDE_G.copy().reshape(1, 2, 2, -1)), points
 
 
 @pytest.mark.parametrize("kind,slope", [("Zono", 0.25), ("Zono", 2.0),
@@ -1450,7 +1450,7 @@ def test_leakyrelu_zono_holds_the_exact_image_of_its_stored_data(path, data,
     s = Fraction(float(layer.negative_slope))
     missed = []
     for k, z in enumerate(zonos):
-        c, v = R.frac(z.c[0, 0]), R.frac(z.V[0, 0])
+        c, v = R.frac(z.center[0]), R.frac(z.generators[0, 0])
         ends = [Fraction(-1), Fraction(1)] + ([-c / v] if path == "crossing"
                                               else [])
         for a in ends:

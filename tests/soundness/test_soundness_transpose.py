@@ -23,7 +23,7 @@ Cells:
   exact ReLU in front so that several Stars reach the Transpose; both chains
   under ``exact`` against the exact image in rationals; a single
   Transpose node on a Hexatope or Octatope, which must be refused; the bound
-  pre-pass (``precompute_bounds``) in front of a ReLU that reads the
+  pre-pass (``bounds_prepass``) in front of a ReLU that reads the
   transposed image (``_ibp_transpose``); the routes on which no tensor shape
   is tracked; the refusal of ``method='exact'`` on the set types that have no
   exact method; and the torch spellings of a transpose (``permute``,
@@ -550,10 +550,10 @@ def _first_conv_range(lo, hi):
     return lower, upper
 
 
-@pytest.mark.parametrize("precompute", ["ibp", "zono"])
+@pytest.mark.parametrize("precompute", ["interval", "zonotope"])
 def test_transpose_before_relu_with_the_bound_prepass(tmp_path, precompute):
     """Conv, Transpose (a three-axis rotation), ReLU, Conv on an ImageStar
-    with ``precompute_bounds``: the pre-pass permutes the bounds itself and
+    with ``bounds_prepass``: the pre-pass permutes the bounds itself and
     hands them to the ReLU in the stored order of the transposed image.
     Every pre-activation straddles zero with a range of its own, so bounds
     of another neuron still meet the star's own enclosure (the ReLU keeps
@@ -566,10 +566,10 @@ def test_transpose_before_relu_with_the_bound_prepass(tmp_path, precompute):
     lower, upper = _first_conv_range(lo, hi)
     if not (np.all(lower < 0) and np.all(upper > 0)):
         pytest.fail("the cell needs every pre-activation to straddle zero")
-    what = f"Conv, Transpose{perm}, ReLU, Conv with precompute_bounds={precompute!r}"
+    what = f"Conv, Transpose{perm}, ReLU, Conv with bounds_prepass={precompute!r}"
     sets = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
                        "approx", what, input_shape=(_C, _H, _W),
-                       precompute_bounds=precompute)
+                       bounds_prepass=precompute)
     assert_covered(sets, replay_onnx(path, samples(lo, hi), [1, _C, _H, _W]),
                    what, out_chw=out)
 
@@ -696,9 +696,9 @@ def test_transpose_of_a_set_with_more_generators_than_entries_holds_every_output
             input_set = ImageStar(
                 np.hstack([c[:, None], G]).reshape(_H, _W, _C, k + 1),
                 np.zeros((0, k)), np.zeros((0, 1)), -np.ones((k, 1)),
-                np.ones((k, 1)), _H, _W, _C)
+                np.ones((k, 1)))
         else:
-            input_set = ImageZono(c[:, None], G, _H, _W, _C)
+            input_set = ImageZono(c[:, None].reshape(_H, _W, _C), G.reshape(_H, _W, _C, -1))
         options = {}
     else:
         points = stored                      # c, G are in tensor order

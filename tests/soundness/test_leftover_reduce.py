@@ -70,12 +70,12 @@ AXES = [None, [0], [1], [2], [3], [0, 2], [1, 2], [1, 3], [2, 3], [1, 2, 3],
 
 def _image_star():
     return ImageStar.from_bounds(LB.transpose(1, 2, 0), UB.transpose(1, 2, 0),
-                                 height=H, width=W, num_channels=C)
+                                 shape=(H, W, C))
 
 
 def _image_zono():
     return ImageZono.from_bounds(LB.transpose(1, 2, 0), UB.transpose(1, 2, 0),
-                                 height=H, width=W, num_channels=C)
+                                 shape=(H, W, C))
 
 
 def _at(S, p):
@@ -85,7 +85,7 @@ def _at(S, p):
         return (S.V[..., 0] + S.V[..., 1:] @ p).transpose(2, 0, 1).ravel()
     if isinstance(S, Star):
         return S.V[:, 0] + S.V[:, 1:] @ p
-    v = S.c[:, 0] + S.V @ p
+    v = S.center.reshape(-1) + S.generators.reshape(S.dim, -1) @ p
     if isinstance(S, ImageZono):
         return v.reshape(S.height, S.width, S.num_channels).transpose(
             2, 0, 1).ravel()
@@ -94,7 +94,7 @@ def _at(S, p):
 
 def _predicate_points(S, n=12):
     if isinstance(S, (Zono, ImageZono)):
-        return [_rng.uniform(-1.0, 1.0, S.V.shape[1]) for _ in range(n)]
+        return [_rng.uniform(-1.0, 1.0, S.num_generators) for _ in range(n)]
     lo, hi = S.predicate_lb.ravel(), S.predicate_ub.ravel()
     return [lo, hi] + [_rng.uniform(lo, hi) for _ in range(n)]
 
@@ -217,13 +217,13 @@ def test_reduce_model_reach_matches_torch(tmp_path, op, axes, keepdims):
     samples = [LB, UB] + [_rng.uniform(LB, UB) for _ in range(40)]
     ys = np.array([f(x) for x in samples])
 
-    for S, kw in ((_image_star(), dict(precompute_bounds=False)),
-                  (_image_star(), dict(precompute_bounds='zono')),
+    for S, kw in ((_image_star(), dict(bounds_prepass='none')),
+                  (_image_star(), dict(bounds_prepass='zonotope')),
                   (_image_zono(), {})):
         out = net.reach(S, method='approx', input_shape=(C, H, W), **kw)
         assert len(out) == 1
         _assert_matches(out[0], S, f)
-        if isinstance(out[0], Star) and kw['precompute_bounds'] is False:
+        if isinstance(out[0], Star) and kw['bounds_prepass'] == 'none':
             lo, hi = (np.ravel(v) for v in out[0].bounds())
             assert np.all(ys >= lo - 1e-9) and np.all(ys <= hi + 1e-9)
 
@@ -241,12 +241,12 @@ def test_partial_reduce_keepdims0_no_false_unsat(tmp_path):
     x = np.arange(C * H * W, dtype=np.float64).reshape(C, H, W)
     y = _model_fn(gm)(x)
     S = ImageStar.from_bounds(x.transpose(1, 2, 0), x.transpose(1, 2, 0),
-                              height=H, width=W, num_channels=C)
+                              shape=(H, W, C))
     n = y.size
     G = np.vstack([np.eye(n), -np.eye(n)])
     g = np.concatenate([y + 1e-3, -(y - 1e-3)]).reshape(-1, 1)
-    for pc in (False, 'zono'):
-        out = NeuralNetwork(gm).reach(S, method='approx', precompute_bounds=pc,
+    for pc in ('none', 'zonotope'):
+        out = NeuralNetwork(gm).reach(S, method='approx', bounds_prepass=pc,
                                       input_shape=(C, H, W))
         assert verify_specification(out, HalfSpace(G, g)).verdict != 'UNSAT'
 
@@ -267,8 +267,8 @@ def _image_sets(shape):
     c, h, w = shape
     lb = _rng.uniform(-2.0, 2.0, size=(h, w, c))
     ub = lb + 0.5
-    return [ImageStar.from_bounds(lb, ub, height=h, width=w, num_channels=c),
-            ImageZono.from_bounds(lb, ub, height=h, width=w, num_channels=c)]
+    return [ImageStar.from_bounds(lb, ub, shape=(h, w, c)),
+            ImageZono.from_bounds(lb, ub, shape=(h, w, c))]
 
 
 @pytest.mark.parametrize('keepdims', [0, 1])
@@ -315,9 +315,8 @@ def test_image_zono_reduce_does_not_copy_generators():
     made (joining [c | V] copied it)."""
     import tracemalloc
     h, w, c, n_gen = 8, 8, 4, 1024
-    Z = ImageZono(_rng.normal(size=(h * w * c, 1)),
-                  _rng.normal(size=(h * w * c, n_gen)).astype(np.float32),
-                  h, w, c)
+    Z = ImageZono(_rng.normal(size=(h * w * c, 1)).reshape(h, w, c),
+                  _rng.normal(size=(h * w * c, n_gen)).astype(np.float32).reshape(h, w, c, -1))
     for kd in (0, 1):
         layer = OnnxReduceStaticAxes('ReduceMean', axes=[2, 3], keepdims=kd)
         tracemalloc.start()
@@ -326,11 +325,11 @@ def test_image_zono_reduce_does_not_copy_generators():
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
-        assert peak < Z.V.nbytes / 2, (peak, Z.V.nbytes)
-        assert out.V.dtype == np.float64 and out.V.flags['C_CONTIGUOUS']
+        assert peak < Z.generators.nbytes / 2, (peak, Z.generators.nbytes)
+        assert out.generators.dtype == np.float64 and out.generators.flags['C_CONTIGUOUS']
         np.testing.assert_allclose(
-            out.V, Z.V.reshape(h, w, c, n_gen).mean(axis=(0, 1)),
+            out.generators.reshape(out.dim, -1), Z.generators.reshape(Z.dim, -1).reshape(h, w, c, n_gen).mean(axis=(0, 1)),
             rtol=1e-6, atol=1e-6)
         np.testing.assert_allclose(
-            out.c.ravel(), Z.c.reshape(h, w, c).mean(axis=(0, 1)),
+            out.center.reshape(-1), Z.center.reshape(h, w, c).mean(axis=(0, 1)),
             rtol=1e-12, atol=1e-12)

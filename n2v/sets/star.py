@@ -13,22 +13,16 @@ import itertools
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Optional, Tuple, Union, TYPE_CHECKING
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
-
-# n2v.sets.box and n2v.sets.image_star import this module, so it cannot
-# import them at the top. ImageStar is imported here for the type hints
-# only, and both inside the methods that build a Box or an ImageStar.
-if TYPE_CHECKING:
-    from n2v.sets.image_star import ImageStar
 
 from n2v.sets._membership import independent_generators, points_as_rows, proven_outside
 from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows,
                                      finite_predicate_box)
 from n2v.sets._rounding import (AffineMapRounding, abs_times, abs_times_stacked,
                                 radius_after_sum, sum_rounding_error, widened)
-from n2v.sets.base import ReachableSet, affine_operands, float64_copy
+from n2v.sets.base import ReachableSet, affine_operands, box_columns, float64_copy
 from n2v.sets.volume import VolumeEstimate, star_volume
 
 # Import utility modules
@@ -36,8 +30,8 @@ from n2v.utils import lpsolver
 from n2v.utils.lpsolver import (LPBound, LPFailure, solve_lp, check_feasibility, solve_lp_batch,
                                  _bound_lp_solver, _outward_lp_ranges)
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
-from n2v.utils.ns_certificate import (_add_dir, _add_dir_scalar, outward_spec_rows,
-                                      rounded_sum_error)
+from n2v.utils.ns_certificate import (_add_dir, _add_dir_scalar, outward_center_radius,
+                                      outward_spec_rows, rounded_sum_error)
 
 from n2v.config import get_n_workers, resolve_lp_solver, should_use_parallel
 
@@ -76,13 +70,14 @@ class Star(ReachableSet):
         subject to: C * alpha <= d
 
     Attributes:
-        V: Basic matrix [c v1 v2 ... vn] (dim, nVar+1)
-        C: Constraint matrix (nConstr, nVar)
+        V: Basic matrix [c v1 v2 ... vn] (dim, num_generators + 1)
+        C: Constraint matrix (nConstr, num_generators)
         d: Constraint vector (nConstr, 1)
         dim: Dimension of the star set
-        nVar: Number of predicate variables
         center: The center, a vector of dim entries (a view of column 0 of V)
-        generators: The generators, (dim, nVar) (a view of the other columns)
+        generators: The generators, (dim, num_generators) (a view of the other
+            columns), one per predicate variable
+        num_generators: Number of predicate variables
         predicate_lb: Lower bounds of predicate variables
         predicate_ub: Upper bounds of predicate variables
         state_lb: Lower bounds of state variables
@@ -170,11 +165,11 @@ class Star(ReachableSet):
         if predicate_lb is not None:
             predicate_lb = float64_copy("predicate_lb", predicate_lb).reshape(-1, 1)
             if predicate_lb.shape[0] != n:
-                raise ValueError(f"Predicate lb size {predicate_lb.shape[0]} doesn't match nVar {n}")
+                raise ValueError(f"predicate_lb has {predicate_lb.shape[0]} entries and the star has {n} generators")
         if predicate_ub is not None:
             predicate_ub = float64_copy("predicate_ub", predicate_ub).reshape(-1, 1)
             if predicate_ub.shape[0] != n:
-                raise ValueError(f"Predicate ub size {predicate_ub.shape[0]} doesn't match nVar {n}")
+                raise ValueError(f"predicate_ub has {predicate_ub.shape[0]} entries and the star has {n} generators")
 
         # The state bounds are a cache of the range queries, not part of the set.
         if state_lb is not None:
@@ -216,7 +211,6 @@ class Star(ReachableSet):
         self.C = C
         self.d = d
         self.dim = V.shape[0]
-        self.nVar = C.shape[1]
         self.predicate_lb = predicate_lb
         self.predicate_ub = predicate_ub
         self.state_lb = state_lb
@@ -243,7 +237,7 @@ class Star(ReachableSet):
 
     def __repr__(self) -> str:
         """Return string representation of the Star set."""
-        return f"Star(dim={self.dim}, nVar={self.nVar}, nConstraints={self.C.shape[0]})"
+        return f"Star(dim={self.dim}, num_generators={self.num_generators}, nConstraints={self.C.shape[0]})"
 
     @classmethod
     def from_bounds(cls, lb: np.ndarray, ub: np.ndarray) -> 'Star':
@@ -261,10 +255,26 @@ class Star(ReachableSet):
             ValueError: a bound holds NaN or is infinite, or a lower bound
                 lies above its upper bound (and the refusals of Box).
         """
-        # Inside the method: n2v.sets.box imports this module.
-        from n2v.sets.box import Box
-        box = Box(float64_copy("lb", lb, finite=True), float64_copy("ub", ub, finite=True))
-        return box.to_star()
+        lb, ub = box_columns(float64_copy("lb", lb, finite=True),
+                             float64_copy("ub", ub, finite=True))
+        center, radius = (end.reshape(-1) for end in outward_center_radius(lb, ub))
+        if not np.isfinite(radius).all():
+            raise ValueError("The half-width of an entry overflows float64")
+        # One variable in [-1, 1] per entry whose half-width is not zero.
+        wide = np.flatnonzero(radius)
+        V = np.zeros((center.size, 1 + wide.size))
+        V[:, 0] = center
+        V[wide, 1 + np.arange(wide.size)] = radius[wide]
+        star = cls._trusted(
+            V, np.vstack([np.eye(wide.size), -np.eye(wide.size)]), np.ones((2 * wide.size, 1)),
+            -np.ones((wide.size, 1)), np.ones((wide.size, 1)),
+            rounding_radius=np.zeros(center.size))
+        # A corner rebuilt from a variable at -1 or 1 gives the bound only to
+        # one unit in the last place, so the bounds themselves travel with
+        # the star: witness code snaps a point back into the caller's box.
+        star._raw_lb = lb.reshape(-1)
+        star._raw_ub = ub.reshape(-1)
+        return star
 
     @classmethod
     def fresh_from_bounds(cls, lb: np.ndarray, ub: np.ndarray) -> 'Star':
@@ -274,7 +284,7 @@ class Star(ReachableSet):
         ``from_bounds`` gives every box with the same number of nonzero
         widths the same predicate system (``alpha in [-1, 1]^k``, rows
         ``+-I``). The graph reach reads identical systems as the same
-        predicate variables (``n2v.nn.reach._same_predicate_system``), so a
+        predicate variables (``n2v.reachability.layers._join.same_predicate_system``), so a
         re-encoded output met the input star, or another re-encoded output,
         as if correlated with it: ``Softmax(X) - X`` came out a false UNSAT.
         This star leads with one unused predicate variable whose box
@@ -386,7 +396,7 @@ class Star(ReachableSet):
         solver = resolve_lp_solver(None)
         reaches, groups = {}, {}
         for j, star in enumerate(stars):
-            if star.nVar == 0:
+            if star.num_generators == 0:
                 T[:, j] = np.abs(star.V[:, 0])
                 continue
             lb, ub, _, _ = star._box_for_bounds(solver)
@@ -396,7 +406,7 @@ class Star(ReachableSet):
                 continue
             reaches[j] = reach
             weights[j] = 1.0 + float(np.sum(reach))
-            groups.setdefault(star.nVar, []).append(j)
+            groups.setdefault(star.num_generators, []).append(j)
         for members in groups.values():
             V = np.stack([stars[j].V for j in members])
             reach = np.stack([reaches[j] for j in members])
@@ -413,7 +423,7 @@ class Star(ReachableSet):
         does not enter loses nothing to it.
         """
         center = np.abs(self.V[:, 0])
-        if self.nVar == 0:
+        if self.num_generators == 0:
             return center, 1.0
         lb, ub, _, _ = self._box_for_bounds(resolve_lp_solver(None))
         reach = np.maximum(np.abs(lb), np.abs(ub))
@@ -439,7 +449,7 @@ class Star(ReachableSet):
             other: Another Star of the same dimension
 
         Returns:
-            New Star with nVar + other.nVar predicate variables
+            New Star with nVar + other.num_generators predicate variables
 
         Raises:
             TypeError: `other` is not a Star.
@@ -458,8 +468,8 @@ class Star(ReachableSet):
         new_V = np.hstack([new_c, self.V[:, 1:], other.V[:, 1:]])
 
         # The rows of each star, over its own variables.
-        n1, rows1 = self.nVar, self.C.shape[0]
-        new_C = np.zeros((rows1 + other.C.shape[0], n1 + other.nVar))
+        n1, rows1 = self.num_generators, self.C.shape[0]
+        new_C = np.zeros((rows1 + other.C.shape[0], n1 + other.num_generators))
         new_C[:rows1, :n1] = self.C
         new_C[rows1:, n1:] = other.C
         new_d = np.vstack([self.d, other.d])
@@ -469,7 +479,7 @@ class Star(ReachableSet):
             parts = [getattr(star, name) for star in (self, other)]
             if all(part is None for part in parts):
                 return None
-            return np.vstack([np.full((star.nVar, 1), missing) if part is None else part
+            return np.vstack([np.full((star.num_generators, 1), missing) if part is None else part
                               for star, part in zip((self, other), parts)])
 
         radius = radius_after_sum(self.V[:, 0], other.V[:, 0],
@@ -569,7 +579,7 @@ class Star(ReachableSet):
         E = np.zeros((self.dim, slack.size))
         E[slack, np.arange(slack.size)] = err[slack]
 
-        n1, n2, k = self.nVar, other.nVar, slack.size
+        n1, n2, k = self.num_generators, other.num_generators, slack.size
         new_V = np.hstack([c2.reshape(-1, 1), self.V[:, 1:], other.V[:, 1:],
                            diff.reshape(-1, 1), E])
 
@@ -601,7 +611,7 @@ class Star(ReachableSet):
                 bnd = bnd.reshape(-1)
                 idx = np.flatnonzero(np.isfinite(bnd))
                 m = idx.size
-                B = np.zeros((m, star.nVar))
+                B = np.zeros((m, star.num_generators))
                 B[np.arange(m), idx] = sign
                 zeros = np.zeros((m, n2 if first else n1))
                 if first:
@@ -679,7 +689,7 @@ class Star(ReachableSet):
             (lb, ub): two new vectors of dim entries.
         """
         center = self.V[:, 0]
-        if self.nVar == 0:
+        if self.num_generators == 0:
             return widened(center.copy(), center.copy(), self.rounding_radius)
         solver = resolve_lp_solver(lp_solver)
 
@@ -729,7 +739,7 @@ class Star(ReachableSet):
         Returns:
             (lb, ub): two new vectors of dim entries.
         """
-        n = self.nVar
+        n = self.num_generators
         lb = np.full(n, -np.inf) if self.predicate_lb is None else self.predicate_lb.reshape(-1)
         ub = np.full(n, np.inf) if self.predicate_ub is None else self.predicate_ub.reshape(-1)
         lo, hi = _outward_bounds(self.V[:, 0], self.V[:, 1:], lb, ub)
@@ -748,7 +758,7 @@ class Star(ReachableSet):
         has_finite_box is False. empty is True when the star is proven
         empty; the box is then the star's own.
         """
-        n = self.nVar
+        n = self.num_generators
         lb = np.full(n, -np.inf) if self.predicate_lb is None else self.predicate_lb.reshape(-1)
         ub = np.full(n, np.inf) if self.predicate_ub is None else self.predicate_ub.reshape(-1)
         if self._has_finite_predicate_box():
@@ -815,7 +825,7 @@ class Star(ReachableSet):
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
 
-        if self.nVar == 0:
+        if self.num_generators == 0:
             if self._is_cut_off_point():
                 return None, None
             return self.V[index, 0], self.V[index, 0]
@@ -957,7 +967,7 @@ class Star(ReachableSet):
     ) -> Tuple[np.ndarray, np.ndarray]:
         """_stored_ranges with all 2 * dim objectives in one solve_lp_batch
         call, which builds the HiGHS model once."""
-        if self.nVar == 0:
+        if self.num_generators == 0:
             center = self.V[:, 0]
             return center.copy(), center.copy()
 
@@ -1104,7 +1114,7 @@ class Star(ReachableSet):
         Returns:
             List of optimal objective values (None if infeasible)
         """
-        if self.nVar == 0:
+        if self.num_generators == 0:
             if self._is_cut_off_point():
                 return [None] * len(objectives)
             return [0.0] * len(objectives)
@@ -1136,7 +1146,7 @@ class Star(ReachableSet):
         Returns:
             Optimal objective value, or None if infeasible
         """
-        if self.nVar == 0:
+        if self.num_generators == 0:
             return None if self._is_cut_off_point() else 0.0
 
         # Prepare constraints for solve_lp
@@ -1181,7 +1191,7 @@ class Star(ReachableSet):
         Raises:
             LPFailure: no solve decided the question.
         """
-        if self.nVar == 0:
+        if self.num_generators == 0:
             return self._is_cut_off_point()
         solver = resolve_lp_solver(lp_solver)
         A = self.C if self.C.size > 0 else None
@@ -1242,7 +1252,7 @@ class Star(ReachableSet):
                 infeasible and emptiness is not proven), or the box or the
                 rows hold NaN.
         """
-        n = self.nVar
+        n = self.num_generators
         lb = np.full(n, -np.inf) if self.predicate_lb is None else self.predicate_lb.reshape(-1)
         ub = np.full(n, np.inf) if self.predicate_ub is None else self.predicate_ub.reshape(-1)
         new_lb, new_ub, empty = finite_predicate_box(self.C, self.d.reshape(-1), lb, ub,
@@ -1301,7 +1311,7 @@ class Star(ReachableSet):
     def _members(self, rows: np.ndarray, slack: np.ndarray, lp_solver: str) -> np.ndarray:
         """`contains` for finite points given as rows; `slack` is how far a
         point may be from the star in each entry."""
-        if self.nVar == 0:
+        if self.num_generators == 0:
             if self._is_cut_off_point():
                 return np.zeros(rows.shape[0], dtype=bool)
             center = self.V[:, 0]
@@ -1359,34 +1369,6 @@ class Star(ReachableSet):
         """The star itself: every sound set type converts to a star."""
         return self
 
-    def to_image_star(self, height: int, width: int, num_channels: int) -> 'ImageStar':
-        """
-        The same set as an image star: the entries are read in the order
-        (height, width, channel). The arrays are shared, and the rounding
-        radius is kept.
-
-        Args:
-            height: Image height
-            width: Image width
-            num_channels: Number of channels
-
-        Returns:
-            ImageStar object
-        """
-        # Inside the method: n2v.sets.image_star imports this module.
-        from n2v.sets.image_star import ImageStar
-        if height * width * num_channels != self.dim:
-            raise ValueError(
-                f"Image dimensions {height}x{width}x{num_channels} = "
-                f"{height * width * num_channels} don't match Star dim {self.dim}"
-            )
-
-        shape = (height, width, num_channels)
-        return ImageStar._trusted(
-            self.V.reshape(shape + (self.nVar + 1,)), self.C, self.d,
-            self.predicate_lb, self.predicate_ub,
-            rounding_radius=self.rounding_radius.reshape(shape))
-
     # ======================== Utility Methods ========================
 
     def volume(self, *, method: Optional[str] = None, n_samples: int = 100_000, seed: int = 0,
@@ -1431,7 +1413,7 @@ class Star(ReachableSet):
         if n < 0:
             raise ValueError(f"The number of points must not be negative, got {n}")
         center, G = self.V[:, 0], self.V[:, 1:]
-        if self.nVar == 0:
+        if self.num_generators == 0:
             return np.tile(center, (0 if self._is_cut_off_point() else n, 1))
         if n == 0:
             return np.zeros((0, self.dim))
@@ -1459,7 +1441,7 @@ class Star(ReachableSet):
                                 rng: np.random.Generator) -> np.ndarray:
         """Those of `count` uniform draws from the box [lb, ub] that satisfy
         every row of C a <= d, as rows."""
-        r = rng.random((count, self.nVar))
+        r = rng.random((count, self.num_generators))
         # A weighted mean of the two ends does not overflow where ub - lb
         # would; the clip takes back the last rounding.
         a = np.clip(lb * (1.0 - r) + ub * r, lb, ub)
@@ -1468,7 +1450,7 @@ class Star(ReachableSet):
         # A row holds when its value, moved up by the rounding error of the
         # computed sum, is at most d.
         value = a @ self.C.T
-        error = rounded_sum_error(np.abs(a) @ np.abs(self.C).T, self.nVar, self.nVar)
+        error = rounded_sum_error(np.abs(a) @ np.abs(self.C).T, self.num_generators, self.num_generators)
         return a[np.all(_add_dir(value, error, 1.0) <= self.d.reshape(-1), axis=1)]
 
     def _predicate_bounding_box(self, lb: np.ndarray, ub: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -1477,9 +1459,9 @@ class Star(ReachableSet):
         predicate points."""
         if self.C.shape[0] == 0:
             return lb, ub
-        identity = np.hstack([np.zeros((self.nVar, 1)), np.eye(self.nVar)])
+        identity = np.hstack([np.zeros((self.num_generators, 1)), np.eye(self.num_generators)])
         predicate_points = Star._trusted(identity, self.C, self.d, lb.reshape(-1, 1), ub.reshape(-1, 1),
-                                         rounding_radius=np.zeros(self.nVar))
+                                         rounding_radius=np.zeros(self.num_generators))
         tight_lb, tight_ub = predicate_points.bounds()
         tight_lb, tight_ub = np.maximum(lb, tight_lb), np.minimum(ub, tight_ub)
         if np.any(tight_lb > tight_ub):

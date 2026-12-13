@@ -49,8 +49,9 @@ from onnx import TensorProto, helper, numpy_helper
 from scipy.optimize import linprog
 
 from n2v.nn.layer_ops.relu_reach import relu_star_exact
-from n2v.nn.reach import (ReachConfig, _add_sets, _div_sets, _mul_sets,
-                          _propagate_shapes, reach_pytorch_model)
+from n2v.nn.reach import (
+    ReachConfig, _propagate_shapes, layer_references, reach_pytorch_model,
+)
 from n2v.sets import Box, HalfSpace, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -58,6 +59,7 @@ from n2v.utils.model_loader import load_onnx
 from n2v.utils.verify_specification import verify_specification
 from tests._oracles import rational
 from tests._oracles.membership import hwc
+from tests.cell_support import add_sets as _add_sets, div_sets as _div_sets, mul_sets as _mul_sets
 from tests.cell_support import assert_covered, joins_as_approx, samples
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -301,7 +303,7 @@ def test_constant_reshape_is_folded_not_replaced_by_running_sets(tmp_path):
         assert _covered(out, np.array(x) + [10.0, 20.0]), x
 
 
-@pytest.mark.parametrize('precompute', [False, 'ibp', 'zono'])
+@pytest.mark.parametrize('precompute', ['none', 'interval', 'zonotope'])
 @pytest.mark.parametrize('method', ['approx', 'exact'])
 def test_constant_reshape_under_precomputed_bounds(tmp_path, precompute,
                                                    method):
@@ -317,7 +319,7 @@ def test_constant_reshape_under_precomputed_bounds(tmp_path, precompute,
          'shape': np.array([1, 2], dtype=np.int64)}, name='crelu')
     out = reach_pytorch_model(
         model, Star.from_bounds(-np.ones(2), -0.5 * np.ones(2)),
-        method=method, precompute_bounds=precompute)
+        method=method, bounds_prepass=precompute)
     assert _covered(out, [1.0, 1.0]) and _covered(out, [1.5, 1.5])
     spec = HalfSpace(np.array([[-1.0, 0.0]]), np.array([[-0.9]]))  # y0>=0.9
     assert verify_specification(out, spec).verdict != 'UNSAT'
@@ -368,7 +370,7 @@ def test_opposite_splits_cover_every_input(tmp_path, join, parallel):
     model = _opposite_split_model(tmp_path, join)
     out = reach_pytorch_model(
         model, Star.from_bounds(np.array([-1.0]), np.array([1.0])),
-        method='exact', **_parallel_kwargs(parallel))
+        method='exact', **_parallel_kwargs(parallel), **joins_as_approx('exact', 'Add', 'Concat'))
     for x in np.linspace(-1.0, 1.0, 21):
         assert _covered(out, _opposite_split_truth(x, join)), x
     # x = -1 reaches this box; the old index pairing reported UNSAT
@@ -491,7 +493,7 @@ def test_pieces_of_a_common_split_are_matched_in_any_order(tmp_path, join,
     model = _trunk_model(tmp_path, join)
     out = reach_pytorch_model(
         model, Star.from_bounds(-np.ones(2), np.ones(2)), method='exact',
-        **_parallel_kwargs(parallel))
+        **_parallel_kwargs(parallel), **joins_as_approx('exact', 'Add', 'Concat'))
     assert len(out) == 4        # one per piece of t, not every combination
     rng = np.random.default_rng(2)
     for x in rng.uniform(-1.0, 1.0, size=(40, 2)):
@@ -652,7 +654,7 @@ def test_imagezono_full_constant_add_sub_layout(tmp_path, op, mirrored):
         in_shape=[1, 2, 2, 2])
     lo_img = np.zeros((2, 2, 2))    # (H, W, C) image box for ImageZono
     hi_img = np.ones((2, 2, 2))
-    Z = ImageZono.from_bounds(lo_img, hi_img, 2, 2, 2)
+    Z = ImageZono.from_bounds(lo_img, hi_img, shape=(2, 2, 2))
     out = reach_pytorch_model(model, Z, method='approx')
     # One-sided: the true outputs, in ONNX (C, H, W) order, of 128 points of
     # the box, its two extreme corners first, are members of the result.
@@ -670,7 +672,7 @@ def test_imagezono_plus_flat_zono_aligns_in_chw_order():
     h, w, c = 2, 2, 2
     t_chw = np.arange(8, dtype=np.float64)                 # (C, H, W) flat
     t_hwc = t_chw.reshape(c, h, w).transpose(1, 2, 0)
-    iz = ImageZono(t_hwc.reshape(-1, 1), np.zeros((8, 1)), h, w, c)
+    iz = ImageZono(t_hwc.reshape(h, w, c), np.zeros((8, 1)).reshape(h, w, c, -1))
     z = Zono(t_chw.reshape(-1, 1), np.zeros((8, 1)))
     # Both operands are points, so each result must hold the one true
     # value, in CHW order (one coercion branch each).
@@ -704,7 +706,7 @@ def test_constant_minus_set_uses_the_constant_layout(tmp_path, b_shape,
     else:
         lo_img, hi_img = np.zeros((2, 2, 2)), np.ones((2, 2, 2))
         cls = ImageStar if set_kind == 'imagestar' else ImageZono
-        S = cls.from_bounds(lo_img, hi_img, 2, 2, 2)
+        S = cls.from_bounds(lo_img, hi_img, shape=(2, 2, 2))
     try:
         out = reach_pytorch_model(model, S, method='approx', **kwargs)
     except NotImplementedError:
@@ -890,7 +892,7 @@ def test_fresh_from_bounds_systems_are_distinct():
     a = Star.fresh_from_bounds(-np.ones(2), np.ones(2))
     b = Star.fresh_from_bounds(-np.ones(2), np.ones(2))
     plain = Star.from_bounds(-np.ones(2), np.ones(2))
-    from n2v.nn.reach import _same_predicate_system
+    from n2v.reachability.layers._join import same_predicate_system as _same_predicate_system
     assert not _same_predicate_system(a, b)
     assert not _same_predicate_system(a, plain)
     lo, hi = a.estimate_bounds()
@@ -1056,7 +1058,7 @@ def test_only_graphs_that_join_branches_tag_new_predicates():
     out = reach_pytorch_model(model, Star.from_bounds(-np.ones(2),
                                                       np.ones(2)),
                               method='approx')
-    assert [s.nVar for s in out] == [4]
+    assert [s.num_generators for s in out] == [4]
 
 
 # ---------------------------------------------------------------------------
@@ -1067,7 +1069,7 @@ def _chw_image_star(lb_chw, ub_chw):
     C, H, W = lb_chw.shape
     return ImageStar.from_bounds(lb_chw.transpose(1, 2, 0),
                                  ub_chw.transpose(1, 2, 0),
-                                 height=H, width=W, num_channels=C)
+                                 shape=(H, W, C))
 
 
 @pytest.mark.parametrize('method', ['approx', 'exact'])
@@ -1077,7 +1079,7 @@ def test_zono_prepass_image_reduce_and_slice_no_false_unsat(tmp_path, op,
     """Channel 0 in [1, 2], the other channels in [-5, -4]. The Relu input is
     channel 0 (the H/W mean, or a slice of it), so y0 = 2 is reachable. The
     pre-pass gave that neuron channel-1 bounds and the verdict for y0 >= 1.5
-    was UNSAT with precompute_bounds='zono' (UNKNOWN without it)."""
+    was UNSAT with bounds_prepass='zonotope' (UNKNOWN without it)."""
     if op == 'reduce':
         C, H, W = 2, 2, 2
         nodes = [helper.make_node('ReduceMean', ['X'], ['P'], axes=[2, 3],
@@ -1098,7 +1100,7 @@ def test_zono_prepass_image_reduce_and_slice_no_false_unsat(tmp_path, op,
     lb[0] = 1.0
     S = _chw_image_star(lb, lb + 1.0)
     out = reach_pytorch_model(model, S, method=method,
-                              precompute_bounds='zono', input_shape=(C, H, W))
+                              bounds_prepass='zonotope', input_shape=(C, H, W))
     y = model(torch.tensor((lb + 1.0)[None], dtype=torch.float32))
     y = y.detach().numpy().ravel()
     assert y[0] == 2.0
@@ -1172,8 +1174,10 @@ def test_zono_prepass_bounds_match_the_reach_layout(tmp_path, op):
 
     _handle_graphmodule(model, [S], 'approx', input_shape=(C, H, W),
                         _on_layer_input=record)
-    pre = compute_intermediate_bounds(model, S, method='zono',
+    pre = compute_intermediate_bounds(model, S, method='zonotope',
                                       input_shape=(C, H, W))
+    references = layer_references(model)
+    seen = {references[name][0]: value for name, value in seen.items()}
     assert seen and set(seen) == set(pre)
     # The independent reference: the true Relu inputs of 128 points of the
     # box (its two extreme corners first), from the model in float64 torch,

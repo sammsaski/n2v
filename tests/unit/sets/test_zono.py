@@ -2,7 +2,7 @@
 
 import pytest
 import numpy as np
-from n2v.sets import Star, Zono, Box, HalfSpace, Hexatope, Octatope
+from n2v.sets import Star, Zono, Box, HalfSpace, Hexatope, Octatope, ImageStar, ImageZono
 
 class TestZono:
     """Tests for Zonotope."""
@@ -68,7 +68,7 @@ class TestZono:
         reduced = zono.reduce_order(target_order=3)
 
         assert reduced.dim == zono.dim
-        assert reduced.V.shape[1] <= 3 * zono.dim
+        assert reduced.num_generators <= 3 * zono.dim
         pytest.assert_zono_valid(reduced)
 
     # ========================================================================
@@ -80,8 +80,8 @@ class TestZono:
         zono = Zono()
 
         assert zono.dim == 0
-        assert zono.c.shape == (0, 1)
-        assert zono.V.shape == (0, 0)
+        assert zono.center.shape == (0,)
+        assert zono.generators.shape == (0, 0)
 
     def test_creation_1d(self):
         """Test 1D zonotope creation."""
@@ -90,8 +90,8 @@ class TestZono:
         zono = Zono(c, V)
 
         assert zono.dim == 1
-        assert zono.c.shape == (1, 1)
-        assert zono.V.shape == (1, 1)
+        assert zono.center.shape == (1,)
+        assert zono.generators.shape == (1, 1)
 
     def test_creation_from_1d_arrays(self):
         """Test that 1D arrays are converted to column vectors."""
@@ -102,8 +102,8 @@ class TestZono:
         zono = Zono(c, V)
 
         assert zono.dim == 3
-        assert zono.c.shape == (3, 1)
-        np.testing.assert_array_equal(zono.c, [[1.0], [2.0], [3.0]])
+        assert zono.center.shape == (3,)
+        np.testing.assert_array_equal(zono.center.reshape(-1, 1), [[1.0], [2.0], [3.0]])
 
     def test_creation_single_generator(self):
         """Test zonotope with single generator."""
@@ -112,7 +112,7 @@ class TestZono:
         zono = Zono(c, V)
 
         assert zono.dim == 2
-        assert zono.V.shape == (2, 1)
+        assert zono.generators.shape == (2, 1)
 
     def test_creation_many_generators(self):
         """Test zonotope with many generators."""
@@ -121,7 +121,7 @@ class TestZono:
         zono = Zono(c, V)
 
         assert zono.dim == 2
-        assert zono.V.shape[1] == 50
+        assert zono.num_generators == 50
 
     def test_creation_invalid_dimension_mismatch(self):
         """Test that dimension mismatch raises error."""
@@ -140,12 +140,12 @@ class TestZono:
             Zono(c, V)
 
     def test_creation_invalid_partial_args(self):
-        """Test that providing only c or only V raises error."""
+        """Test that providing only the center or only the generators raises error."""
         with pytest.raises(ValueError, match="Must provide both"):
-            Zono(c=np.array([[1.0]]), V=None)
+            Zono(center=np.array([[1.0]]), generators=None)
 
         with pytest.raises(ValueError, match="Must provide both"):
-            Zono(c=None, V=np.array([[0.1]]))
+            Zono(center=None, generators=np.array([[0.1]]))
 
     def test_from_bounds_2d(self):
         """Test from_bounds with 2D box."""
@@ -155,12 +155,12 @@ class TestZono:
 
         # Center should be midpoint
         expected_center = np.array([[2.0], [4.0]])
-        np.testing.assert_array_equal(zono.c, expected_center)
+        np.testing.assert_array_equal(zono.center.reshape(-1, 1), expected_center)
 
         # Generators should be diagonal with half-widths
         expected_V = np.array([[2.0, 0.0],
                               [0.0, 2.0]])
-        np.testing.assert_array_equal(zono.V, expected_V)
+        np.testing.assert_array_equal(zono.generators, expected_V)
 
     def test_from_bounds_1d_arrays(self):
         """Test from_bounds with 1D arrays."""
@@ -195,8 +195,8 @@ class TestZono:
         result = zono.affine_map(W)
 
         # Should be unchanged
-        np.testing.assert_array_equal(result.c, c)
-        np.testing.assert_array_equal(result.V, V)
+        np.testing.assert_array_equal(result.center.reshape(-1, 1), c)
+        np.testing.assert_array_equal(result.generators, V)
 
     def test_affine_map_translation(self):
         """Test pure translation."""
@@ -209,9 +209,9 @@ class TestZono:
         result = zono.affine_map(W, b)
 
         # Center should be translated
-        np.testing.assert_array_equal(result.c, b)
+        np.testing.assert_array_equal(result.center.reshape(-1, 1), b)
         # Generators unchanged
-        np.testing.assert_array_equal(result.V, V)
+        np.testing.assert_array_equal(result.generators, V)
 
     def test_affine_map_scaling(self):
         """Test scaling transformation."""
@@ -224,8 +224,8 @@ class TestZono:
 
         expected_c = np.array([[3.0], [6.0]])
         expected_V = np.array([[1.5, 0.0], [0.0, 1.5]])
-        np.testing.assert_array_equal(result.c, expected_c)
-        np.testing.assert_array_equal(result.V, expected_V)
+        np.testing.assert_array_equal(result.center.reshape(-1, 1), expected_c)
+        np.testing.assert_array_equal(result.generators, expected_V)
 
     def test_affine_map_dimension_reduction(self):
         """Test projection to lower dimension."""
@@ -239,7 +239,7 @@ class TestZono:
         result = zono.affine_map(W)
 
         assert result.dim == 2
-        np.testing.assert_array_equal(result.c, [[3.0], [3.0]])
+        np.testing.assert_array_equal(result.center.reshape(-1, 1), [[3.0], [3.0]])
 
     def test_affine_map_invalid_dimensions(self):
         """Test that invalid matrix dimensions raise error."""
@@ -257,9 +257,9 @@ class TestZono:
         result = z1.minkowski_sum(z2)
 
         # Center is sum of centers
-        np.testing.assert_array_equal(result.c, [[1.0], [1.0]])
+        np.testing.assert_array_equal(result.center.reshape(-1, 1), [[1.0], [1.0]])
         # Generators are concatenated
-        assert result.V.shape == (2, 4)
+        assert result.generators.shape == (2, 4)
 
     def test_minkowski_sum_dimension_mismatch(self):
         """Test that dimension mismatch raises error."""
@@ -284,9 +284,9 @@ class TestZono:
         result = z1.convex_hull(z2)
 
         # Center is midpoint
-        np.testing.assert_array_equal(result.c, [[1.0], [1.0]])
+        np.testing.assert_array_equal(result.center.reshape(-1, 1), [[1.0], [1.0]])
         # Should have more generators than either input
-        assert result.V.shape[1] > z1.V.shape[1]
+        assert result.num_generators > z1.num_generators
 
     def test_convex_hull_dimension_mismatch(self):
         """Test that dimension mismatch raises error."""
@@ -309,8 +309,8 @@ class TestZono:
         result = zono.order_reduction_box(n_max=5)
 
         # Should be unchanged
-        assert result.V.shape[1] == 2
-        np.testing.assert_array_equal(result.c, c)
+        assert result.num_generators == 2
+        np.testing.assert_array_equal(result.center.reshape(-1, 1), c)
 
     def test_order_reduction_box_reduces_generators(self):
         """Test order reduction actually reduces generators."""
@@ -322,7 +322,7 @@ class TestZono:
         result = zono.order_reduction_box(n_max=10)
 
         # At most 10 generators, the hull counted
-        assert result.V.shape[1] <= 10
+        assert result.num_generators <= 10
         # Bounds should contain original
         orig_lb, orig_ub = zono.bounds()
         red_lb, red_ub = result.bounds()
@@ -361,7 +361,7 @@ class TestZono:
         V = np.eye(12)
         zono = Zono(c, V)
 
-        img_zono = zono.to_image_zono(height=3, width=2, num_channels=2)
+        img_zono = ImageZono._from_zono(zono, height=3, width=2, num_channels=2)
 
         assert img_zono.height == 3
         assert img_zono.width == 2
@@ -373,7 +373,7 @@ class TestZono:
         zono = Zono(np.zeros((10, 1)), np.eye(10))
 
         with pytest.raises(ValueError, match="don't match"):
-            zono.to_image_zono(height=2, width=2, num_channels=2)  # 2*2*2=8 != 10
+            ImageZono._from_zono(zono, height=2, width=2, num_channels=2)  # 2*2*2=8 != 10
 
     def test_to_image_star(self):
         """Test conversion to ImageStar."""
@@ -381,7 +381,7 @@ class TestZono:
         V = np.eye(4)
         zono = Zono(c, V)
 
-        img_star = zono.to_image_star(height=2, width=2, num_channels=1)
+        img_star = ImageStar._from_star(zono.to_star(), height=2, width=2, num_channels=1)
 
         assert img_star.height == 2
         assert img_star.width == 2
@@ -468,7 +468,7 @@ class TestZono:
         result = zono.get_interval_hull()
 
         # Result should be axis-aligned (dim generators)
-        assert result.V.shape[1] == zono.dim
+        assert result.num_generators == zono.dim
         # Should be over-approximation
         orig_lb, orig_ub = zono.bounds()
         hull_lb, hull_ub = result.bounds()
@@ -517,7 +517,7 @@ class TestZono:
         assert "dim=2" in text and "n_generators=5" in text, text
         text = repr(Zono(np.zeros((3, 1)), np.zeros((3, 0))))
         assert "dim=3" in text and "n_generators=0" in text, text
-        text = repr(ImageZono(np.zeros((30, 1)), np.eye(30)[:, :7], 3, 5, 2))
+        text = repr(ImageZono(np.zeros((30, 1)).reshape(3, 5, 2), np.eye(30)[:, :7].reshape(3, 5, 2, -1)))
         for part in ("height=3", "width=5", "channels=2", "n_generators=7"):
             assert part in text, text
 
@@ -566,4 +566,4 @@ class TestZonoSharedMethods:
     def test_reduce_order_leaves_a_zonotope_within_the_order_as_it_is(self):
         z = Zono(np.zeros(2), np.arange(8.0).reshape(2, 4))
         out = z.reduce_order(2)
-        np.testing.assert_array_equal(out.V, z.V)
+        np.testing.assert_array_equal(out.generators, z.generators)

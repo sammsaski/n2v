@@ -194,7 +194,7 @@ class TestSqueezeOracle:
 
         istar = ImageStar.from_bounds(
             np.zeros((2, 2, 4)), np.ones((2, 2, 4)),
-            height=2, width=2, num_channels=4)
+            shape=(2, 2, 4))
         with pytest.raises(NotImplementedError, match="reachability not implemented"):
             reach_layer(OnnxSqueezeDynamicAxes(), [istar], "approx")
 

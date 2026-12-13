@@ -60,7 +60,7 @@ def _preserve_imagestar_type(original: Star, new_star: Star) -> Star:
     is an ImageStar (its rounding radius is kept); otherwise
     `new_star` itself."""
     if isinstance(original, ImageStar):
-        return new_star.to_image_star(original.height, original.width, original.num_channels)
+        return ImageStar._from_star(new_star, original.height, original.width, original.num_channels)
     return new_star
 
 
@@ -153,6 +153,7 @@ def _relu_single_star_exact(
         return [I]
 
     lb, ub = I._stored_estimate()
+    stored_ub = ub
 
     if precomputed_bounds is not None:
         # SOUNDNESS: bounds of a pre-pass rounded to nearest can lie a few
@@ -162,7 +163,7 @@ def _relu_single_star_exact(
 
     # Neurons whose estimate is at most 0 are zeroed; those that cross 0 are split.
     reset_map = np.where(ub <= 0)[0]
-    current_stars = [_reset_star_rows(I, reset_map)]
+    current_stars = [_reset_star_rows(I, reset_map, stored_ub[reset_map])]
     split_map = np.where((lb < 0) & (ub > 0))[0]
 
     # Profiler: neuron stability classification, summed across the per-star
@@ -261,7 +262,7 @@ def _step_relu(I: Star, index: int, lp_solver: Optional[str] = None) -> List[Sta
         # Split into two pieces by the row of the neuron, x = c + row a.
         count("n_split", 1)
         c = I.V[index, 0]
-        row = I.V[index, 1:I.nVar + 1].reshape(1, -1)
+        row = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
 
         # The piece x <= 0, where the output entry is 0.
         new_C1 = np.vstack([I.C, row])
@@ -385,7 +386,7 @@ def _approx_prologue(I: Star, precomputed_bounds):
     crossing = np.where((lb < 0) & (ub > 0))[0]
     # Profiler: per-star classification (no-op when disabled)
     record_classification(I.dim, len(inactive), len(crossing))
-    return _reset_star_rows(I, inactive), lb, ub, ends, crossing
+    return _reset_star_rows(I, inactive, est_ub[inactive]), lb, ub, ends, crossing
 
 
 def _relu_single_star_approx(I: Star, precomputed_bounds: tuple = None) -> Star:
@@ -541,7 +542,7 @@ def relu_zono_approx(layer, sets: List[Zono], node: NodeInputs, options: RuleOpt
         # following Flatten reorders it as an image.
         if isinstance(zono, ImageZono):
             shape = (zono.height, zono.width, zono.num_channels)
-            result = ImageZono._trusted(result.c, result.V, *shape,
+            result = ImageZono._trusted(result.center, result.generators, *shape,
                                         rounding_radius=result.rounding_radius.reshape(shape))
         output_zonos.append(result)
 
@@ -588,8 +589,8 @@ def _relu_single_zono(I: Zono) -> Zono:
         record_classification(I.dim, n_inactive, n_unstable)
         count("n_relaxed", n_unstable)
 
-    new_c = I.c.copy()
-    new_V = I.V.copy()
+    new_c = I.center.copy()
+    new_V = I.generators.copy()
     radius = I.rounding_radius.copy()
 
     if inactive.any():
@@ -608,9 +609,9 @@ def _relu_single_zono(I: Zono) -> Zono:
         slope = ui / (ui - li)
         E = np.maximum(_mul_dir(_add_dir(1.0, -slope, 1.0), ui, 1.0), _mul_dir(slope, -li, 1.0))
         h = _mul_dir(0.5, E, 1.0)
-        new_c[ci, 0] = slope * I.c[ci, 0] + h
-        new_V[ci, :] = slope[:, None] * I.V[ci, :]
-        own = radius_after_scaling(slope, h, I._term_magnitude()[ci], 1.0 + I.V.shape[1],
+        new_c[ci] = slope * I.center[ci] + h
+        new_V[ci, :] = slope[:, None] * I.generators[ci, :]
+        own = radius_after_scaling(slope, h, I._term_magnitude()[ci], 1.0 + I.num_generators,
                                    np.zeros(ci.size))
         radius[ci] = _add_dir(radius[ci], own, 1.0)
         keep = h > 0.0
@@ -649,16 +650,26 @@ def relu_box_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) ->
     return output_boxes
 
 
-def _reset_star_rows(I: Star, indices: np.ndarray) -> Star:
+def _reset_star_rows(I: Star, indices: np.ndarray, upper: Optional[np.ndarray] = None) -> Star:
     """The star `I` with the entries `indices` set to 0 (their rows of the
-    center and the generators). The predicate system is that of `I`, and so
-    is the rounding radius, in a zeroed entry
-    as well: ReLU zeroes an entry whose stored value is at most 0, and the
-    ReLU of the exact value lies within the radius of 0."""
+    center and the generators). The predicate system is that of `I`.
+
+    A zeroed entry keeps the rounding radius r of `I`: an entry is zeroed
+    where its exact value is at most r, so the ReLU of the exact value lies
+    within r of 0. With `upper`, a proven upper end u of the stored value
+    of each zeroed entry, the entry keeps max(u + r, 0), rounded up, and at
+    most r: the exact value is at most u + r. An entry that is inactive for
+    the exact values too thus hands no radius to the next layer, where the
+    weights would multiply it."""
     V = I.V.copy()
     V[indices, :] = 0
+    radius = I.rounding_radius
+    if upper is not None and len(indices) > 0 and np.any(radius[indices]):
+        radius = radius.copy()
+        radius[indices] = np.minimum(
+            radius[indices], np.maximum(_add_dir(upper, radius[indices], 1.0), 0.0))
     return Star._trusted(V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                         rounding_radius=I.rounding_radius)
+                         rounding_radius=radius)
 
 
 def _with_radius(star: Star, radius: np.ndarray) -> Star:
@@ -707,7 +718,7 @@ def _apply_triangle_approx_multi(
 
     N = I.dim
     m = len(indices)  # Number of neurons to approximate
-    n = I.nVar  # Number of existing predicate variables
+    n = I.num_generators  # Number of existing predicate variables
 
     # Construct new basis array
     V1 = I.V.copy()

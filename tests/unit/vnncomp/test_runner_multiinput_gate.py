@@ -615,8 +615,8 @@ def test_the_reach_gets_each_methods_options_the_shape_and_the_prepass(
                              workers=1)["result"] == R.RESULT_UNSAT
     assert calls == [
         ("approx", {"relax_factor": 0.5, "relax_method": "area",
-                    "input_shape": (2,), "precompute_bounds": "ibp"}),
-        ("exact", {"input_shape": (2,), "precompute_bounds": "ibp",
+                    "input_shape": (2,), "bounds_prepass": "interval"}),
+        ("exact", {"input_shape": (2,), "bounds_prepass": "interval",
                    "layer_methods": dict.fromkeys(R._APPROX_ONLY_LAYERS, "approx")})]
 
 

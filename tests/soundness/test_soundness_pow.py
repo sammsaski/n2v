@@ -347,9 +347,9 @@ _PRE_W3 = np.array([[1.0, 0.5], [-0.5, 1.0]])
 _PRE_B3 = np.array([0.0, 0.25])
 
 
-@pytest.mark.parametrize("pre_pass", ["ibp", "zono"])
+@pytest.mark.parametrize("pre_pass", ["interval", "zonotope"])
 def test_pow_before_a_relu_under_the_bound_pre_pass(tmp_path, pre_pass):
-    """Gemm, Pow 2, Gemm, Relu, Gemm on a Star under ``precompute_bounds``.
+    """Gemm, Pow 2, Gemm, Relu, Gemm on a Star under ``bounds_prepass``.
     The IBP pre-pass has no rule for Pow and stops trusting every node after
     it, so the ReLU computes its own ranges; the zonotope pre-pass runs the
     graph on a Zono, so the ranges the ReLU of this Star reach uses come from
@@ -367,9 +367,9 @@ def test_pow_before_a_relu_under_the_bound_pre_pass(tmp_path, pre_pass):
                       "W2": _PRE_W2, "b2": _PRE_B2, "W3": _PRE_W3,
                       "b3": _PRE_B3}, name="pre_pass", in_type="DOUBLE",
                      out_type="DOUBLE")
-    what = f"Gemm, Pow 2, Gemm, Relu, Gemm under precompute_bounds={pre_pass}"
+    what = f"Gemm, Pow 2, Gemm, Relu, Gemm under bounds_prepass={pre_pass}"
     sets = reach_model(load_onnx(path), flat_set("Star", _IN_LO, _IN_HI),
-                       "approx", what, precompute_bounds=pre_pass)
+                       "approx", what, bounds_prepass=pre_pass)
     assert_covered(sets, replay_onnx(path, samples(_IN_LO, _IN_HI)
                                      + _grid(_IN_LO, _IN_HI), [1, 2]), what)
 
@@ -452,8 +452,7 @@ def _image_input(kind):
         # assumes [-1, 1] for variables without bounds cuts the set.
         V = np.array(star.V, dtype=np.float64)
         V[..., 1:] /= 2.0
-        return ImageStar(V, np.asarray(star.C) / 2.0, star.d, None, None, _H,
-                         _W, _C), points
+        return ImageStar(V, np.asarray(star.C) / 2.0, star.d, None, None), points
     raise ValueError(kind)
 
 
@@ -1060,6 +1059,7 @@ def test_pow_answers_a_large_power_that_stays_finite(kind, p, hi):
     numbers."""
     (out,) = _direct(kind, [_one_entry(kind, 1.0, hi)], p)
     arrays = [getattr(out, name) for name in ("V", "C", "d", "predicate_lb",
-                                              "predicate_ub", "c", "lb", "ub")
+                                              "predicate_ub", "center", "generators",
+                                              "lb", "ub")
               if getattr(out, name, None) is not None]
     assert all(np.all(np.isfinite(a)) for a in arrays)

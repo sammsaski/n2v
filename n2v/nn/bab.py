@@ -69,7 +69,7 @@ def star_input_sensitivity(reach_sets, spec, n_input: int) -> Optional[np.ndarra
         return None
     score = np.zeros(n_input)
     for s in reach_sets:
-        if not isinstance(s, Star) or s.nVar < n_input:
+        if not isinstance(s, Star) or s.num_generators < n_input:
             return None
         G = s.V[:, 1:1 + n_input]          # (dim, n_input) input-pred generators
         for H in groups:                    # H.G: (rows, dim)

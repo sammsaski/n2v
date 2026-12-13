@@ -36,7 +36,6 @@ from onnx2torch.node_converters.pad import OnnxPadDynamic, OnnxPadStatic
 
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.reachability.rule import NodeInputs
 from n2v.sets import ImageStar, ImageZono, Zono
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
@@ -143,8 +142,7 @@ def test_pad_layer_is_the_exact_image_in_rationals(cfg, kind, method):
     result = reach_one_layer(layer, sets, method, what)
     # The reverse check enumerates the vertices of every returned set; a
     # result on many more variables than the three given would not finish.
-    many = [getattr(s, "nVar", s.V.shape[-1]) for s in result
-            if getattr(s, "nVar", s.V.shape[-1]) > 6]
+    many = [s.num_generators for s in result if s.num_generators > 6]
     if many:
         pytest.fail(f"{what}: returned sets on {many} predicate variables, "
                     f"the exact check enumerates at most 6")
@@ -172,7 +170,7 @@ def _wide_set(kind, chw, seed=11, extra=10):
     if kind == "ImageZono":
         lb, ub = -np.ones(m), np.ones(m)
         A, b = np.vstack([np.eye(m), -np.eye(m)]), np.concatenate([ub, -lb])
-        s = ImageZono(c[order].reshape(-1, 1), G[order].copy(), H, W, C)
+        s = ImageZono(c[order].reshape(H, W, C), G[order].copy().reshape(H, W, C, -1))
     else:
         lb = -np.ones(m)
         ub = np.where(np.arange(m) % 2 == 0, 3.0, 1.0)
@@ -182,8 +180,8 @@ def _wide_set(kind, chw, seed=11, extra=10):
         A = np.vstack([np.eye(m), -np.eye(m), row])
         b = np.concatenate([ub, -lb, [rhs]])
         V = np.hstack([c[order][:, None], G[order]])
-        s = ImageStar(V, A, b.reshape(-1, 1), lb.reshape(-1, 1),
-                      ub.reshape(-1, 1), height=H, width=W, num_channels=C)
+        s = ImageStar(V.reshape(H, W, C, -1), A, b.reshape(-1, 1), lb.reshape(-1, 1),
+                      ub.reshape(-1, 1))
     points = []
     for attempt in range(100000):
         if len(points) >= 128:
@@ -269,8 +267,8 @@ class _PadsAsInput(nn.Module):
 
 
 def _onnx_dynamic(pads, mode):
-    """An OnnxPadDynamic with its pads (ONNX order) stored on the module as
-    the graph walk stores them."""
+    """An OnnxPadDynamic whose pads (ONNX order) the test keeps on the
+    module and hands over in the node, as the graph walk does."""
     layer = OnnxPadDynamic(mode=mode)
     layer.pads = list(pads)
     return layer
@@ -335,21 +333,24 @@ def test_pad_with_a_constant_or_a_copy_mode_is_the_exact_image(
     has a preimage, with no slack. (2) torch in float64 on member points of
     three sets (or of an ImageStar with a binding row), membership by LP on
     the rows. The constant of an OnnxPadDynamic is an input of its node and
-    is handed over in ``node.constants['value']``. Catches the constant
+    is handed over in ``node.constants['constant_value']``, and its pads
+    in ``node.constants['pads']``. Catches the constant
     written as 0, the constant written into the generators too, reflect
     computed as replicate, circular computed as reflect, left and right or
     top and bottom exchanged, and a constant or a mode reached as zero
     padding."""
     build, lrtb, mode, value, node_value = _MODES[cfg]
     layer, chw = build(), (2, 3, 5)
-    node = (NodeInputs() if node_value is None
-            else NodeInputs(constants={"value": node_value}))
+    constants = {}
+    if isinstance(layer, OnnxPadDynamic):
+        constants["pads"] = layer.pads
+    if node_value is not None:
+        constants["constant_value"] = node_value
     what = f"{cfg} on {kind} ({method})"
 
     def reach(sets):
-        if node_value is None:
-            return reach_one_layer(layer, sets, method, what)
-        return reach_layer(layer, sets, method, node=node)
+        return reach_one_layer(layer, sets, method, what,
+                               node_constants=constants)
 
     f = _padded(chw, lrtb, mode, value)
     sets, pieces = [], []
@@ -379,8 +380,8 @@ def test_pad_of_an_image_zonotope_without_generators_holds_the_torch_output(
     reshape an empty generator matrix and crashes where an answer is due."""
     layer, chw = build(), (2, 3, 5)
     lo, _ = pixel_box(*chw)
-    start = ImageZono(lo.reshape(-1)[hwc_index(*chw)].reshape(-1, 1),
-                      np.zeros((lo.size, 0)), chw[1], chw[2], chw[0])
+    start = ImageZono(lo.reshape(-1)[hwc_index(*chw)].reshape(chw[1], chw[2], chw[0]),
+                      np.zeros((lo.size, 0)).reshape(chw[1], chw[2], chw[0], -1))
     what = f"{layer} on an ImageZono without generators"
     result = reach_one_layer(layer, [start], "approx", what)
     assert_covered(result, replay_torch(layer, [lo], (1,) + chw), what,
@@ -438,8 +439,8 @@ def _rounded_input(kind):
         s = ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)),
                       np.array([[-1.0]]), np.array([[1.0]])).affine_map(f, b)
     else:
-        s = Zono(c.reshape(-1, 1), g.reshape(-1, 1)).affine_map(
-            np.diag(f), b).to_image_zono(H, W, C)
+        s = ImageZono._from_zono(Zono(c.reshape(-1, 1), g.reshape(-1, 1)).affine_map(
+            np.diag(f), b), H, W, C)
     order = hwc_index(C, H, W)
 
     def exact(a):
@@ -523,8 +524,8 @@ def test_pad_of_a_set_whose_radius_varies_by_column_holds_the_exact_image(
             V, np.zeros((0, 1)), np.zeros((0, 1)), np.array([[-1.0]]),
             np.array([[1.0]])).affine_map(f, b)
     else:
-        start = Zono(c.reshape(-1, 1), g.reshape(-1, 1)).affine_map(
-            np.diag(f), b).to_image_zono(H, W, C)
+        start = ImageZono._from_zono(Zono(c.reshape(-1, 1), g.reshape(-1, 1)).affine_map(
+            np.diag(f), b), H, W, C)
     radius = start.rounding_radius
     assert radius[:, 0].min() > radius[:, 1:].max(), (
         "the input must carry a larger radius in the first column")

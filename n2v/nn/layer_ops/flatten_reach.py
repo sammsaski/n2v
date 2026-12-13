@@ -23,6 +23,7 @@ from onnx2torch.node_converters.flatten import OnnxFlatten
 from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope
 from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.utils import onnx_modules
 
 
 def _torch_flatten_takes(start: int, end: int, rank: int) -> bool:
@@ -46,7 +47,7 @@ def _check_axes(layer, image) -> None:
     Raises:
         UnsupportedError: The axes fit neither tensor.
     """
-    if isinstance(layer, OnnxFlatten):
+    if isinstance(layer, (OnnxFlatten, onnx_modules.OnnxFlatten)):
         if -4 <= layer.axis <= 4:
             return
         problem = f"axis={layer.axis} is outside [-4, 4]"

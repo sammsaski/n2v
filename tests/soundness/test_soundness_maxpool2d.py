@@ -377,7 +377,7 @@ def _mp_low_star(chw, centre, gen, extra_rows=(), extra_b=(), kind="ImageStar",
     order = hwc_index(C, H, W)
     c, G = centre[order], gen[order]
     if kind == "ImageZono":
-        return ImageZono(c.reshape(-1, 1), G.copy(), H, W, C)
+        return ImageZono(c.reshape(H, W, C), G.copy().reshape(H, W, C, -1))
     A = np.array([[float(v) for v in r] for r in _MP_POLY_A + list(extra_rows)])
     b = np.array([float(v) for v in _MP_POLY_B + list(extra_b)]).reshape(-1, 1)
     lb, ub = {"finite": (-np.ones((2, 1)), np.ones((2, 1))),
@@ -385,7 +385,7 @@ def _mp_low_star(chw, centre, gen, extra_rows=(), extra_b=(), kind="ImageStar",
               "infinite": (np.full((2, 1), -np.inf),
                            np.full((2, 1), np.inf))}[bounds]
     V = np.hstack([c[:, None], G])
-    return ImageStar(V, A, b, lb, ub, H, W, C)
+    return ImageStar(V.reshape(H, W, C, -1), A, b, lb, ub)
 
 
 def _mp_live_groups(A, b, centre, gen, groups):
@@ -502,9 +502,9 @@ def _mp_check_n_var(out, n_var, what):
     whose cost grows fast with the number of variables (a bug that answers
     with a relaxation would otherwise make the case run for hours)."""
     for k, s in enumerate(out):
-        if s.nVar > n_var:
+        if s.num_generators > n_var:
             raise AssertionError(
-                f"{what}: returned piece {k} has {s.nVar} predicate "
+                f"{what}: returned piece {k} has {s.num_generators} predicate "
                 f"variables, the input {n_var}; the exact method adds none")
 
 
@@ -748,7 +748,7 @@ def _mp_window_with_copies(centres, gens):
         V[0, 0, 1 + j, 1 + j] = 1.0
         V[0, 1:, 1 + j, 0] = -10.0
     A = np.vstack([np.eye(m), -np.eye(m)])
-    return ImageStar(V, A, np.ones((2 * m, 1)), -np.ones((m, 1)), np.ones((m, 1)), 1, n, 1 + m)
+    return ImageStar(V, A, np.ones((2 * m, 1)), -np.ones((m, 1)), np.ones((m, 1)))
 
 
 def _mp_true_output_is_held(centres, gens, a, what):
@@ -828,11 +828,11 @@ def test_maxpool_rules_hold_the_exact_output_of_a_set_with_a_rounding_radius(rul
     point = np.array(_MP_RADIUS_POINT).reshape(1, 4, 1)
     w, b = np.array(_MP_RADIUS_W), np.array(_MP_RADIUS_B)
     if rule == "zono_approx":
-        x = ImageZono.from_bounds(point, point, 1, 4, 1).affine_map(np.diag(w), b)
-        x = x.to_image_zono(1, 4, 1)
+        x = ImageZono.from_bounds(point, point, shape=(1, 4, 1)).affine_map(np.diag(w), b)
+        x = ImageZono._from_zono(x, 1, 4, 1)
         kernel = maxpool2d_zono_approx
     else:
-        x = ImageStar.from_bounds(point, point, 1, 4, 1).affine_map(w, b)
+        x = ImageStar.from_bounds(point, point, shape=(1, 4, 1)).affine_map(w, b)
         kernel = maxpool2d_star_exact if rule == "star_exact" else maxpool2d_star_approx
     exact_in = [Fraction(wi) * Fraction(v) + Fraction(bi)
                 for wi, v, bi in zip(_MP_RADIUS_W, _MP_RADIUS_POINT, _MP_RADIUS_B)]
@@ -1094,9 +1094,8 @@ def _mp_wide_star(chw=_MP_WIDE_CHW, n_extra=4, n=N_SAMPLES, seed=21):
     if len(points) < n:
         pytest.fail("test setup: could not draw enough member points")
     order = hwc_index(C, H, W)
-    star = ImageStar(np.hstack([centre[order][:, None], gen[order]]), A,
-                     b.reshape(-1, 1), -np.ones((k, 1)), np.ones((k, 1)),
-                     H, W, C)
+    star = ImageStar(np.hstack([centre[order][:, None], gen[order]]).reshape(H, W, C, -1), A,
+                     b.reshape(-1, 1), -np.ones((k, 1)), np.ones((k, 1)))
     return star, points
 
 
@@ -1123,7 +1122,7 @@ def test_maxpool_default_spelling_on_a_wide_coupled_image_star(method, chw):
     what = f"{method} MaxPool2d(2) on a wide coupled ImageStar {chw}"
     out = reach_model(nn.Sequential(layer), star, method, what)
     if method == "exact":
-        _mp_check_n_var(out, star.nVar, what)
+        _mp_check_n_var(out, star.num_generators, what)
     assert_covered(out, replay_torch(layer, points, (1,) + tuple(chw)), what,
                    out_chw=_mp_out_chw(layer, chw))
 
@@ -1193,7 +1192,7 @@ def test_maxpool_on_a_wide_zonotope_with_more_generators_than_entries(route):
         C, H, W = chw
         order = hwc_index(C, H, W)
         model = nn.Sequential(layer)
-        input_set = ImageZono(centre[order].reshape(-1, 1), gen[order], H, W, C)
+        input_set = ImageZono(centre[order].reshape(H, W, C), gen[order].reshape(H, W, C, -1))
         out_chw = _mp_out_chw(layer, chw)
     else:
         chw = (2, 3, 4)
@@ -1623,8 +1622,7 @@ def test_maxpool_approx_rule_refuses_a_contested_window_unbounded_below():
     predicate box), not with a set whose new variable is unbounded below."""
     V = np.zeros((1, 2, 1, 3))
     V[0, 0, 0, 1] = V[0, 1, 0, 2] = 1.0
-    star = ImageStar(V, -np.eye(2), np.ones((2, 1)), np.full((2, 1), -np.inf), np.ones((2, 1)),
-                     1, 2, 1)
+    star = ImageStar(V, -np.eye(2), np.ones((2, 1)), np.full((2, 1), -np.inf), np.ones((2, 1)))
     with pytest.raises(ValueError, match="with_finite_predicate_box"):
         maxpool2d_star_approx(nn.MaxPool2d((1, 2)), [star], NodeInputs(), RuleOptions())
 
@@ -1681,7 +1679,7 @@ def test_maxpool_exact_rule_called_on_an_unbounded_padded_window():
     padding's zero and cuts the pixel's piece to a1 >= 0."""
     V = np.array([0.0, 1.0]).reshape(1, 1, 1, 2)
     star = ImageStar(V, np.array([[1.0], [-1.0]]), np.ones((2, 1)),
-                     np.full((1, 1), -np.inf), np.full((1, 1), np.inf), 1, 1, 1)
+                     np.full((1, 1), -np.inf), np.full((1, 1), np.inf))
     layer = nn.MaxPool2d((1, 2), padding=(0, 1))
     out = maxpool2d_star_exact(layer, [star], NodeInputs(), RuleOptions())
     tests = [rational.Membership(rational.star(s)) for s in out]

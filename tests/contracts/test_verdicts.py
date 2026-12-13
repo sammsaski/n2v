@@ -445,8 +445,8 @@ def _centre_and_generators(s):
     if isinstance(s, Star):
         V = np.asarray(s.V, dtype=np.float64)
         return V[:, 0], V[:, 1:]
-    return (np.asarray(s.c, dtype=np.float64).reshape(-1),
-            np.asarray(s.V, dtype=np.float64).reshape(s.dim, -1))
+    return (np.asarray(s.center.reshape(-1, 1), dtype=np.float64).reshape(-1),
+            np.asarray(s.generators, dtype=np.float64).reshape(s.dim, -1))
 
 
 def _with_generators(kind, c, G, cut=True):
@@ -586,7 +586,7 @@ def test_affine_map_entries_are_within_the_rounding_bound(kind, case):
         f"{G2.shape}; the input has {G.shape[1]} generators and W has {m} "
         f"rows")
     if kind == "Star":
-        assert out.nVar == input_set.nVar
+        assert out.num_generators == input_set.num_generators
         for name in ("C", "d", "predicate_lb", "predicate_ub"):
             assert np.array_equal(np.asarray(getattr(out, name)),
                                   np.asarray(getattr(input_set, name))), (

@@ -388,7 +388,7 @@ def _unreadable_reach(kind):
         return [Zono.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))]
     if kind == "ImageStar":
         return [ImageStar.from_bounds(lo.reshape(2, 4, 1), hi.reshape(2, 4, 1),
-                                      height=2, width=4, num_channels=1)]
+                                      shape=(2, 4, 1))]
     if kind == "Star-without-predicate-bounds":
         s = _output_star()
         rows = np.vstack([s.C, np.eye(9)[:8], -np.eye(9)[:8]])
@@ -432,7 +432,7 @@ def _input_set(kind):
     if kind == "two-channel-ImageStar":
         hwc = lambda v: v.reshape(2, 1, 2).transpose(1, 2, 0)      # noqa: E731
         return ImageStar.from_bounds(hwc(_IMG_LO), hwc(_IMG_HI),
-                                     height=1, width=2, num_channels=2)
+                                     shape=(1, 2, 2))
     if kind == "rotated-Star":        # x0 = a0 + a1, x1 = a0 - a1
         return Star(V=np.array([[0.0, 1.0, 1.0], [0.0, 1.0, -1.0],
                                 [-4.5, 0.0, 0.0], [0.25, 0.0, 0.0]]),
@@ -486,7 +486,7 @@ def test_sharing_asked_for_a_star_with_fewer_predicates_than_the_input_falls_bac
         pytest.fail("setup: the witness does not satisfy the assertions")
     one = Star(V=np.array([[0.0, 1.0]]), predicate_lb=-np.ones(1), predicate_ub=np.ones(1))
     iset = _input_star(spec)
-    if iset.nVar != 2:
+    if iset.num_generators != 2:
         pytest.fail("setup: the input set does not have two predicates")
     assert verify_nonlinear_reach([one], iset, spec,
                                   input_predicates_shared=True) != "UNSAT"
@@ -560,7 +560,7 @@ _RELATIONS = {
 }
 
 
-@pytest.mark.parametrize("method, prepass", [("approx", "ibp"), ("exact", None)])
+@pytest.mark.parametrize("method, prepass", [("approx", "interval"), ("exact", None)])
 @pytest.mark.parametrize("relation", list(_RELATIONS))
 @pytest.mark.parametrize("name", ["affine", "linear-relu-linear",
                                   "linear-identity-relu"])
@@ -590,7 +590,7 @@ def test_the_shared_model_on_a_real_reach_is_unsat_only_without_a_violation(
     iset = _input_star(spec)
     options = {"input_shape": (3,)}
     if prepass:
-        options["precompute_bounds"] = prepass
+        options["bounds_prepass"] = prepass
     sets = net.reach(iset, method=method, **options)
     assert verify_nonlinear_reach(sets, iset, spec,
                                   input_predicates_shared=True) != "UNSAT"
@@ -618,15 +618,15 @@ def _pinned(s, prefix):
     if np.any(p < plb[:n]) or np.any(p > pub[:n]):
         return None
     c = V[:, 0] + V[:, 1:n + 1] @ p
-    C = np.asarray(s.C, dtype=np.float64).reshape(-1, s.nVar)
+    C = np.asarray(s.C, dtype=np.float64).reshape(-1, s.num_generators)
     d = np.asarray(s.d, dtype=np.float64).reshape(-1)
     return Star(V=np.hstack([c.reshape(-1, 1), V[:, n + 1:]]),
                 C=C[:, n:], d=(d - C[:, :n] @ p).reshape(-1, 1),
                 predicate_lb=plb[n:], predicate_ub=pub[n:])
 
 
-@pytest.mark.parametrize("method, prepass", [("approx", None), ("approx", "ibp"),
-                                             ("exact", "ibp")])
+@pytest.mark.parametrize("method, prepass", [("approx", None), ("approx", "interval"),
+                                             ("exact", "interval")])
 @pytest.mark.parametrize("name", ["affine", "linear-relu-linear",
                                   "linear-identity-relu"])
 def test_a_network_accepted_for_sharing_keeps_the_input_predicates_as_prefix(
@@ -650,12 +650,12 @@ def test_a_network_accepted_for_sharing_keeps_the_input_predicates_as_prefix(
     lo = np.array([a for a, _ in _IN_BOX])
     hi = np.array([b for _, b in _IN_BOX])
     iset = Star.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
-    n_pred = iset.nVar
+    n_pred = iset.num_generators
     options = {"input_shape": (3,)}
     if prepass:
-        options["precompute_bounds"] = prepass
+        options["bounds_prepass"] = prepass
     sets = net.reach(iset, method=method, **options)
-    if any(s.nVar < n_pred for s in sets):
+    if any(s.num_generators < n_pred for s in sets):
         pytest.fail("a reach star has fewer predicates than the input")
     rng = np.random.default_rng(5)
     points = [np.array([a, b, 0.5]) for a in (lo[0], hi[0]) for b in (lo[1], hi[1])]

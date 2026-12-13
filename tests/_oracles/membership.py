@@ -158,10 +158,10 @@ def rows(s):
     if isinstance(s, (Star, ImageStar)):
         return _star_rows(s)
     if isinstance(s, (Zono, ImageZono)):
-        G = np.asarray(s.V, dtype=np.float64)
+        G = np.asarray(s.generators.reshape(s.dim, -1), dtype=np.float64)
         G = G.reshape(G.shape[0], -1)
         n_var = G.shape[1]
-        return (np.asarray(s.c, dtype=np.float64).reshape(-1), G,
+        return (np.asarray(s.center.reshape(-1, 1), dtype=np.float64).reshape(-1), G,
                 np.zeros((0, n_var)), np.zeros(0),
                 -np.ones(n_var), np.ones(n_var))
     if isinstance(s, Box):
@@ -198,7 +198,7 @@ def rows(s):
 
 
 def _star_rows(s):
-    n_var = int(s.nVar)
+    n_var = int(s.num_generators)
     V = np.asarray(s.V, dtype=np.float64).reshape(-1, n_var + 1)
     c, G = V[:, 0], V[:, 1:]
     stored = None if s.C is None else np.asarray(s.C, dtype=np.float64)

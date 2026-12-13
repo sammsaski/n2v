@@ -4,7 +4,7 @@ What the file covers: the constructor and ``from_bounds``;
 ``minkowski_sum``; ``convex_hull``; ``order_reduction_box`` and
 ``reduce_order``; ``contains``; the bound
 queries (``bounds``, ``estimate_bounds``, ``_stored_bounds``,
-``get_interval_hull``); ``to_star``; ``to_image_zono`` and ``to_image_star``
+``get_interval_hull``); ``to_star``; ``ImageZono._from_zono`` and ``ImageStar._from_star``
 followed by spatial layers; ``ImageZono.from_bounds``, ``to_zono``,
 ``bounds``; and the public route, a Zono and an ImageZono through
 ``reach_pytorch_model`` and ``verify_specification``. On a general (sheared)
@@ -28,8 +28,8 @@ its rounding. The cells marked as known defects use float64 data on purpose:
 there the operation must still hold the exact set and does not.
 
 Layout. A flat Zono that stands for an image is in the image set's stored
-order (height, width, channel), which is how ``to_image_zono`` and
-``to_image_star`` read it; true outputs are computed in the network's
+order (height, width, channel), which is how ``ImageZono._from_zono`` and
+``ImageStar._from_star`` read it; true outputs are computed in the network's
 (channel, height, width) order and converted with ``membership.hwc``.
 """
 
@@ -58,8 +58,8 @@ from tests.cell_support import (assert_covered, image_set, pixel_box,
 def _vertices(z):
     """``c + V s`` for every sign vector ``s``, exact, from the stored
     arrays: points whose hull is the zonotope."""
-    c = [Fraction(float(v)) for v in np.asarray(z.c, dtype=np.float64).ravel()]
-    V = np.asarray(z.V, dtype=np.float64).reshape(len(c), -1)
+    c = [Fraction(float(v)) for v in np.asarray(z.center.reshape(-1, 1), dtype=np.float64).ravel()]
+    V = np.asarray(z.generators, dtype=np.float64).reshape(len(c), -1)
     G = [[Fraction(float(v)) for v in row] for row in V]
     return [tuple(ci + sum((g * s for g, s in zip(row, signs)), Fraction(0))
                   for ci, row in zip(c, G))
@@ -68,8 +68,8 @@ def _vertices(z):
 
 def _exact_bounds(z):
     """``c - sum |V|`` and ``c + sum |V|`` per entry, exact."""
-    c = np.asarray(z.c, dtype=np.float64).ravel()
-    V = np.asarray(z.V, dtype=np.float64).reshape(c.size, -1)
+    c = np.asarray(z.center.reshape(-1, 1), dtype=np.float64).ravel()
+    V = np.asarray(z.generators, dtype=np.float64).reshape(c.size, -1)
     radius = [sum((abs(Fraction(float(v))) for v in row), Fraction(0))
               for row in V]
     centre = [Fraction(float(v)) for v in c]
@@ -117,7 +117,7 @@ def test_constructor_reads_integer_arrays_and_a_single_generator():
     non-integer map is in the mapped set. Catches an integer dtype kept (the
     map then truncates) and a one-dimensional V read as a row."""
     z = Zono(np.array([1, -2]), np.array([3, 1]))
-    assert z.c.dtype.kind == "f" and z.V.dtype.kind == "f"
+    assert z.center.dtype.kind == "f" and z.generators.dtype.kind == "f"
     _assert_holds(z, [(4, -1), (-2, -3)], "Zono(int c, 1-D int V)")
     W = np.array([[0.5, -0.25], [0.125, 1.0], [-1.0, 0.75]])
     b = np.array([0.25, -0.5, 0.0])
@@ -174,7 +174,7 @@ def test_from_bounds_is_exactly_the_box():
     outside = [v for v in _vertices(z)
                if not all(a <= x <= b for (a, b), x in zip(box, v))]
     assert not outside, (
-        f"Zono.from_bounds: {len(outside)} of {2 ** z.V.shape[1]} vertices of "
+        f"Zono.from_bounds: {len(outside)} of {2 ** z.num_generators} vertices of "
         f"the zonotope lie outside the box; first "
         f"{[float(x) for x in outside[0]]}")
 
@@ -193,7 +193,7 @@ def test_from_bounds_holds_every_corner_of_a_non_dyadic_box():
     _assert_holds(Zono.from_bounds(lo, hi), corners,
                   "Zono.from_bounds of a non-dyadic box")
     _assert_holds(ImageZono.from_bounds(lo.reshape(1, 2, 2),
-                                        hi.reshape(1, 2, 2), 1, 2, 2),
+                                        hi.reshape(1, 2, 2), shape=(1, 2, 2)),
                   corners, "ImageZono.from_bounds of a non-dyadic box")
 
 
@@ -374,8 +374,8 @@ def test_reduce_order_keeps_its_generator_budget(order):
     rng = np.random.default_rng(12)
     z = Zono(_dyadic(rng, (3, 1)), _dyadic(rng, (3, 10), 4))
     out = z.reduce_order(order)
-    assert out.V.shape[1] <= order * z.dim, (
-        f"reduce_order({order}) returned {out.V.shape[1]} generators for a "
+    assert out.num_generators <= order * z.dim, (
+        f"reduce_order({order}) returned {out.num_generators} generators for a "
         f"{z.dim}-dimensional zonotope")
 
 
@@ -395,9 +395,9 @@ def test_order_reduction_box_keeps_its_generator_budget(removed):
         V[:, :4] += np.sign(V[:, :4]) + (V[:, :4] == 0)    # no zero kept column
     z = Zono(_dyadic(rng, (3, 1)), V)
     out = z.order_reduction_box(4)
-    assert out.V.shape[1] <= 4, (
-        f"order_reduction_box(4) returned {out.V.shape[1]} generators for a "
-        f"zonotope with {z.V.shape[1]}")
+    assert out.num_generators <= 4, (
+        f"order_reduction_box(4) returned {out.num_generators} generators for a "
+        f"zonotope with {z.num_generators}")
 
 
 def test_order_reduction_refuses_impossible_targets():
@@ -473,7 +473,7 @@ def test_bound_queries_hold_the_exact_range(data):
             _assert_outward(lo, hi, exact_lo, exact_hi, f"{what}: {name}")
         _assert_holds(z.get_interval_hull(), _vertices(z),
                       f"{what}: get_interval_hull")
-        image = ImageZono(z.c, z.V, 1, 3, 2)
+        image = ImageZono(z.center.reshape(1, 3, 2), z.generators.reshape(1, 3, 2, -1))
         lo, hi = image.bounds()
         _assert_outward(lo, hi, exact_lo, exact_hi,
                         f"{what}: ImageZono.bounds")
@@ -573,8 +573,8 @@ def _zono_points(z, n, seed):
     rng = np.random.default_rng(seed)
     points = [np.array([float(v) for v in p]) for p in _vertices(z)][:n]
     while len(points) < n:
-        a = rng.integers(-4, 5, size=(z.V.shape[1], 1)) / 4.0
-        points.append((z.c + z.V @ a).ravel())
+        a = rng.integers(-4, 5, size=(z.num_generators, 1)) / 4.0
+        points.append((z.center.reshape(-1, 1) + z.generators @ a).ravel())
     return points
 
 
@@ -650,7 +650,7 @@ def test_reach_and_verify_of_an_image_zono_hold_every_output():
 
 
 # --------------------------------------------------------------------------- #
-# to_image_zono and to_image_star, then spatial layers                          #
+# ImageZono._from_zono and ImageStar._from_star, then spatial layers                          #
 # --------------------------------------------------------------------------- #
 C_, H_, W_ = 2, 3, 5
 
@@ -687,7 +687,7 @@ def test_conversion_to_an_image_set_keeps_the_pixel_order(target, layer,
                                                           parts):
     """A flat Zono in the stored (height, width, channel) order of a (2, 3, 5)
     image, with a different interval per pixel, converted by
-    ``to_image_zono(3, 5, 2)`` or ``to_image_star(3, 5, 2)``, alone or as
+    ``ImageZono._from_zono(3, 5, 2)`` or ``ImageStar._from_star(3, 5, 2)``, alone or as
     three sets that cover the box, then AvgPool2d (kernel 1 x 2) or Conv2d
     (kernel 2 x 3, stride (1, 2), padding (1, 0)) through ``reach_layer``:
     the converted sets hold the image's own points and the layer's results
@@ -695,8 +695,8 @@ def test_conversion_to_an_image_set_keeps_the_pixel_order(target, layer,
     Catches height and width exchanged in the conversion (the pixels are
     regrouped for every later spatial layer)."""
     lo, hi, zonos = _image_zonos(parts)
-    convert = {"ImageZono": lambda z: z.to_image_zono(H_, W_, C_),
-               "ImageStar": lambda z: z.to_image_star(H_, W_, C_)}[target]
+    convert = {"ImageZono": lambda z: ImageZono._from_zono(z, H_, W_, C_),
+               "ImageStar": lambda z: ImageStar._from_star(z.to_star(), H_, W_, C_)}[target]
     images = [convert(z) for z in zonos]
     for im in images:
         assert isinstance(im, {"ImageZono": ImageZono,
@@ -711,13 +711,15 @@ def test_conversion_to_an_image_set_keeps_the_pixel_order(target, layer,
     assert_covered(out, outputs, f"{what}, then {layer}", out_chw=shape)
 
 
-@pytest.mark.parametrize("target", ["to_image_zono", "to_image_star"])
+@pytest.mark.parametrize("target", ["ImageZono", "ImageStar"])
 def test_conversion_to_an_image_set_refuses_a_wrong_size(target):
     """Height x width x channels different from the dimension:
     ``ValueError``."""
     z = Zono(np.zeros((6, 1)), np.eye(6))
+    convert = {"ImageZono": lambda: ImageZono._from_zono(z, 2, 2, 2),
+               "ImageStar": lambda: ImageStar._from_star(z.to_star(), 2, 2, 2)}[target]
     with pytest.raises(ValueError):
-        getattr(z, target)(2, 2, 2)
+        convert()
 
 
 # --------------------------------------------------------------------------- #
@@ -732,7 +734,7 @@ def test_image_zono_from_bounds_reads_its_own_layouts(shape):
     and its shape. Catches the bounds read in another order."""
     lo = np.arange(30.0).reshape(3, 5, 2)
     z = ImageZono.from_bounds(lo.reshape(shape), (lo + 1.0).reshape(shape),
-                              height=3, width=5, num_channels=2)
+                              shape=(3, 5, 2))
     assert z.get_image_shape() == (3, 5, 2)
     assert distance(z, lo.reshape(-1) + 0.5) <= LP_TOL
     assert distance(z, lo.reshape(-1) + 1.5) == pytest.approx(0.5)
@@ -748,11 +750,10 @@ def test_image_zono_from_bounds_refuses_a_channels_first_array():
     the neighbour above reads the image's own layouts."""
     lo = np.zeros((2, 3, 5))
     with pytest.raises(ValueError):
-        ImageZono.from_bounds(lo, lo + 1.0, height=3, width=5, num_channels=2)
+        ImageZono.from_bounds(lo, lo + 1.0, shape=(3, 5, 2))
 
 
 def test_image_zono_constructor_refuses_a_wrong_size():
-    """Height x width x channels different from the number of entries:
-    ``ValueError``."""
+    """Generators whose image shape is not the center's: ``ValueError``."""
     with pytest.raises(ValueError):
-        ImageZono(np.zeros((30, 1)), np.eye(30), 5, 3, 3)
+        ImageZono(np.zeros((5, 3, 2)), np.zeros((5, 3, 3, 4)))

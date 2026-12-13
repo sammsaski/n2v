@@ -45,16 +45,14 @@ def assert_star_valid(star):
     assert star.V is not None
     assert star.C is not None
     assert star.d is not None
-    assert star.V.shape[1] == star.nVar + 1
-    assert star.C.shape[1] == star.nVar
+    assert star.V.shape[1] == star.num_generators + 1
+    assert star.C.shape[1] == star.num_generators
 
 
 def assert_zono_valid(zono):
     """Assert that a Zonotope is valid."""
-    assert zono.c is not None
-    assert zono.V is not None
-    assert len(zono.c.shape) == 2
-    assert zono.c.shape[1] == 1
+    assert zono.center.shape == (zono.dim,)
+    assert zono.generators.shape[0] == zono.dim
 
 
 def assert_image_star_valid(img_star):
@@ -64,8 +62,8 @@ def assert_image_star_valid(img_star):
     assert img_star.C is not None
     assert img_star.d is not None
     assert img_star.V.ndim == 4, f"ImageStar V should be 4D, got {img_star.V.ndim}D"
-    assert img_star.V.shape[3] == img_star.nVar + 1
-    assert img_star.C.shape[1] == img_star.nVar
+    assert img_star.V.shape[3] == img_star.num_generators + 1
+    assert img_star.C.shape[1] == img_star.num_generators
     assert img_star.height > 0
     assert img_star.width > 0
     assert img_star.num_channels > 0
@@ -81,7 +79,7 @@ def assert_hexatope_valid(hexatope):
     assert hexatope.generators is not None
     assert hexatope.dcs is not None
     assert hexatope.generators.shape[0] == hexatope.dim
-    assert hexatope.generators.shape[1] == hexatope.nVar
+    assert hexatope.generators.shape[1] == hexatope.num_generators
 
 
 def assert_octatope_valid(octatope):
@@ -90,7 +88,7 @@ def assert_octatope_valid(octatope):
     assert octatope.generators is not None
     assert octatope.utvpi is not None
     assert octatope.generators.shape[0] == octatope.dim
-    assert octatope.generators.shape[1] == octatope.nVar
+    assert octatope.generators.shape[1] == octatope.num_generators
 
 
 # Make helpers available via the pytest module namespace.

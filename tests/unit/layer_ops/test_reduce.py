@@ -105,7 +105,7 @@ class TestReduceMeanImageStarSpatial:
         h, w, c = 4, 4, 3
         lb = np.zeros((h, w, c))
         ub = np.ones((h, w, c))
-        istar = ImageStar.from_bounds(lb, ub, height=h, width=w, num_channels=c)
+        istar = ImageStar.from_bounds(lb, ub, shape=(h, w, c))
 
         # ONNX axes [2, 3] = H, W in NCHW (after removing batch dim 0,
         # these become axes [1, 2] in CHW)
@@ -138,7 +138,7 @@ class TestReduceMeanZono:
         # Center should be mean of input centers
         input_center = (lb + ub) / 2.0
         expected_center = np.mean(input_center)
-        assert np.allclose(out.c[0, 0], expected_center, atol=1e-10)
+        assert np.allclose(out.center[0], expected_center, atol=1e-10)
 
 
 class TestReduceMeanBox:
@@ -170,8 +170,8 @@ class TestReduceMeanBox:
 
 def _image_pair(h=3, w=4, c=3):
     lb = np.arange(h * w * c, dtype=np.float64).reshape(h, w, c) / 8.0
-    return (ImageStar.from_bounds(lb, lb + 0.5, height=h, width=w, num_channels=c),
-            ImageZono.from_bounds(lb, lb + 0.5, height=h, width=w, num_channels=c))
+    return (ImageStar.from_bounds(lb, lb + 0.5, shape=(h, w, c)),
+            ImageZono.from_bounds(lb, lb + 0.5, shape=(h, w, c)))
 
 
 @pytest.mark.parametrize("axes", [[4], [-5], [1, 4]])
@@ -258,7 +258,7 @@ def test_a_reduction_of_an_image_set_that_overflows_is_refused():
     lb = np.full((1, 1, 2), 1.5e308)
     layer = OnnxReduceSumStaticAxes(axes=[1], keepdims=0)
     for rule, image_set in ((reduce_sum_star_exact, ImageStar), (reduce_sum_zono_exact, ImageZono)):
-        s = image_set.from_bounds(lb, lb, height=1, width=1, num_channels=2)
+        s = image_set.from_bounds(lb, lb, shape=(1, 1, 2))
         with pytest.raises(ValueError):
             rule(layer, [s], NodeInputs(), RuleOptions())
 

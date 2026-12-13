@@ -7,7 +7,7 @@ from typing import Optional, Tuple, Union
 import numpy as np
 
 from n2v.sets._membership import images_as_rows
-from n2v.sets.base import ReachableSet
+from n2v.sets.base import ReachableSet, float64_copy, image_bounds
 from n2v.sets.star import Star
 from n2v.sets.zono import Zono
 
@@ -25,70 +25,87 @@ class ImageZono(ReachableSet):
     zonotope over the same arrays, which `to_zono` returns without a copy.
 
     Attributes:
-        c: Center as a column (n, 1), n = height * width * num_channels
-        V: Generator matrix (n, m)
+        center: The center as an image, (height, width, num_channels)
+        generators: The generators as images, with one more axis:
+            (height, width, num_channels, m)
         height: Image height
         width: Image width
         num_channels: Number of channels
-        dim: The number of entries n
+        dim: The number of entries n = height * width * num_channels
         shape: The shape of one point, (height, width, num_channels)
-        center: The center as an image (a view of c)
-        generators: The generators as images, with one more axis (a view of V)
         rounding_radius: One number per entry, in image shape: how far
             rounding in the operations behind this set may have moved a
             point (0 for a set built by the public constructor)
     """
 
-    def __init__(
-        self,
-        c: np.ndarray,
-        V: np.ndarray,
-        height: int,
-        width: int,
-        num_channels: int,
-    ):
+    def __init__(self, center: np.ndarray, generators: np.ndarray):
         """
         Build an image zonotope from the caller's arrays.
 
-        The arrays are checked and stored as float64 copies (see Zono). The
-        rounding radius is zero.
+        The arrays are checked and stored as float64 copies. The rounding
+        radius is zero.
 
         Args:
-            c: Center vector, height * width * num_channels entries in the
-                order (height, width, channel)
-            V: Generator matrix, one row per entry of c
-            height: Image height
-            width: Image width
-            num_channels: Number of channels
+            center: The center image, (height, width, num_channels)
+            generators: The generator images, (height, width, num_channels, m)
 
         Raises:
-            ValueError: a size is not a non-negative integer, or the sizes do not
-                give the number of entries of c (and the refusals of Zono).
+            TypeError: an array cannot be read as numbers.
+            ValueError: an array holds NaN or an infinite entry, the center
+                is no image, or the generators do not have the shape of the
+                center and one more axis.
         """
-        flat = Zono(c, V)
-        height, width, num_channels = self._checked_sizes(flat.dim, height, width, num_channels)
-        self._store(flat.c, flat.V, height, width, num_channels,
-                    rounding_radius=np.zeros((height, width, num_channels)))
+        center = float64_copy("center", center, finite=True)
+        generators = float64_copy("generators", generators, finite=True)
+        if center.ndim != 3:
+            raise ValueError(
+                f"center must be an image (height, width, num_channels), got shape {center.shape}")
+        if generators.ndim != 4 or generators.shape[:3] != center.shape:
+            raise ValueError(
+                "generators must have the shape of the center and one more axis, "
+                f"got {generators.shape} for a center of shape {center.shape}")
+        self._store(center, generators, *center.shape, rounding_radius=np.zeros(center.shape))
 
     @classmethod
-    def _trusted(cls, c: np.ndarray, V: np.ndarray, height: int, width: int,
+    def _trusted(cls, center: np.ndarray, generators: np.ndarray, height: int, width: int,
                  num_channels: int, *, rounding_radius: np.ndarray) -> 'ImageZono':
         """An image zonotope over these very arrays: no check and no copy.
 
-        For library code whose arrays are its own, float64 and finite: c a
-        column and V a matrix with height * width * num_channels rows. The
-        rounding radius, (height, width, num_channels), is required.
+        For library code whose arrays are its own, float64 and finite. The
+        center and the generators come as images, (height, width,
+        num_channels) and one more axis, or flat with one row per entry in
+        that order. The rounding radius, (height, width, num_channels), is
+        required.
         """
         zono = object.__new__(cls)
-        zono._store(c, V, height, width, num_channels, rounding_radius=rounding_radius)
+        zono._store(center, generators, height, width, num_channels,
+                    rounding_radius=rounding_radius)
         return zono
 
-    def _store(self, c: np.ndarray, V: np.ndarray, height: int, width: int, num_channels: int,
-               *, rounding_radius: np.ndarray) -> None:
-        """Set every attribute of an image zonotope. Both constructors end here."""
-        self.c = c
-        self.V = V
-        self.dim = c.shape[0]
+    @classmethod
+    def _from_zono(cls, zono: Zono, height: int, width: int, num_channels: int) -> 'ImageZono':
+        """The same zonotope as an image zonotope, over the same arrays: the
+        entries of the flat zonotope are read in the order (height, width,
+        channel). Nothing is copied, and the rounding radius is kept.
+
+        Raises:
+            ValueError: the sizes do not give the dimension of the zonotope.
+        """
+        height, width, num_channels = cls._checked_sizes(zono.dim, height, width, num_channels)
+        return cls._trusted(
+            zono.center, zono.generators, height, width, num_channels,
+            rounding_radius=zono.rounding_radius.reshape(height, width, num_channels))
+
+    def _store(self, center: np.ndarray, generators: np.ndarray, height: int, width: int,
+               num_channels: int, *, rounding_radius: np.ndarray) -> None:
+        """Set every attribute of an image zonotope. Both constructors end here.
+
+        The class keeps its arrays flat, _c (n, 1) and _V (n, m), one row per
+        entry of the image.
+        """
+        self.dim = height * width * num_channels
+        self._c = center.reshape(self.dim, 1)
+        self._V = generators.reshape(self.dim, generators.shape[-1])
         self.height = height
         self.width = width
         self.num_channels = num_channels
@@ -111,54 +128,44 @@ class ImageZono(ReachableSet):
     @property
     def center(self) -> np.ndarray:
         """The center as an image, (height, width, num_channels) (a view of c)."""
-        return self.c.reshape(self.height, self.width, self.num_channels)
+        return self._c.reshape(self.height, self.width, self.num_channels)
 
     @property
     def generators(self) -> np.ndarray:
         """The generators as images, (height, width, num_channels, m) (a view of V)."""
-        return self.V.reshape(self.height, self.width, self.num_channels, self.V.shape[1])
+        return self._V.reshape(self.height, self.width, self.num_channels, self._V.shape[1])
 
     def __repr__(self) -> str:
         """Return string representation of the ImageZono."""
         return (
             f"ImageZono(height={self.height}, width={self.width}, "
-            f"channels={self.num_channels}, n_generators={self.V.shape[1]})"
+            f"channels={self.num_channels}, n_generators={self._V.shape[1]})"
         )
 
     @classmethod
-    def from_bounds(
-        cls, lb: np.ndarray, ub: np.ndarray, height: int, width: int, num_channels: int
-    ) -> 'ImageZono':
+    def from_bounds(cls, lb: np.ndarray, ub: np.ndarray, *,
+                    shape: Optional[Tuple[int, int, int]] = None) -> 'ImageZono':
         """
         The image zonotope of a box of images.
 
         Args:
             lb: Lower bound image (height, width, channels), or its entries
-                flat in that order
+                flat in that order together with `shape`
             ub: Upper bound image, in the same form
-            height: Image height
-            width: Image width
-            num_channels: Number of channels
+            shape: The image shape (height, width, channels), required with
+                flat bounds
 
         Returns:
             ImageZono object
 
         Raises:
-            ValueError: a bound is an array of three axes that are not
-                (height, width, num_channels), for example a channels-first
-                image (and the refusals of Zono.from_bounds).
+            ValueError: flat bounds come without a shape, or a bound has
+                neither the image shape nor its entries flat, for example a
+                channels-first image (and the refusals of Zono.from_bounds).
         """
-        flat_bounds = []
-        for name, bound in (("lb", lb), ("ub", ub)):
-            bound = np.asarray(bound)
-            if bound.ndim > 2 and bound.shape != (height, width, num_channels):
-                raise ValueError(
-                    f"{name} has shape {bound.shape}, expected the image shape "
-                    f"({height}, {width}, {num_channels}) or its entries flat in that order"
-                )
-            flat_bounds.append(bound.reshape(-1, 1))
-        zono = Zono.from_bounds(*flat_bounds)
-        return cls(zono.c, zono.V, height, width, num_channels)
+        lb_flat, ub_flat, shape = image_bounds(lb, ub, shape)
+        zono = Zono.from_bounds(lb_flat, ub_flat)
+        return cls._trusted(zono.center, zono.generators, *shape, rounding_radius=np.zeros(shape))
 
     def get_image_shape(self) -> tuple:
         """Get image shape (height, width, channels)."""
@@ -169,7 +176,7 @@ class ImageZono(ReachableSet):
     def to_zono(self) -> Zono:
         """The flat zonotope over the same arrays, entries in the order
         (height, width, channel). Nothing is copied."""
-        return Zono._trusted(self.c, self.V, rounding_radius=self.rounding_radius.reshape(-1))
+        return Zono._trusted(self._c, self._V, rounding_radius=self.rounding_radius.reshape(-1))
 
     def to_star(self) -> Star:
         """The flat star of the same set, entries in the order (height,
@@ -180,10 +187,10 @@ class ImageZono(ReachableSet):
         """The flat zonotope with the entries in the order (channel, height,
         width), the order in which torch flattens an image.
 
-        This is the set of the same images, with the rows of c and V permuted.
+        This is the set of the same images, with the stored rows permuted.
         to_zono keeps the stored order instead.
         """
-        n_gens = self.V.shape[1]
+        n_gens = self._V.shape[1]
         c = self.center.transpose(2, 0, 1).reshape(-1, 1)
         V = self.generators.transpose(2, 0, 1, 3).reshape(-1, n_gens)
         radius = self.rounding_radius.transpose(2, 0, 1).reshape(-1)

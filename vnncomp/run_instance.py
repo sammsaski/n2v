@@ -165,7 +165,7 @@ def verify_instance(
                     extra_kwargs = dict(reach_kwargs)
                     extra_kwargs['input_shape'] = input_shape
                     if reach_method != 'probabilistic':
-                        extra_kwargs['precompute_bounds'] = 'ibp'
+                        extra_kwargs['bounds_prepass'] = 'interval'
 
                     reach_sets = net.reach(
                         input_set, method=reach_method,

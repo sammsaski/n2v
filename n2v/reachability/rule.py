@@ -6,10 +6,13 @@ network. Every rule has the same signature:
 
     rule(layer, sets, node, options) -> list of sets
 
-layer is the module of the node, or None where the operation has no module.
-sets is the list of input sets, the first operand of the node. node is a
-NodeInputs: what the node carries besides its first operand. options is a
-RuleOptions: the options of the run.
+layer is the module of the node. sets is the list of input sets: the first
+operand of the node, or, where that operand is a constant, the first operand
+that is a set. node is a NodeInputs: what the node carries besides these
+sets. options is a RuleOptions: the options of the run.
+
+A node of several outputs (Split) has rules that return one list of sets per
+output instead.
 
 A rule is named <layer>_<set>_<method>. The method word says what the rule
 returns in real arithmetic: exact for the image of the set, approx for a set
@@ -22,14 +25,20 @@ from typing import Any, Mapping, Optional, Tuple
 
 @dataclass(frozen=True)
 class NodeInputs:
-    """What a rule receives from its node besides the sets of the first
-    operand.
+    """What a rule receives from its node besides its sets.
 
     Attributes:
-        operands: The further operands of the node, in order. Each is a list
-            of sets or a constant array.
-        shapes: The tracked shape of each operand's tensor, the first
-            operand first. Empty when no shape is tracked.
+        operands: The other operands of the node, in the order of the node.
+            Each is a list of sets, piece k of it paired with piece k of the
+            rule's sets, or a constant array.
+        position: The place of the rule's sets among the operands of the
+            node: 0 unless constants stand in front of them (c - x).
+        shapes: The tracked shape of the tensor of the rule's sets, then of
+            each of the other operands in order. Empty when the shape of
+            one of them is not tracked.
+        feeds_image: Whether a node that reads the result takes an image (a
+            convolution or a pooling). A Reshape then returns an image set
+            for a target (1, C, H, W).
         constants: The constants of the graph that belong to this node, by
             name.
         arguments: The arguments of the call that are not tensors, by name.
@@ -41,7 +50,9 @@ class NodeInputs:
     """
 
     operands: Tuple = ()
+    position: int = 0
     shapes: Tuple = ()
+    feeds_image: bool = False
     constants: Mapping[str, Any] = field(default_factory=dict)
     arguments: Mapping[str, Any] = field(default_factory=dict)
     bounds: Any = None

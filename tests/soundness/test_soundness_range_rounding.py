@@ -185,7 +185,7 @@ def _one_ulp_image():
         V[h, w, c, 0] = centre
         V[h, w, c, 1 + k] = TINY
     return [ImageStar(V, np.zeros((0, 4)), np.zeros((0, 1)), -np.ones((4, 1)),
-                      np.ones((4, 1)), 1, 2, 2)]
+                      np.ones((4, 1)))]
 
 
 def _random_images(row, centre=True, seed=20261112, count=3):
@@ -202,7 +202,7 @@ def _random_images(row, centre=True, seed=20261112, count=3):
         C = np.array([[1.0, 1.0]]) if row else np.zeros((0, 2))
         d = np.array([[1.0]]) if row else np.zeros((0, 1))
         images.append(ImageStar(np.concatenate([c[..., None], G], axis=3), C, d,
-                                -np.ones((2, 1)), np.ones((2, 1)), 2, 3, 2))
+                                -np.ones((2, 1)), np.ones((2, 1))))
     return images
 
 
@@ -234,7 +234,7 @@ def _dyadic_images(seed=20261116, count=2):
         G = rng.integers(-8, 9, (2, 3, 2, 2)) / 8.0
         images.append(ImageStar(np.concatenate([c[..., None], G], axis=3),
                                 np.array([[1.0, 1.0]]), np.array([[1.0]]),
-                                -np.ones((2, 1)), np.ones((2, 1)), 2, 3, 2))
+                                -np.ones((2, 1)), np.ones((2, 1))))
     return images
 
 
@@ -248,8 +248,7 @@ def _point_star():
 def _point_image():
     """An ImageStar of (H, W, C) = (1, 2, 2) with no predicate variable."""
     V = np.array([0.1, -1 / 3, 7.25, 1e5 + 0.3]).reshape(1, 2, 2, 1)
-    return [ImageStar(V, np.zeros((0, 0)), np.zeros((0, 1)), None, None,
-                      1, 2, 2)]
+    return [ImageStar(V, np.zeros((0, 0)), np.zeros((0, 1)), None, None)]
 
 
 _STAR_FAMILIES = {
@@ -356,15 +355,14 @@ def test_a_range_query_holds_the_exact_range(family, query):
 def _without_a_box(s):
     """The same set with its predicate box written as constraint rows and no
     predicate box, so the interval queries take their LP path."""
-    k = int(s.nVar)
+    k = int(s.num_generators)
     C = np.vstack([np.asarray(s.C, dtype=np.float64).reshape(-1, k),
                    np.eye(k), -np.eye(k)])
     d = np.vstack([np.asarray(s.d, dtype=np.float64).reshape(-1, 1),
                    np.asarray(s.predicate_ub).reshape(-1, 1),
                    -np.asarray(s.predicate_lb).reshape(-1, 1)])
     if isinstance(s, ImageStar):
-        return ImageStar(s.V, C, d, None, None, s.height, s.width,
-                         s.num_channels)
+        return ImageStar(s.V, C, d, None, None)
     return Star(s.V, C, d)
 
 
@@ -394,7 +392,7 @@ def _big_centre_images():
     for a, b in ((0, 1), (2, 3)):
         V = np.vstack([stars[a].V, stars[b].V]).reshape(1, 3, 2, 3)
         images.append(ImageStar(V, np.zeros((0, 2)), np.zeros((0, 1)),
-                                -np.ones((2, 1)), np.ones((2, 1)), 1, 3, 2))
+                                -np.ones((2, 1)), np.ones((2, 1))))
     return images
 
 
@@ -457,7 +455,7 @@ _NO_OPTIMUM_QUERIES = {
         parallel=True, n_workers=2),
     "ImageStar-_stored_ranges_batch": lambda: ImageStar(
         _no_optimum_star().V.reshape(1, 1, 2, 3), _no_optimum_star().C,
-        _no_optimum_star().d, None, None, 1, 1, 2)._stored_ranges(parallel=False),
+        _no_optimum_star().d, None, None)._stored_ranges(parallel=False),
 }
 
 
@@ -504,7 +502,7 @@ def _pool_image():
     V[0, 1, 1] = [-2.0, 0.5, 0.0]
     V[0, 2, 1] = [-1.75, 0.0, 0.25]
     return ImageStar(V, np.zeros((0, 2)), np.zeros((0, 1)), -np.ones((2, 1)),
-                     np.ones((2, 1)), *_IMAGE_SHAPE)
+                     np.ones((2, 1)))
 
 
 def _pixels(a):
@@ -1220,7 +1218,7 @@ def _scaled_set(kind, seed, set_kind, box):
               "finite": (-s.reshape(-1, 1), s.reshape(-1, 1))}[box]
     if set_kind == "Star":
         return Star(V, C, d, *bounds)
-    return ImageStar(V.reshape(1, 2, 2, 4), C, d, *bounds, 1, 2, 2)
+    return ImageStar(V.reshape(1, 2, 2, 4), C, d, *bounds)
 
 
 def _star_solver_queries(s, solver):
@@ -1481,7 +1479,7 @@ def _zono_family(family):
         V = rng.uniform(-1, 1, (3, 4)) * 10.0 ** rng.integers(-9, 1, (3, 1))
         zonos.append(Zono(c, V))
     if family == "float32":
-        return [Zono(z.c.astype(np.float32), z.V.astype(np.float32))
+        return [Zono(z.center.reshape(-1, 1).astype(np.float32), z.generators.astype(np.float32))
                 for z in zonos]
     return zonos
 
@@ -1534,7 +1532,7 @@ def test_a_range_query_of_a_box_or_a_zonotope_holds_the_exact_range(
         return
     sets = _zono_family(family)
     if kind == "ImageZono":
-        sets = [ImageZono(z.c, z.V, 1, 3, 1) for z in sets]
+        sets = [ImageZono(z.center.reshape(1, 3, 1), z.generators.reshape(1, 3, 1, -1)) for z in sets]
     found = []
     for k, z in enumerate(sets):
         lo, hi = _ZONO_QUERIES[query](z)
@@ -1745,11 +1743,11 @@ def test_zono_and_box_arithmetic_holds_the_exact_result(op, family):
                                     else 20261121)
         z = Zono(np.array([[0.1], [1e3 / 3]]), rng.uniform(-1, 1, (2, 6)) / 3)
         if family == "float32":
-            z = Zono(z.c.astype(np.float32), z.V.astype(np.float32))
+            z = Zono(z.center.reshape(-1, 1).astype(np.float32), z.generators.astype(np.float32))
         result = z.order_reduction_box(3 + z.dim)     # the three largest stay
-        if result.V.shape[1] > 3 + z.dim:
+        if result.num_generators > 3 + z.dim:
             pytest.fail(f"order_reduction_box({3 + z.dim}) returned "
-                        f"{result.V.shape[1]} generators")
+                        f"{result.num_generators} generators")
         points = _zono_vertices(z)
     holder = rational.Membership(rational.star(result))
     missed = [p for p in points if not holder(list(p))]

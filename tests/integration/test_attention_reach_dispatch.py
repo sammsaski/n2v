@@ -16,7 +16,7 @@ import torch
 import torch.nn as nn
 
 from n2v.nn import NeuralNetwork
-from n2v.nn.reach import _const_set_like
+from n2v.reachability.layers.concat import point_set_like as _const_set_like
 from n2v.sets import Star, Zono, Box
 from n2v.utils.model_loader import load_onnx
 

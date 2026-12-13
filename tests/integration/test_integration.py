@@ -197,7 +197,7 @@ class TestCNNNetworks:
 
         lb = np.zeros((2, 2, 1))
         ub = np.ones((2, 2, 1))
-        input_star = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        input_star = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
         output_stars = NeuralNetwork(model).reach(input_star, method="exact")
 
@@ -222,7 +222,7 @@ class TestCNNNetworks:
 
         lb = np.zeros((4, 4, 1))
         ub = np.ones((4, 4, 1))
-        input_star = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+        input_star = ImageStar.from_bounds(lb, ub, shape=(4, 4, 1))
 
         output_stars = NeuralNetwork(model).reach(input_star, method="exact")
 
@@ -245,7 +245,7 @@ class TestCNNNetworks:
 
         lb = np.zeros((4, 4, 1))
         ub = np.ones((4, 4, 1))
-        input_star = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=1)
+        input_star = ImageStar.from_bounds(lb, ub, shape=(4, 4, 1))
 
         output_stars = NeuralNetwork(model).reach(input_star, method="exact")
 

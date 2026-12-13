@@ -397,8 +397,8 @@ def test_a_constant_neuron_beside_a_varying_one_holds_the_functions_value(
                         "Tanh": (nn.Tanh, proof.TANH)}[op]
     star = Star.from_bounds(np.array([[value], [1.0]]),
                             np.array([[value], [3.0]]))
-    if star.nVar != 1:
-        pytest.fail(f"the input Star has {star.nVar} predicate variables, "
+    if star.num_generators != 1:
+        pytest.fail(f"the input Star has {star.num_generators} predicate variables, "
                     f"so entry 0 is not a constant neuron")
     sets = reach_pytorch_model(nn.Sequential(module()), star, method="approx")
     if not sets:

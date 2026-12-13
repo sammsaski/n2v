@@ -2,9 +2,9 @@
 Pre-pass for computing intermediate bounds before nonlinear layers.
 
 Two strategies:
-- 'ibp': Interval Bound Propagation using PyTorch forward passes. O(n) per layer,
+- 'interval': Interval Bound Propagation using PyTorch forward passes. O(n) per layer,
          works for any model. Fast but loose bounds.
-- 'zono': Zonotope propagation. O(n*g) per layer where g = generators.
+- 'zonotope': Zonotope propagation. O(n*g) per layer where g = generators.
           Tighter bounds but expensive for high-dimensional inputs.
 
 These bounds are passed to Star reachability to skip LP calls for stable neurons
@@ -41,6 +41,7 @@ from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.batchnorm_reach import batchnorm_box_exact
 from n2v.nn.layer_ops.dispatcher import _check_layer, reach_layer
 from n2v.nn.layer_ops.pad_reach import _PAD_TYPES, _extract_padding
+from n2v.reachability.registry import layer_word
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
@@ -62,19 +63,19 @@ _KEEPS_LAYOUT = NONLINEAR_TYPES + (nn.Identity, nn.Dropout)
 def compute_intermediate_bounds(
     model: nn.Module,
     input_set: Union[Star, Zono, Box, ImageStar, ImageZono],
-    method: str = 'ibp',
+    method: str = 'interval',
     input_shape: Optional[tuple] = None,
     node_shapes: Optional[Dict[str, tuple]] = None,
-) -> Dict[Union[int, str], Tuple[np.ndarray, np.ndarray]]:
+) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """
     Compute bounds before each nonlinear layer via a fast pre-pass.
 
     Args:
-        model: A traced GraphModule, whose layers are recorded by the name
-            of their graph node; or an nn.Sequential or a single layer,
-            walked entry by entry and recorded by position.
+        model: A traced GraphModule; or an nn.Sequential or a single
+            layer, walked entry by entry.
         input_set: Input set (Star, Zono, Box, ImageStar, or ImageZono).
-        method: 'ibp' (interval bound propagation) or 'zono' (zonotope).
+        method: 'interval' (interval bound propagation) or 'zonotope'
+            (a zonotope reach).
         input_shape: Batch-stripped model input shape, if known. The
             zonotope pass on a GraphModule uses it for the tensor shapes of
             shape-dependent ops (see ``n2v.nn.reach._propagate_shapes``).
@@ -86,8 +87,10 @@ def compute_intermediate_bounds(
             tracks them itself.
 
     Returns:
-        Dictionary mapping layer_id -> (lb, ub) numpy arrays.
-        lb and ub have shape (dim, 1).
+        The bounds (lb, ub) of the input of each recorded layer, by n2v's
+        reference of the layer (ReLU_2: the second layer of the network, a
+        ReLU), as `n2v.nn.reach.layer_references` numbers the layers. lb
+        and ub have shape (dim, 1).
 
     Raises:
         ValueError: An unknown method.
@@ -95,12 +98,12 @@ def compute_intermediate_bounds(
             (a Hexatope, an Octatope), or a model that is no GraphModule,
             no nn.Sequential and no single layer.
     """
-    if method == 'ibp':
+    if method == 'interval':
         return _compute_bounds_ibp(model, input_set, input_shape, node_shapes)
-    elif method == 'zono':
+    elif method == 'zonotope':
         return _compute_bounds_zono(model, input_set, input_shape)
     else:
-        raise ValueError(f"Unknown precompute method: {method!r}. Use 'ibp' or 'zono'.")
+        raise ValueError(f"Unknown bounds pass {method!r}. Use 'interval' or 'zonotope'.")
 
 
 # ============================================================================
@@ -126,6 +129,12 @@ def _chain(model: nn.Module) -> list:
         f"got {type(model).__name__}. Trace the model with torch.fx.symbolic_trace first")
 
 
+def _chain_reference(layer: nn.Module, position: int) -> str:
+    """n2v's reference of the layer at a position of a chain, which is its
+    reference in the traced chain."""
+    return f"{layer_word(layer)}_{position + 1}"
+
+
 def _refuse_set(input_set) -> None:
     """Refuse an input set that the pass has no bounds for."""
     raise UnsupportedError(
@@ -138,7 +147,7 @@ def _compute_bounds_ibp(
     input_set: Union[Star, Zono, Box, ImageStar, ImageZono],
     input_shape: Optional[tuple] = None,
     node_shapes: Optional[Dict[str, tuple]] = None,
-) -> Dict[Union[int, str], Tuple[np.ndarray, np.ndarray]]:
+) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """
     Compute bounds via Interval Bound Propagation.
 
@@ -455,15 +464,16 @@ def _ibp_sequential(
     ub: np.ndarray,
     spatial_shape: Optional[tuple] = None,
     flat_shape: Optional[tuple] = None,
-) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
-    """IBP for a chain of layers, recorded by position."""
+) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """IBP for a chain of layers."""
     layer_bounds = {}
 
     for i, layer in enumerate(layers):
         # Record bounds BEFORE nonlinear layers (reordered CHW->HWC for a
         # spatial layer so they line up with the reach set's row order).
         if isinstance(layer, NONLINEAR_TYPES):
-            layer_bounds[i] = _record_spatial_bounds(lb, ub, spatial_shape)
+            layer_bounds[_chain_reference(layer, i)] = _record_spatial_bounds(
+                lb, ub, spatial_shape)
 
         # Propagate
         lb, ub, spatial_shape = _ibp_propagate_layer(layer, lb, ub, spatial_shape, flat_shape)
@@ -664,7 +674,9 @@ def _ibp_graphmodule(
     them the pass tracks them itself from `input_set` and `input_shape`.
     """
     # Inside the function: n2v.nn.reach imports this module.
-    from n2v.nn.reach import _constant_node_names, _function_node_to_module, _propagate_shapes
+    from n2v.nn.reach import (
+        _constant_node_names, _function_node_to_module, _propagate_shapes, layer_references,
+    )
 
     if node_shapes is None:
         node_shapes = _propagate_shapes(graph_module, [input_set], input_shape)
@@ -675,6 +687,7 @@ def _ibp_graphmodule(
     node_bounds = {}    # node_name -> (lb, ub, spatial_shape)
     node_trusted = {}   # node_name -> bool
     input_layout = set()    # nodes whose bounds are the input's, entry for entry
+    references = layer_references(graph_module)
     layer_bounds = {}
 
     def _propagate(node, module):
@@ -695,7 +708,7 @@ def _ibp_graphmodule(
         # reordered CHW->HWC for a spatial layer so they line up with the
         # reach set's row order (ImageStar.to_star() is HWC).
         if isinstance(module, NONLINEAR_TYPES) and cur_trusted:
-            layer_bounds[node.name] = _record_spatial_bounds(
+            layer_bounds[references[node.name][0]] = _record_spatial_bounds(
                 cur_lb.reshape(-1), cur_ub.reshape(-1), cur_shape)
         hint = flat_shape if name in input_layout else None
         try:
@@ -755,8 +768,8 @@ def _ibp_graphmodule(
 
         elif node.op == 'call_function':
             # Functional activations and torch.flatten, converted the way
-            # the reach converts them (it looks up layer_bounds[node.name]
-            # for a functional activation too). Any other function gets no
+            # the reach converts them (it looks up the bounds of a
+            # functional activation too). Any other function gets no
             # entry.
             try:
                 equiv_module = _function_node_to_module(node)
@@ -890,7 +903,7 @@ def _compute_bounds_zono(
     model: nn.Module,
     input_set: Union[Star, Zono, Box, ImageStar, ImageZono],
     input_shape: Optional[tuple] = None,
-) -> Dict[Union[int, str], Tuple[np.ndarray, np.ndarray]]:
+) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """Compute bounds using Zonotope propagation."""
     zono_set = _convert_to_zono(input_set)
     if input_shape is None and isinstance(input_set, (ImageStar, ImageZono)):
@@ -913,7 +926,7 @@ def _convert_to_zono(
         shape = (input_set.height, input_set.width, input_set.num_channels)
         lb, ub = input_set.estimate_bounds()
         return ImageZono.from_bounds(np.asarray(lb).reshape(shape),
-                                     np.asarray(ub).reshape(shape), *shape)
+                                     np.asarray(ub).reshape(shape), shape=shape)
     if isinstance(input_set, Star):
         return Zono.from_bounds(*input_set.estimate_bounds())
     if isinstance(input_set, Box):
@@ -931,13 +944,13 @@ def _zono_layer_bounds(sets: list) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def _zono_sequential(layers: list, zono_set: Union[Zono, ImageZono],
-                     ) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
-    """Zonotope pre-pass for a chain of layers, recorded by position."""
+                     ) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """Zonotope pre-pass for a chain of layers."""
     layer_bounds = {}
     current_sets = [zono_set]
     for i, layer in enumerate(layers):
         if isinstance(layer, NONLINEAR_TYPES) and current_sets:
-            layer_bounds[i] = _zono_layer_bounds(current_sets)
+            layer_bounds[_chain_reference(layer, i)] = _zono_layer_bounds(current_sets)
         current_sets = reach_layer(layer, current_sets, method='approx')
     return layer_bounds
 
@@ -958,13 +971,14 @@ def _zono_graphmodule(graph_module: Any, zono_set: Union[Zono, ImageZono],
     none (the reach computes its own).
     """
     # Inside the function: n2v.nn.reach imports this module.
-    from n2v.nn.reach import _handle_graphmodule
+    from n2v.nn.reach import _handle_graphmodule, layer_references
 
+    references = layer_references(graph_module)
     layer_bounds = {}
 
     def record(name, module, sets):
         if isinstance(module, NONLINEAR_TYPES) and sets:
-            layer_bounds[name] = _zono_layer_bounds(sets)
+            layer_bounds[references[name][0]] = _zono_layer_bounds(sets)
 
     try:
         _handle_graphmodule(graph_module, [zono_set], 'approx',

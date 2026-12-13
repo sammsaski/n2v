@@ -17,7 +17,6 @@ from n2v.sets import Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.volume import star_volume, union_volume
 from tests._oracles.membership import LP_TOL, distance
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 # --------------------------------------------------------------------------- #
@@ -55,7 +54,7 @@ def test_zono_contains_rejects_points_between_the_set_and_its_bounding_box(
 ])
 def test_image_star_contains_its_centre_with_every_solver(lp_solver):
     lo = np.arange(30.0).reshape(3, 5, 2) / 4.0
-    star = ImageStar.from_bounds(lo, lo + 0.5, 3, 5, 2)
+    star = ImageStar.from_bounds(lo, lo + 0.5, shape=(3, 5, 2))
     assert star.contains(lo + 0.25, lp_solver=lp_solver)
     assert not star.contains(lo + 1.0, lp_solver=lp_solver)
 
@@ -64,7 +63,7 @@ def test_image_star_contains_refuses_an_unknown_solver_name():
     """A name that is not an LP solver raises ValueError. Handed on to the
     solver, its error would be swallowed and read as 'not a member'."""
     lo = np.arange(30.0).reshape(3, 5, 2) / 4.0
-    star = ImageStar.from_bounds(lo, lo + 0.5, 3, 5, 2)
+    star = ImageStar.from_bounds(lo, lo + 0.5, shape=(3, 5, 2))
     with pytest.raises(ValueError, match="simplex"):
         star.contains(lo + 0.25, lp_solver="simplex")
 
@@ -72,13 +71,10 @@ def test_image_star_contains_refuses_an_unknown_solver_name():
 # --------------------------------------------------------------------------- #
 # ImageStar.from_bounds                                                         #
 # --------------------------------------------------------------------------- #
-@known_bug(7, "ImageStar.from_bounds checks only the number of entries: a "
-              "(C, H, W) array is read as (H, W, C) and the pixels are "
-              "permuted", raises=DID_NOT_RAISE)
 def test_image_star_from_bounds_rejects_a_channels_first_array():
     lo = np.zeros((2, 3, 5))                                # (C, H, W)
     with pytest.raises(ValueError):
-        ImageStar.from_bounds(lo, lo + 1.0, height=3, width=5, num_channels=2)
+        ImageStar.from_bounds(lo, lo + 1.0, shape=(3, 5, 2))
 
 
 @pytest.mark.parametrize("shape", [(3, 5, 2), (30,), (30, 1)])
@@ -87,7 +83,7 @@ def test_image_star_from_bounds_accepts_its_own_layouts(shape):
     the set is entry (h, w, c) of the array."""
     lo = np.arange(30.0).reshape(3, 5, 2)
     star = ImageStar.from_bounds(lo.reshape(shape), (lo + 1.0).reshape(shape),
-                                 height=3, width=5, num_channels=2)
+                                 shape=(3, 5, 2))
     assert distance(star, lo.reshape(-1) + 0.5) <= LP_TOL
     assert distance(star, lo.reshape(-1) + 1.5) == pytest.approx(0.5)
 

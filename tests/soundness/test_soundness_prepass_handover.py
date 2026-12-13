@@ -9,7 +9,7 @@ for the zonotope pass), the order of what the interval pass records
 (``_record_spatial_bounds``), the walkers of the zonotope pass
 (``_zono_sequential``, ``_zono_graphmodule``); and the handover in
 ``n2v/nn/reach.py`` (``_handle_graphmodule`` runs the pass once per reach
-and gives ``layer_bounds[node.name]`` to the node of that name) and in the
+and gives the bounds recorded under a layer's reference to that layer) and in the
 dispatcher, which hands them to the Star and ImageStar ReLU and LeakyReLU
 kernels (approx uses them as given, exact widens them by the LP pad and lets
 them decide a neuron's phase).
@@ -20,7 +20,7 @@ the layer's own entry order ((height, width, channel) for an image layer,
 the tensor's row-major order for a flat one), for every input set type, and
 the recorded keys are exactly the nonlinear layers (child indices for an
 ``nn.Sequential``, node names for a graph). Through reach: with
-``precompute_bounds`` 'ibp', 'zono' or True, on an ``nn.Sequential``, a
+`bounds_prepass` 'interval' or 'zonotope', on an ``nn.Sequential``, a
 traced torch graph with functional activations and an ONNX file, approx and
 exact, the result holds the exact image of the input set; a second reach of
 the same model object holds its own input set.
@@ -248,31 +248,29 @@ def _entry_order(v):
     return v.transpose(1, 2, 0).reshape(-1) if v.ndim == 3 else v.reshape(-1)
 
 
-def _child_index(target, key):
-    """The child of the Sequential that a recorded key names: the key itself
-    for the sequential walker, the call_module node's target for a graph."""
-    if isinstance(key, int):
-        return key
-    node = next(n for n in target.graph.nodes if n.name == key)
-    return int(node.target)
+def _child_index(key):
+    """The child of the Sequential that a recorded key names: a layer
+    reference ends in the layer's place counted from 1."""
+    return int(key.rsplit("_", 1)[1]) - 1
 
 
-def _expected_keys(model, target):
-    if not isinstance(target, fx.GraphModule):
-        return {i for i, m in enumerate(model) if isinstance(m, _NONLINEAR)}
-    return {n.name for n in target.graph.nodes if n.op == "call_module"
-            and isinstance(model[int(n.target)], _NONLINEAR)}
+def _expected_keys(model):
+    """n2v's layer references of the nonlinear layers of a Sequential (its
+    traced module has the same ones), written out here: the layer's type
+    and its place counted from 1."""
+    return {f"{type(m).__name__}_{i + 1}" for i, m in enumerate(model)
+            if isinstance(m, _NONLINEAR)}
 
 
-def _check_recorded(model, target, bounds, points, what):
+def _check_recorded(model, bounds, points, what):
     """Every recorded interval holds the exact layer input at every point,
     and the keys are exactly the nonlinear layers of the model."""
-    assert set(bounds) == _expected_keys(model, target), (
+    assert set(bounds) == _expected_keys(model), (
         f"{what}: recorded keys {sorted(map(str, bounds))}, the nonlinear "
-        f"layers are {sorted(map(str, _expected_keys(model, target)))}")
+        f"layers are {sorted(_expected_keys(model))}")
     exact = [_layer_inputs(model, x) for x in points]
     for key, (lo, hi) in bounds.items():
-        k = _child_index(target, key)
+        k = _child_index(key)
         lo, hi = _frac_array(lo).reshape(-1), _frac_array(hi).reshape(-1)
         for p, inputs in enumerate(exact):
             v = _entry_order(inputs[k])
@@ -336,7 +334,7 @@ def _image_inputs():
 # --------------------------------------------------------------------------- #
 # 1. What the pass records, called directly                                    #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("walker", ["sequential", "traced"])
 @pytest.mark.parametrize("model_kind", ["flat", "image"])
 def test_recorded_bounds_hold_every_layer_input(model_kind, walker, method):
@@ -373,10 +371,10 @@ def test_recorded_bounds_hold_every_layer_input(model_kind, walker, method):
         if before.keys() != after.keys() or any(
                 not np.array_equal(before[k], after[k]) for k in before):
             pytest.fail(f"{what}: the pre-pass changed the input set")
-        _check_recorded(model, target, bounds, points, what)
+        _check_recorded(model, bounds, points, what)
 
 
-@pytest.mark.parametrize("method", ["ibp", "zono"])
+@pytest.mark.parametrize("method", ["interval", "zonotope"])
 @pytest.mark.parametrize("shared", [
     pytest.param(False, id="distinct-relus"),
     pytest.param(True, id="one-relu-object-twice"),
@@ -386,13 +384,13 @@ def test_a_sequential_that_reuses_a_module_records_every_nonlinear_layer(
     """``nn.Sequential(Linear, act, Linear, act, Linear, ReLU)`` where the
     two ``act`` are one ``nn.ReLU`` object (a common way to write a model)
     or two: called directly on the Sequential, the pre-pass records exactly
-    the three nonlinear layers (indices 1, 3, 5), each holding its exact
+    the three nonlinear layers (places 2, 4, 6), each holding its exact
     input at every member point. The distinct-object case is the passing
     neighbour.
 
     Catches a walk over the model's distinct children instead of its
     positions: it computes another function after the repeated module and
-    files bounds under the index of a Linear."""
+    files bounds under the place of a Linear."""
     act = nn.ReLU()
     layers = [_set(nn.Linear(2, 3).double(), _FW1, _FB1), act,
               _set(nn.Linear(3, 3).double(), _FW2, _FB2),
@@ -401,7 +399,7 @@ def test_a_sequential_that_reuses_a_module_records_every_nonlinear_layer(
     model = nn.Sequential(*layers).eval()
     input_set, points = _flat_inputs()["Star"]
     bounds = compute_intermediate_bounds(model, input_set, method=method)
-    _check_recorded(model, model, bounds, points,
+    _check_recorded(model, bounds, points,
                     f"{method} pass on a Sequential, shared={shared}")
 
 
@@ -490,15 +488,13 @@ def _flat_model(entry, tmp_path):
 def _flat_reach_params():
     out = []
     for entry in ("sequential", "functional", "onnx"):
-        for pre in ("ibp", "zono"):
+        for pre in ("interval", "zonotope"):
             for method in ("approx", "exact"):
                 out.append(pytest.param(entry, pre, method, "Star",
                                         id=f"{entry}-{pre}-{method}-Star"))
-    for pre in ("ibp", "zono"):
+    for pre in ("interval", "zonotope"):
         out.append(pytest.param("sequential", pre, "approx", "Star+row",
                                 id=f"sequential-{pre}-approx-Star+row"))
-    out.append(pytest.param("sequential", True, "exact", "Star",
-                            id="sequential-true-exact-Star"))
     return out
 
 
@@ -506,8 +502,8 @@ def _flat_reach_params():
 def test_reach_with_the_pre_pass_holds_the_exact_image(entry, pre, method,
                                                       kind, tmp_path):
     """Reach of Linear, ReLU, Linear, LeakyReLU(1/4), Linear on a Star (and
-    a Star with a binding row) with ``precompute_bounds`` 'ibp', 'zono' and
-    True (read as 'ibp'), given as an ``nn.Sequential`` (call_module nodes
+    a Star with a binding row) with `bounds_prepass` 'interval' and
+    'zonotope', given as an ``nn.Sequential`` (call_module nodes
     once traced), as a module with functional activations (call_function
     nodes) and as an ONNX file (MatMul and Add run by the graph walker,
     ONNX node names): the result holds every vertex of the exact image,
@@ -523,8 +519,8 @@ def test_reach_with_the_pre_pass_holds_the_exact_image(entry, pre, method,
     outside."""
     model, replay = _flat_model(entry, tmp_path)
     input_set = _flat_inputs()[kind][0]
-    what = f"{entry} model, precompute_bounds={pre}, {method}, {kind}"
-    out = reach_model(model, input_set, method, what, precompute_bounds=pre)
+    what = f"{entry} model, bounds_prepass={pre}, {method}, {kind}"
+    out = reach_model(model, input_set, method, what, bounds_prepass=pre)
     _assert_holds_image(_flat_image(kind), out, what)
     # 128 replayed points per row: under approx (one returned set); under
     # exact, where the exact image above is the verdict, 16.
@@ -534,7 +530,7 @@ def test_reach_with_the_pre_pass_holds_the_exact_image(entry, pre, method,
     assert_covered(out, replay(points), what)
 
 
-@pytest.mark.parametrize("pre", ["ibp", "zono"])
+@pytest.mark.parametrize("pre", ["interval", "zonotope"])
 @pytest.mark.parametrize("entry", ["sequential", "traced", "onnx"])
 def test_a_second_reach_of_one_model_holds_its_own_input_set(entry, pre,
                                                             tmp_path):
@@ -550,10 +546,10 @@ def test_a_second_reach_of_one_model_holds_its_own_input_set(entry, pre,
     model, replay = _flat_model(entry, tmp_path)
     first = flat_set("Star", [-3.0, -1.0], [-2.0, 0.0])
     reach_model(model, first, "approx", f"{entry} first reach",
-                precompute_bounds=pre)
+                bounds_prepass=pre)
     input_set, _ = _flat_inputs()["Star"]
-    what = f"{entry} model, second reach, precompute_bounds={pre}"
-    out = reach_model(model, input_set, "approx", what, precompute_bounds=pre)
+    what = f"{entry} model, second reach, bounds_prepass={pre}"
+    out = reach_model(model, input_set, "approx", what, bounds_prepass=pre)
     _assert_holds_image(_flat_image("Star"), out, what)
     assert_covered(out, replay(samples(_FLO, _FHI, 128)), what)
 
@@ -561,14 +557,14 @@ def test_a_second_reach_of_one_model_holds_its_own_input_set(entry, pre,
 # --------------------------------------------------------------------------- #
 # 3. Through reach: an image model                                              #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("pre", ["ibp", "zono"])
+@pytest.mark.parametrize("pre", ["interval", "zonotope"])
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageStar+row"])
 @pytest.mark.parametrize("entry", ["sequential", "onnx"])
 def test_image_reach_with_the_pre_pass_holds_every_output(entry, kind, pre,
                                                           tmp_path):
     """Approx reach of Conv2d(2 -> 3, (1, 2)), ReLU, Flatten, a diagonal
     Linear(18, 18), ReLU on a (2, 2, 4) ImageStar (and one with a binding
-    row) with ``precompute_bounds`` 'ibp' and 'zono', as an
+    row) with ``bounds_prepass`` 'interval' and 'zonotope', as an
     ``nn.Sequential`` and as an ONNX file: 128 replayed outputs (corners
     and grid points of the box, or member points on the cut face) are
     members of the result by the LP oracle.
@@ -590,8 +586,8 @@ def test_image_reach_with_the_pre_pass_holds_every_output(entry, kind, pre,
         points = samples(_ILO, _IHI, 128)
     else:
         input_set, points = constrained_image_star(_ILO, _IHI, n=128, seed=3)
-    what = f"{entry} image model, precompute_bounds={pre}, {kind}"
-    out = reach_model(model, input_set, "approx", what, precompute_bounds=pre,
+    what = f"{entry} image model, bounds_prepass={pre}, {kind}"
+    out = reach_model(model, input_set, "approx", what, bounds_prepass=pre,
                       input_shape=(_IC, _IH, _IW))
     outputs = (replay_onnx(path, points, (1, _IC, _IH, _IW))
                if entry == "onnx"

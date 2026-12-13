@@ -33,12 +33,21 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from onnx import TensorProto, helper
+from onnx2torch.node_converters.binary_math_operations import (
+    OnnxBinaryMathOperation)
 from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.concat import OnnxConcat
 from onnx2torch.node_converters.functions import OnnxFunction
+from onnx2torch.node_converters.gather import OnnxGather
+from onnx2torch.node_converters.matmul import OnnxMatMul
 from onnx2torch.node_converters.neg import OnnxNeg
+from onnx2torch.node_converters.pow import OnnxPow
 from onnx2torch.node_converters.reduce import (OnnxReduceStaticAxes,
                                                OnnxReduceSumStaticAxes)
+from onnx2torch.node_converters.reshape import OnnxReshape
 from onnx2torch.node_converters.roundings import OnnxRound
+from onnx2torch.node_converters.slice import OnnxSlice
+from onnx2torch.node_converters.split import OnnxSplit13
 from onnx2torch.node_converters.squeeze import OnnxSqueezeStaticAxes
 from onnx2torch.node_converters.transpose import OnnxTranspose
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
@@ -56,7 +65,6 @@ from tests._oracles.membership import hwc
 from tests.cell_support import (assert_covered, flat_set, image_set, pixel_box,
                                 reach_model, reach_one_layer, replay_onnx,
                                 replay_torch, samples, save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 # --------------------------------------------------------------------------- #
 # Softmax on an image set                                                       #
@@ -129,19 +137,12 @@ def test_rounding_op_on_an_image_set_keeps_the_pixel_order(tmp_path, op, kind):
 # --------------------------------------------------------------------------- #
 # AdaptiveAvgPool2d with an output larger than one pixel                        #
 # --------------------------------------------------------------------------- #
-_POOLED_AS_GLOBAL = known_bug(
-    7, "AdaptiveAvgPool2d with an output larger than one pixel has no rule "
-       "yet: it is refused with UnsupportedError where average pooling over "
-       "equal blocks is due", raises=UnsupportedError)
-
-
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 @pytest.mark.parametrize("shape,output_size", [
-    pytest.param((4, 6, 2), (2, 3), marks=_POOLED_AS_GLOBAL, id="4x6-to-2x3"),
-    pytest.param((4, 4, 2), (2, 2), marks=_POOLED_AS_GLOBAL, id="4x4-to-2x2"),
+    pytest.param((4, 6, 2), (2, 3), id="4x6-to-2x3"),
+    pytest.param((4, 4, 2), (2, 2), id="4x4-to-2x2"),
     pytest.param((4, 6, 2), (1, 1), id="4x6-to-1x1"),
-    pytest.param((4, 6, 2), (None, 1), marks=_POOLED_AS_GLOBAL,
-                 id="4x6-to-4x1"),
+    pytest.param((4, 6, 2), (None, 1), id="4x6-to-4x1"),
 ])
 def test_adaptive_average_pooling_reads_its_output_size(kind, shape,
                                                         output_size):
@@ -271,10 +272,7 @@ def test_exact_on_a_piecewise_linear_operation_is_sound(tmp_path, op):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 @pytest.mark.parametrize("roi", [
-    pytest.param("", id="roi-omitted", marks=known_bug(
-        7, "a Resize whose roi input is omitted reaches the reach rule with "
-           "scales as a keyword, which the rule does not read: the layer is "
-           "refused", raises=NotImplementedError)),
+    pytest.param("", id="roi-omitted"),
     pytest.param("roi", id="roi-given"),
 ])
 def test_nearest_upsample_by_two(tmp_path, roi, kind):
@@ -540,7 +538,7 @@ _SUPPORT = {
     "Tanh":            "A  A  A  A  E  -  -",
     "Sin":             "A  A  A  A  E  -  -",
     "Cos":             "A  A  A  A  E  -  -",
-    "Softmax":         "A  -  -  -  A  -  -",
+    "Softmax":         "A  -  A  -  A  -  -",
     "Conv2d":          "-  E  -  E  -  -  -",
     "Conv1d":          "E  -  E  -  A  -  -",
     "ConvTranspose2d": "-  E  -  E  -  -  -",
@@ -568,6 +566,17 @@ _SUPPORT = {
     "Unsqueeze":       "E  -  E  -  E  E  E",
     "Identity":        "E  E  E  E  E  E  E",
     "Dropout":         "E  E  E  E  E  E  E",
+    "Reshape":         "E  E  E  E  E  E  E",
+    "Slice":           "E  E  E  E  E  -  -",
+    "Gather":          "E  E  E  E  E  -  -",
+    "Split":           "E  E  E  E  E  -  -",
+    "Concat":          "EA EA A  A  A  -  -",
+    "Add":             "EA EA EA EA EA E  E",
+    "Sub":             "EA EA EA EA EA E  E",
+    "Mul":             "EA EA EA EA EA -  -",
+    "Div":             "EA EA E  E  EA -  -",
+    "MatMul":          "EA -  EA -  A  E  E",
+    "Pow":             "EA EA EA EA E  -  -",
 }
 
 _TH, _TW, _TC = 2, 4, 2                 # the image of the table's cells
@@ -584,7 +593,7 @@ def _table_set(set_class):
     if set_class in _IMAGE_SETS:
         shape = (_TH, _TW, _TC)
         return set_class.from_bounds(lo.reshape(shape), hi.reshape(shape),
-                                     *shape)
+                                     shape=shape)
     if set_class is Box:
         return Box(lo, hi)
     return set_class.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
@@ -592,11 +601,39 @@ def _table_set(set_class):
 
 def _table_layer(word, set_class):
     """A layer of the word that fits the set of `_table_set`, in evaluation
-    mode, and what the walk would hand its rule: the tracked shape of the
-    tensor, for the words whose rule reads it."""
+    mode, and what the walk would hand its rule, for the words whose rule
+    reads it: the tracked shape of the tensor, the other operand of the
+    node (a constant, or for Concat a second set of the class) and the
+    constants of the node. The power is x ** 1, which both methods
+    answer."""
     image = set_class in _IMAGE_SETS
     shape = (1, _TC, _TH, _TW) if image else (1, _TN)
     tracked = NodeInputs(shapes=(shape,))
+    last = len(shape) - 1
+    if word in ("Add", "Sub", "Mul", "Div"):
+        return OnnxBinaryMathOperation(word), NodeInputs(
+            operands=(np.full(shape, 2.0),), shapes=(shape, shape))
+    if word == "MatMul":
+        return OnnxMatMul(), NodeInputs(operands=(np.ones((_TN, 3)),),
+                                        shapes=(shape,))
+    if word == "Pow":
+        return OnnxPow(), NodeInputs(operands=(np.array(1.0),),
+                                     shapes=(shape,))
+    if word == "Concat":
+        return OnnxConcat(last), NodeInputs(
+            operands=([_table_set(set_class)],), shapes=(shape, shape))
+    if word == "Reshape":
+        return OnnxReshape(), NodeInputs(
+            shapes=(shape,), constants={"shape": np.array(shape)})
+    if word == "Slice":
+        return OnnxSlice(), NodeInputs(shapes=(shape,), constants={
+            "starts": np.array([0]), "ends": np.array([2]),
+            "axes": np.array([last])})
+    if word == "Gather":
+        return OnnxGather(last), NodeInputs(
+            shapes=(shape,), constants={"indices": np.array([0, 1])})
+    if word == "Split":
+        return OnnxSplit13(2, last), tracked
     if word in ("Sin", "Cos", "Sign"):
         return OnnxFunction(word), None
     if word in ("Round", "Floor", "Ceil"):
@@ -710,6 +747,8 @@ def test_a_cell_answers_exactly_when_the_support_table_holds_it(word,
     methods = _METHODS[_recorded_cells()[word, set_class]]
     for method in methods:
         _, out = _reach_cell(word, set_class, method)
+        if word == "Split":         # one list of sets per output
+            out = [s for part in out for s in part]
         assert out and all(isinstance(s, _TABLE_SETS) for s in out), (
             f"{word} on a {set_class.__name__} under {method!r} "
             f"returned {out!r}")

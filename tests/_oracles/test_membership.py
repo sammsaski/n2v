@@ -135,14 +135,14 @@ def _image_star():
                 V[h, w, k, 0] = _pixel(h, w, k)
     V[1, 2, 0, 1] = 3.0
     return ImageStar(V, np.zeros((0, 1)), np.zeros((0, 1)), _column([-1]),
-                     _column([1]), HEIGHT, WIDTH, CHANNELS)
+                     _column([1]))
 
 
 def _image_zono():
     centre = _column(_stored_order(_pixel))
     generator = _column(_stored_order(
         lambda h, w, k: 3.0 * ((h, w, k) == (1, 2, 0))))
-    return ImageZono(centre, generator, HEIGHT, WIDTH, CHANNELS)
+    return ImageZono(centre.reshape(HEIGHT, WIDTH, CHANNELS), generator.reshape(HEIGHT, WIDTH, CHANNELS, -1))
 
 
 @pytest.mark.parametrize("build", [_image_star, _image_zono])

@@ -1,4 +1,4 @@
-"""Tests for reach pipeline with precompute_bounds option."""
+"""Tests for reach pipeline with bounds_prepass option."""
 
 import numpy as np
 import torch
@@ -21,28 +21,28 @@ class TestReachWithPrecomputeBounds:
         model.eval()
         return model
 
-    def test_precompute_bounds_produces_valid_output(self):
-        """reach with precompute_bounds=True should produce valid Star sets."""
+    def test_bounds_prepass_produces_valid_output(self):
+        """reach with bounds_prepass='interval' should produce valid Star sets."""
         model = self._make_model()
         lb = np.array([[-1.0], [-1.0], [-1.0]])
         ub = np.array([[1.0], [1.0], [1.0]])
         input_set = Star.from_bounds(lb, ub)
 
         result = reach_pytorch_model(
-            model, input_set, method='approx', precompute_bounds=True
+            model, input_set, method='approx', bounds_prepass='interval'
         )
         assert len(result) >= 1
         assert result[0].V is not None
 
-    def test_precompute_bounds_is_sound(self):
-        """Output with precompute_bounds must contain all concrete outputs."""
+    def test_bounds_prepass_is_sound(self):
+        """Output with bounds_prepass must contain all concrete outputs."""
         model = self._make_model()
         lb = np.array([[-0.5], [-0.5], [-0.5]])
         ub = np.array([[0.5], [0.5], [0.5]])
         input_set = Star.from_bounds(lb, ub)
 
         result = reach_pytorch_model(
-            model, input_set, method='approx', precompute_bounds=True
+            model, input_set, method='approx', bounds_prepass='interval'
         )
 
         # Sample and verify containment
@@ -62,7 +62,7 @@ class TestReachWithPrecomputeBounds:
                 f"Sample {i} output above upper bound"
 
     def test_precompute_false_is_default(self):
-        """precompute_bounds=False should match default behavior exactly."""
+        """bounds_prepass='none' should match default behavior exactly."""
         model = self._make_model()
         lb = np.array([[-0.5], [-0.5], [-0.5]])
         ub = np.array([[0.5], [0.5], [0.5]])
@@ -70,7 +70,7 @@ class TestReachWithPrecomputeBounds:
 
         result_default = reach_pytorch_model(model, input_set, method='approx')
         result_false = reach_pytorch_model(
-            model, input_set, method='approx', precompute_bounds=False
+            model, input_set, method='approx', bounds_prepass='none'
         )
 
         lb_d, ub_d = result_default[0].estimate_bounds()
@@ -79,7 +79,7 @@ class TestReachWithPrecomputeBounds:
         np.testing.assert_allclose(ub_d, ub_f, atol=1e-10)
 
     def test_exact_with_precompute(self):
-        """Exact method with precompute_bounds should also work."""
+        """Exact method with bounds_prepass should also work."""
         model = nn.Sequential(
             nn.Linear(2, 3),
             nn.ReLU(),
@@ -91,12 +91,12 @@ class TestReachWithPrecomputeBounds:
         input_set = Star.from_bounds(lb, ub)
 
         result = reach_pytorch_model(
-            model, input_set, method='exact', precompute_bounds=True
+            model, input_set, method='exact', bounds_prepass='interval'
         )
         assert len(result) >= 1
 
     def test_neural_network_reach_forwards_precompute(self):
-        """NeuralNetwork.reach() should forward precompute_bounds."""
+        """NeuralNetwork.reach() should forward bounds_prepass."""
         model = self._make_model()
         net = NeuralNetwork(model)
         lb = np.array([[-0.5], [-0.5], [-0.5]])
@@ -104,7 +104,7 @@ class TestReachWithPrecomputeBounds:
         input_set = Star.from_bounds(lb, ub)
 
         # Should not raise
-        result = net.reach(input_set, method='approx', precompute_bounds=True)
+        result = net.reach(input_set, method='approx', bounds_prepass='interval')
         assert len(result) >= 1
 
 
@@ -123,7 +123,7 @@ def _spy_prepass(monkeypatch):
     calls = []
     real = reach_module.compute_intermediate_bounds
 
-    def spy(model, input_set, method='ibp', input_shape=None, node_shapes=None):
+    def spy(model, input_set, method='interval', input_shape=None, node_shapes=None):
         bounds = real(model, input_set, method=method, input_shape=input_shape,
                       node_shapes=node_shapes)
         calls.append({'input_set': input_set, 'method': method,
@@ -161,18 +161,15 @@ class _Functional(nn.Module):
 class TestPrecomputeHandover:
 
     @pytest.mark.parametrize('option, expected', [
-        (True, 'ibp'), ('ibp', 'ibp'), ('zono', 'zono'), (1, 'ibp'),
-        (False, None), (None, None), (0, None), ('', None)])
+        ('interval', 'interval'), ('zonotope', 'zonotope'), ('none', None)])
     def test_the_option_runs_the_named_pass_once_on_the_input_set(
             self, option, expected, monkeypatch):
-        """``precompute_bounds`` True (and any other value that is not a
-        string, such as 1) runs the interval pass, a string names the pass,
-        and a value Python reads as false (False, None, 0, '') runs none.
+        """`bounds_prepass` names the pass that runs, and 'none' runs none.
         The pass runs once per reach, on the reach's own input set (a Star
         with a finite predicate box is handed over as it is), with the
         ``input_shape`` the caller gave.
 
-        Catches an option spelling mapped to the wrong pass or not
+        Catches an option value mapped to the wrong pass or not
         switching it on or off, a pass that runs per layer or on another
         set, and an ``input_shape`` not handed on."""
         calls = _spy_prepass(monkeypatch)
@@ -180,7 +177,7 @@ class TestPrecomputeHandover:
         input_set = Star.from_bounds(np.array([[-0.5], [-2.0], [0.25]]),
                                      np.array([[0.5], [1.5], [3.0]]))
         reach_pytorch_model(model, input_set, method='approx',
-                            precompute_bounds=option, input_shape=(3,))
+                            bounds_prepass=option, input_shape=(3,))
         if expected is None:
             assert calls == []
             return
@@ -198,16 +195,15 @@ class TestPrecomputeHandover:
         model = nn.Sequential(nn.Conv2d(2, 2, (1, 2)), nn.ReLU(),
                               nn.Flatten(), nn.Linear(8, 2)).eval()
         lo = np.zeros((2, 3, 2))
-        S = ImageStar.from_bounds(lo, lo + 1.0, height=2, width=3,
-                                  num_channels=2)
+        S = ImageStar.from_bounds(lo, lo + 1.0, shape=(2, 3, 2))
         reach_pytorch_model(model, S, method='approx',
-                            precompute_bounds='zono', input_shape=(2, 2, 3))
+                            bounds_prepass='zonotope', input_shape=(2, 2, 3))
         assert len(calls) == 1
         assert calls[0]['input_set'] is S
         assert calls[0]['input_shape'] == (2, 2, 3)
-        assert calls[0]['method'] == 'zono'
+        assert calls[0]['method'] == 'zonotope'
 
-    @pytest.mark.parametrize('pre', ['ibp', 'zono'])
+    @pytest.mark.parametrize('pre', ['interval', 'zonotope'])
     @pytest.mark.parametrize('method', ['approx', 'exact'])
     @pytest.mark.parametrize('kind', ['sequential', 'functional'])
     def test_each_activation_is_handed_the_bounds_recorded_for_its_node(
@@ -229,7 +225,7 @@ class TestPrecomputeHandover:
             nn.Linear(4, 2))).eval()
         input_set = Star.from_bounds(-np.ones((3, 1)), np.ones((3, 1)))
         reach_pytorch_model(model, input_set, method=method,
-                            precompute_bounds=pre)
+                            bounds_prepass=pre)
         assert len(calls) == 1
         recorded = list(calls[0]['bounds'].values())
         assert len(recorded) == 2, sorted(calls[0]['bounds'])
@@ -239,27 +235,27 @@ class TestPrecomputeHandover:
         assert handed[0] is None and handed[2] is None and handed[4] is None
         assert handed[1] is recorded[0] and handed[3] is recorded[1]
 
-    @pytest.mark.parametrize('option', ['IBP', 'interval', 'zonotope'])
+    @pytest.mark.parametrize('option', ['INTERVAL', 'symbolic', True])
     def test_an_unknown_pass_name_is_refused(self, option):
-        """A ``precompute_bounds`` string that names no pass raises
-        ``ValueError`` through reach. Catches an unknown name silently
-        read as one of the passes or as off."""
+        """A `bounds_prepass` that is none of the three names raises
+        ValueError through reach. Catches an unknown value silently read as
+        one of the passes or as off."""
         model = TestReachWithPrecomputeBounds()._make_model()
         input_set = Star.from_bounds(-np.ones((3, 1)), np.ones((3, 1)))
-        with pytest.raises(ValueError, match='precompute'):
+        with pytest.raises(ValueError, match='bounds_prepass'):
             reach_pytorch_model(model, input_set, method='approx',
-                                precompute_bounds=option)
+                                bounds_prepass=option)
 
-    @pytest.mark.parametrize('option', ['ibp', 'zono'])
+    @pytest.mark.parametrize('option', ['interval', 'zonotope'])
     def test_neural_network_reach_hands_the_option_to_the_pass(
             self, option, monkeypatch):
-        """``NeuralNetwork.reach`` hands ``precompute_bounds`` on: the pass
+        """``NeuralNetwork.reach`` hands ``bounds_prepass`` on: the pass
         named by the option runs once, on the input set. Catches the entry
         route dropping or renaming the option (the case above only checks
         that some result comes back)."""
         calls = _spy_prepass(monkeypatch)
         net = NeuralNetwork(TestReachWithPrecomputeBounds()._make_model())
         input_set = Star.from_bounds(-np.ones((3, 1)), np.ones((3, 1)))
-        net.reach(input_set, method='approx', precompute_bounds=option)
+        net.reach(input_set, method='approx', bounds_prepass=option)
         assert [c['method'] for c in calls] == [option]
         assert calls[0]['input_set'] is input_set

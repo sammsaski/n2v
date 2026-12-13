@@ -15,7 +15,7 @@ setting, stored state bounds that are stale, a star unbounded in one
 direction, an empty point star, constant entries, and the approx and exact
 ReLU that read them through ``reach_layer`` and the model entry;
 ``is_empty``, ``contains``, ``sample``, star_vertices of n2v.sets.plot,
-``to_image_star`` (alone and consumed by ReLU then a pooling layer) and
+``ImageStar._from_star`` (alone and consumed by ReLU then a pooling layer) and
 ``__repr__``; and ``Star.with_finite_predicate_box``. The input stars cover a
 box star with a zero-width coordinate, a star with binding rows that are not
 box rows, a predicate box that excludes 0, a predicate box open on one side,
@@ -51,7 +51,7 @@ the rounding author), so they get a pad of ``1e-12`` relative, and, because
 they claim the exact range, a tightness check at ``1e-9`` relative that sees
 a query that silently returns the interval estimate instead.
 
-Layout. A flat star is in the order of its own entries. ``to_image_star``
+Layout. A flat star is in the order of its own entries. ``ImageStar._from_star``
 reads the flat order as the height, width, channel order an ImageStar stores;
 image outputs of the composition cells are compared with
 ``assert_covered(..., out_chw=...)``.
@@ -734,7 +734,7 @@ def test_convex_hull_refuses_centres_whose_difference_overflows():
 
     def image(c):
         return ImageStar(np.array([c, 1.0]).reshape(1, 1, 1, 2), None, None,
-                         -np.ones(1), np.ones(1), 1, 1, 1)
+                         -np.ones(1), np.ones(1))
     with pytest.raises(ValueError):
         star(1.7e308).convex_hull(star(-1.7e308))
     with pytest.raises(ValueError):
@@ -1100,9 +1100,9 @@ def test_range_queries_of_a_point_star_cut_by_a_half_space(query, cut):
     centre without reading its rows."""
     point, star = _point_cut(0.0 if cut == "touching" else -0.25)
     d = [Fraction(float(v)) for v in np.asarray(star.d).reshape(-1)]
-    if star.nVar != 0 or any(v < 0 for v in d) is not (cut == "beyond"):
+    if star.num_generators != 0 or any(v < 0 for v in d) is not (cut == "beyond"):
         pytest.fail(f"test data: the {cut} cut is not the expected point "
-                    f"star (nVar {star.nVar}, rows 0 <= {d})")
+                    f"star (nVar {star.num_generators}, rows 0 <= {d})")
     if query == "_stored_range":
         got = [star._stored_range(i) for i in range(2)]
     else:
@@ -1515,10 +1515,10 @@ def test_star_vertices_degenerate_cases():
 
 
 # --------------------------------------------------------------------------- #
-# to_image_star                                                                 #
+# ImageStar._from_star                                                                 #
 # --------------------------------------------------------------------------- #
 def test_to_image_star_reads_the_flat_order_as_height_width_channel():
-    """``Star.to_image_star(H, W, C)`` of a flat star in height, width,
+    """``ImageStar._from_star(star, H, W, C)`` of a flat star in height, width,
     channel order stores height H and width W and puts flat entry
     (h W + w) C + c at pixel (h, w, c), for H != W and two channels. Catches
     height and width passed in the wrong order. A dimension that does not
@@ -1527,13 +1527,13 @@ def test_to_image_star_reads_the_flat_order_as_height_width_channel():
     rng = np.random.default_rng(1)
     V = rng.integers(-8, 9, size=(H * W * C, 4)) / 8.0
     star = Star(V, None, None, -np.ones(3), np.ones(3))
-    image = star.to_image_star(H, W, C)
+    image = ImageStar._from_star(star, H, W, C)
     assert (image.height, image.width, image.num_channels) == (H, W, C)
     for h, w, c in np.ndindex(H, W, C):
         assert np.array_equal(image.V[h, w, c], V[(h * W + w) * C + c])
     assert np.array_equal(image.predicate_ub, star.predicate_ub)
     with pytest.raises(ValueError):
-        star.to_image_star(H, W, C + 1)
+        ImageStar._from_star(star, H, W, C + 1)
 
 
 def _relu_pool():
@@ -1543,7 +1543,7 @@ def _relu_pool():
 @pytest.mark.parametrize("entry", ["reach_layer", "reach_model"])
 def test_relu_then_pooling_on_a_wide_two_channel_image(entry):
     """Approx ReLU on a (2, 3, 5) ImageStar (height 3, width 5) works on the
-    flat star and converts back with ``Star.to_image_star``; an asymmetric
+    flat star and converts back with ``ImageStar._from_star``; an asymmetric
     AvgPool2d after it pools the pixels the conversion recorded. Three input
     sets cut along one pixel. Every float64 output of the true model is in a
     result, with the result's stored shape checked. Catches height and width
@@ -1664,7 +1664,7 @@ def test_repr_names_dimension_variables_and_rows():
     and number of constraint rows."""
     _, star = make("rows")
     text = repr(star)
-    assert "dim=4" in text and "nVar=3" in text and "nConstraints=2" in text
+    assert "dim=4" in text and "num_generators=3" in text and "nConstraints=2" in text
 
 
 # --------------------------------------------------------------------------- #

@@ -423,23 +423,25 @@ def _reduce_imagezono(zono: ImageZono, axes: Optional[List[int]], op: str, keepd
     if axes == [] and keepdims:
         return zono
     h, w, c = zono.height, zono.width, zono.num_channels
-    n_gen = zono.V.shape[1]
+    n_gen = zono.num_generators
+    flat = zono.to_zono()
 
     # The center and the generators go through the same helper, so they are
     # reduced over the same axes and flattened in the same order
-    c_out = _reduce_hwc(zono.c.reshape(h, w, c, 1), axes, op, keepdims)
-    V_out = _reduce_hwc(zono.V.reshape(h, w, c, n_gen), axes, op, keepdims)
+    c_out = _reduce_hwc(zono.center[..., np.newaxis], axes, op, keepdims)
+    V_out = _reduce_hwc(zono.generators, axes, op, keepdims)
     _check_finite(c_out, V_out)
-    magnitude = _zono_term_magnitude(zono.c, zono.V).reshape(h, w, c)
+    magnitude = _zono_term_magnitude(flat.center, flat.generators).reshape(h, w, c)
     radius = _image_radius(magnitude, 1.0 + n_gen, zono.rounding_radius, axes, op, keepdims, k)
 
     if keepdims:
         h_out, w_out, c_ch_out = c_out.shape[:3]
         rows = h_out * w_out * c_ch_out
-        return ImageZono._trusted(_own(c_out.reshape(rows, 1), zono.c),
-                                  _own(V_out.reshape(rows, n_gen), zono.V),
+        return ImageZono._trusted(_own(c_out.reshape(rows, 1), flat.center),
+                                  _own(V_out.reshape(rows, n_gen), flat.generators),
                                   h_out, w_out, c_ch_out, rounding_radius=radius)
-    return Zono._trusted(_own(c_out, zono.c), _own(V_out, zono.V), rounding_radius=radius)
+    return Zono._trusted(_own(c_out, flat.center), _own(V_out, flat.generators),
+                         rounding_radius=radius)
 
 
 # ---------------------------------------------------------------------------

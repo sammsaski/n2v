@@ -621,7 +621,7 @@ def _answer(path, input_set, method, entry, what, **options):
     refusal (``NotImplementedError`` at load or at reach). Any other
     exception is not a refusal and reaches the test."""
     try:
-        model = load_onnx(path)
+        model = load_onnx(path, check_onnxruntime=False)
         if entry == "reach_pytorch_model":
             return reach_model(model, input_set, method, what, **options)
         result = NeuralNetwork(model).reach(input_set, method=method, **options)
@@ -1470,14 +1470,14 @@ def test_resize_between_two_convolutions_holds_every_output(build, spec, kind):
     _grid_cell(build, spec, kind, must_answer=_must_answer(spec))
 
 
-@pytest.mark.parametrize("precompute", [False, "ibp", "zono"])
+@pytest.mark.parametrize("precompute", ["none", "interval", "zonotope"])
 def test_nearest_resize_then_relu_with_precomputed_bounds_holds_every_output(
         build, precompute):
     """A supported nearest Resize (asymmetric, floor, scales (2, 3)), then a
-    Relu, then a 1x1 Conv, on an ImageStar, approx, with ``precompute_bounds``
-    False (the Relu computes its own bounds), ``"ibp"`` (the interval
+    Relu, then a 1x1 Conv, on an ImageStar, approx, with ``bounds_prepass``
+    False (the Relu computes its own bounds), ``"interval"`` (the interval
     pre-pass has no Resize rule and stops trusting bounds after it) and
-    ``"zono"`` (the zonotope pre-pass runs ``upsample_zono_exact`` on the ImageZono
+    ``"zonotope"`` (the zonotope pre-pass runs ``upsample_zono_exact`` on the ImageZono
     of the box, and its sets give the bounds the Relu of the ImageStar reach
     intersects with its own). Every pixel interval contains [-1/4, 1/4] and
     has ends of its own: the Relu drops pre-pass bounds that miss its own
@@ -1494,15 +1494,15 @@ def test_nearest_resize_then_relu_with_precomputed_bounds_holds_every_output(
     hi = 0.25 + (index % 5) / 8.0 + (index % 3) / 16.0
     points = samples(lo, hi)
     outputs, shape = _truth(spec, path, points)
-    what = f"{spec.label()} on ImageStar approx, precompute_bounds={precompute}"
+    what = f"{spec.label()} on ImageStar approx, bounds_prepass={precompute}"
     sets = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
-                       "approx", what, precompute_bounds=precompute)
+                       "approx", what, bounds_prepass=precompute)
     _assert_holds(sets, outputs, shape, what)
 
 
 def test_linear_resize_then_relu_with_zonotope_bounds_holds_every_output(build):
     """A linear Resize (half_pixel, scales (2, 3)), then a Relu, then a 1x1
-    Conv, on an ImageStar, approx, with ``precompute_bounds="zono"``: the
+    Conv, on an ImageStar, approx, with ``bounds_prepass="zonotope"``: the
     zonotope pre-pass runs ``upsample_zono_exact`` on the ImageZono of the box and
     hands its bounds to the Relu of the ImageStar reach. The box is the one
     of the nearest cell above (every pixel interval holds [-1/4, 1/4] and has
@@ -1512,8 +1512,8 @@ def test_linear_resize_then_relu_with_zonotope_bounds_holds_every_output(build):
     alone, the block copy left in ``upsample_zono_exact`` whose bounds the pre-pass brings
     into the ImageStar row: with ``upsample_star_exact`` replaced by the exact
     linear map of this file, the cell holds every output under
-    ``precompute_bounds=False`` and ``"ibp"`` and misses most of them under
-    ``"zono"``."""
+    ``bounds_prepass="none"`` and ``"interval"`` and misses most of them under
+    ``"zonotope"``."""
     spec = Rz(mode="linear", ctm="half_pixel", wrap="relu_conv",
               **_scaled((2, 3)))
     path = build(spec)
@@ -1522,9 +1522,9 @@ def test_linear_resize_then_relu_with_zonotope_bounds_holds_every_output(build):
     hi = 0.25 + (index % 5) / 8.0 + (index % 3) / 16.0
     points = samples(lo, hi)
     outputs, shape = _truth(spec, path, points)
-    what = f"{spec.label()} on ImageStar approx, precompute_bounds=zono"
+    what = f"{spec.label()} on ImageStar approx, bounds_prepass=zonotope"
     sets = _answer(path, image_set("ImageStar", lo, hi), "approx",
-                   "reach_pytorch_model", what, precompute_bounds="zono")
+                   "reach_pytorch_model", what, bounds_prepass="zonotope")
     if sets is not None:
         _assert_holds(sets, outputs, shape, what)
 
@@ -1693,8 +1693,7 @@ _AGREEING = [Rz(**_FLOOR, **_scaled((2, 3))),
              Rz(mode="linear", ctm="half_pixel", **_scaled((2, 2))),
              Rz(mode="linear", ctm="align_corners", **_scaled((2, 3))),
              Rz(mode="cubic", ctm="half_pixel", **_scaled((2, 2)))]
-# RESIZE-7 fails at one place today (from_onnx does not exist), so one
-# differing file is marked; the linear and cubic conversions that differ
+# One differing file of RESIZE-7 is checked here; the linear and cubic conversions that differ
 # (asymmetric, cubic_coeff_a -0.5, exclude_outside 1, the upgraded opset 9
 # Upsample) are listed in the registry row.
 _DIFFERING = [Rz(ctm="asymmetric", nearest_mode="ceil", **_scaled((2, 3)))]

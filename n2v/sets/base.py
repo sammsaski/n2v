@@ -84,6 +84,65 @@ def refuse_unordered_bounds(lb: np.ndarray, ub: np.ndarray) -> None:
         raise ValueError("A lower bound of +inf or an upper bound of -inf states no set")
 
 
+def box_columns(lb, ub) -> Tuple[np.ndarray, np.ndarray]:
+    """The two ends of a box as float64 columns of their own, (n, 1).
+
+    An end is n entries as a vector or a column, or one number.
+
+    Raises:
+        TypeError: an end cannot be read as numbers.
+        ValueError: the ends are not two vectors of one length, an end holds
+            NaN, a lower end lies above its upper end, a lower end is +inf
+            or an upper end is -inf.
+    """
+    columns = []
+    for name, end in (("lb", lb), ("ub", ub)):
+        end = float64_copy(name, end)
+        if end.ndim <= 1:
+            end = end.reshape(-1, 1)
+        elif end.ndim != 2 or end.shape[1] != 1:
+            raise ValueError("Lower and upper bounds must be column vectors")
+        columns.append(end)
+    lb, ub = columns
+    if lb.shape[0] != ub.shape[0]:
+        raise ValueError("Lower and upper bounds must have same dimension")
+    refuse_unordered_bounds(lb, ub)
+    return lb, ub
+
+
+def image_bounds(lb, ub, shape) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int, int]]:
+    """The two bounds of a box of images as flat arrays, and the image shape.
+
+    A bound is an image (height, width, channels), or its entries flat in
+    that order together with `shape`.
+
+    Raises:
+        ValueError: flat bounds come without a shape, the shape is not three
+            non-negative integers, or a bound has neither the image shape
+            nor its entries flat (a channels-first image, for example).
+    """
+    lb, ub = np.asarray(lb), np.asarray(ub)
+    if shape is None:
+        if lb.ndim != 3:
+            raise ValueError(
+                f"lb has shape {lb.shape} and no image shape is given. "
+                "Pass shape=(height, width, channels)")
+        shape = lb.shape
+    shape = tuple(shape)
+    if len(shape) != 3 or any(isinstance(size, bool) or not isinstance(size, (int, np.integer))
+                              or size < 0 for size in shape):
+        raise ValueError(
+            f"shape must be three non-negative integers (height, width, channels), got {shape!r}")
+    shape = tuple(int(size) for size in shape)
+    entries = shape[0] * shape[1] * shape[2]
+    for name, bound in (("lb", lb), ("ub", ub)):
+        if (bound.ndim > 2 and bound.shape != shape) or bound.size != entries:
+            raise ValueError(
+                f"{name} has shape {bound.shape}, expected the image shape {shape} "
+                "or its entries flat in that order")
+    return lb.reshape(-1), ub.reshape(-1), shape
+
+
 def is_probabilistic(value) -> bool:
     """Whether `value` is a probabilistic set.
 

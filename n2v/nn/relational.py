@@ -123,14 +123,14 @@ def _slice_star(star, r0, r1):
 
 
 def _prefix_matches(Y, S):
-    """True iff output star ``Y`` has at least ``S.nVar`` predicates and its
-    first ``S.nVar`` predicate bounds equal the joint input star's. This is
+    """True iff output star ``Y`` has at least ``S.num_generators`` predicates and its
+    first ``S.num_generators`` predicate bounds equal the joint input star's. This is
     necessary for a shared input prefix but proves nothing on its own: a
     star rebuilt from bounds (``Star.from_bounds`` gives every box the same
     ``[-1, 1]`` predicates) can have the same bounds without sharing the
     input's variables."""
-    n_in = S.nVar
-    if Y.nVar < n_in or Y.predicate_lb is None or Y.predicate_ub is None:
+    n_in = S.num_generators
+    if Y.num_generators < n_in or Y.predicate_lb is None or Y.predicate_ub is None:
         return False
     ylb = np.asarray(Y.predicate_lb, dtype=np.float64).ravel()[:n_in]
     yub = np.asarray(Y.predicate_ub, dtype=np.float64).ravel()[:n_in]
@@ -146,8 +146,8 @@ def _own_parts(Y, n_in, shared):
     input columns are zero. Returns ``(center, V_in, V_own, C_in, C_own, d,
     lb_own, ub_own)``."""
     k = n_in if shared else 0
-    C = (np.asarray(Y.C, dtype=np.float64).reshape(-1, Y.nVar)
-         if np.asarray(Y.C).size else np.zeros((0, Y.nVar)))
+    C = (np.asarray(Y.C, dtype=np.float64).reshape(-1, Y.num_generators)
+         if np.asarray(Y.C).size else np.zeros((0, Y.num_generators)))
     d = (np.asarray(Y.d, dtype=np.float64).reshape(-1, 1)
          if np.asarray(Y.d).size else np.zeros((0, 1)))
     V = np.asarray(Y.V, dtype=np.float64)
@@ -169,9 +169,9 @@ def _relational_join(Yf, Yg, S, shared_f, shared_g):
     first ``n_in`` predicates identified with ``in``; the caller must know
     its reach kept them as an aligned prefix. Every other predicate of an
     output star is appended as that network's own."""
-    n_in = S.nVar
+    n_in = S.num_generators
     for Y, shared in ((Yf, shared_f), (Yg, shared_g)):
-        if shared and Y.nVar < n_in:
+        if shared and Y.num_generators < n_in:
             raise ValueError("output star has fewer predicates than the input")
     cf, Vf_in, Vf_own, Cf_in, Cf_own, df_d, flb, fub = \
         _own_parts(Yf, n_in, shared_f)

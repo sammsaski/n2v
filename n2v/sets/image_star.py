@@ -20,7 +20,7 @@ import numpy as np
 
 from n2v.sets._membership import images_as_rows
 from n2v.sets._rounding import radius_after_scaling
-from n2v.sets.base import ReachableSet, float64_copy
+from n2v.sets.base import ReachableSet, float64_copy, image_bounds
 from n2v.sets.star import Star
 
 from n2v.utils.ns_certificate import outward_center_radius
@@ -46,7 +46,7 @@ class ImageStar(ReachableSet):
         width: Image width (W)
         num_channels: Number of channels (C)
         dim: Total dimension (H * W * C)
-        nVar: Number of predicate variables
+        num_generators: Number of predicate variables
         predicate_lb: Lower bounds of predicate variables (nVar, 1)
         predicate_ub: Upper bounds of predicate variables (nVar, 1)
         state_lb: Lower bounds of state variables (dim, 1) - cached
@@ -65,9 +65,6 @@ class ImageStar(ReachableSet):
         d: np.ndarray,
         predicate_lb: Optional[np.ndarray] = None,
         predicate_ub: Optional[np.ndarray] = None,
-        height: int = 0,
-        width: int = 0,
-        num_channels: int = 0,
     ) -> None:
         """
         Build an image star from the caller's arrays.
@@ -78,16 +75,11 @@ class ImageStar(ReachableSet):
         zero.
 
         Args:
-            V: Basis matrix/tensor. Can be:
-               - 2D (H*W*C, nVar+1): Will be reshaped to 4D
-               - 4D (H, W, C, nVar+1): Used directly
+            V: Basis tensor (H, W, C, nVar+1)
             C: Constraint matrix (nConstr, nVar)
             d: Constraint vector (nConstr, 1) or (nConstr,)
             predicate_lb: Predicate lower bounds (nVar, 1) or (nVar,)
             predicate_ub: Predicate upper bounds (nVar, 1) or (nVar,)
-            height: Image height (required if V is 2D)
-            width: Image width (required if V is 2D)
-            num_channels: Number of channels (required if V is 2D)
 
         Raises:
             TypeError: an array cannot be read as numbers.
@@ -102,32 +94,11 @@ class ImageStar(ReachableSet):
         if d.ndim == 1:
             d = d.reshape(-1, 1)
 
-        # Handle V dimensionality
-        if V.ndim == 2:
-            # 2D input - need image dimensions to reshape
-            if height <= 0 or width <= 0 or num_channels <= 0:
-                raise ValueError(
-                    "When V is 2D, height, width, and num_channels must be provided"
-                )
-            expected_dim = height * width * num_channels
-            if V.shape[0] != expected_dim:
-                raise ValueError(
-                    f"V has {V.shape[0]} rows but image dimensions "
-                    f"{height}x{width}x{num_channels} = {expected_dim}"
-                )
-            # Reshape to 4D (H, W, C, nVar+1)
-            V = V.reshape(height, width, num_channels, -1)
-        elif V.ndim == 4:
-            # If dimensions provided, validate them
-            if height > 0 and height != V.shape[0]:
-                raise ValueError(f"height={height} doesn't match V shape {V.shape}")
-            if width > 0 and width != V.shape[1]:
-                raise ValueError(f"width={width} doesn't match V shape {V.shape}")
-            if num_channels > 0 and num_channels != V.shape[2]:
-                raise ValueError(f"num_channels={num_channels} doesn't match V shape {V.shape}")
-        else:
-            raise ValueError(f"V must be 2D or 4D, got {V.ndim}D")
-        n = V.shape[3] - 1  # Last dimension is nVar+1
+        if V.ndim != 4:
+            raise ValueError(
+                "V must have the shape (height, width, num_channels, 1 + num_generators), "
+                f"got {V.shape}")
+        n = V.shape[3] - 1
 
         # Validate constraint dimensions
         nC = C.shape[0] if C.size > 0 else 0
@@ -152,11 +123,11 @@ class ImageStar(ReachableSet):
         if predicate_lb is not None:
             predicate_lb = float64_copy("predicate_lb", predicate_lb).reshape(-1, 1)
             if predicate_lb.shape[0] != n:
-                raise ValueError(f"pred_lb size {predicate_lb.shape[0]} != nVar {n}")
+                raise ValueError(f"predicate_lb has {predicate_lb.shape[0]} entries and the star has {n} generators")
         if predicate_ub is not None:
             predicate_ub = float64_copy("predicate_ub", predicate_ub).reshape(-1, 1)
             if predicate_ub.shape[0] != n:
-                raise ValueError(f"pred_ub size {predicate_ub.shape[0]} != nVar {n}")
+                raise ValueError(f"predicate_ub has {predicate_ub.shape[0]} entries and the star has {n} generators")
 
         self._store(V, C, d, predicate_lb, predicate_ub,
                     rounding_radius=np.zeros(V.shape[:3]))
@@ -177,12 +148,31 @@ class ImageStar(ReachableSet):
                     rounding_radius=rounding_radius)
         return star
 
+    @classmethod
+    def _from_star(cls, star: Star, height: int, width: int, num_channels: int) -> 'ImageStar':
+        """The same set as an image star: the entries of the flat star are read
+        in the order (height, width, channel). The arrays are shared, and the
+        rounding radius is kept.
+
+        Raises:
+            ValueError: the sizes do not give the dimension of the star.
+        """
+        if height * width * num_channels != star.dim:
+            raise ValueError(
+                f"Image dimensions {height}x{width}x{num_channels} = "
+                f"{height * width * num_channels} don't match Star dim {star.dim}"
+            )
+        shape = (height, width, num_channels)
+        return cls._trusted(
+            star.V.reshape(shape + (star.num_generators + 1,)), star.C, star.d,
+            star.predicate_lb, star.predicate_ub,
+            rounding_radius=star.rounding_radius.reshape(shape))
+
     def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius) -> None:
         """Set every attribute of an image star. Both constructors end here."""
         self.V = V
         self.height, self.width, self.num_channels = V.shape[:3]
         self.dim = self.height * self.width * self.num_channels
-        self.nVar = V.shape[3] - 1
         self.C = C
         self.d = d
         self.predicate_lb = predicate_lb
@@ -206,7 +196,7 @@ class ImageStar(ReachableSet):
         """Return string representation of the ImageStar."""
         return (
             f"ImageStar(height={self.height}, width={self.width}, "
-            f"channels={self.num_channels}, nVar={self.nVar})"
+            f"channels={self.num_channels}, num_generators={self.num_generators})"
         )
 
     # ======================== Conversion Methods ========================
@@ -217,7 +207,7 @@ class ImageStar(ReachableSet):
         (height, width, channel). Nothing is copied.
 
         It is the same set, so it keeps the rounding radius.
-        Star.to_image_star goes back the same way.
+        ImageStar._from_star goes back the same way.
 
         Returns:
             Star object with 2D V matrix (H*W*C, nVar+1)
@@ -260,44 +250,31 @@ class ImageStar(ReachableSet):
     # ======================== Factory Methods ========================
 
     @classmethod
-    def from_bounds(
-        cls,
-        lb: np.ndarray,
-        ub: np.ndarray,
-        height: int,
-        width: int,
-        num_channels: int
-    ) -> 'ImageStar':
+    def from_bounds(cls, lb: np.ndarray, ub: np.ndarray, *,
+                    shape: Optional[Tuple[int, int, int]] = None) -> 'ImageStar':
         """
-        Create ImageStar from image bounds.
-
-        Each pixel becomes an independent predicate variable.
+        The image star of a box of images: one predicate variable for each
+        pixel whose two bounds differ.
 
         Args:
-            lb: Lower bound image (H, W, C) or flattened (H*W*C,)
-            ub: Upper bound image (H, W, C) or flattened (H*W*C,)
-            height: Image height
-            width: Image width
-            num_channels: Number of channels
+            lb: Lower bound image (height, width, channels), or its entries
+                flat in that order together with `shape`
+            ub: Upper bound image, in the same form
+            shape: The image shape (height, width, channels), required with
+                flat bounds
 
         Returns:
             ImageStar object
+
+        Raises:
+            ValueError: flat bounds come without a shape, or a bound has
+                neither the image shape nor its entries flat, for example a
+                channels-first image.
         """
-        lb = np.asarray(lb, dtype=np.float64)
-        ub = np.asarray(ub, dtype=np.float64)
-
-        # Flatten if needed
-        lb_flat = lb.reshape(-1)
-        ub_flat = ub.reshape(-1)
-
+        lb_flat, ub_flat, (height, width, num_channels) = image_bounds(lb, ub, shape)
+        lb_flat = np.asarray(lb_flat, dtype=np.float64)
+        ub_flat = np.asarray(ub_flat, dtype=np.float64)
         dim = height * width * num_channels
-        if lb_flat.shape[0] != dim:
-            raise ValueError(
-                f"lb has {lb_flat.shape[0]} elements but expected {dim} "
-                f"for image {height}x{width}x{num_channels}"
-            )
-        if ub_flat.shape[0] != dim:
-            raise ValueError(f"ub has {ub_flat.shape[0]} elements but expected {dim}")
 
         # Center and generators (only for dimensions with nonzero range). The
         # half-widths are rounded outward so ``center +- radius`` contains the
@@ -329,7 +306,7 @@ class ImageStar(ReachableSet):
             pred_lb = -np.ones((nVar, 1))
             pred_ub = np.ones((nVar, 1))
 
-        return cls(V_2d, C, d, pred_lb, pred_ub, height, width, num_channels)
+        return cls(V_2d.reshape(height, width, num_channels, nVar + 1), C, d, pred_lb, pred_ub)
 
     # ======================== Bounds ========================
 
@@ -411,9 +388,9 @@ class ImageStar(ReachableSet):
             ValueError: If pred_val has wrong dimension
         """
         pred_val = np.asarray(pred_val, dtype=np.float64).flatten()
-        if pred_val.shape[0] != self.nVar:
+        if pred_val.shape[0] != self.num_generators:
             raise ValueError(
-                f"Predicate vector has {pred_val.shape[0]} elements, expected {self.nVar}"
+                f"Predicate vector has {pred_val.shape[0]} elements, expected {self.num_generators}"
             )
 
         # Vectorized evaluation using einsum
@@ -556,7 +533,7 @@ class ImageStar(ReachableSet):
             b = b.reshape(-1)
         flat = self.to_star()
         if W.ndim == 2:
-            return flat.affine_map(W, b).to_image_star(*shape)
+            return ImageStar._from_star(flat.affine_map(W, b), *shape)
 
         if not np.all(np.isfinite(W)) or (b is not None and not np.all(np.isfinite(b))):
             raise ValueError("W and b must not hold NaN or an infinite entry")
@@ -597,7 +574,7 @@ class ImageStar(ReachableSet):
         result = s1.minkowski_sum(s2)
 
         # Convert back to ImageStar
-        return result.to_image_star(self.height, self.width, self.num_channels)
+        return ImageStar._from_star(result, self.height, self.width, self.num_channels)
 
     def convex_hull(self, other: 'ImageStar') -> 'ImageStar':
         """
@@ -622,7 +599,7 @@ class ImageStar(ReachableSet):
         s2 = other.to_star()
         result = s1.convex_hull(s2)
 
-        return result.to_image_star(self.height, self.width, self.num_channels)
+        return ImageStar._from_star(result, self.height, self.width, self.num_channels)
 
     def intersect_half_space(self, H: np.ndarray, g: np.ndarray) -> 'ImageStar':
         """
@@ -640,4 +617,4 @@ class ImageStar(ReachableSet):
         star = self.to_star()
         result = star.intersect_half_space(H, g)
 
-        return result.to_image_star(self.height, self.width, self.num_channels)
+        return ImageStar._from_star(result, self.height, self.width, self.num_channels)

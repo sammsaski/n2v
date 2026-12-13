@@ -58,7 +58,7 @@ def test_forced_neurons_are_pinned_exactly(decisions, lo, hi):
     out, unstable, empty = _seq_reach_relu(list(m), s, {0: decisions}, 0.5, None)
     assert not empty
     assert unstable == []
-    assert out.nVar == s.nVar
+    assert out.num_generators == s.num_generators
     olb, oub = out._stored_ranges()
     # sound with no inward slack; exact up to rounding-sized outward padding
     olb, oub = float(np.ravel(olb)[0]), float(np.ravel(oub)[0])
@@ -86,7 +86,7 @@ def test_unstable_list_matches_relaxed_neurons():
     out, unstable, empty = _seq_reach_relu(list(m), s, {}, 0.5, None)
     assert not empty
     assert all(n < 4 for _, n, _, _ in unstable), unstable
-    assert out.nVar - s.nVar == len(unstable)
+    assert out.num_generators - s.num_generators == len(unstable)
 
 
 def test_dead_neurons_are_not_branched():
