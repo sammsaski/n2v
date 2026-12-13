@@ -55,7 +55,6 @@ from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.layer_ops.sign_reach import sign_star_approx
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import HalfSpace
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
 from n2v.utils.verify_specification import verify_specification
@@ -737,8 +736,7 @@ def _crossing_through_the_radius(kind, entries):
     n = len(lb)
     return Star._trusted(np.hstack([c[:, None], G]),
                          np.vstack([np.eye(n), -np.eye(n)]),
-                         np.vstack([ub, -lb]), lb, ub, rounding_radius=r,
-                         token=next_token())
+                         np.vstack([ub, -lb]), lb, ub, rounding_radius=r)
 
 
 @pytest.mark.parametrize("entries", ["radius below the LP pad",
@@ -785,8 +783,7 @@ def test_sign_approx_rows_hold_every_graph_point(radius):
     base = Star.from_bounds(np.array([[-1.0], [-1.0], [0.0]]),
                             np.array([[1.0], [0.0], [1.0]]))
     S = Star._trusted(base.V, base.C, base.d, base.predicate_lb,
-                      base.predicate_ub, rounding_radius=np.full(3, radius),
-                      token=next_token())
+                      base.predicate_ub, rounding_radius=np.full(3, radius))
     what = f"approx Sign on three entries with the radius {radius}"
     out = reach_one_layer(_sign_layer(), [S], "approx", what)
     assert len(out) == 1, f"{what}: {len(out)} sets"
@@ -836,8 +833,7 @@ def test_sign_approx_ties_each_open_entry_with_its_own_radius():
     V = np.array([[5.0, 0.0], [7.0, 0.0], [0.1, 1.0], [0.0, 1.0]])
     S = Star._trusted(V, np.array([[1.0], [-1.0]]), np.ones((2, 1)),
                       -np.ones((1, 1)), np.ones((1, 1)),
-                      rounding_radius=np.array([0.0, 0.0, 0.5, 0.0]),
-                      token=next_token())
+                      rounding_radius=np.array([0.0, 0.0, 0.5, 0.0]))
     what = "approx Sign on open entries after decided ones, with their radii"
     out = reach_one_layer(_sign_layer(), [S], "approx", what)
     holders = [R.Membership(R.star(s)) for s in out]
@@ -860,7 +856,7 @@ def test_sign_approx_on_a_star_without_a_predicate_box_keeps_its_rows_finite():
     inf leave a star that describes no set."""
     star = Star._trusted(np.array([[0.0, 1.0]]), np.array([[1.0]]),
                          np.array([[1.0]]), None, None,
-                         rounding_radius=np.zeros(1), token=next_token())
+                         rounding_radius=np.zeros(1))
     what = "direct approx Sign on a Star without a predicate box"
     out = sign_star_approx(None, [star], NodeInputs(), RuleOptions())
     assert len(out) == 1, f"{what}: {len(out)} sets"

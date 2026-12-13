@@ -3,7 +3,7 @@ Unsqueeze: insert axes of size 1.
 
 The order of the entries of the tensor does not change, so a flat set is
 returned as it is, the same object: the image is exact, and the set keeps its
-rounding radius and its provenance token. An image set stores a height, a
+rounding radius. An image set stores a height, a
 width and a number of channels, which cannot say which axis the operation
 inserted; a later operation that reads them would pick the wrong axis. An
 image set is therefore refused.

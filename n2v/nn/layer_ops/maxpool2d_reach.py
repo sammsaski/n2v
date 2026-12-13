@@ -21,7 +21,6 @@ from n2v.config import resolve_lp_solver
 from n2v.errors import ModelError, UnsupportedError
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets._rounding import abs_times, sum_rounding_error, widened
-from n2v.sets.base import next_token
 from n2v.utils.ns_certificate import _add_dir, outward_center_radius
 
 # Profiler hooks (no-op when profiling is disabled)
@@ -60,9 +59,7 @@ def maxpool2d_star_exact(
             ignores the other fields.
 
     Returns:
-        The pieces of each input star, in the order of the input. A piece
-        without a new row keeps the input's provenance token; the others get
-        a new one.
+        The pieces of each input star, in the order of the input.
 
     Raises:
         UnsupportedError: a set is not an ImageStar.
@@ -123,9 +120,7 @@ def maxpool2d_star_approx(
             LP. It ignores the other fields.
 
     Returns:
-        One output ImageStar per input star, in the order of the input. It
-        keeps the input's provenance token when no window adds a variable;
-        otherwise it gets a new one.
+        One output ImageStar per input star, in the order of the input.
 
     Raises:
         UnsupportedError: a set is not an ImageStar.
@@ -196,10 +191,10 @@ def _star_exact(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> Li
     # therefore need splitting, summed over the stars (no-op when disabled).
     count("n_uncertain", len(split_positions))
 
-    # Until a split, the predicate system is the input's: its token stays.
+    # Until a split, the predicate system is the input's.
     output_stars = [ImageStar._trusted(
         V_out, pad_star.C, pad_star.d, pad_star.predicate_lb, pad_star.predicate_ub,
-        rounding_radius=radius_out, token=pad_star.token)]
+        rounding_radius=radius_out)]
 
     if verbose and len(split_positions) > 0:
         logger.debug(f'There are splits at {len(split_positions)} local regions')
@@ -300,10 +295,9 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
 
     if new_pred_count == 0:
         # No window adds a variable or a row: the input's predicate system
-        # and its token stay.
+        # stays.
         return ImageStar._trusted(V_out, pad_star.C, pad_star.d, pad_star.predicate_lb,
-                                  pad_star.predicate_ub, rounding_radius=radius_out,
-                                  token=pad_star.token)
+                                  pad_star.predicate_ub, rounding_radius=radius_out)
     C_new = np.vstack(C_rows)
     d_new = np.array(d_rows, dtype=np.float64).reshape(-1, 1)
     C_combined = np.vstack([np.hstack([pad_star.C, np.zeros((pad_star.C.shape[0], new_pred_count))]),
@@ -316,7 +310,7 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
                         else np.vstack([pad_star.predicate_ub, new_pred_ub]))
 
     return ImageStar._trusted(V_out, C_combined, d_combined, pred_lb_combined, pred_ub_combined,
-                              rounding_radius=radius_out, token=next_token())
+                              rounding_radius=radius_out)
 
 
 def maxpool2d_zono_approx(layer: nn.MaxPool2d, sets: List[ImageZono], node: NodeInputs,
@@ -556,10 +550,10 @@ def _apply_padding_4d(layer: nn.MaxPool2d, input_star: ImageStar):
     valid[pad_h:pad_h + h, pad_w:pad_w + w] = True
 
     # The entries are copied, the predicate system is the input's: the
-    # radius goes with each entry and the token stays.
+    # radius goes with each entry.
     return ImageStar._trusted(
         V_pad, input_star.C, input_star.d, input_star.predicate_lb, input_star.predicate_ub,
-        rounding_radius=radius_pad, token=input_star.token), valid
+        rounding_radius=radius_pad), valid
 
 
 def _window_bounds_4d(pad_star: ImageStar, valid: np.ndarray):
@@ -785,9 +779,8 @@ def _step_split_4d(
         if rows:
             new_C = np.vstack([current_star.C, np.vstack(rows)])
             new_d = np.vstack([current_star.d, np.array(rhs).reshape(-1, 1)])
-            token = next_token()
         else:
-            new_C, new_d, token = current_star.C, current_star.d, current_star.token
+            new_C, new_d = current_star.C, current_star.d
 
         # The output entry of the window is the candidate's value, with the
         # largest radius of the window's candidates.
@@ -798,7 +791,7 @@ def _step_split_4d(
 
         output_stars.append(ImageStar._trusted(
             V_out, new_C, new_d, current_star.predicate_lb, current_star.predicate_ub,
-            rounding_radius=radius_out, token=token))
+            rounding_radius=radius_out))
 
     return output_stars
 

@@ -1039,7 +1039,7 @@ def test_ensure_finite_predicate_box_refuses_what_it_cannot_bound():
                      np.array([[1.0]]))
     # The public constructor refuses NaN, so the two stars with NaN are built
     # the way library code builds a star.
-    unchecked = dict(rounding_radius=np.zeros(1), token=0)
+    unchecked = dict(rounding_radius=np.zeros(1))
     nan_box = Star._trusted(np.array([[0.0, 1.0]]), np.zeros((0, 1)),
                             np.zeros((0, 1)), np.array([[np.nan]]),
                             np.array([[1.0]]), **unchecked)
@@ -1126,7 +1126,7 @@ def test_image_star_with_finite_predicate_box_gives_the_box_of_its_flat_star(
     gives, entry for entry, over the same arrays (V, C and d shared, the
     image shape, the rounding radius and the token kept), and leaves the
     input as it was. Catches a box solved on another set, an image star
-    rebuilt from copies or with a new token, and the input changed in
+    rebuilt from copies, and the input changed in
     place."""
     _, star = _finite_box_case(name)
     image = star.to_image_star(1, star.dim, 1)
@@ -1141,7 +1141,6 @@ def test_image_star_with_finite_predicate_box_gives_the_box_of_its_flat_star(
     assert out.V is image.V and out.C is image.C and out.d is image.d
     assert (out.height, out.width, out.num_channels) == (1, star.dim, 1)
     assert out.rounding_radius is image.rounding_radius
-    assert out.token == image.token
     assert (image.predicate_lb, image.predicate_ub) == box_before
 
 

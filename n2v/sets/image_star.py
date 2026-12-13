@@ -20,7 +20,7 @@ import numpy as np
 
 from n2v.sets._membership import images_as_rows
 from n2v.sets._rounding import radius_after_scaling
-from n2v.sets.base import ReachableSet, float64_copy, next_token
+from n2v.sets.base import ReachableSet, float64_copy
 from n2v.sets.star import Star
 
 from n2v.utils.ns_certificate import outward_center_radius
@@ -56,8 +56,6 @@ class ImageStar(ReachableSet):
         rounding_radius: One number per pixel, (H, W, C): how far rounding in
             the operations behind this set may have moved a point (0 for a
             set built by the public constructor)
-        token: The provenance token, an integer that marks the predicate
-            system this set is written over (see Star)
     """
 
     def __init__(
@@ -77,7 +75,7 @@ class ImageStar(ReachableSet):
         The arrays are checked and stored as float64 copies in C order, so
         the set does not change when the caller changes an array afterwards
         and its flat view never copies. The set gets a rounding radius of
-        zero and a new provenance token.
+        zero.
 
         Args:
             V: Basis matrix/tensor. Can be:
@@ -161,25 +159,25 @@ class ImageStar(ReachableSet):
                 raise ValueError(f"pred_ub size {predicate_ub.shape[0]} != nVar {n}")
 
         self._store(V, C, d, predicate_lb, predicate_ub,
-                    rounding_radius=np.zeros(V.shape[:3]), token=next_token())
+                    rounding_radius=np.zeros(V.shape[:3]))
 
     @classmethod
     def _trusted(cls, V: np.ndarray, C: np.ndarray, d: np.ndarray,
                  predicate_lb: Optional[np.ndarray], predicate_ub: Optional[np.ndarray], *,
-                 rounding_radius: np.ndarray, token: int) -> 'ImageStar':
+                 rounding_radius: np.ndarray) -> 'ImageStar':
         """An image star over these very arrays: no check and no copy.
 
         For library code whose arrays are its own, float64 and consistent:
         V (H, W, C, n + 1) in C order, C (rows, n), d (rows, 1), each
-        predicate bound (n, 1) or None. The rounding radius, (H, W, C), and
-        the provenance token are required, so that no caller drops them.
+        predicate bound (n, 1) or None. The rounding radius, (H, W, C), is
+        required, so that no caller drops it.
         """
         star = object.__new__(cls)
         star._store(V, C, d, predicate_lb, predicate_ub,
-                    rounding_radius=rounding_radius, token=token)
+                    rounding_radius=rounding_radius)
         return star
 
-    def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius, token) -> None:
+    def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius) -> None:
         """Set every attribute of an image star. Both constructors end here."""
         self.V = V
         self.height, self.width, self.num_channels = V.shape[:3]
@@ -190,7 +188,6 @@ class ImageStar(ReachableSet):
         self.predicate_lb = predicate_lb
         self.predicate_ub = predicate_ub
         self.rounding_radius = rounding_radius
-        self.token = token
         # State bounds (computed lazily)
         self.state_lb = None
         self.state_ub = None
@@ -219,8 +216,8 @@ class ImageStar(ReachableSet):
         The flat star over the same arrays, entries in the stored order
         (height, width, channel). Nothing is copied.
 
-        It is the same set, so it keeps the rounding radius and the
-        provenance token. Star.to_image_star goes back the same way.
+        It is the same set, so it keeps the rounding radius.
+        Star.to_image_star goes back the same way.
 
         Returns:
             Star object with 2D V matrix (H*W*C, nVar+1)
@@ -228,7 +225,7 @@ class ImageStar(ReachableSet):
         return Star._trusted(
             self.V.reshape(-1, self.V.shape[3]), self.C, self.d,
             self.predicate_lb, self.predicate_ub,
-            rounding_radius=self.rounding_radius.reshape(-1), token=self.token,
+            rounding_radius=self.rounding_radius.reshape(-1),
             state_lb=self.state_lb, state_ub=self.state_ub)
 
     def flatten_to_star(self) -> 'Star':
@@ -239,8 +236,8 @@ class ImageStar(ReachableSet):
         Use this when transitioning from convolutional to fully-connected layers.
 
         Note: This is different from to_star() which uses HWC ordering.
-        The rounding radius is reordered with the entries, and the
-        provenance token is kept. The kept state bounds are not passed on:
+        The rounding radius is reordered with the entries. The kept state
+        bounds are not passed on:
         they are in the stored order.
 
         Returns:
@@ -254,8 +251,7 @@ class ImageStar(ReachableSet):
 
         return Star._trusted(
             V_flat, self.C, self.d, self.predicate_lb, self.predicate_ub,
-            rounding_radius=self.rounding_radius.transpose(2, 0, 1).reshape(-1),
-            token=self.token)
+            rounding_radius=self.rounding_radius.transpose(2, 0, 1).reshape(-1))
 
     def get_image_shape(self) -> tuple:
         """Get image shape (height, width, channels)."""
@@ -603,7 +599,7 @@ class ImageStar(ReachableSet):
 
         The new arrays are computed in float64; their rounding is bounded
         and added to the rounding radius (n2v.sets._rounding). The predicate
-        system is unchanged, so the result keeps the provenance token.
+        system is unchanged.
 
         Args:
             W: dim factors, or a matrix (dim, dim)
@@ -649,7 +645,7 @@ class ImageStar(ReachableSet):
         radius = radius_after_scaling(W, b, magnitude, weight, flat.rounding_radius)
         return ImageStar._trusted(new_V.reshape(self.V.shape), self.C, self.d,
                                   self.predicate_lb, self.predicate_ub,
-                                  rounding_radius=radius.reshape(shape), token=self.token)
+                                  rounding_radius=radius.reshape(shape))
 
     def minkowski_sum(self, other: 'ImageStar') -> 'ImageStar':
         """

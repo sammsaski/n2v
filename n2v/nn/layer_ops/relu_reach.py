@@ -27,7 +27,6 @@ from typing import List, Optional
 from concurrent.futures import ProcessPoolExecutor
 from n2v.config import get_config, resolve_lp_solver
 from n2v.sets import Box, Star, Zono, Hexatope, Octatope
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.reachability.rule import NodeInputs, RuleOptions
@@ -58,7 +57,7 @@ _PHASE_QUERIES = (None, 'lp')
 
 def _preserve_imagestar_type(original: Star, new_star: Star) -> Star:
     """`new_star`, a flat star, in the image shape of `original` when that
-    is an ImageStar (its rounding radius and token are kept); otherwise
+    is an ImageStar (its rounding radius is kept); otherwise
     `new_star` itself."""
     if isinstance(original, ImageStar):
         return new_star.to_image_star(original.height, original.width, original.num_channels)
@@ -206,9 +205,7 @@ def _step_relu(I: Star, index: int, lp_solver: Optional[str] = None) -> List[Sta
       kept without a split when the other child is certified empty
       (`thin_neuron_side`).
 
-    Every returned star carries the rounding radius of `I`. A zeroed star
-    keeps the provenance token of `I`; the two pieces of a split (a new row
-    each) and a star with a sliver variable get a new one.
+    Every returned star carries the rounding radius of `I`.
 
     Args:
         I: The star.
@@ -273,13 +270,13 @@ def _step_relu(I: Star, index: int, lp_solver: Optional[str] = None) -> List[Sta
         new_V1[index, :] = 0
 
         S1 = Star._trusted(new_V1, new_C1, new_d1, I.predicate_lb, I.predicate_ub,
-                           rounding_radius=I.rounding_radius, token=next_token())
+                           rounding_radius=I.rounding_radius)
 
         # The piece x >= 0, where the output entry is x.
         new_C2 = np.vstack([I.C, -row])
         new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
         S2 = Star._trusted(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub,
-                           rounding_radius=I.rounding_radius, token=next_token())
+                           rounding_radius=I.rounding_radius)
 
         return [S1, S2]
 
@@ -307,9 +304,8 @@ def relu_star_approx(
     the slope a is raised by 2^-50 relative, which keeps the face on or
     above the vertex (u, u); and the right-hand side of the face is moved
     out by a bound on the rounding of its stored row over the predicate box
-    (`_apply_triangle_approx_multi`). The new variables bring rows, so a
-    star with a triangle gets a new provenance token; every star carries the
-    rounding radius of its input star, entry by entry.
+    (`_apply_triangle_approx_multi`). Every star carries the rounding radius
+    of its input star, entry by entry.
 
     Args:
         layer: The ReLU module of the node, or None. Not read.
@@ -656,21 +652,20 @@ def relu_box_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) ->
 
 def _reset_star_rows(I: Star, indices: np.ndarray) -> Star:
     """The star `I` with the entries `indices` set to 0 (their rows of the
-    center and the generators). The predicate system is that of `I`, so the
-    provenance token is kept; so is the rounding radius, in a zeroed entry
+    center and the generators). The predicate system is that of `I`, and so
+    is the rounding radius, in a zeroed entry
     as well: ReLU zeroes an entry whose stored value is at most 0, and the
     ReLU of the exact value lies within the radius of 0."""
     V = I.V.copy()
     V[indices, :] = 0
     return Star._trusted(V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                         rounding_radius=I.rounding_radius, token=I.token)
+                         rounding_radius=I.rounding_radius)
 
 
 def _with_radius(star: Star, radius: np.ndarray) -> Star:
-    """`star` with the rounding radius `radius`; its arrays and token are
-    kept."""
+    """`star` with the rounding radius `radius`; its arrays are kept."""
     return Star._trusted(star.V, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                         rounding_radius=radius, token=star.token)
+                         rounding_radius=radius)
 
 
 def _apply_triangle_approx_multi(
@@ -692,8 +687,8 @@ def _apply_triangle_approx_multi(
         ubs: An upper bound of each neuron over the stored star.
 
     Returns:
-        The star with the new variables and rows, a new provenance token and
-        the rounding radius of `I`.
+        The star with the new variables and rows and the rounding radius
+        of `I`.
 
     Raises:
         ValueError: a bound is not finite.
@@ -766,7 +761,7 @@ def _apply_triangle_approx_multi(
     new_pred_ub = np.vstack([I.predicate_ub, ubs.reshape(-1, 1)]) if I.predicate_ub is not None else None
 
     return Star._trusted(new_V, new_C, new_d, new_pred_lb, new_pred_ub,
-                         rounding_radius=I.rounding_radius, token=next_token())
+                         rounding_radius=I.rounding_radius)
 
 
 # ============================================================================

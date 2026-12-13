@@ -8,7 +8,7 @@ from typing import Optional, Tuple, Union, TYPE_CHECKING
 from n2v.sets._membership import points_as_rows
 from n2v.sets._rounding import (abs_times, midpoint_hull_error, radius_after_affine_map,
                                 radius_after_sum, widened)
-from n2v.sets.base import (ReachableSet, affine_operands, float64_copy, next_token,
+from n2v.sets.base import (ReachableSet, affine_operands, float64_copy,
                            refuse_unordered_bounds)
 from n2v.sets.image_star import ImageStar
 from n2v.sets.star import Star
@@ -361,7 +361,7 @@ class Zono(ReachableSet):
         pred_ub = np.ones((n_gens, 1))
 
         return Star._trusted(V_star, C, d, pred_lb, pred_ub,
-                             rounding_radius=self.rounding_radius, token=next_token())
+                             rounding_radius=self.rounding_radius)
 
     def to_image_zono(self, height: int, width: int, num_channels: int) -> 'ImageZono':
         """

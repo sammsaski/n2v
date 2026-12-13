@@ -257,7 +257,7 @@ def batchnorm_star_exact(
     """
     The image of each Star or ImageStar under the layer in evaluation mode,
     y = s x + t per channel: exact in real arithmetic, over the same
-    predicate system (the token is kept).
+    predicate system.
 
     Each entry is scaled by the float64 scale of its channel and the shift
     added to the center. The result is sound in floating point because its

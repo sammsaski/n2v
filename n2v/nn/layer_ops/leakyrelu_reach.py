@@ -29,7 +29,6 @@ import logging
 import numpy as np
 from typing import List, Optional
 from n2v.sets import Box, Star, Zono
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.config import resolve_lp_solver
@@ -264,20 +263,20 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, own: np.ndarray,
         scaled = _scale_rows(I, [index], gamma, own)
 
         S1 = Star._trusted(scaled.V, new_C1, new_d1, I.predicate_lb, I.predicate_ub,
-                           rounding_radius=scaled.rounding_radius, token=next_token())
+                           rounding_radius=scaled.rounding_radius)
 
         # Case 2: x[index] >= 0 (active) — add constraint -V*alpha <= c, keep V
         new_C2 = np.vstack([I.C, -V_row])
         new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
         S2 = Star._trusted(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub,
-                           rounding_radius=I.rounding_radius, token=next_token())
+                           rounding_radius=I.rounding_radius)
 
         return [S1, S2]
 
 
 def _scale_rows(I: Star, rows, gamma: float, own: np.ndarray) -> Star:
     """`I` with the entries `rows` scaled by gamma (center and generators),
-    over the same predicate system, so with the token of `I`. The rounding
+    over the same predicate system. The rounding
     of the products, `own` per entry (`_scaling_rounding`), is added to the
     radius of those entries.
 
@@ -292,7 +291,7 @@ def _scale_rows(I: Star, rows, gamma: float, own: np.ndarray) -> Star:
     radius = I.rounding_radius.copy()
     radius[rows] = _add_dir(radius[rows], own[rows], 1.0)
     return Star._trusted(new_V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                         rounding_radius=radius, token=I.token)
+                         rounding_radius=radius)
 
 
 def _scaling_rounding(gamma: float, magnitude: np.ndarray, weight: float) -> np.ndarray:
@@ -307,20 +306,20 @@ def _scaling_rounding(gamma: float, magnitude: np.ndarray, weight: float) -> np.
 
 def _with_carried_radius(I: Star, gamma: float) -> Star:
     """`I` with its radius multiplied by max(1, |gamma|) (`_carried_radius`),
-    over the same arrays and with the same token: the radius every entry of
+    over the same arrays: the radius every entry of
     the result starts from."""
     return Star._trusted(I.V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                         rounding_radius=_carried_radius(I.rounding_radius, gamma), token=I.token)
+                         rounding_radius=_carried_radius(I.rounding_radius, gamma))
 
 
 def _with_radius_of(sliver: Star, I: Star, rows, own: np.ndarray) -> Star:
     """The star `sliver` that `phase_sliver_star` built from `I` (radius 0),
     with the radius of `I` and the rounding `own` of the entries `rows` it
-    scaled by gamma. It has a new variable, so it keeps its own new token."""
+    scaled by gamma."""
     radius = I.rounding_radius.copy()
     radius[rows] = _add_dir(radius[rows], own[rows], 1.0)
     return Star._trusted(sliver.V, sliver.C, sliver.d, sliver.predicate_lb, sliver.predicate_ub,
-                         rounding_radius=radius, token=sliver.token)
+                         rounding_radius=radius)
 
 
 def leakyrelu_star_approx(
@@ -586,7 +585,7 @@ def _apply_leakyrelu_approx_multi(
     new_pred_ub = np.vstack([I.predicate_ub, y_ub.reshape(-1, 1)]) if I.predicate_ub is not None else None
 
     return Star._trusted(new_V, new_C, new_d, new_pred_lb, new_pred_ub,
-                         rounding_radius=I.rounding_radius, token=next_token())
+                         rounding_radius=I.rounding_radius)
 
 
 def leakyrelu_zono_approx(layer, sets: List[Zono], node: NodeInputs, options: RuleOptions) -> List[Zono]:

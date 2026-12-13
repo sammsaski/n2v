@@ -572,7 +572,7 @@ def _radius_star():
     return Star._trusted(np.array([[0.0, 2.0 ** -10], [0.0, 0.0]]),
                          np.array([[1.0], [-1.0]]), np.array([[1.0], [1.0]]),
                          np.array([[-1.0]]), np.array([[1.0]]),
-                         rounding_radius=np.full(2, 0.5), token=0)
+                         rounding_radius=np.full(2, 0.5))
 
 
 def _group_softmax(n):

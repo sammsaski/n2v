@@ -5,8 +5,7 @@ Every entry of the output is one entry of the input, so every rule here moves
 the rows of the center and of the generators, and the entries of the rounding
 radius with them, and leaves the predicate system as it is: the rules are
 exact, and they do no arithmetic, so the result holds the exact image of the
-exact input whenever the input held the exact input. A star keeps its
-provenance token.
+exact input whenever the input held the exact input.
 
 An image set carries its shape, so every permutation that keeps the batch
 axis in front is answered. A flat set carries none: it is answered from the
@@ -76,7 +75,7 @@ def transpose_star_exact(layer, sets: List, node: NodeInputs, options: RuleOptio
     """Transpose of stars and image stars: the exact image.
 
     The rows of the basis and the entries of the rounding radius move
-    together; the constraint rows, the predicate bounds and the token stay.
+    together; the constraint rows and the predicate bounds stay.
     The rule does no arithmetic, so the result carries the input's radius,
     moved, and holds every point the input held.
 
@@ -115,12 +114,12 @@ def transpose_star_exact(layer, sets: List, node: NodeInputs, options: RuleOptio
             radius_hwc = np.transpose(np.transpose(radius_chw, spatial), (1, 2, 0))
             output_sets.append(ImageStar._trusted(
                 np.ascontiguousarray(V_hwc), s.C, s.d, s.predicate_lb, s.predicate_ub,
-                rounding_radius=np.ascontiguousarray(radius_hwc), token=s.token))
+                rounding_radius=np.ascontiguousarray(radius_hwc)))
         else:
             order = _flat_order(layer, node, s)
             output_sets.append(Star._trusted(
                 s.V[order], s.C, s.d, s.predicate_lb, s.predicate_ub,
-                rounding_radius=s.rounding_radius[order], token=s.token))
+                rounding_radius=s.rounding_radius[order]))
     return output_sets
 
 

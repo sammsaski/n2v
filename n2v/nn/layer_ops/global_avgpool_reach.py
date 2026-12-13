@@ -33,7 +33,7 @@ def global_avgpool_star_exact(
     Every channel of the result is the mean of that channel over the height
     and the width. The center and every generator take the same mean, so
     the result is an ImageStar of one pixel over the input's predicate
-    variables, rows and bounds, and it keeps the input's provenance token.
+    variables, rows and bounds.
 
     Args:
         layer: nn.AdaptiveAvgPool2d, whose output size is read as torch
@@ -208,7 +208,7 @@ def _global_avgpool_imagestar(input_star: ImageStar) -> ImageStar:
     V_out[0, 0, c, k] = mean(V[:, :, c, k])
 
     The predicate system is unchanged, so the result shares the input's
-    rows and bounds and keeps its provenance token.
+    rows and bounds.
     """
     _require_pixels(input_star)
     V = input_star.V  # (H, W, C, nVar+1)
@@ -227,7 +227,6 @@ def _global_avgpool_imagestar(input_star: ImageStar) -> ImageStar:
         input_star.predicate_lb,
         input_star.predicate_ub,
         rounding_radius=radius,
-        token=input_star.token,
     )
 
 

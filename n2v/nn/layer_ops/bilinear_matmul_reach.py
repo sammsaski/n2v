@@ -309,7 +309,7 @@ def matmul_star_approx(
     Each star is reduced to the interval of every entry, as `options.ranges`
     says, widened by its rounding radius. Returns, for each pair, the box of
     the interval product as a Star over new predicate variables
-    (`Star.fresh_from_bounds`), with a new token: an enclosure of
+    (`Star.fresh_from_bounds`): an enclosure of
     `scale * (x @ y)` over every member x and y, which keeps no variable of
     the operands. The ends are rounded outward (module docstring), so the
     result holds the product of the exact sets, and its rounding radius is

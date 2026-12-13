@@ -29,7 +29,7 @@ from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows,
                                      finite_predicate_box)
 from n2v.sets._rounding import (AffineMapRounding, abs_times, abs_times_stacked,
                                 radius_after_sum, sum_rounding_error, widened)
-from n2v.sets.base import ReachableSet, affine_operands, float64_copy, next_token
+from n2v.sets.base import ReachableSet, affine_operands, float64_copy
 from n2v.sets.volume import VolumeEstimate, star_volume
 
 # Import utility modules
@@ -91,11 +91,6 @@ class Star(ReachableSet):
         rounding_radius: One number per entry: how far rounding in the
             operations behind this star may have moved a point (0 for a star
             built by the public constructor)
-        token: The provenance token, an integer that marks the predicate
-            system this star is written over. Two stars with the same token
-            have the same predicate variables, with the same rows and the
-            same box. An affine map and a change of shape keep the token;
-            a cut, a sum, a hull and every new star get a new one.
         relax_meta: Per-neuron triangle-relaxation metadata (optional; set by the
             refinement reach, ``None`` otherwise). Pure data, no geometric effect.
         fixed: Refinement-search provenance -- the fixed neuron phases that
@@ -120,7 +115,7 @@ class Star(ReachableSet):
 
         The arrays are checked and stored as float64 copies, so the star does
         not change when the caller changes an array afterwards. The star gets
-        a rounding radius of zero and a new provenance token.
+        a rounding radius of zero.
 
         Args:
             V: Basic matrix [c v1 v2 ... vn], (dim, n + 1)
@@ -193,29 +188,29 @@ class Star(ReachableSet):
                 raise ValueError(f"State ub size doesn't match dimension {V.shape[0]}")
 
         self._store(V, C, d, predicate_lb, predicate_ub,
-                    rounding_radius=np.zeros(V.shape[0]), token=next_token(),
+                    rounding_radius=np.zeros(V.shape[0]),
                     state_lb=state_lb, state_ub=state_ub, relax_meta=relax_meta)
 
     @classmethod
     def _trusted(cls, V: np.ndarray, C: np.ndarray, d: np.ndarray,
                  predicate_lb: Optional[np.ndarray], predicate_ub: Optional[np.ndarray], *,
-                 rounding_radius: np.ndarray, token: int,
+                 rounding_radius: np.ndarray,
                  state_lb: Optional[np.ndarray] = None, state_ub: Optional[np.ndarray] = None,
                  relax_meta: Optional[list] = None) -> 'Star':
         """A star over these very arrays: no check and no copy.
 
         For library code whose arrays are its own, float64 and consistent:
         V (dim, n + 1), C (rows, n), d (rows, 1), each predicate bound (n, 1)
-        or None. The rounding radius (dim entries) and the provenance token
-        are required, so that no caller drops them.
+        or None. The rounding radius (dim entries) is required, so that no
+        caller drops it.
         """
         star = object.__new__(cls)
         star._store(V, C, d, predicate_lb, predicate_ub,
-                    rounding_radius=rounding_radius, token=token,
+                    rounding_radius=rounding_radius,
                     state_lb=state_lb, state_ub=state_ub, relax_meta=relax_meta)
         return star
 
-    def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius, token,
+    def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius,
                state_lb=None, state_ub=None, relax_meta=None) -> None:
         """Set every attribute of a star. Both constructors end here."""
         self.V = V
@@ -228,7 +223,6 @@ class Star(ReachableSet):
         self.state_lb = state_lb
         self.state_ub = state_ub
         self.rounding_radius = rounding_radius
-        self.token = token
         # What the refinement search keeps on a star. Data only: no geometric
         # operation reads it, and all of it is None unless n2v.refine sets it.
         self.relax_meta = relax_meta
@@ -308,7 +302,7 @@ class Star(ReachableSet):
         float64. The rounding of that computation is bounded and added to
         the rounding radius (n2v.sets._rounding), so the result with its
         radius holds the exact image. The predicate system is unchanged and
-        shared with this star, so the result keeps the provenance token.
+        shared with this star.
 
         The bound needs the largest size of each predicate variable. A star
         with a finite predicate box has it at hand. A star without one pays
@@ -379,7 +373,7 @@ class Star(ReachableSet):
         radii = rounding.radius_each(magnitudes, weights,
                                      np.column_stack([star.rounding_radius for star in stars]))
         return [Star._trusted(new_V, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                              rounding_radius=radii[:, j].copy(), token=star.token)
+                              rounding_radius=radii[:, j].copy())
                 for j, (star, new_V) in enumerate(zip(stars, new_Vs))]
 
     @staticmethod
@@ -483,7 +477,7 @@ class Star(ReachableSet):
                                   self.rounding_radius, other.rounding_radius)
         return Star._trusted(new_V, new_C, new_d, side("predicate_lb", -np.inf),
                              side("predicate_ub", np.inf),
-                             rounding_radius=radius, token=next_token())
+                             rounding_radius=radius)
 
     def intersect_half_space(self, H: np.ndarray, g: np.ndarray) -> 'Star':
         """
@@ -525,7 +519,7 @@ class Star(ReachableSet):
         new_C = np.vstack([self.C, H_alpha])
         new_d = np.vstack([self.d, g_alpha.reshape(-1, 1)])
         return Star._trusted(self.V, new_C, new_d, self.predicate_lb, self.predicate_ub,
-                             rounding_radius=self.rounding_radius, token=next_token())
+                             rounding_radius=self.rounding_radius)
 
     def convex_hull(self, other: 'Star') -> 'Star':
         """
@@ -645,7 +639,7 @@ class Star(ReachableSet):
 
         radius = np.maximum(self.rounding_radius, other.rounding_radius)
         return Star._trusted(new_V, new_C, new_d, pred_lb, pred_ub,
-                             rounding_radius=radius, token=next_token())
+                             rounding_radius=radius)
 
     # ======================== Bounds Computation ========================
 
@@ -1442,7 +1436,7 @@ class Star(ReachableSet):
             self.V, np.vstack([self.C, G, -G]),
             np.concatenate([self.d.reshape(-1), upper, lower]).reshape(-1, 1),
             self.predicate_lb, self.predicate_ub,
-            rounding_radius=self.rounding_radius, token=next_token())
+            rounding_radius=self.rounding_radius)
         return not cut.is_empty(lp_solver=lp_solver)
 
     # ======================== Conversion Methods ========================
@@ -1455,7 +1449,7 @@ class Star(ReachableSet):
         """
         The same set as an image star: the entries are read in the order
         (height, width, channel). The arrays are shared, and the rounding
-        radius and the provenance token are kept.
+        radius is kept.
 
         Args:
             height: Image height
@@ -1477,7 +1471,7 @@ class Star(ReachableSet):
         return ImageStar._trusted(
             self.V.reshape(shape + (self.nVar + 1,)), self.C, self.d,
             self.predicate_lb, self.predicate_ub,
-            rounding_radius=self.rounding_radius.reshape(shape), token=self.token)
+            rounding_radius=self.rounding_radius.reshape(shape))
 
     # ======================== Utility Methods ========================
 
@@ -1571,7 +1565,7 @@ class Star(ReachableSet):
             return lb, ub
         identity = np.hstack([np.zeros((self.nVar, 1)), np.eye(self.nVar)])
         predicate_points = Star._trusted(identity, self.C, self.d, lb.reshape(-1, 1), ub.reshape(-1, 1),
-                                         rounding_radius=np.zeros(self.nVar), token=next_token())
+                                         rounding_radius=np.zeros(self.nVar))
         tight_lb, tight_ub = predicate_points.bounds()
         tight_lb, tight_ub = np.maximum(lb, tight_lb), np.minimum(ub, tight_ub)
         if np.any(tight_lb > tight_ub):

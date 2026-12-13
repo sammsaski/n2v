@@ -372,11 +372,10 @@ def _radius_input(kind):
         s = ImageStar(_RADIUS_V.reshape(H, W, C, 3), *no_rows, lb, ub, H, W, C)
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb,
                                   s.predicate_ub,
-                                  rounding_radius=_RADIUS.reshape(H, W, C),
-                                  token=s.token)
+                                  rounding_radius=_RADIUS.reshape(H, W, C))
     s = Star(_RADIUS_V, *no_rows, lb, ub)
     return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                         rounding_radius=_RADIUS.copy(), token=s.token)
+                         rounding_radius=_RADIUS.copy())
 
 
 def _radius_true_output(s):

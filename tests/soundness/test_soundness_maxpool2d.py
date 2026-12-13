@@ -884,7 +884,7 @@ def test_maxpool_exact_holds_every_output_within_unequal_radii(case):
     radius = np.zeros((1, 2, 2))
     radius[0, :, channel] = radii
     star = ImageStar._trusted(V, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                              rounding_radius=radius, token=star.token)
+                              rounding_radius=radius)
     out = maxpool2d_star_exact(nn.MaxPool2d((1, 2)), [star], NodeInputs(), RuleOptions())
     tests = [rational.Membership(rational.star(s)) for s in out]
     for a in (Fraction(k, 2) for k in range(-2, 3)):

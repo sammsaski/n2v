@@ -954,8 +954,7 @@ def test_pow_holds_the_image_of_a_rounding_radius_wide_against_the_value():
     # the way library code builds one.
     star = Star._trusted(np.array([[1.0, 0.0], [1.0, 0.25]]), np.zeros((0, 1)),
                          np.zeros((0, 1)), np.array([[-1.0]]),
-                         np.array([[1.0]]), rounding_radius=np.array([0.5, 0.5]),
-                         token=0)
+                         np.array([[1.0]]), rounding_radius=np.array([0.5, 0.5]))
     (out,) = _direct("Star", [star], 3)
     computed = rational.star(out)
     for x in itertools.product((Fraction(1, 2), Fraction(3, 2)),
@@ -1003,7 +1002,7 @@ def test_pow_star_approx_refuses_a_rounding_radius_beyond_float64():
     # the way library code builds one.
     star = Star._trusted(np.array([[2.0]]), np.zeros((0, 0)), np.zeros((0, 1)),
                          np.zeros((0, 1)), np.zeros((0, 1)),
-                         rounding_radius=np.array([1e300]), token=0)
+                         rounding_radius=np.array([1e300]))
     with pytest.raises(ValueError, match=r"x \*\* 3 on entry 0"):
         _direct("Star", [star], 3)
 

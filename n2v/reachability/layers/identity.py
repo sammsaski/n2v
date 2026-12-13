@@ -2,7 +2,7 @@
 Identity: the layer that returns its input.
 
 Every rule returns the input sets, the same objects: the image is exact, and
-each set keeps its rounding radius and its provenance token.
+each set keeps its rounding radius.
 """
 
 from typing import List

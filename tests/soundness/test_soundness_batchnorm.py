@@ -47,7 +47,6 @@ from n2v.errors import ModelError
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.reachability.rule import NodeInputs
 from n2v.sets import Box, Star, Zono
-from n2v.sets.base import next_token
 from n2v.sets.halfspace import HalfSpace
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -1259,7 +1258,7 @@ def test_batchnorm_widens_the_input_radius_by_the_error_of_the_scale():
     radius = np.array([1.0])
     points = {"Star": Star._trusted(np.zeros((1, 1)), np.zeros((0, 0)),
                                     np.zeros((0, 1)), None, None,
-                                    rounding_radius=radius, token=next_token()),
+                                    rounding_radius=radius),
               "Zono": Zono._trusted(np.zeros((1, 1)), np.zeros((1, 0)),
                                     rounding_radius=radius)}
     for kind, point in points.items():

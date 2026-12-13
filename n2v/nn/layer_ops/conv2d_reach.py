@@ -200,7 +200,7 @@ def conv2d_star_exact(
 
     The center is convolved and takes the bias, each generator is convolved
     without it, and the predicate system (variables, rows and bounds) is
-    the input's, so each result keeps the input's provenance token. A star
+    the input's. A star
     whose predicate box is not finite is answered too; an entry fed by a
     variable without a finite bound then gets the radius +inf. A layer
     without input channels maps an image without channels to the shape of
@@ -265,7 +265,7 @@ def _conv2d_imagestar_4d(layer: nn.Conv2d, input_star: ImageStar) -> ImageStar:
     Every column of V, (H, W, C, nVar + 1), is convolved without the bias
     in float64 (map_basis_columns), and the bias is added to the center
     column. The result is built over the input's predicate system, with
-    the rounding radius of the arithmetic and the input's token.
+    the rounding radius of the arithmetic.
 
     Args:
         layer: The nn.Conv2d
@@ -290,10 +290,9 @@ def _conv2d_imagestar_4d(layer: nn.Conv2d, input_star: ImageStar) -> ImageStar:
     radius = _rounding_radius(layer, weight, bias, magnitude.reshape(V.shape[:3]), weight_sum,
                               input_star.rounding_radius)
 
-    # The predicate system is the input's, so the result keeps its token.
+    # The predicate system is the input's.
     return ImageStar._trusted(V_out, input_star.C, input_star.d, input_star.predicate_lb,
-                              input_star.predicate_ub, rounding_radius=radius,
-                              token=input_star.token)
+                              input_star.predicate_ub, rounding_radius=radius)
 
 
 def conv2d_zono_exact(layer: nn.Conv2d, sets: List[ImageZono], node: NodeInputs,

@@ -219,12 +219,12 @@ def _map_columns(layer: nn.Conv1d, weight: torch.Tensor, bias: Optional[np.ndarr
 
 
 def _star_image(layer, weight, bias, s: Star, length: int, l_out: int) -> Star:
-    """The image of a star: the same predicate, so it keeps the token."""
+    """The image of a star, over the same predicate."""
     V = _map_columns(layer, weight, bias, s.V, length, "star")
     magnitude, set_weight = s._term_magnitude()
     radius = _radius(layer, weight, bias, magnitude, set_weight, s.rounding_radius, length, l_out)
     return Star._trusted(V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                         rounding_radius=radius, token=s.token)
+                         rounding_radius=radius)
 
 
 def _zono_image(layer, weight, bias, s: Zono, length: int, l_out: int) -> Zono:
@@ -305,8 +305,8 @@ def conv1d_star_exact(layer: nn.Conv1d, sets: List[Star], node: NodeInputs,
     The image of each star under the convolution: exact in real arithmetic.
 
     The center and every generator are convolved, the bias is added to the
-    center, and the predicate is the input's (so the result keeps its
-    token). In floating point the result holds the exact image within its
+    center, and the predicate is the input's. In floating point the result
+    holds the exact image within its
     rounding radius: the radius of the input carried through the
     convolution with the absolute weights, plus a bound on the rounding of
     the convolution (module docstring). The radius is infinite in an entry

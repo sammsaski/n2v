@@ -17,7 +17,6 @@ from typing import List, Optional
 
 from n2v.sets import Box, ImageStar, ImageZono, Star, Zono
 from n2v.sets._rounding import widened
-from n2v.sets.base import next_token
 from n2v.reachability.layers._phases import phase_range
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.utils.ns_certificate import _add_dir
@@ -246,7 +245,7 @@ def _sign_single_star_approx(I: Star, lp_solver: Optional[str] = None) -> Option
     if m == 0:
         # All constant -- apply sign directly
         return Star._trusted(V1, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                             rounding_radius=np.zeros(N), token=I.token)
+                             rounding_radius=np.zeros(N))
 
     V2 = np.zeros((N, m))
     for i, idx in enumerate(varying_map):
@@ -273,7 +272,7 @@ def _sign_single_star_approx(I: Star, lp_solver: Optional[str] = None) -> Option
     new_pred_ub = np.vstack([I.predicate_ub, y_hi.reshape(-1, 1)]) if I.predicate_ub is not None else None
 
     return Star._trusted(new_V, new_C, new_d, new_pred_lb, new_pred_ub,
-                         rounding_radius=np.zeros(N), token=next_token())
+                         rounding_radius=np.zeros(N))
 
 
 def _tie_rows(I: Star, varying: np.ndarray, lbs: np.ndarray, ubs: np.ndarray):
@@ -362,8 +361,7 @@ def _sign_exact_single(I: Star, lp_solver: Optional[str] = None) -> List[Star]:
         new_V = np.zeros_like(star.V)
         new_V[:, 0] = star_signs
         output.append(Star._trusted(new_V, star.C, star.d, star.predicate_lb,
-                                    star.predicate_ub, rounding_radius=np.zeros(N),
-                                    token=star.token))
+                                    star.predicate_ub, rounding_radius=np.zeros(N)))
 
     return output
 
@@ -418,7 +416,7 @@ def _step_sign(
         return Star._trusted(I.V, np.vstack([I.C] + [rows_C[k] for k in kept]),
                              np.vstack([I.d] + [rows_d[k] for k in kept]),
                              I.predicate_lb, I.predicate_ub,
-                             rounding_radius=I.rounding_radius, token=next_token())
+                             rounding_radius=I.rounding_radius)
 
     children = []
     if lo < 0:

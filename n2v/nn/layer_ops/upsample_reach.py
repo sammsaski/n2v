@@ -235,8 +235,7 @@ def upsample_star_exact(layer: nn.Module, sets: List, node: NodeInputs,
                         options: RuleOptions) -> List:
     """The exact image of each ImageStar under the block copy of nearest
     upsampling: V copied by blocks along height and width, the predicate
-    system (C, d and the predicate bounds) kept with the input's provenance
-    token.
+    system (C, d and the predicate bounds) kept.
 
     Sound in floating point: a copy does no arithmetic, so every stored entry
     of the result is a stored entry of the input, and the rounding radius of
@@ -277,8 +276,7 @@ def upsample_star_exact(layer: nn.Module, sets: List, node: NodeInputs,
             output_star = ImageStar._trusted(
                 _repeat_blocks(star.V, scale_h, scale_w),
                 star.C, star.d, star.predicate_lb, star.predicate_ub,
-                rounding_radius=_repeat_blocks(star.rounding_radius, scale_h, scale_w),
-                token=star.token)
+                rounding_radius=_repeat_blocks(star.rounding_radius, scale_h, scale_w))
             output_stars.append(output_star)
         elif isinstance(star, Star):
             raise NotImplementedError(

@@ -56,7 +56,6 @@ from n2v.nn.layer_ops.sigmoid_reach import (SIGMOID, sigmoid_box_exact,
                                             sigmoid_zono_approx)
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -513,7 +512,7 @@ def _with_a_radius(kind):
         input_set = Star._trusted(
             np.column_stack([c, g]), np.array([[1.0], [-1.0]]),
             np.ones((2, 1)), -np.ones((1, 1)), np.ones((1, 1)),
-            rounding_radius=radius, token=next_token())
+            rounding_radius=radius)
     else:
         input_set = Zono._trusted(c.reshape(-1, 1), g.reshape(-1, 1),
                                   rounding_radius=radius)
@@ -554,7 +553,7 @@ def test_sigmoid_below_zero_with_a_rounding_radius_holds_the_exact_inputs():
     g = np.array([0.0, 0.2])
     star = Star._trusted(np.column_stack([c, g]), np.array([[1.0], [-1.0]]),
                          np.ones((2, 1)), -np.ones((1, 1)), np.ones((1, 1)),
-                         rounding_radius=radius, token=next_token())
+                         rounding_radius=radius)
     inputs = [[Fraction(ci) + Fraction(gi) * a + s * Fraction(ri)
                for ci, gi, s, ri in zip(c, g, signs, radius)]
               for a in (-1, 0, 1) for signs in _cartesian((-1, 1), repeat=2)]

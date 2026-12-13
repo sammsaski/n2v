@@ -59,7 +59,6 @@ from n2v.reachability.layers.cos import cos_box_exact, cos_star_approx, cos_zono
 from n2v.reachability.layers.sin import sin_box_exact, sin_star_approx, sin_zono_approx
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Star, Zono
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -640,8 +639,7 @@ def test_sin_carries_the_rounding_radius_of_its_input(kind):
         lo = hi = Fraction(3, 4)
         input_set = Star._trusted(
             np.array([[0.75, 0.0]]), np.zeros((0, 1)), np.zeros((0, 1)),
-            -np.ones((1, 1)), np.ones((1, 1)), rounding_radius=np.array([r]),
-            token=next_token())
+            -np.ones((1, 1)), np.ones((1, 1)), rounding_radius=np.array([r]))
     what = f"Sin on the {kind} of radius {r}"
     out = reach_one_layer(OnnxFunction("Sin"), [input_set], "approx", what)
     assert len(out) == 1, f"{what}: {len(out)} sets for one input set"

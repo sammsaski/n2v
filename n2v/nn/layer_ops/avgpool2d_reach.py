@@ -212,9 +212,8 @@ def avgpool2d_star_exact(
     The image of each ImageStar under the pool, exact in real arithmetic.
 
     The center and every generator are pooled; the rows and the predicate
-    bounds are the input's (shared), so the result keeps the input's
-    provenance token. An image without channels gives the pooled image
-    shape without channels.
+    bounds are the input's (shared). An image without channels gives the
+    pooled image shape without channels.
 
     Sound in floating point: the rounding of the window sums and the
     divisions, bounded per entry from the term magnitude of the input, and
@@ -267,10 +266,9 @@ def _avgpool2d_imagestar_4d(layer: nn.AvgPool2d, input_star: ImageStar) -> Image
     magnitude, weight = input_star.to_star()._term_magnitude()
     radius = _pooled_radius(layer, magnitude.reshape(input_star.get_image_shape()), weight,
                             input_star.rounding_radius)
-    # The predicate system is the input's, so the result keeps its token.
+    # The predicate system is the input's.
     return ImageStar._trusted(V_out, input_star.C, input_star.d, input_star.predicate_lb,
-                              input_star.predicate_ub, rounding_radius=radius,
-                              token=input_star.token)
+                              input_star.predicate_ub, rounding_radius=radius)
 
 
 def avgpool2d_zono_exact(layer: nn.AvgPool2d, sets: List[ImageZono], node: NodeInputs,

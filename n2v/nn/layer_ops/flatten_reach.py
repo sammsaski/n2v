@@ -13,8 +13,7 @@ is. The axes are read only to refuse those that do not fit the image's
 tensor.
 
 No rule computes anything: the result moves the entries of its input, the
-rounding radius moves with them, and a star keeps its predicate and its
-provenance token.
+rounding radius moves with them, and a star keeps its predicate.
 """
 
 import torch.nn as nn
@@ -108,7 +107,7 @@ def flatten_star_exact(layer: nn.Flatten, sets: List[Star], node: NodeInputs,
             it).
 
     Sound in floating point: the entries, the predicate and the rounding
-    radius are moved, never computed, and the token is kept.
+    radius are moved, never computed.
     """
     _refuse_image_sets('flatten_star_exact', sets, own=ImageStar)
     output_stars = []

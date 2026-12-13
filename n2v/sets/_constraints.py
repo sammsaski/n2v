@@ -43,8 +43,7 @@ import numpy as np
 
 from n2v.profiling import count
 from n2v.sets._rounding import abs_times, radius_after_affine_map
-from n2v.sets.base import (affine_operands, float64_copy, next_token,
-                           refuse_unordered_bounds)
+from n2v.sets.base import affine_operands, float64_copy, refuse_unordered_bounds
 from n2v.sets.star import Star
 from n2v.utils.lpsolver import confirm_infeasible, lp_bounds
 from n2v.utils.ns_certificate import (_add_dir, _div_dir, outward_center_radius,
@@ -762,7 +761,7 @@ def kernel_star(center: np.ndarray, generators: np.ndarray, system: ConstraintSy
     C, d = system.to_matrix_form()
     V = np.hstack([center.reshape(-1, 1), generators])
     return Star._trusted(V, C, d.reshape(-1, 1), box[0].reshape(-1, 1).copy(), box[1].reshape(-1, 1).copy(),
-                         rounding_radius=rounding_radius, token=next_token())
+                         rounding_radius=rounding_radius)
 
 
 def interval_bounds(center: np.ndarray, generators: np.ndarray,

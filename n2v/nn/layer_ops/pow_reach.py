@@ -56,7 +56,6 @@ from typing import List, Optional
 from n2v.errors import UnsupportedError
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star, Zono, Box
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
@@ -281,7 +280,7 @@ def _pow_single_star(I: Star, p: int, lp_solver: str) -> Optional[Star]:
     if m == 0:
         # The predicate system is the input's.
         return Star._trusted(new_V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                             rounding_radius=radius, token=I.token)
+                             rounding_radius=radius)
 
     C_old = (np.asarray(I.C, dtype=np.float64).reshape(-1, n)
              if np.asarray(I.C).size else np.zeros((0, n)))
@@ -351,7 +350,7 @@ def _pow_single_star(I: Star, p: int, lp_solver: str) -> Optional[Star]:
     new_plb = np.vstack([plb, z_lb.reshape(-1, 1)])
     new_pub = np.vstack([pub, z_ub.reshape(-1, 1)])
     return Star._trusted(new_V, new_C, new_d, new_plb, new_pub,
-                         rounding_radius=radius, token=next_token())
+                         rounding_radius=radius)
 
 
 def _relaxation_rows(l, u, c, fl, fu, dfl, dfu, secant, p, even, tangents):

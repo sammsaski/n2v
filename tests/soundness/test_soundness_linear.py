@@ -63,7 +63,6 @@ from onnx import helper
 from n2v.errors import UnsupportedError
 from n2v.nn import NeuralNetwork
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
-from n2v.sets.base import next_token
 from n2v.sets.hexatope import DifferenceConstraintSystem
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -860,7 +859,7 @@ def _with_radius(s, radius):
     """The Star or Zono `s` over the same arrays, carrying `radius`."""
     if type(s) is Star:
         return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                             rounding_radius=radius, token=next_token())
+                             rounding_radius=radius)
     return Zono._trusted(s.c, s.V, rounding_radius=radius)
 
 

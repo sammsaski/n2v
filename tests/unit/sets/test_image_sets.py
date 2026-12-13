@@ -402,13 +402,12 @@ class TestImageStarSharedMethods:
             assert np.all(low <= lb) and np.all(high >= lb + 0.5)
         assert image.state_lb is None and image.state_ub is None
 
-    def test_the_flat_star_shares_the_arrays_and_keeps_the_token(self):
+    def test_the_flat_star_shares_the_arrays(self):
         _, image = self._image()
         flat = image.to_star()
         assert isinstance(flat, Star) and flat.V.shape == (12, 13)
         assert np.shares_memory(flat.V, image.V)
         assert flat.C is image.C and flat.d is image.d
-        assert flat.token == image.token
         np.testing.assert_array_equal(flat.V[:, 0], image.V[..., 0].reshape(-1))
 
     def test_is_empty_answers_as_the_flat_star(self):

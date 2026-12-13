@@ -3,8 +3,7 @@ Negation: the image of a set under x -> -x.
 
 The map is linear, so every rule here is exact. Multiplying by -1 is exact in
 floating point too: no rule rounds, and each result carries the input's
-rounding radius unchanged. A star keeps its provenance token, since its
-predicate system is the same.
+rounding radius unchanged. A star keeps its predicate system.
 """
 
 from typing import List
@@ -19,8 +18,7 @@ from n2v.sets.image_zono import ImageZono
 
 def neg_star_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) -> List:
     """Negation of stars and image stars: the center and every generator
-    change sign; the predicate system, the rounding radius and the token
-    stay.
+    change sign; the predicate system and the rounding radius stay.
 
     Args:
         layer: Not read.
@@ -36,11 +34,11 @@ def neg_star_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) ->
         if isinstance(s, ImageStar):
             output.append(ImageStar._trusted(
                 -s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                rounding_radius=s.rounding_radius, token=s.token))
+                rounding_radius=s.rounding_radius))
         else:
             output.append(Star._trusted(
                 -s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                rounding_radius=s.rounding_radius, token=s.token))
+                rounding_radius=s.rounding_radius))
     return output
 
 

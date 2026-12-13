@@ -45,7 +45,6 @@ import torch
 
 from n2v.sets import Box, Star, Zono
 from n2v.sets._rounding import abs_times
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
@@ -260,7 +259,7 @@ def _one_star(trig: Trig, I: Star, lp_solver: Optional[str]) -> Optional[Star]:
     new_plb = np.vstack([plb, z_lb.reshape(-1, 1)])
     new_pub = np.vstack([pub, z_ub.reshape(-1, 1)])
     return Star._trusted(new_V, new_C, new_d, new_plb, new_pub,
-                         rounding_radius=new_radius, token=next_token())
+                         rounding_radius=new_radius)
 
 
 def relaxation_rows(trig: Trig, l: float, u: float, center: float, generators: np.ndarray,

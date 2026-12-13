@@ -178,8 +178,8 @@ def pad_star_exact(layer: nn.Module, sets: List, node: NodeInputs,
     Each entry of the result is the input entry that the pad copies to its
     place (the center and every generator, stored as (height, width,
     channel)), or, in the frame of the mode 'constant', the constant in the
-    center and 0 in every generator. The predicate system and the provenance
-    token are the input's. The result is the exact image: the pad is a map
+    center and 0 in every generator. The predicate system is the input's.
+    The result is the exact image: the pad is a map
     that moves entries and writes a constant. No arithmetic is done, so
     nothing rounds: each moved entry keeps its rounding radius, and a
     constant entry is the layer's constant read exactly, with radius 0.
@@ -222,7 +222,7 @@ def pad_star_exact(layer: nn.Module, sets: List, node: NodeInputs,
         radius = _moved(s.rounding_radius.reshape(-1, 1), source, 0.0)
         output_sets.append(ImageStar._trusted(
             V.reshape(h, w, c, s.nVar + 1), s.C, s.d, s.predicate_lb, s.predicate_ub,
-            rounding_radius=radius.reshape(h, w, c), token=s.token))
+            rounding_radius=radius.reshape(h, w, c)))
 
     return output_sets
 

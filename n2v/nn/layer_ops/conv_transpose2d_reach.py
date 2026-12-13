@@ -210,8 +210,7 @@ def conv_transpose2d_star_exact(
 
     The center goes through the transposed convolution and gets the bias,
     and each generator goes through it without the bias. The result keeps
-    the predicate rows and bounds of the input, shared as they are, and its
-    provenance token.
+    the predicate rows and bounds of the input, shared as they are.
 
     Args:
         layer: The nn.ConvTranspose2d
@@ -295,8 +294,7 @@ def _conv_transpose2d_imagestar(
     radius = operation.rounding_radius(output_padding, magnitude.reshape(V.shape[:3]), weight,
                                        input_star.rounding_radius)
     return ImageStar._trusted(V_out, input_star.C, input_star.d, input_star.predicate_lb,
-                              input_star.predicate_ub, rounding_radius=radius,
-                              token=input_star.token)
+                              input_star.predicate_ub, rounding_radius=radius)
 
 
 def conv_transpose2d_zono_exact(

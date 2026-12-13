@@ -67,7 +67,6 @@ from n2v.nn.layer_ops.relu_reach import relu_star_approx
 from n2v.nn.reach import reach_pytorch_model
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import LPFailure
@@ -1672,11 +1671,9 @@ def _set_with_radius(kind):
         C, d = np.array([[-1.0, -1.0]]), np.zeros((1, 1))
         box = (-np.ones((2, 1)), np.ones((2, 1)))
         if kind == "Star":
-            return Star._trusted(V, C, d, *box, rounding_radius=r,
-                                 token=next_token())
+            return Star._trusted(V, C, d, *box, rounding_radius=r)
         return ImageStar._trusted(V.reshape(1, 1, 7, 3), C, d, *box,
-                                  rounding_radius=r.reshape(1, 1, 7),
-                                  token=next_token())
+                                  rounding_radius=r.reshape(1, 1, 7))
     if kind == "Zono":
         return Zono._trusted(c.reshape(-1, 1), G, rounding_radius=r)
     if kind == "ImageZono":
@@ -1804,8 +1801,7 @@ def test_relu_triangle_on_given_bounds_holds_a_star_with_a_radius(opts):
     V = np.array([[0.0, 1.0], [0.0, 1.0]])
     star = Star._trusted(V, np.zeros((0, 1)), np.zeros((0, 1)),
                          -np.ones((1, 1)), np.ones((1, 1)),
-                         rounding_radius=np.array([0.5, 0.0]),
-                         token=next_token())
+                         rounding_radius=np.array([0.5, 0.0]))
     given = (np.array([-0.5, -1.0]), np.array([0.5, 1.0]))
     out = relu_star_approx(None, [star], NodeInputs(bounds=given),
                            RuleOptions(**opts))

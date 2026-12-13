@@ -57,7 +57,6 @@ from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets import Box, Star, Zono
-from n2v.sets.base import next_token
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import interval_proof as proof
 from tests._oracles import rational
@@ -497,8 +496,7 @@ def test_sin_and_cos_carry_the_rounding_radius_of_their_input(op, kind):
     if kind == "Star":
         input_set = Star._trusted(
             np.array([[0.75, 0.5]]), np.zeros((0, 1)), np.zeros((0, 1)),
-            -np.ones((1, 1)), np.ones((1, 1)), rounding_radius=np.array([r]),
-            token=next_token())
+            -np.ones((1, 1)), np.ones((1, 1)), rounding_radius=np.array([r]))
     else:
         input_set = Zono._trusted(np.array([[0.75]]), np.array([[0.5]]),
                                   rounding_radius=np.array([r]))

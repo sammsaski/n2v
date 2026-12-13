@@ -55,7 +55,6 @@ from onnx import helper
 
 from n2v.nn.layer_ops.tanh_reach import TANH, tanh_star_approx, tanh_zono_approx
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -493,7 +492,7 @@ def _with_a_radius(kind):
         input_set = Star._trusted(
             np.column_stack([c, g]), np.array([[1.0], [-1.0]]),
             np.ones((2, 1)), -np.ones((1, 1)), np.ones((1, 1)),
-            rounding_radius=radius, token=next_token())
+            rounding_radius=radius)
     else:
         input_set = Zono._trusted(c.reshape(-1, 1), g.reshape(-1, 1),
                                   rounding_radius=radius)

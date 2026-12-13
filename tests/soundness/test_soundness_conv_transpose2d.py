@@ -56,7 +56,6 @@ from n2v.nn.layer_ops.conv_transpose2d_reach import (
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import ImageStar
-from n2v.sets.base import next_token
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
@@ -403,8 +402,7 @@ def _rounding_input(kind, chw, carried, seed=13):
         V = np.hstack([c[order][:, None], G[order]]).reshape(H, W, C, k + 1)
         s = ImageStar._trusted(V, np.vstack([np.eye(k), -np.eye(k)]),
                                np.ones((2 * k, 1)), -np.ones((k, 1)),
-                               np.ones((k, 1)), rounding_radius=radius,
-                               token=next_token())
+                               np.ones((k, 1)), rounding_radius=radius)
     else:
         s = ImageZono._trusted(c[order].reshape(-1, 1), G[order].copy(),
                                H, W, C, rounding_radius=radius)

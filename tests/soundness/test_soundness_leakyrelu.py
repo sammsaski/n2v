@@ -49,7 +49,6 @@ from onnx import helper
 
 from n2v.nn.layer_ops.leakyrelu_reach import leakyrelu_star_approx
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -1098,7 +1097,7 @@ def _set_with_a_radius(kind, c):
         return zono if kind == "Zono" else zono.to_image_zono(1, 1, 2)
     star = Star._trusted(np.array([[c, 0.5], [2.0, 1.0]]), np.zeros((0, 1)),
                          np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)),
-                         rounding_radius=radius, token=next_token())
+                         rounding_radius=radius)
     return star if kind == "Star" else star.to_image_star(1, 1, 2)
 
 

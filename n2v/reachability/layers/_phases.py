@@ -149,7 +149,7 @@ def phase_sliver_star(I: Star, index: int, row_scale: float, width: float) -> St
 
     The bounds of `t` go into the predicate box when `I` has one, and in two
     constraint rows when it has none. The result is built with the public
-    `Star` constructor: it has a new token and a rounding radius of 0.
+    `Star` constructor: it has a rounding radius of 0.
     """
     t_lb, t_ub = min(0.0, width), max(0.0, width)
 

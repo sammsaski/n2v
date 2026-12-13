@@ -101,7 +101,7 @@ def _with_radius(kind):
     if kind == "ImageStar":
         s = ImageStar.from_bounds(lo, hi, 2, 3, 1)
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                                  rounding_radius=r.reshape(2, 3, 1), token=s.token)
+                                  rounding_radius=r.reshape(2, 3, 1))
     if kind == "ImageZono":
         s = ImageZono.from_bounds(lo, hi, 2, 3, 1)
         return ImageZono._trusted(s.c, s.V, 2, 3, 1,
@@ -109,18 +109,17 @@ def _with_radius(kind):
     if kind == "Star":
         s = Star.from_bounds(lo, hi)
         return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                             rounding_radius=r, token=s.token)
+                             rounding_radius=r)
     s = Zono.from_bounds(lo, hi)
     return Zono._trusted(s.c, s.V, rounding_radius=r)
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono", "Star", "Zono"])
 def test_transpose_moves_the_rounding_radius_with_the_entries(kind):
-    """Unit test of the API (the rounding radius and the provenance token):
+    """Unit test of the API (the rounding radius):
     the swap of height and width of a (2, 3, 1) image, or of the tracked
     (1, 1, 2, 3) tensor of a flat set, gives the result the input's radius
-    with its entries moved like the center's, and a star keeps its token
-    (the predicate system is the same)."""
+    with its entries moved like the center's."""
     s = _with_radius(kind)
     node = NodeInputs(shapes=((1, 1, 2, 3),)) if kind in ("Star", "Zono") else None
     result = reach_layer(OnnxTranspose(perm=[0, 1, 3, 2]), [s], 'approx',
@@ -131,8 +130,6 @@ def test_transpose_moves_the_rounding_radius_with_the_entries(kind):
     assert np.array_equal(radius(result), radius(s)[order]), (
         f"{kind}: radius {radius(result)} after the transpose; the input's "
         f"{radius(s)} moved like the center is {radius(s)[order]}")
-    if hasattr(s, "token"):
-        assert result.token == s.token, f"{kind}: the transpose gave a new token"
 
 
 class TestFlatSetGuards:

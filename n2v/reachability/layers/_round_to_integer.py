@@ -38,7 +38,6 @@ import numpy as np
 from n2v.errors import UnsupportedError
 from n2v.sets import Box, Star, Zono
 from n2v.sets._rounding import widened
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _outward_lp_ranges
@@ -223,8 +222,7 @@ def star_relaxation(sets: List, function: Callable, error: Tuple[float, float],
         # radius is 0. Without a new variable the predicate system is the
         # input's.
         result = Star._trusted(new_V, new_C, new_d, new_pred_lb, new_pred_ub,
-                               rounding_radius=np.zeros(N),
-                               token=next_token() if m else star.token)
+                               rounding_radius=np.zeros(N))
         if isinstance(s, ImageStar):
             result = result.to_image_star(
                 s.height, s.width, s.num_channels)

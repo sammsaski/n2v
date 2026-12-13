@@ -23,7 +23,6 @@ import numpy as np
 from n2v.profiling import count
 from n2v.sets import Box, Star, Zono
 from n2v.sets._rounding import radius_after_scaling, widened
-from n2v.sets.base import next_token
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
@@ -139,8 +138,7 @@ def s_curve_star(star: Union[Star, ImageStar], curve: SCurve,
     A star of dimension 0 is returned over the same arrays. An empty star
     is not tested for emptiness. The input's rows and predicate variables
     come first in the result; a variable without a bound gets -inf or
-    +inf. The result keeps the input's token when no variable is added,
-    and has a new one otherwise.
+    +inf.
 
     Args:
         star: A Star or an ImageStar.
@@ -160,7 +158,7 @@ def _relaxed_star(I: Star, curve: SCurve, lp_solver: str) -> Star:
     """s_curve_star of a flat star."""
     if I.dim == 0:
         return Star._trusted(I.V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                             rounding_radius=I.rounding_radius, token=I.token)
+                             rounding_radius=I.rounding_radius)
     l, u = _ranges(I, lp_solver)
     n = I.nVar
     radius = I.rounding_radius
@@ -184,7 +182,7 @@ def _relaxed_star(I: Star, curve: SCurve, lp_solver: str) -> Star:
                                             radius[constant])
     if new.size == 0:
         return Star._trusted(V, I.C, I.d, I.predicate_lb, I.predicate_ub,
-                             rounding_radius=out_radius, token=I.token)
+                             rounding_radius=out_radius)
     V[new, 1 + n + np.arange(new.size)] = 1.0
     out_radius[relaxed] = _mul_dir(_largest_slope(curve, l[relaxed], u[relaxed]),
                                    radius[relaxed], 1.0)
@@ -205,7 +203,7 @@ def _relaxed_star(I: Star, curve: SCurve, lp_solver: str) -> Star:
     ub = np.full((n, 1), np.inf) if I.predicate_ub is None else I.predicate_ub
     return Star._trusted(V, C, d, np.vstack([lb, box_lo.reshape(-1, 1)]),
                          np.vstack([ub, box_hi.reshape(-1, 1)]),
-                         rounding_radius=out_radius, token=next_token())
+                         rounding_radius=out_radius)
 
 
 def _ranges(I: Star, lp_solver: str) -> Tuple[np.ndarray, np.ndarray]:

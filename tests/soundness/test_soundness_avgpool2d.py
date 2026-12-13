@@ -342,7 +342,7 @@ def _ap_rounding_input(kind, data):
         s = ImageStar(np.concatenate([center, gens], axis=3), np.zeros((0, 3)),
                       np.zeros((0, 1)), lb, ub, H, W, C)
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                                  rounding_radius=radius, token=s.token)
+                                  rounding_radius=radius)
     z = ImageZono(center.reshape(-1, 1), gens.reshape(-1, 3), H, W, C)
     return ImageZono._trusted(z.c, z.V, H, W, C, rounding_radius=radius)
 
@@ -447,7 +447,7 @@ def _ap_varying_radius_input(kind):
         s = ImageStar(basis, np.zeros((0, 2)), np.zeros((0, 1)),
                       np.array([[-1.0], [-0.5]]), np.array([[1.0], [2.0]]), H, W, C)
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                                  rounding_radius=radius, token=s.token)
+                                  rounding_radius=radius)
     z = ImageZono(basis[..., 0].reshape(-1, 1), basis[..., 1:].reshape(-1, 2), H, W, C)
     return ImageZono._trusted(z.c, z.V, H, W, C, rounding_radius=radius)
 

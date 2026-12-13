@@ -26,7 +26,6 @@ from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.sets.base import next_token
 from n2v.sets.star import fresh_predicate_tag
 from n2v.nn.layer_ops.dispatcher import reach_layer, rule_name
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
@@ -1720,7 +1719,7 @@ def _select_rows(input_sets: List, rows: np.ndarray, expected_size: int) -> List
         if isinstance(s, Star):
             output.append(Star._trusted(
                 s.V[rows, :], s.C, s.d, s.predicate_lb, s.predicate_ub,
-                rounding_radius=s.rounding_radius[rows], token=s.token))
+                rounding_radius=s.rounding_radius[rows]))
         elif isinstance(s, Zono):
             output.append(Zono._trusted(s.c[rows, :], s.V[rows, :],
                                         rounding_radius=s.rounding_radius[rows]))
@@ -2064,13 +2063,13 @@ def _reshape_imagestar(star: 'ImageStar', spatial_shape: Tuple[int, ...]) -> Uni
     V_chw = np.transpose(V, (2, 0, 1, 3))  # (C, H, W, nVar+1)
     V_flat = V_chw.reshape(total, n_cols)   # (C*H*W, nVar+1)
     # A reshape moves entries: each keeps its rounding radius, and the set
-    # keeps its predicate system and token.
+    # keeps its predicate system.
     radius = np.transpose(star.rounding_radius, (2, 0, 1)).reshape(-1)
 
     if len(resolved) == 1 or (len(resolved) == 1 and resolved[0] == total):
         # Flat output -> plain Star
         return Star._trusted(V_flat, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                             rounding_radius=radius, token=star.token)
+                             rounding_radius=radius)
 
     if len(resolved) == 3:
         # 3D output (C, H', W') -> ImageStar
@@ -2081,12 +2080,11 @@ def _reshape_imagestar(star: 'ImageStar', spatial_shape: Tuple[int, ...]) -> Uni
         return ImageStar._trusted(
             V_hwc, star.C, star.d, star.predicate_lb, star.predicate_ub,
             rounding_radius=np.ascontiguousarray(
-                radius.reshape(c_out, h_out, w_out).transpose(1, 2, 0)),
-            token=star.token)
+                radius.reshape(c_out, h_out, w_out).transpose(1, 2, 0)))
 
     # Default: flatten
     return Star._trusted(V_flat, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                         rounding_radius=radius, token=star.token)
+                         rounding_radius=radius)
 
 
 def _reshape_imagezono(zono: 'ImageZono', spatial_shape: Tuple[int, ...]) -> Union['Zono', 'ImageZono']:
@@ -2165,8 +2163,7 @@ def _reshape_star(star: 'Star', spatial_shape: Tuple[int, ...],
         return ImageStar._trusted(
             V_hwc, star.C, star.d, star.predicate_lb, star.predicate_ub,
             rounding_radius=np.ascontiguousarray(
-                star.rounding_radius.reshape(c_out, h_out, w_out).transpose(1, 2, 0)),
-            token=star.token)
+                star.rounding_radius.reshape(c_out, h_out, w_out).transpose(1, 2, 0)))
 
     return star
 
@@ -3076,15 +3073,15 @@ def _lineage_groups(ref: List, other: List) -> List[List[int]]:
 
 
 def _negated(s):
-    """The set -s. A sign change is exact, so the predicate system, the
-    token and the rounding radius stay."""
+    """The set -s. A sign change is exact, so the predicate system and the
+    rounding radius stay."""
     if isinstance(s, ImageStar):
         return _negated(s.to_star()).to_image_star(s.height, s.width, s.num_channels)
     if isinstance(s, ImageZono):
         return _negated(s.to_zono()).to_image_zono(s.height, s.width, s.num_channels)
     if isinstance(s, Star):
         return Star._trusted(-s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                             rounding_radius=s.rounding_radius, token=s.token)
+                             rounding_radius=s.rounding_radius)
     return Zono._trusted(-s.c, -s.V, rounding_radius=s.rounding_radius)
 
 
@@ -3106,14 +3103,13 @@ def _sum_of_stars(sa: Star, sb: Star, shared: bool) -> Star:
         V = sa.V + sb.V
     if not np.all(np.isfinite(V)):
         raise ValueError("The sum of two stars has an entry that overflows")
-    token = sa.token if sa.token == sb.token else next_token()
     total = Star._trusted(V, sa.C, sa.d, sa.predicate_lb, sa.predicate_ub,
-                          rounding_radius=np.zeros(sa.dim), token=token)
+                          rounding_radius=np.zeros(sa.dim))
     magnitude, _ = total._term_magnitude()
     radius = _add_dir(_add_dir(sa.rounding_radius, sb.rounding_radius, 1.0),
                       _mul_dir(magnitude, 2.0 ** -53, 1.0), 1.0)
     return Star._trusted(V, sa.C, sa.d, sa.predicate_lb, sa.predicate_ub,
-                         rounding_radius=radius, token=token)
+                         rounding_radius=radius)
 
 
 def _add_sets(sets_a: List, sets_b: List, op_name: str,
@@ -4176,7 +4172,7 @@ def _image_from_index_tensor(s: Union[ImageStar, ImageZono], index: np.ndarray,
         V = np.ascontiguousarray(
             s.V.reshape(-1, s.V.shape[-1])[rows].reshape(h, w, c, -1))
         return ImageStar._trusted(V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                                  rounding_radius=radius, token=s.token)
+                                  rounding_radius=radius)
     return ImageZono._trusted(s.c[rows], s.V[rows], h, w, c, rounding_radius=radius)
 
 

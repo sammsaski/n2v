@@ -1,7 +1,7 @@
 """
 Dropout: in evaluation mode the layer returns its input, so every rule here
 returns its input sets, the same objects: the image is exact, and each set
-keeps its rounding radius and its provenance token.
+keeps its rounding radius.
 """
 
 from typing import List

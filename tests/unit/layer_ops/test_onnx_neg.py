@@ -101,12 +101,11 @@ def _with_radius(kind):
     if kind == "Star":
         s = Star.from_bounds(lo, hi)
         return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                             rounding_radius=radius, token=s.token)
+                             rounding_radius=radius)
     if kind == "ImageStar":
         s = ImageStar.from_bounds(lo, hi, 2, 2, 1)
         return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                                  rounding_radius=radius.reshape(2, 2, 1),
-                                  token=s.token)
+                                  rounding_radius=radius.reshape(2, 2, 1))
     if kind == "Zono":
         s = Zono.from_bounds(lo, hi)
         return Zono._trusted(s.c, s.V, rounding_radius=radius)
@@ -116,18 +115,15 @@ def _with_radius(kind):
 
 
 @pytest.mark.parametrize("kind", ["Star", "ImageStar", "Zono", "ImageZono"])
-def test_negation_keeps_the_rounding_radius_and_the_token(kind):
-    """Unit test of the API (the rounding radius and the provenance token):
+def test_negation_keeps_the_rounding_radius(kind):
+    """Unit test of the API (the rounding radius):
     multiplying by -1 is exact in floating point, so the result carries the
-    input's radius entry for entry, and a star keeps its token (the
-    predicate system is the same)."""
+    input's radius entry for entry."""
     s = _with_radius(kind)
     result = reach_layer(OnnxNeg(), [s], method='approx')[0]
     assert np.array_equal(result.rounding_radius, s.rounding_radius), (
         f"{kind}: radius {result.rounding_radius.reshape(-1)} after negation, "
         f"{s.rounding_radius.reshape(-1)} before")
-    if hasattr(s, "token"):
-        assert result.token == s.token, f"{kind}: negation gave a new token"
 
 
 @pytest.mark.parametrize("fixture", ["simple_hexatope", "simple_octatope"])

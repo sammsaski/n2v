@@ -1766,7 +1766,7 @@ def test_ensure_finite_predicate_box_refuses_what_it_cannot_bound():
         open_star.with_finite_predicate_box()
     # The public constructor refuses NaN, so the two stars with NaN are built
     # the way library code builds a star.
-    unchecked = dict(rounding_radius=np.zeros(1), token=0)
+    unchecked = dict(rounding_radius=np.zeros(1))
     nan_box = Star._trusted(np.array([[0.0, 1.0]]), np.zeros((0, 1)),
                             np.zeros((0, 1)), np.array([[np.nan]]),
                             np.array([[1.0]]), **unchecked)

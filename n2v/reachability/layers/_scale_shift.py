@@ -47,7 +47,7 @@ def scale_shift_radius(factor: np.ndarray, offset: np.ndarray, magnitude: np.nda
 def scaled_star(star: Star, factor: np.ndarray, offset: np.ndarray, es: np.ndarray,
                  et: np.ndarray) -> Star:
     """The image of a flat star: each row of V times its factor, the
-    offset added to the center; the same predicate system and token."""
+    offset added to the center; the same predicate system."""
     refuse_overflow(factor, offset)
     with np.errstate(over='ignore', invalid='ignore'):
         V = star.V * factor[:, np.newaxis]
@@ -57,7 +57,7 @@ def scaled_star(star: Star, factor: np.ndarray, offset: np.ndarray, es: np.ndarr
     magnitude, weight = star._term_magnitude()
     radius = scale_shift_radius(factor, offset, magnitude, weight, star.rounding_radius, es, et)
     return Star._trusted(V, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                         rounding_radius=radius, token=star.token)
+                         rounding_radius=radius)
 
 
 def scaled_zono(zono: Zono, factor: np.ndarray, offset: np.ndarray, es: np.ndarray,
@@ -123,8 +123,7 @@ def scale_shift(s: Union[Star, Zono, Box], factor: np.ndarray, offset: np.ndarra
         et: A bound on |real shift - offset| per entry; zeros when left out.
 
     Returns:
-        A set of the same type and shape. A Star keeps its predicate system
-        and its token.
+        A set of the same type and shape. A Star keeps its predicate system.
 
     Raises:
         ValueError: A scale, a shift or an entry of the result overflows.

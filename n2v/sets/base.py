@@ -6,8 +6,6 @@ the network on a point of the input set lies in the sets that reach returns.
 """
 
 import abc
-import itertools
-import os
 from typing import TYPE_CHECKING, Optional, Tuple
 
 import numpy as np
@@ -18,38 +16,6 @@ if TYPE_CHECKING:
     from n2v.sets.volume import VolumeEstimate
 
 __all__ = ['ReachableSet']
-
-# Provenance tokens (next_token): a number of the process in front of a count.
-_TOKENS = itertools.count(1)
-_process_number = 0
-
-
-def _draw_process_number() -> None:
-    """Give this process a 64-bit number from the operating system."""
-    global _process_number
-    _process_number = int.from_bytes(os.urandom(8), "big")
-
-
-_draw_process_number()
-if hasattr(os, "register_at_fork"):
-    # A forked process starts with a copy of its parent's number and count.
-    # (Where a process cannot fork, each process imports this module anew.)
-    os.register_at_fork(after_in_child=_draw_process_number)
-
-
-def next_token() -> int:
-    """A provenance token that no other set carries, in this process or in
-    another.
-
-    Stars are handed between processes (the exact ReLU rule splits in worker
-    processes) and can be stored and loaded again. A count alone would then
-    give unrelated stars the same token, since every process goes on from
-    the count it started with. So a token is the number of its process
-    followed by a count. Within one process the tokens are distinct and
-    increase in the order of creation. Two processes agree on a token only
-    if the operating system hands both the same 64-bit number.
-    """
-    return (_process_number << 64) | next(_TOKENS)
 
 
 def float64_copy(name: str, value, *, finite: bool = False) -> np.ndarray:

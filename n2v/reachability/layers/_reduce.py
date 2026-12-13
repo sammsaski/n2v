@@ -367,7 +367,7 @@ def _reduce_imagestar(star: ImageStar, axes: Optional[List[int]], op: str, keepd
     V is (H, W, C, nVar+1). ONNX axes (after batch removal) are in CHW order:
     0=C, 1=H, 2=W. With keepdims the result is an ImageStar; without, it is
     a flat Star in the (C, H, W) order of the remaining axes. Both keep the
-    predicate system and the provenance token of the input.
+    predicate system of the input.
     """
     if axes == [] and keepdims:
         return star
@@ -378,9 +378,9 @@ def _reduce_imagestar(star: ImageStar, axes: Optional[List[int]], op: str, keepd
                            axes, op, keepdims, k)
     if keepdims:
         return ImageStar._trusted(V_out, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                                  rounding_radius=radius, token=star.token)
+                                  rounding_radius=radius)
     return Star._trusted(V_out, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                         rounding_radius=radius, token=star.token)
+                         rounding_radius=radius)
 
 
 def _reduce_flat(s: Union[Star, Zono], op: str) -> Union[Star, Zono]:

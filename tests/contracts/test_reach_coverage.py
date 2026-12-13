@@ -719,39 +719,6 @@ def test_a_cell_answers_exactly_when_the_support_table_holds_it(word,
                 _reach_cell(word, set_class, method)
 
 
-def _same_predicates(a, b):
-    return (a.nVar == b.nVar and np.array_equal(a.C, b.C)
-            and np.array_equal(a.d, b.d)
-            and np.array_equal(a.predicate_lb, b.predicate_lb)
-            and np.array_equal(a.predicate_ub, b.predicate_ub))
-
-
-@pytest.mark.parametrize("word,set_class", [
-    cell for cell, token in _recorded_cells().items()
-    if token != "-" and cell[1] in (Star, ImageStar)], ids=lambda v: (
-        v if isinstance(v, str) else v.__name__))
-def test_a_star_keeps_its_token_exactly_when_its_predicates_are_kept(
-        word, set_class):
-    """Unit test of the provenance token of a star, on every rule of the
-    table that takes one: a returned star over the predicate variables, rows
-    and bounds of its input carries the input's token, and a returned star
-    over another system carries another token. Catches a rule that draws a
-    new token for an unchanged system, and one that hands the input's token
-    to a star with a new variable, a new row or a cut."""
-    for method in _METHODS[_recorded_cells()[word, set_class]]:
-        given, out = _reach_cell(word, set_class, method)
-        for position, s in enumerate(out):
-            if not isinstance(s, Star):
-                continue
-            kept = s.token == given.token
-            assert kept == _same_predicates(s, given), (
-                f"{word} on a {set_class.__name__} under {method!r}, "
-                f"set {position}: the token is "
-                f"{'the input one' if kept else 'a new one'} and the "
-                f"predicates are "
-                f"{'the same' if _same_predicates(s, given) else 'others'}")
-
-
 def test_a_layer_with_a_forward_on_the_instance_is_refused():
     """Unit test of the entry's check of the layer: a layer that carries a
     forward of its own on the instance computes another function than the
