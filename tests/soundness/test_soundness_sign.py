@@ -603,20 +603,14 @@ def test_a_function_node_other_than_sign_is_refused_by_the_sign_router(kind):
                     "approx")
 
 
-_EXACT_IS_THE_INTERVAL_RULE = known_bug(
-    18, "reach_layer with method='exact' on a Zono, an ImageZono or a Box "
-        "answers Sign with the interval rule of the approx method under the "
-        "name exact, with no warning: the Zono and Box lanes of the "
-        "dispatcher do not read the method (REACH-8 on the Zono lane and "
-        "the Box lane); the model entry refuses 'exact' on these sets")
 
 # Entry 0 crosses 0, entry 1 is positive: the image is {-1, 0, 1} x {1}.
 _X_LO, _X_HI = np.array([-0.5, 0.25]), np.array([0.5, 0.75])
 
 
 @pytest.mark.parametrize("kind,entries", [
-    pytest.param("Zono", "crossing", marks=_EXACT_IS_THE_INTERVAL_RULE),
-    pytest.param("Box", "crossing", marks=_EXACT_IS_THE_INTERVAL_RULE),
+    pytest.param("Zono", "crossing"),
+    pytest.param("Box", "crossing"),
     ("Zono", "decided"), ("Box", "decided")])
 def test_sign_exact_on_a_zono_or_a_box_refuses_or_is_the_image(kind,
                                                                 entries):

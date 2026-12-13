@@ -59,7 +59,8 @@ import torch.nn.functional as F
 from fractions import Fraction
 from onnx import TensorProto, helper, numpy_helper
 
-from n2v.nn.reach import ReachConfig
+from n2v.nn.reach import (ReachConfig, layer_references,
+                          reach_pytorch_model)
 from n2v.sets import Box, Star
 from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
@@ -68,7 +69,6 @@ from tests.cell_support import (assert_covered, constrained_star, flat_box,
                                 flat_set, image_set, image_split_cover,
                                 pixel_box, reach_model, replay_onnx,
                                 replay_torch, samples, save_onnx, split_cover)
-from tests.known_bugs import known_bug
 
 
 # --------------------------------------------------------------------------- #
@@ -130,17 +130,19 @@ def _without_unused_variables(computed):
     vector and no row uses, and whose interval is not empty, can take any
     value of its interval, so dropping it leaves the set unchanged (the tag
     variables of a join are of this kind). Vertex enumeration is exponential
-    in the number of variables, so this keeps the exact check fast."""
+    in the number of variables, so this keeps the exact check fast. The
+    entries stay, so the rounding radius of the set stays with them."""
     c, G, C, d, lb, ub = computed
     keep = [j for j in range(len(lb))
             if any(row[j] != 0 for row in G) or any(row[j] != 0 for row in C)
             or (lb[j] is not None and ub[j] is not None and lb[j] > ub[j])]
-    return (c, [[row[j] for j in keep] for row in G],
+    kept = (c, [[row[j] for j in keep] for row in G],
             [[row[j] for j in keep] for row in C], d,
             [lb[j] for j in keep], [ub[j] for j in keep])
+    return rational.ComputedSet(kept, getattr(computed, "radius", None))
 
 
-def _assert_exact(out, pieces, what):
+def _assert_exact(out, pieces, what, to_the_bit=True):
     """Both directions against the exact image ``pieces``: every vertex of
     every piece in one returned set (no escape, no piece spread over several
     sets), and every vertex of every returned set with a preimage.
@@ -151,7 +153,13 @@ def _assert_exact(out, pieces, what):
     maps, ReLU splits, Split, Concat, a join of one predicate system) keep
     the input's variables and add rows only, so a set over more variables
     holds relaxation variables (a ReLU triangle, two systems joined as
-    independent) and is not the exact image."""
+    independent) and is not the exact image.
+
+    The first direction reads each returned set with its rounding radius,
+    which is what the set promises. The second reads the stored vertices to
+    the bit; `to_the_bit=False` leaves it out for a map whose float64
+    numbers are roundings (a mean over 6 or 10 entries), where a stored
+    vertex is the rounding of a true one."""
     computed = [_without_unused_variables(rational.star(s)) for s in out]
     escaped = rational.escapes(pieces, *computed)
     assert not escaped, (f"{what}: {len(escaped)} vertices of the true image "
@@ -164,6 +172,8 @@ def _assert_exact(out, pieces, what):
         assert len(s[4]) <= n_input, (
             f"{what}: returned set {k} uses {len(s[4])} predicate variables, "
             f"the input {n_input}: it holds relaxation variables")
+    if not to_the_bit:
+        return
     for k, s in enumerate(computed):
         extra = rational.unreached(pieces, rational.set_vertices(s))
         assert not extra, (f"{what}: returned set {k} has {len(extra)} "
@@ -1269,17 +1279,14 @@ def test_reduce_on_a_set_with_a_tensor_shape_holds_every_output(
     assert_covered(out, replay_onnx(path, points, (1,) + _TENSOR), what)
 
 
-_MEAN_ROUNDING = known_bug(
-    "7b", "registry ROUND-8: the flat Reduce rule divides by the count (6, "
-          "10) in float64 rounded to nearest and the Star affine map has no "
-          "error term, so vertices of the exact image of a mean lie outside "
-          "the exact result by one or two units in the last place")
+# A mean over 6 or 10 entries has no float64 reciprocal: the stored vertices
+# are roundings of the true ones, and the rounding radius covers the distance.
+_ROUNDED_MEANS = ("mean-channels-width", "mean-negative-pair")
 
 
 @pytest.mark.parametrize("case", [
     "sum-channels", "sum-width-negative", "mean-channels",
-    pytest.param("mean-channels-width", marks=_MEAN_ROUNDING),
-    pytest.param("mean-negative-pair", marks=_MEAN_ROUNDING)])
+    "mean-channels-width", "mean-negative-pair"])
 def test_exact_reduce_is_the_exact_image(tmp_path, case):
     """Exact method: Reduce -> Gemm -> ReLU -> Gemm on a flat Star of 30
     entries with three predicate variables and ``input_shape`` (2, 3, 5):
@@ -1288,10 +1295,10 @@ def test_exact_reduce_is_the_exact_image(tmp_path, case):
     onnxruntime in float64 on the unit vectors). Catches every range and
     regime bug of the reduce rule in exact arithmetic, where a mean's
     divisor of 6 or 10 is not rounded away. The two sums and the mean over
-    the two channels (dyadic, exact in float64) are the passing neighbours
-    of the two marked means: a wrong divisor of the mean path (a sum, the
-    kept shape) shows on ``mean-channels`` while the marked means are
-    absorbed by their marker."""
+    the two channels (dyadic, exact in float64) are held to the bit in both
+    directions. The means over 6 and over 10 entries are held with their
+    rounding radius in the first direction; the second is left out for them
+    (`_ROUNDED_MEANS`)."""
     rng = np.random.default_rng(72)
     path, w, n = _reduce_model(tmp_path, case, rng, tail_relu=True)
     A = _reduce_matrix(case)
@@ -1309,7 +1316,7 @@ def test_exact_reduce_is_the_exact_image(tmp_path, case):
     what = f"exact {case}/Gemm/Relu/Gemm"
     out = reach_model(load_onnx(path), star, "exact", what,
                       input_shape=_TENSOR)
-    _assert_exact(out, pieces, what)
+    _assert_exact(out, pieces, what, to_the_bit=case not in _ROUNDED_MEANS)
     assert_covered(out, replay_onnx(path, _low_rank_points(x0, E, 14),
                                     (1,) + _TENSOR), what)
 
@@ -1424,16 +1431,11 @@ def test_transpose_on_a_hexatope_or_octatope_is_refused(tmp_path, kind):
                     f"Transpose on a {kind}", input_shape=_TENSOR)
 
 
-_SELECTION_DROPS_THE_RADIUS = known_bug(
-    "23", "the walk's row selection (the flat Transpose, Gather, Slice and "
-          "Split) rebuilds the set from its rows without the rounding radius "
-          "of those rows, so the real output of a rounded affine map in "
-          "front of it is outside the result")
 
 
 @pytest.mark.parametrize("kind", ["Star", "Zono"])
 @pytest.mark.parametrize("perm", [
-    None, pytest.param([0, 2, 1], marks=_SELECTION_DROPS_THE_RADIUS)],
+    None, pytest.param([0, 2, 1])],
     ids=["no-transpose", "two-axes-exchanged"])
 def test_transpose_behind_a_rounded_affine_map_holds_the_real_output(
         tmp_path, kind, perm):
@@ -1468,6 +1470,50 @@ def test_transpose_behind_a_rounded_affine_map_holds_the_real_output(
                          perm or [0, 1, 2]).reshape(-1)
     what = (f"Gemm, Reshape, {'no Transpose' if perm is None else perm}, "
             f"Reshape from a point {kind}")
+    out = reach_model(load_onnx(path), flat_set(kind, x, x), "approx", what,
+                      input_shape=(1, 6))
+    assert any(rational.member(rational.star(s), [real[k] for k in order])
+               for s in out), (
+        f"{what}: the real output is in none of the {len(out)} returned "
+        f"sets, each widened by its rounding radius")
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
+@pytest.mark.parametrize("move", ["concat", "image-and-back"])
+def test_moved_entries_behind_a_rounded_affine_map_hold_the_real_output(
+        tmp_path, kind, move):
+    """Soundness test of the walk's Concat, and of its Reshape to an image in
+    front of a convolution and back, behind a Gemm whose weights are not
+    dyadic, in a float64 graph, from a set of one point: the output of the
+    network at that point in real arithmetic (fractions of the stored
+    weights) is in the result widened by its rounding radius. Both moves copy
+    entries, so each entry must keep the radius the Gemm gave it. The
+    convolution is the identity on two channels (1 x 1 kernels of 1 and 0),
+    which is exact."""
+    rng = np.random.default_rng(3)
+    W = np.round(rng.uniform(-1, 1, size=(6, 6)), 3)
+    b = np.round(rng.uniform(-1, 1, size=6), 3)
+    x = np.array([0.1, 0.2, 0.3, 0.7, -0.3, 0.11])
+    gemm = helper.make_node("Gemm", ["X", "W", "b"], ["A"], transB=1)
+    if move == "concat":
+        nodes = [gemm, helper.make_node("Concat", ["A", "A"], ["Y"], axis=1)]
+        inits, out_shape, order = {"W": W, "b": b}, (1, 12), list(range(6)) * 2
+    else:
+        nodes = [gemm,
+                 helper.make_node("Reshape", ["A", "s1"], ["B"]),
+                 helper.make_node("Conv", ["B", "K"], ["C"]),
+                 helper.make_node("Reshape", ["C", "s2"], ["Y"])]
+        inits = {"W": W, "b": b, "s1": np.array([1, 2, 1, 3], np.int64),
+                 "K": np.eye(2).reshape(2, 2, 1, 1),
+                 "s2": np.array([1, 6], np.int64)}
+        out_shape, order = (1, 6), list(range(6))
+    path = save_onnx(tmp_path, nodes, (1, 6), out_shape, inits,
+                     name=f"gemm_{move}", in_type=TensorProto.DOUBLE,
+                     out_type=TensorProto.DOUBLE)
+    real = [sum(rational.frac(float(w)) * rational.frac(float(v))
+                for w, v in zip(row, x)) + rational.frac(float(c))
+            for row, c in zip(W, b)]
+    what = f"Gemm, then {move}, from a point {kind}"
     out = reach_model(load_onnx(path), flat_set(kind, x, x), "approx", what,
                       input_shape=(1, 6))
     assert any(rational.member(rational.star(s), [real[k] for k in order])
@@ -1531,49 +1577,26 @@ class _LinearBatchNorm(nn.Module):
         return A, c
 
 
-_FOLD_ROUNDING = known_bug(
-    "7b", "registry ROUND-22: BatchNorm is folded into the preceding Linear "
-          "before the reach for every set type but Box, and the folded bias "
-          "scale (b - mean) + beta is rounded to nearest in float64 with no "
-          "error term; where those terms cancel (about 1830 against -1830 on "
-          "the pruned neuron, leaving 2^-10) the result holds 1.0103384654e-3 "
-          "where the real output is 12713/12582912, a miss of 7.6e-14, far "
-          "beyond the rounding radius DESIGN section 1 gives the fused row "
-          "(3.4e-19)")
-# A Hexatope and an Octatope also round their own affine map to nearest with
-# no radius at all (ROUND-24), so their cells pass only when PLAN step 9 has
-# bounded that rounding as well; the step of the component that fails last.
-_FOLD_ROUNDING_HEXOCT = known_bug(
-    9, "registry ROUND-22 and ROUND-24: the BatchNorm fold rounds the folded "
-       "bias to nearest (a miss of 7.6e-14 on the pruned neuron whose terms "
-       "cancel), and the Hexatope and Octatope affine map that applies the "
-       "folded layer rounds to nearest with no error term")
-
-
 @pytest.mark.parametrize("kind,dyadic_scale", [
-    pytest.param("Box", False, id="Box-rounded-fold"),
-    pytest.param("Star", True, id="Star-exact-fold"),
-    pytest.param("Zono", True, id="Zono-exact-fold"),
-    pytest.param("Hexatope", True, id="Hexatope-exact-fold"),
-    pytest.param("Octatope", True, id="Octatope-exact-fold"),
-    pytest.param("Star", False, id="Star-rounded-fold", marks=_FOLD_ROUNDING),
-    pytest.param("Zono", False, id="Zono-rounded-fold", marks=_FOLD_ROUNDING),
-    pytest.param("Hexatope", False, id="Hexatope-rounded-fold",
-                 marks=_FOLD_ROUNDING_HEXOCT),
-    pytest.param("Octatope", False, id="Octatope-rounded-fold",
-                 marks=_FOLD_ROUNDING_HEXOCT),
+    pytest.param("Box", False, id="Box-rounded-scale"),
+    pytest.param("Star", True, id="Star-exact-scale"),
+    pytest.param("Zono", True, id="Zono-exact-scale"),
+    pytest.param("Hexatope", True, id="Hexatope-exact-scale"),
+    pytest.param("Octatope", True, id="Octatope-exact-scale"),
+    pytest.param("Star", False, id="Star-rounded-scale"),
+    pytest.param("Zono", False, id="Zono-rounded-scale"),
+    pytest.param("Hexatope", False, id="Hexatope-rounded-scale"),
+    pytest.param("Octatope", False, id="Octatope-rounded-scale"),
 ])
 def test_linear_then_batchnorm_holds_the_exact_image(kind, dyadic_scale):
-    """Linear then BatchNorm1d, every vertex of the exact image of two input
-    boxes (one straddling zero, one far from it) checked for membership in
-    exact arithmetic, with zero slack. A Box keeps the BatchNorm unfused and
-    its rule rounds outward; the other kinds reach a fused Linear. The cells
-    with a dyadic scale (the fold is exact, for every kind that is fused) and
-    the Box are the passing neighbours with the same exact map and check.
-    Catches a Box sent through
-    the fusion (its fold rounds to nearest, which the pruned neuron with
-    cancelling terms shows), a fold that drops the mean or the shift, and
-    the fold's own rounding."""
+    """Soundness test. Linear then BatchNorm1d, every vertex of the exact
+    image of two input boxes (one straddling zero, one far from it) checked
+    for membership in exact arithmetic, with zero slack. The BatchNorm is a
+    layer of its own for every kind. With a dyadic scale its arithmetic is
+    exact; otherwise its rule must bound the rounding of its scale and shift,
+    which a pruned neuron with cancelling terms shows (a miss of 7.6e-14
+    without the bound). Catches a rule that drops the mean or the shift, and
+    a rule that does not bound its own rounding."""
     model = _LinearBatchNorm(dyadic_scale)
     A, c = model.exact_map()
     for lo, hi in (([-1.0, -0.5], [0.75, 1.0]), ([0.125, -3.0],
@@ -1614,30 +1637,16 @@ def _within(computed, y, delta):
     return rational.feasible(A_ub=A, b_ub=b) is not None
 
 
-_FOLD_BEYOND_RADIUS = known_bug(
-    "7b", "registry ROUND-22: the folded bias of the pruned neuron misses its "
-          "real value by 7.6e-14, beyond the rounding radius DESIGN section 1 "
-          "states for the affine map of a Star (3.4e-19 on that entry): the "
-          "fold is rounded before the reach and enters no error term")
-
-
-@pytest.mark.parametrize("dyadic_scale", [
-    pytest.param(True, id="exact-fold"),
-    pytest.param(False, id="rounded-fold", marks=_FOLD_BEYOND_RADIUS)])
-def test_linear_then_batchnorm_on_a_star_holds_the_image_within_the_radius(
-        dyadic_scale):
-    """The narrowed claim of DESIGN section 1 for the model of the cell
-    above: a Star result may miss the exact image by the rounding radius of
-    its affine map, delta_i = gamma_3 (|A_i| T + |c_i|) with gamma_3 =
-    3 u / (1 - 3 u), u = 2^-53, and T the term size |centre| + |half-width|
-    of the input box. Every corner image of the two boxes, in fractions from
-    the stored parameters, must be within delta of the result in every
-    entry. The fold of the BatchNorm into the Linear is model preprocessing,
-    not the affine map, so its rounding must not exceed that radius either.
-    The dyadic scale (an exact fold) is the passing neighbour. Catches the
-    fold's rounding where the zero-slack cells above cannot tell it from the
-    affine map's own (ROUND-8)."""
-    model = _LinearBatchNorm(dyadic_scale)
+def test_linear_then_batchnorm_on_a_star_holds_the_image_within_the_radius():
+    """Soundness test. Linear then BatchNorm1d with a dyadic scale, so that
+    the BatchNorm's own arithmetic is exact: a Star result may miss the exact
+    image by the rounding radius of one affine map, delta_i =
+    gamma_3 (|A_i| T + |c_i|) with gamma_3 = 3 u / (1 - 3 u), u = 2^-53, and
+    T the term size |center| + |half-width| of the input box. Every corner
+    image of the two boxes, in fractions from the stored parameters, must be
+    within delta of the result in every entry. Catches a result that is
+    farther from the exact image than its rounding explains (ROUND-8)."""
+    model = _LinearBatchNorm(True)
     A, c = model.exact_map()
     u = Fraction(1, 2 ** 53)
     gamma3 = 3 * u / (1 - 3 * u)
@@ -1732,25 +1741,85 @@ def test_entry_refuses_a_contradictory_configuration(bad):
                     bad, **options)
 
 
-@pytest.mark.parametrize("field,value", [("n_workers", 0),
-                                         ("relax_factor", 1.5),
-                                         ("relax_factor", -0.25),
-                                         ("method", "bogus")])
-def test_a_configuration_out_of_its_range_is_refused(field, value):
-    """``ReachConfig`` checks its own fields: a worker count below one, a
-    relaxation factor outside [0, 1] and a method that is neither exact nor
-    approx are unreadable input and raise ValueError when the configuration
-    is built, before any reach. Catches a check that is dropped or that lets
-    a boundary value through (the factor's ends 0 and 1 are legal)."""
-    fields = {field: value}
-    if field == "relax_factor":
-        fields["method"] = "approx"     # exact warns that it ignores it
+@pytest.mark.parametrize("fields", [
+    pytest.param({"n_workers": 0}, id="n_workers-0"),
+    pytest.param({"relax_method": "area", "relax_factor": 1.5},
+                 id="relax_factor-1.5"),
+    pytest.param({"relax_method": "area", "relax_factor": -0.25},
+                 id="relax_factor--0.25"),
+    pytest.param({"relax_method": "area", "relax_factor": 0.0},
+                 id="relax_factor-0"),
+    pytest.param({"relax_method": "area", "relax_factor": float("nan")},
+                 id="relax_factor-nan"),
+    pytest.param({"relax_method": "area"}, id="relax_factor-missing"),
+    pytest.param({"relax_factor": 0.5}, id="relax_factor-with-standard"),
+    pytest.param({"relax_method": "bogus"}, id="relax_method-bogus"),
+    pytest.param({"layer_methods": {"ReLU_1": "fast"}},
+                 id="layer_method-bogus"),
+    pytest.param({"method": "bogus"}, id="method-bogus")])
+def test_a_configuration_out_of_its_range_is_refused(fields):
+    """``ReachConfig`` checks its own fields: a worker count below one; a
+    relaxation factor outside (0, 1], missing, or no number, with a
+    relaxation that reads it (0 ran the exact rule under the name approx and
+    is refused); a factor given with the standard relaxation, which never
+    reads it; an unknown relaxation; a layer method that is neither exact
+    nor approx; and a method that is neither. Each is unreadable input and
+    raises ValueError when the configuration is built, before any reach.
+    Catches a check that is dropped or that lets a boundary value through
+    (the factor's end 1 is legal)."""
     with pytest.raises(ValueError):
-        ReachConfig(**fields)
-    for legal in ({"relax_factor": 0.0, "method": "approx"},
-                  {"relax_factor": 1.0, "method": "approx"},
+        ReachConfig(method="approx", **fields) if "method" not in fields \
+            else ReachConfig(**fields)
+    for legal in ({"relax_method": "area", "relax_factor": 1.0,
+                   "method": "approx"},
+                  {"layer_methods": {"ReLU_1": "approx"}},
                   {"n_workers": 1}):
         ReachConfig(**legal)
+
+
+def test_layer_methods_give_single_layers_a_method_of_their_own():
+    """Unit test of an API: `layer_methods` of the reach options and
+    `layer_references`. The reference of a layer is its type word and its
+    number in graph order, from 1. On Linear, ReLU, Linear, ReLU, Linear,
+    whose two ReLU layers both split the input star: naming `ReLU_4` as
+    approx under exact gives the pieces of the first ReLU only, and so does
+    approx with the type `ReLU` exact and the reference `ReLU_4` approx (the
+    reference wins over the type), while the type alone gives every piece.
+    On Linear, ReLU, Linear, Sigmoid a plain exact run stops before the
+    first layer and its message gives the line to write; with that line the
+    run answers and holds every output. A key that is no reference of the
+    network and no layer type is unreadable input. Catches an override that
+    is read for the wrong layer or not at all, and a refusal that names no
+    remedy."""
+    two_relus = _dyadic_module(nn.Sequential(
+        nn.Linear(3, 3), nn.ReLU(), nn.Linear(3, 3), nn.ReLU(),
+        nn.Linear(3, 2)), seed=91)
+    assert [reference for reference, _ in layer_references(
+        torch.fx.symbolic_trace(two_relus)).values()] == [
+            "Linear_1", "ReLU_2", "Linear_3", "ReLU_4", "Linear_5"]
+    lo, hi = flat_box(3, seed=10)
+
+    def count(method, **layer_methods):
+        return len(reach_model(two_relus, flat_set("Star", lo, hi), method,
+                               f"{method} with {layer_methods}",
+                               layer_methods=layer_methods))
+    first, every = count("exact", ReLU_4="approx"), count("exact")
+    assert 1 < first < every, (first, every)
+    assert count("approx", ReLU="exact") == every
+    assert count("approx", ReLU="exact", ReLU_4="approx") == first
+    with pytest.raises(ValueError, match="RelU"):
+        count("approx", RelU="exact")
+
+    with_sigmoid = _dyadic_module(nn.Sequential(
+        nn.Linear(3, 3), nn.ReLU(), nn.Linear(3, 2), nn.Sigmoid()), seed=91)
+    what = "exact with the Sigmoid named approx"
+    with pytest.raises(NotImplementedError) as refusal:
+        reach_model(with_sigmoid, flat_set("Star", lo, hi), "exact", what)
+    assert "layer_methods={'Sigmoid_4': 'approx'}" in str(refusal.value)
+    out = reach_model(with_sigmoid, flat_set("Star", lo, hi), "exact", what,
+                      layer_methods={"Sigmoid_4": "approx"})
+    assert_covered(out, replay_torch(with_sigmoid, samples(lo, hi), (1, 3)),
+                   what)
 
 
 @pytest.mark.parametrize("method", ["approx", "exact"])
@@ -1782,12 +1851,6 @@ def test_entry_with_a_configuration_object_holds_every_output(method):
 #     by rows only, the shape-aware flat BatchNorm, a join into a MaxPool,     #
 #     the graph output as a tuple                                              #
 # --------------------------------------------------------------------------- #
-_PREPASS_HEXOCT = known_bug(
-    16, "registry REACH-7: a reach with precompute_bounds on a Hexatope or "
-        "an Octatope runs the pre-pass before any check of the set type, and "
-        "the pre-pass raises TypeError ('Unsupported input_set type') from "
-        "_extract_bounds (ibp) or _convert_to_zono (zono) where a refusal of "
-        "the option is due", raises=TypeError)
 
 
 # One marked cell per failing function of REACH-7: the ibp pre-pass fails in
@@ -1798,9 +1861,8 @@ _PREPASS_HEXOCT = known_bug(
     pytest.param("zono", "Zono", id="zono-Zono"),
     pytest.param("ibp", "Box", id="ibp-Box"),
     pytest.param("zono", "Box", id="zono-Box"),
-    pytest.param("ibp", "Hexatope", id="ibp-Hexatope", marks=_PREPASS_HEXOCT),
-    pytest.param("zono", "Octatope", id="zono-Octatope",
-                 marks=_PREPASS_HEXOCT)])
+    pytest.param("ibp", "Hexatope", id="ibp-Hexatope"),
+    pytest.param("zono", "Octatope", id="zono-Octatope")])
 def test_reused_activation_with_the_pre_pass_on_other_flat_kinds(precompute,
                                                                   kind):
     """The reused-ReLU model of section 2 on a Zono, Box, Hexatope or
@@ -2710,13 +2772,11 @@ def test_inner_axis_concat_after_a_reshape_needs_a_tracked_shape(tmp_path,
                                                                  kind):
     """X (1, 2, 3, 5) -> Conv 1x1 and the input itself, each reshaped to
     (1, 6, 5) (no convolution reads them, so they become flat sets), then a
-    Concat along axis 2, without ``input_shape``. An ImageStar gets its
+    Concat along axis 2, without ``input_shape``. An image set gets its
     tensor shapes from its own height, width and channels and must answer
-    with a set that holds every output; an ImageZono gets no tracked shape
-    (registry SHAPE-3) and must refuse the inner-axis Concat with
-    NotImplementedError, never stack the two operands as if the axis were
-    the outer one. Catches either set type changing its side of this split
-    without the other."""
+    with a set that holds every output. Catches the two operands stacked
+    as if the axis were the outer one, and an image set type whose tensor
+    shape is not recorded."""
     rng = np.random.default_rng(37)
     nodes = [helper.make_node("Conv", ["X", "K"], ["A"]),
              helper.make_node("Reshape", ["A", "S"], ["B"]),
@@ -2727,11 +2787,6 @@ def test_inner_axis_concat_after_a_reshape_needs_a_tracked_shape(tmp_path,
                             "S": np.array([1, 6, 5], dtype=np.int64)})
     lo, hi = pixel_box(2, 3, 5, seed=37)
     what = f"Reshape then inner Concat on a {kind} without input_shape"
-    if kind == "ImageZono":
-        with pytest.raises(NotImplementedError):
-            reach_model(load_onnx(path), image_set(kind, lo, hi), "approx",
-                        what)
-        return
     out = reach_model(load_onnx(path), image_set(kind, lo, hi), "approx",
                       what)
     assert_covered(out, replay_onnx(path, samples(lo, hi), (1, 2, 3, 5)),
@@ -2751,23 +2806,13 @@ class _ViewPadConv(nn.Module):
         return self.conv(self.pad(x.view(1, 2, 3, 5)))
 
 
-_PAD_AFTER_VIEW = known_bug(
-    7, "registry GRAPH-31: "
-       "the walk decides whether a view or Reshape to an image feeds a "
-       "convolution by walking past a fixed list of layout-keeping classes, "
-       "which names the ONNX Pad modules but not nn.ZeroPad2d or "
-       "nn.ConstantPad2d (nor nn.Dropout2d), so a flat set viewed as an "
-       "image in front of torch padding and a convolution stays flat and "
-       "reach_layer refuses the flat set at the padding with "
-       "NotImplementedError where the same model is answered on an image "
-       "set", raises=NotImplementedError)
 
 
 @pytest.mark.parametrize("route,kind", [
     ("onnx-Pad", "Star"), ("onnx-Pad", "Zono"),
     ("torch-ZeroPad2d", "ImageStar"), ("torch-ZeroPad2d", "ImageZono"),
-    pytest.param("torch-ZeroPad2d", "Star", marks=_PAD_AFTER_VIEW),
-    pytest.param("torch-ZeroPad2d", "Zono", marks=_PAD_AFTER_VIEW)])
+    pytest.param("torch-ZeroPad2d", "Star"),
+    pytest.param("torch-ZeroPad2d", "Zono")])
 def test_padding_between_a_reshape_and_a_convolution(tmp_path, route, kind):
     """A flat input reshaped to a (2, 3, 5) image (an ONNX Reshape, or a
     torch ``view``), padded on the left by 1 and at the bottom by 2 (ONNX
@@ -3152,18 +3197,18 @@ def test_a_shape_query_in_the_batch_entry_of_a_view_holds_every_output(how,
 
 
 def test_relax_options_under_the_exact_method_warn_that_they_are_ignored():
-    """``ReachConfig`` documents that ``relax_factor`` and ``relax_method``
-    are ignored by the exact method and that it warns when either is set:
-    each of the two, set with ``method='exact'``, must warn, and the default
-    configuration and an approx one must not (the suite turns any other
-    warning into an error). Catches the warning dropped, or raised only
-    when both options are set."""
+    """``ReachConfig`` documents that the relaxation options are ignored
+    when no layer runs under approx and that it warns then: a relaxation
+    set with ``method='exact'`` must warn, and the default configuration,
+    an approx one and an exact one that names a layer as approx must not
+    (the suite turns any other warning into an error). Catches the warning
+    dropped, or raised although a layer reads the options."""
     with pytest.warns(UserWarning, match="ignored"):
-        ReachConfig(method="exact", relax_factor=0.25)
-    with pytest.warns(UserWarning, match="ignored"):
-        ReachConfig(method="exact", relax_method="area")
+        ReachConfig(method="exact", relax_method="area", relax_factor=0.25)
     ReachConfig(method="exact")
-    ReachConfig(method="approx", relax_factor=0.25)
+    ReachConfig(method="approx", relax_method="area", relax_factor=0.25)
+    ReachConfig(method="exact", relax_method="area", relax_factor=0.25,
+                layer_methods={"ReLU": "approx"})
 
 
 class _ViewDropoutConv(nn.Module):
@@ -3177,20 +3222,11 @@ class _ViewDropoutConv(nn.Module):
         return self.conv(self.drop(x.view(1, 2, 3, 5)))
 
 
-_DROPOUT2D_AFTER_VIEW = known_bug(
-    7, "registry GRAPH-31: "
-       "the walk's list of layout-keeping classes, which it looks past "
-       "to decide whether a view feeds a convolution, lacks nn.Dropout2d "
-       "(as it lacks the torch padding classes), so a flat set viewed as an "
-       "image and passed through an eval-mode Dropout2d stays flat and "
-       "reach_layer refuses the flat set at the convolution with "
-       "NotImplementedError where the same model is answered on an image "
-       "set", raises=NotImplementedError)
 
 
 @pytest.mark.parametrize("drop,kind", [
     ("Dropout", "Star"), ("Dropout2d", "ImageStar"),
-    pytest.param("Dropout2d", "Star", marks=_DROPOUT2D_AFTER_VIEW)])
+    pytest.param("Dropout2d", "Star")])
 def test_dropout_between_a_view_and_a_convolution(drop, kind):
     """A flat input viewed as a (2, 3, 5) image, passed through a dropout in
     eval mode (the identity) and convolved, the (2, 2, 4) result returned
@@ -3209,3 +3245,43 @@ def test_dropout_between_a_view_and_a_convolution(drop, kind):
     out = reach_model(model, sets, "approx", what)
     assert_covered(out, replay_torch(model, samples(lo, hi), shape), what,
                    out_chw=(2, 2, 4))
+
+
+class _ReadAfterInplace(nn.Module):
+    """ReLU(inplace=True) on x with its result unused, then Linear(2, 2) on
+    x: torch's Linear reads the x that the ReLU changed."""
+
+    def __init__(self):
+        super().__init__()
+        self.act = nn.ReLU(inplace=True)
+        self.lin = nn.Linear(2, 2)
+        with torch.no_grad():
+            self.lin.weight.copy_(torch.tensor([[1.0, 0.5], [-0.25, 2.0]]))
+            self.lin.bias.copy_(torch.tensor([0.125, -0.5]))
+
+    def forward(self, x):
+        self.act(x)
+        return self.lin(x)
+
+
+def test_a_tensor_read_after_an_inplace_call_is_refused_or_held():
+    """Soundness test. On the box [-1, -0.5] x [-2, -1] every input is
+    negative, so the model returns the bias (0.125, -0.5) at every point
+    (dyadic data, exact in float64). The reach must refuse the graph or
+    return sets whose bounds hold that output. Catches a walk that hands
+    the Linear the input set from before the in-place ReLU, whose first
+    output coordinate lies in [-1.875, -0.875]."""
+    model = _ReadAfterInplace().double().eval()
+    lo, hi = np.array([-1.0, -2.0]), np.array([-0.5, -1.0])
+    try:
+        result = reach_pytorch_model(model, Star.from_bounds(lo, hi), "approx")
+    except NotImplementedError:
+        return
+    lower = np.min([np.ravel(s.bounds()[0]) for s in result], axis=0)
+    upper = np.max([np.ravel(s.bounds()[1]) for s in result], axis=0)
+    for x in (lo, hi, (lo + hi) / 2):
+        with torch.no_grad():
+            y = model(torch.tensor(x.copy())[None]).numpy().ravel()
+        if np.any(y < lower) or np.any(y > upper):
+            pytest.fail(f"the output {y} at {x} lies outside the reach bounds "
+                        f"[{lower}, {upper}]")

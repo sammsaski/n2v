@@ -104,7 +104,8 @@ from tests._oracles import interval_proof as proof
 from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_set,
-                                image_set, image_split_cover, pixel_box,
+                                image_set, image_split_cover,
+                                joins_as_approx, pixel_box,
                                 reach_model, reach_one_layer, replay_onnx,
                                 replay_torch, samples, save_onnx, split_cover)
 from tests.known_bugs import DID_NOT_RAISE, known_bug
@@ -432,19 +433,14 @@ class _ImplicitAxisSoftmax(nn.Module):
         return torch.flatten(self.softmax(x.reshape(self.shape)), 1)
 
 
-_IMPLICIT_AXIS_READ_AS_LAST = known_bug(
-    7, "nn.Softmax with no dim in a traced model is bounded as a softmax over "
-       "the last axis, while torch takes axis 0 of a rank-3 tensor and axis 1 "
-       "of a rank-4 tensor; model outputs escape the result (every sampled "
-       "one on the rank-3 tensor, 45 of 48 on the rank-4 one)")
 
 
 @pytest.mark.filterwarnings("ignore:Implicit dimension choice:UserWarning")
 @pytest.mark.parametrize("kind", ["Star"])
 @pytest.mark.parametrize("shape", [
     (1, 6),
-    pytest.param((1, 2, 3), marks=_IMPLICIT_AXIS_READ_AS_LAST),
-    pytest.param((1, 2, 3, 2), marks=_IMPLICIT_AXIS_READ_AS_LAST),
+    pytest.param((1, 2, 3)),
+    pytest.param((1, 2, 3, 2)),
 ], ids=lambda shape: "x".join(map(str, shape)))
 def test_softmax_layer_with_the_implicit_axis_in_a_model(shape, kind):
     """``nn.Softmax()`` without ``dim`` inside a torch model, through the
@@ -488,13 +484,7 @@ def test_softmax_layer_refuses_a_set_type_without_a_rule(kind):
 
 
 @pytest.mark.parametrize("kind", [
-    pytest.param("Box", marks=known_bug(
-        18, "reach_layer with method='exact' on a Box runs the Softmax "
-            "interval rule and returns its box as the exact result; the "
-            "image of a box under softmax is not a box (every output sums to "
-            "1, the returned upper corner to 2.25), so the result holds "
-            "points no input reaches (REACH-8, REACH-4)",
-        raises=DID_NOT_RAISE)),
+    pytest.param("Box"),
     "Zono",
 ])
 def test_softmax_layer_under_exact_without_an_exact_rule_is_refused(
@@ -912,16 +902,11 @@ def test_onnx_softmax_after_an_exact_relu_split_holds_every_piece(tmp_path,
     """Gemm, Relu, Reshape, Softmax, Reshape, Gemm under ``method='exact'``:
     four of the six ReLU neurons cross zero on the input box, so the ReLU
     splits the input star into pieces and the Softmax handler receives all
-    of them in one list. Softmax has no exact rule, so the call may refuse,
-    but only with the refusal REACH-4 promises: a ``NotImplementedError``
-    whose message names the Softmax and the exact method; any other refusal
-    (an exact ReLU that refuses) fails the cell, which would otherwise check
-    nothing. An answer must hold the outputs of every piece. Catches a
-    handler that bounds only the first star of the list, or reuses its
-    bounds for the others. Once REACH-4 makes exact refuse here, the pieces
-    reach the Softmax through the approximate split option that REACH-4's
-    fix names (``split_piecewise_linear=True`` under approx), which this
-    cell should then use."""
+    of them in one list. Softmax has no exact rule and a plain exact run
+    refuses it, so the Softmax is named approx in `layer_methods` and the
+    pieces reach it. The answer must hold the outputs of every piece.
+    Catches a handler that bounds only the first star of the list, or
+    reuses its bounds for the others."""
     shape, axis, opset = case
     path = _chain_graph(tmp_path, shape, axis, opset, relu=True, name="split")
     points = samples(_IN_LO, _IN_HI, n=24) + _grid(_IN_LO, _IN_HI)
@@ -930,14 +915,8 @@ def test_onnx_softmax_after_an_exact_relu_split_holds_every_piece(tmp_path,
         pytest.fail(f"the points meet only {len(patterns)} activation "
                     f"patterns; the cell needs points in several pieces")
     what = f"Gemm, Relu, Softmax(axis={axis}, opset {opset}), Gemm, exact"
-    try:
-        out = reach_model(load_onnx(path), flat_set("Star", _IN_LO, _IN_HI),
-                          "exact", what)
-    except NotImplementedError as refusal:
-        message = str(refusal).lower()
-        if "softmax" in message and "exact" in message:
-            return
-        raise
+    out = reach_model(load_onnx(path), flat_set("Star", _IN_LO, _IN_HI),
+                      "exact", what, **joins_as_approx("exact", "Softmax"))
     if len(out) < 2:
         pytest.fail(f"{what}: the model returned {len(out)} set(s); the cell "
                     f"needs several pieces at the Softmax (the exact ReLU did "
@@ -1032,15 +1011,10 @@ def test_onnx_softmax_opset11_on_an_image_set_refuses_or_holds_every_output(
     assert_covered(out, replay_onnx(path, points, [1, _C, _H, _W]), what)
 
 
-_FLAT_SET_READ_AS_1_BY_N = known_bug(
-    12, "a flat set reached without input_shape on a model whose input is "
-        "(1, 2, 3) is read as the tensor (1, 6), so the Softmax over the "
-        "last axis is bounded as one softmax over all six entries; every "
-        "model output escapes (registry SHAPE-2)")
 
 
 @pytest.mark.parametrize("axis", [
-    pytest.param(-1, marks=_FLAT_SET_READ_AS_1_BY_N, id="axis-1"),
+    pytest.param(-1, id="axis-1"),
     pytest.param(2, id="axis2"),
 ])
 def test_onnx_softmax_without_input_shape_refuses_or_holds_every_output(

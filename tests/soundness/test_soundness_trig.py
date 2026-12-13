@@ -423,13 +423,6 @@ def test_the_box_rule_of_sin_refuses_a_nan_end():
         sin_box_exact(OnnxFunction("Sin"), [box], NodeInputs(), RuleOptions())
 
 
-@known_bug(
-    18, "reach_layer with method='exact' on a Zono (or an ImageZono) runs "
-        "the Sin and Cos interval rule and returns it with no warning; a "
-        "zonotope with a generator per entry is not the image of a coupled "
-        "zonotope (REACH-8, with the Sigmoid, Tanh, LeakyReLU "
-        "and MaxPool2d branches of the same lane)",
-    raises=DID_NOT_RAISE)
 def test_trig_exact_on_a_zono_is_refused():
     """``method="exact"`` on the coupled Zono through ``reach_layer``: Sin
     has no exact rule, so the call must raise ``NotImplementedError``. The

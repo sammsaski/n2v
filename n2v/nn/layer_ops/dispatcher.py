@@ -6,14 +6,12 @@ of the module and looks up the rule for that word, the class of the sets and
 the method in the table of rules (n2v.reachability.registry).
 """
 
-import warnings
 from dataclasses import replace
 from typing import List, Optional
 
 import numpy as np
 import torch.nn as nn
 
-from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
 from n2v.profiling import LAYER, count, is_enabled, region
 from n2v.reachability.registry import RULES, layer_word
@@ -22,7 +20,6 @@ from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.sets.base import is_probabilistic
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.utils.model_preprocessing import cast_input_to_weight_dtype, cast_output_to_network_dtype
 
 # The arrays of a set that make up the memory it carries. tracemalloc does not
 # see them (numpy buffers are allocated in C), so the profiler measures the
@@ -42,11 +39,6 @@ _TRAINING_WORDS = ('Dropout', 'BatchNorm')
 
 # The set classes of the table, with the name that a refusal gives the set.
 _SET_CLASSES = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope)
-
-# Where only an approximate rule exists and the exact method is asked for,
-# the approximate rule answers. For these layer words on a star, a warning
-# says so.
-_WARNS_UNDER_EXACT = ('Sigmoid', 'Tanh', 'Softmax')
 
 
 def _set_nbytes(s) -> int:
@@ -87,8 +79,8 @@ def _check_layer(layer: nn.Module) -> None:
     """Refuses a layer that computes another function than the one its rule
     models: a subclass whose forward is not the forward of the class it
     derives from; a layer that carries a forward on the instance; a layer
-    with a forward hook or a forward pre-hook other
-    than n2v's own two cast hooks, or with torch's global hooks set; a
+    with a forward hook or a forward pre-hook, or with torch's global hooks
+    set; a
     Dropout or a BatchNorm in training mode. A layer that no rule answers is
     left to the table."""
     word = layer_word(layer)
@@ -110,11 +102,9 @@ def _check_layer(layer: nn.Module) -> None:
         raise UnsupportedError(
             "torch's global forward hooks are set; they change the function of every layer, "
             "which no rule models")
-    if (any(hook is not cast_input_to_weight_dtype for hook in layer._forward_pre_hooks.values())
-            or any(hook is not cast_output_to_network_dtype for hook in layer._forward_hooks.values())):
+    if layer._forward_pre_hooks or layer._forward_hooks:
         raise UnsupportedError(
-            f"{type(layer).__name__} has a forward hook that is not n2v's own; "
-            f"the rule models the layer without it")
+            f"{type(layer).__name__} has a forward hook; the rule models the layer without it")
     if word in _TRAINING_WORDS and layer.training:
         raise UnsupportedError(
             f"{type(layer).__name__} is in training mode, where it computes another function than "
@@ -155,9 +145,10 @@ def reach_layer(
     Compute the reachable sets of one layer.
 
     The rule is chosen by the layer, by the class of the input sets and by
-    the method. Where the layer has no rule of the method for that set, its
-    other rule answers: an exact rule under approx, and an approximate rule
-    under exact. Before the rule runs, every Star and ImageStar whose
+    the method. An exact rule holds every output, so it also answers a
+    request for approx where the layer has no approximate rule; a request
+    for exact where the layer only has an approximate rule is refused.
+    Before the rule runs, every Star and ImageStar whose
     predicate box is missing or not finite gets a finite box, found with the
     LP solver of options; a star proven empty is left out, and when every
     star is proven empty the result is the empty list. A Sequential is
@@ -191,7 +182,8 @@ def reach_layer(
             hook or a forward pre-hook that is not n2v's own; the layer is a
             Dropout or a BatchNorm in training mode.
         ValueError: A star of the list has no proven finite predicate box.
-        UnsupportedError: No rule exists for the layer and the set class.
+        UnsupportedError: No rule exists for the layer and the set class, or
+            the method is 'exact' and the layer's rule is an over-approximation.
     """
 
     if method not in _METHODS:
@@ -220,6 +212,26 @@ def reach_layer(
         return out
 
 
+def _find_rule(layer: nn.Module, set_class: type, method: str):
+    """The rule of the table for the layer, the set class and the method, or
+    None. An exact rule holds every output, so it answers a request for
+    approx where the table has no approximate rule."""
+    word = layer_word(layer)
+    rule = RULES.get((word, set_class, method))
+    if rule is None and method == 'approx':
+        rule = RULES.get((word, set_class, 'exact'))
+    return rule
+
+
+def rule_name(layer: nn.Module, input_sets: List, method: str) -> Optional[str]:
+    """The name of the rule that reach_layer runs for the layer on the sets
+    under the method, such as relu_star_exact; None where the table has no
+    rule (a container of layers included, whose children each have their
+    own)."""
+    rule = _find_rule(layer, _table_class(input_sets), method)
+    return None if rule is None else getattr(rule, '__name__', repr(rule))
+
+
 def _apply_rule(layer: nn.Module, input_sets: List, set_class: type, method: str, node: NodeInputs,
                 options: RuleOptions) -> List:
     """Find the rule for the layer, the set class and the method, and apply it."""
@@ -237,17 +249,15 @@ def _apply_rule(layer: nn.Module, input_sets: List, set_class: type, method: str
                 return current_sets
         return current_sets
 
-    rule = RULES.get((word, set_class, method))
+    rule = _find_rule(layer, set_class, method)
     if rule is None:
-        rule = RULES.get((word, set_class, 'approx')) or RULES.get((word, set_class, 'exact'))
-        if rule is None:
+        if (word, set_class, 'approx') in RULES:
             raise UnsupportedError(
-                f"{set_class.__name__} reachability not implemented "
-                f"for layer type: {type(layer).__name__}"
-            )
-        if method == 'exact' and word in _WARNS_UNDER_EXACT and set_class in (Star, ImageStar):
-            if word != 'Softmax':
-                # The rules of Sigmoid and Tanh refuse an unknown solver. They do so before the warning.
-                resolve_lp_solver(options.lp_solver)
-            warnings.warn(f"{word} does not support exact method; using approx.")
+                f"method='exact' has no rule for {type(layer).__name__} on a "
+                f"{set_class.__name__}: its rule is an over-approximation. Use method='approx' "
+                f"for this layer; in a network, pass layer_methods={{'{word}': 'approx'}}")
+        raise UnsupportedError(
+            f"{set_class.__name__} reachability not implemented "
+            f"for layer type: {type(layer).__name__}"
+        )
     return rule(layer, input_sets, node, options)

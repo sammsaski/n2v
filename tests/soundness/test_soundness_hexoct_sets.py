@@ -15,7 +15,7 @@ a UTVPI row it cannot hold); ``intersect_half_space`` on each kind of row
 scaled one, a general one, two rows, coefficients equal only up to a
 tolerance); the ReLU split those cuts serve (``reach_layer`` with and
 without a phase solver, and the model entry); ``contains``,
-``is_empty_set`` and
+``is_empty`` and
 ``Octatope.sample``. ``to_star`` is in ``test_soundness_to_star.py``. ReLU
 cells of other shapes (coupled families, several input sets, a kernel
 variable beyond one) belong to ``test_soundness_hexoct_relu.py``.
@@ -925,7 +925,7 @@ def _two_cut_cells():
                        if (kind, consumer) == ("Hexatope", "get_ranges-mcf")
                        else ()))
             for kind in KINDS
-            for consumer in ("get_ranges-mcf", "get_ranges-lp", "is_empty_set")
+            for consumer in ("get_ranges-mcf", "get_ranges-lp", "is_empty")
             for order in ("tighter-last", "tighter-first")]
 
 
@@ -936,20 +936,20 @@ def test_two_cuts_on_one_difference_are_both_read(kind, consumer, order):
     ``get_ranges-mcf`` and ``get_ranges-lp`` (cuts 1/2 and 3/2): the range
     is the exact range (``_assert_exact_range``; the flow in a child process
     with the 3 s limit, and marked for the Hexatope, where it does not end).
-    ``is_empty_set`` (cuts -3 and 3, empty by the exact feasibility
+    ``is_empty`` (cuts -3 and 3, empty by the exact feasibility
     of the rows): it says True. Catches a system, or a constraint graph,
     that keeps one row per ordered pair by position, the last or the first,
     and not the tighter (after y0 <= 1/2 and then y0 <= 3/2 the upper bound
     of y0 becomes 3/2)."""
-    tight, loose = (-3.0, 3.0) if consumer == "is_empty_set" else (0.5, 1.5)
+    tight, loose = (-3.0, 3.0) if consumer == "is_empty" else (0.5, 1.5)
     bounds = (loose, tight) if order == "tighter-last" else (tight, loose)
     s = _two_cuts_on_one_difference(kind, bounds)
     what = f"{kind} cut by y0 <= {bounds[0]} and then by y0 <= {bounds[1]}"
-    if consumer == "is_empty_set":
+    if consumer == "is_empty":
         _, _, A, b = _polytope(s)
         if R.feasible((), (), A, b) is not None:
             pytest.fail("test setup: the cut set is not empty")
-        assert s.is_empty_set() is True, f"{what}: is_empty_set() is not True"
+        assert s.is_empty() is True, f"{what}: is_empty() is not True"
         return
     solver = consumer.split("-")[1]
     exact_lo, exact_hi = _exact_ranges(s)
@@ -1122,7 +1122,7 @@ def _one_variable_row_set(b):
 
 
 @pytest.mark.parametrize("consumer", [
-    "get_ranges-mcf", "is_empty_set", "get_ranges-lp", "contains", "to_star"])
+    "get_ranges-mcf", "is_empty", "get_ranges-lp", "contains", "to_star"])
 def test_a_one_variable_difference_row_keeps_every_member(consumer):
     """The set [-2, 2] built with the vacuous row (0, 0, 1/2), which reads
     0 <= 1/2: every consumer of the stored rows keeps the members -2, -3/2,
@@ -1138,8 +1138,8 @@ def test_a_one_variable_difference_row_keeps_every_member(consumer):
     if consumer.startswith("get_ranges"):
         lo, hi = s.get_ranges(solver=consumer.split("-")[1])
         _assert_range(lo, hi, [Fraction(-2)], [Fraction(2)], 0, what)
-    elif consumer == "is_empty_set":
-        assert s.is_empty_set() is False, f"{what}: a non-empty set is empty"
+    elif consumer == "is_empty":
+        assert s.is_empty() is False, f"{what}: a non-empty set is empty"
     elif consumer == "contains":
         missed = [t for t in members if not s.contains(np.array([t]))]
         assert not missed, f"{what}: members {missed} reported outside"
@@ -1149,10 +1149,10 @@ def test_a_one_variable_difference_row_keeps_every_member(consumer):
         assert not missed, f"{what}: members {missed} are not in to_star()"
 
 
-@pytest.mark.parametrize("consumer", ["is_empty_set", "contains"])
+@pytest.mark.parametrize("consumer", ["is_empty", "contains"])
 def test_an_infeasible_one_variable_difference_row_empties_the_set(consumer):
     """Rows t in [-5, 5] and (0, 0, -1): the oracle reads the last as
-    0 <= -1, so the set is empty. ``is_empty_set`` must say True and
+    0 <= -1, so the set is empty. ``is_empty`` must say True and
     ``contains`` must reject every point; the two answers agree. Catches a
     reader that takes the row for -x_0 <= -1 and accepts the point 2."""
     dcs = DifferenceConstraintSystem(1)
@@ -1165,8 +1165,8 @@ def test_an_infeasible_one_variable_difference_row_empties_the_set(consumer):
     s = Hexatope(np.array([0.0]), np.array([[1.0]]), dcs)
     if distance(s, [2.0]) != float("inf"):
         pytest.fail("test setup: the oracle does not read the set as empty")
-    if consumer == "is_empty_set":
-        assert s.is_empty_set() is True, "an empty Hexatope is not empty"
+    if consumer == "is_empty":
+        assert s.is_empty() is True, "an empty Hexatope is not empty"
     else:
         accepted = [t for t in (-5.0, 0.0, 2.0, 5.0)
                     if s.contains(np.array([t]))]
@@ -1458,7 +1458,7 @@ def test_relu_with_lp_phases_holds_the_image(kind):
 
 
 # --------------------------------------------------------------------------- #
-# contains, is_empty_set, Octatope.sample                                       #
+# contains, is_empty, Octatope.sample                                       #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("kind", KINDS)
 def test_contains_agrees_with_the_rows(kind):
@@ -1500,8 +1500,8 @@ def test_contains_agrees_with_the_rows(kind):
 
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("kind", KINDS)
-def test_is_empty_set_agrees_with_the_rows(kind, empty):
-    """``is_empty_set`` on the cut kernel set, and on the same set with one
+def test_is_empty_agrees_with_the_rows(kind, empty):
+    """``is_empty`` on the cut kernel set, and on the same set with one
     more row that contradicts the others (Hexatope x0 <= -7/8 against
     x0 >= -3/4; Octatope -x0 - x1 <= -2 against the box): the exact
     feasibility of the rows decides. Catches a test that never finds a
@@ -1509,7 +1509,7 @@ def test_is_empty_set_agrees_with_the_rows(kind, empty):
     to the constraint graph as x_i + x_j <= b (the Octatope's contradiction
     then disappears). A contradiction among variables with no upper bound,
     and a cycle of cost 0, are in
-    ``test_is_empty_set_away_from_variable_zero_and_on_a_flat_set``."""
+    ``test_is_empty_away_from_variable_zero_and_on_a_flat_set``."""
     contradiction = {"Hexatope": (0, None, -0.875),
                      "Octatope": (0, 1, -1, -1, -2.0)}[kind]
     s = _kernel_set(kind, [contradiction] if empty else [])
@@ -1517,8 +1517,8 @@ def test_is_empty_set_agrees_with_the_rows(kind, empty):
     truth = R.feasible((), (), A, b) is None
     if truth != empty:
         pytest.fail("test setup: the exact feasibility is not as intended")
-    assert s.is_empty_set() is truth, (
-        f"{kind}.is_empty_set() is {s.is_empty_set()} for a set that is "
+    assert s.is_empty() is truth, (
+        f"{kind}.is_empty() is {s.is_empty()} for a set that is "
         f"{'empty' if truth else 'not empty'}")
 
 
@@ -1549,8 +1549,8 @@ def _set_on_a_line(kind):
 @pytest.mark.parametrize("case", ["contradiction-away-from-variable-0",
                                   "two-variables-forced-equal"])
 @pytest.mark.parametrize("kind", KINDS)
-def test_is_empty_set_away_from_variable_zero_and_on_a_flat_set(kind, case):
-    """``is_empty_set`` (``DifferenceConstraintSystem.is_feasible``, for an
+def test_is_empty_away_from_variable_zero_and_on_a_flat_set(kind, case):
+    """``is_empty`` (``DifferenceConstraintSystem.is_feasible``, for an
     Octatope through ``UTVPIConstraintSystem.is_feasible`` and ``to_dcs``)
     against the exact feasibility of the rows: an empty set whose
     contradiction a search from one start node does not reach, and a
@@ -1564,8 +1564,8 @@ def test_is_empty_set_away_from_variable_zero_and_on_a_flat_set(kind, case):
     truth = R.feasible((), (), A, b) is None
     if truth != empty:
         pytest.fail("test setup: the exact feasibility is not as intended")
-    assert s.is_empty_set() is truth, (
-        f"{kind}.is_empty_set() is {s.is_empty_set()} for a set that is "
+    assert s.is_empty() is truth, (
+        f"{kind}.is_empty() is {s.is_empty()} for a set that is "
         f"{'empty' if truth else 'not empty'} ({case})")
 
 
@@ -1573,8 +1573,8 @@ def test_is_empty_set_away_from_variable_zero_and_on_a_flat_set(kind, case):
     pytest.param(np.inf, id="plus-infinity"),
     pytest.param(-np.inf, id="minus-infinity")])
 @pytest.mark.parametrize("kind", KINDS)
-def test_is_empty_set_of_a_cut_with_an_infinite_bound(kind, bound):
-    """``is_empty_set`` after ``intersect_half_space`` of the box [-1, 1]^2
+def test_is_empty_of_a_cut_with_an_infinite_bound(kind, bound):
+    """``is_empty`` after ``intersect_half_space`` of the box [-1, 1]^2
     with y0 - y1 <= ``bound``. The truth is read off the row by hand (the
     rational oracle reads no infinite bound): with +inf it binds nothing and
     the set is the box, not empty; with -inf no point
@@ -1585,9 +1585,9 @@ def test_is_empty_set_of_a_cut_with_an_infinite_bound(kind, bound):
     s = flat_set(kind, np.full(2, -1.0), np.full(2, 1.0))
     s = s.intersect_half_space(np.array([[1.0, -1.0]]), np.array([[bound]]))
     empty = bound < 0
-    assert s.is_empty_set() is empty, (
-        f"{kind} cut by y0 - y1 <= {bound}: is_empty_set() is "
-        f"{s.is_empty_set()} for a set that is {'empty' if empty else 'the box'}")
+    assert s.is_empty() is empty, (
+        f"{kind} cut by y0 - y1 <= {bound}: is_empty() is "
+        f"{s.is_empty()} for a set that is {'empty' if empty else 'the box'}")
 
 
 def test_octatope_sample_returns_members():

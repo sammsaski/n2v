@@ -496,17 +496,11 @@ def test_onnx_gemm_with_a_two_dimensional_bias_refuses_or_is_sound(tmp_path,
     assert_covered(result, replay_onnx(path, points, [1, _N_IN]), what)
 
 
-_GEMM_SCALES_ROUNDED = known_bug(
-    23, "the loader folds a Gemm's alpha into the float32 weight and beta "
-        "into the float32 bias and rounds the products (vendored onnx2torch, "
-        "node_converters/gemm.py), so the reach set is that of another "
-        "network: true outputs of the stored network lie outside it, by "
-        "about 1e-9 here")
 
 
 @pytest.mark.parametrize("alpha,beta", [
     pytest.param(0.5, 2.0, id="powers-of-two"),
-    pytest.param(0.1, 0.3, id="tenths", marks=_GEMM_SCALES_ROUNDED)])
+    pytest.param(0.1, 0.3, id="tenths")])
 def test_onnx_gemm_scales_hold_the_exact_output_of_the_stored_network(
         tmp_path, alpha, beta):
     """ONNX Gemm Y = alpha (X B^T) + beta C with a float32 weight B and bias C
@@ -523,7 +517,12 @@ def test_onnx_gemm_scales_hold_the_exact_output_of_the_stored_network(
                             alpha=alpha, beta=beta)
     path = save_onnx(tmp_path, [node], [1, _N_IN], [1, 3],
                      {"W": weight, "C": bias}, name="gemm_scaled")
-    model = load_onnx(path)
+    try:
+        model = load_onnx(path)
+    except UnsupportedError:   # refused at load: the products are not float32 numbers
+        if all(float(np.float32(s)) in (0.5, 1.0, 2.0) for s in (alpha, beta)):
+            pytest.fail("a Gemm whose scales are powers of two is refused")
+        return
     if sum(isinstance(m, nn.Linear) for m in model.modules()) != 1:
         pytest.fail("the Gemm node did not load as nn.Linear")
     a, b = R.frac(np.float32(alpha)), R.frac(np.float32(beta))
@@ -623,11 +622,6 @@ def test_linear_on_a_one_pixel_high_image_refuses_or_holds_every_output(
 # --------------------------------------------------------------------------- #
 # The exact method on a Box                                                     #
 # --------------------------------------------------------------------------- #
-_EXACT_BOX_IS_ITS_BOUNDING_BOX = known_bug(
-    18, "reach_layer with method='exact' on a Box does not read the method "
-        "and returns the outward bounding box of the image, which is larger "
-        "than the image of a Linear layer that mixes coordinates; the model "
-        "entry refuses 'exact' on a Box before any layer")
 
 # Boxes whose ends are all -1, 0 or 1: with dyadic weights every product is
 # exact, and so is every bound of the Box rule on a row with at most one
@@ -639,7 +633,7 @@ _UNIT_BOXES = ((np.array([0.0, -1.0, -1.0, 0.0]), np.array([1.0, 0.0, 0.0, 1.0])
 
 @pytest.mark.parametrize("weights", [
     "per-coordinate",
-    pytest.param("mixing", marks=_EXACT_BOX_IS_ITS_BOUNDING_BOX)])
+    pytest.param("mixing")])
 def test_exact_linear_on_a_box_refuses_or_is_the_image(weights):
     """DESIGN section 2, rule 4: 'exact' is exact up to float64 rounding or
     raises. ``reach_layer(nn.Linear, boxes, 'exact')``: a refusal

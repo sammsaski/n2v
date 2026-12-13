@@ -480,7 +480,3 @@ class Hexatope(ReachableSet):
         the layer kernels read."""
         lb, ub = interval_bounds(self._center, self._generators, self._variable_box)
         return lb.reshape(-1, 1), ub.reshape(-1, 1)
-
-    def is_empty_set(self) -> bool:
-        """The same as is_empty(). An older name."""
-        return self.is_empty()

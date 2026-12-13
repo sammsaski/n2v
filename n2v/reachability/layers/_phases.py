@@ -78,13 +78,12 @@ def intersect_precomputed(lb, ub, precomputed_bounds, pad: bool = False):
 
 
 def _certified_empty(I: Star, lp_solver: Optional[str]) -> bool:
-    """Whether `I` is shown empty: True only where `Star.is_empty` (called by
-    its other name `is_empty_set`) answers True, which that method gives as
-    a proven answer. False where it answers False, and where no solve decides
+    """Whether `I` is shown empty: True only where `Star.is_empty` answers
+    True, which that method gives as a proven answer. False where it answers False, and where no solve decides
     the question (`LPFailure`), which is not evidence of emptiness. A caller
     drops `I` only on True."""
     try:
-        return I.is_empty_set(lp_solver)
+        return I.is_empty(lp_solver=lp_solver)
     except LPFailure as e:
         logger.debug(f'emptiness check undecided ({e}); keeping the star')
         return False

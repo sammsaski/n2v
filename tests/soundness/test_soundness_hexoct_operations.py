@@ -1,6 +1,6 @@
 """Soundness and exactness cells for the Hexatope and Octatope operations that
 every layer shares: ``from_bounds``, ``affine_map`` (directly and through the
-Linear rule of ``reach_layer`` and of the model entry), ``is_empty_set``,
+Linear rule of ``reach_layer`` and of the model entry), ``is_empty``,
 ``contains`` and ``sample``. ``to_star`` and its verdict route
 (``verify_specification``) are in ``test_soundness_to_star.py``; the range
 queries, ``intersect_half_space`` and the ReLU split belong to
@@ -9,7 +9,7 @@ queries, ``intersect_half_space`` and the ReLU split belong to
 The promise checked here: ``from_bounds`` builds exactly the box it is given,
 or refuses; ``affine_map`` returns exactly the image of the set under the map
 (no image point outside, no returned point without a preimage); a refusal is
-a ``ValueError`` for an argument that cannot be read; ``is_empty_set`` says
+a ``ValueError`` for an argument that cannot be read; ``is_empty`` says
 empty exactly when the stored rows have no solution; ``contains`` says True
 for every point of the set and False for the points probed here, which lie
 well outside; ``sample`` returns points of the set only, at most as many as
@@ -449,7 +449,7 @@ def test_linear_reach_holds_the_exact_image(kind, entry):
 
 
 # --------------------------------------------------------------------------- #
-# is_empty_set                                                                  #
+# is_empty                                                                  #
 # --------------------------------------------------------------------------- #
 def _hexatope_kernel(extra):
     """Two kernel variables x0, x1 in [-1, 1], generators of half-width 4
@@ -475,8 +475,8 @@ _EMPTINESS = {
 
 @pytest.mark.parametrize("case", list(_EMPTINESS))
 @pytest.mark.parametrize("kind", KINDS)
-def test_is_empty_set_is_exact(kind, case):
-    """``is_empty_set`` answers whether the stored rows have a solution, as an
+def test_is_empty_is_exact(kind, case):
+    """``is_empty`` answers whether the stored rows have a solution, as an
     exact simplex in Fractions decides it: a box; a set of one point (x0 - x1
     <= -2, or x0 + x1 <= -2, on the box: nearly empty); a cycle of two
     difference rows of negative sum; a row that
@@ -492,8 +492,8 @@ def test_is_empty_set_is_exact(kind, case):
     truth = R.feasible((), (), A, b) is None
     if truth != empty:
         pytest.fail(f"test setup: the {case!r} set is {'' if truth else 'not '}empty")
-    assert bool(s.is_empty_set()) == empty, (
-        f"{kind}.is_empty_set() of the {case!r} set says "
+    assert bool(s.is_empty()) == empty, (
+        f"{kind}.is_empty() of the {case!r} set says "
         f"{'empty' if not empty else 'not empty'}")
 
 

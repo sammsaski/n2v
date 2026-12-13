@@ -68,7 +68,6 @@ from tests.cell_support import (N_SAMPLES, assert_covered,
                                 coupled_star, flat_set, hwc_index, image_set,
                                 pixel_box, reach_model, replay_onnx, samples,
                                 save_onnx)
-from tests.known_bugs import known_bug
 
 C, H, W = 2, 3, 5
 SHAPE = (1, C, H, W)
@@ -459,11 +458,6 @@ def test_exact_gather_of_the_pieces_of_an_exact_split(tmp_path):
 # --------------------------------------------------------------------------- #
 # No tracked tensor shape                                                       #
 # --------------------------------------------------------------------------- #
-_SHAPE_2 = known_bug(
-    12, "a flat set on a model whose input has rank 4, given without "
-        "input_shape, is analysed as the tensor (1, dim) with no error: a "
-        "Gather over the channels then selects single entries and the result "
-        "has 3 entries where the output has 45 (registry SHAPE-2)")
 
 # indices per axis, legal on that axis of the (1, 2, 3, 5) tensor
 _ROUTE_INDICES = {0: [0, 0], 1: [1, 0, 1], -1: [4, 0, 3], 2: [2, 0, 2, 1]}
@@ -478,7 +472,7 @@ _ROUTE_INDICES = {0: [0, 0], 1: [1, 0, 1], -1: [4, 0, 3], 2: [2, 0, 2, 1]}
     pytest.param("record-dropped", 1, "ImageZono",
                  id="record-dropped-axis1-ImageZono"),
     pytest.param("record-kept", 1, "Star", id="record-kept-axis1-Star"),
-    pytest.param("no-input-shape", 1, "Star", marks=_SHAPE_2,
+    pytest.param("no-input-shape", 1, "Star",
                  id="no-input-shape-axis1-Star"),
 ])
 def test_gather_with_no_tracked_shape_refuses_or_holds_every_output(

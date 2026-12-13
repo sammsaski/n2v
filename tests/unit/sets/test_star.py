@@ -802,7 +802,7 @@ class TestStar:
         pytest.assert_star_valid(result)
         # The intersection is empty (x0 >= 0 on the star, x0 <= -1 cut):
         # it must be reported so, and a member of the old star is not in it.
-        assert result.is_empty_set() is True
+        assert result.is_empty() is True
         assert not result.contains(np.array([0.5, 0.5]))
 
     def test_intersect_half_space_3d(self):
@@ -1717,7 +1717,7 @@ class TestStar:
 
 
 class TestStarIsEmptySet:
-    """Tests for Star.is_empty_set on zero-generator point Stars."""
+    """Tests for Star.is_empty on zero-generator point Stars."""
 
     def _point_star(self, point):
         """Build a zero-generator point Star centered at ``point``."""
@@ -1729,7 +1729,7 @@ class TestStarIsEmptySet:
         """An unconstrained point Star is a single point, hence non-empty."""
         pt = self._point_star([2.0, 5.0])
         assert pt.nVar == 0
-        assert not pt.is_empty_set()
+        assert not pt.is_empty()
 
     def test_point_excluded_by_halfspace_is_empty(self):
         """Intersecting a point with a half-space it violates gives the empty
@@ -1738,26 +1738,26 @@ class TestStarIsEmptySet:
         # x0 <= 1, but the point has x0 = 2  ->  empty
         s = pt.intersect_half_space(np.array([[1.0, 0.0]]), np.array([[1.0]]))
         assert s.C.shape == (1, 0)
-        assert s.is_empty_set()
+        assert s.is_empty()
 
     def test_point_inside_halfspace_not_empty(self):
         """Intersecting a point with a half-space it satisfies keeps the point.
 
-        Regression for the is_empty_set point-Star bug: previously the
+        Regression for the is_empty point-Star bug: previously the
         constraint vector ``d`` was dropped for a zero-column ``C``, so this
         (correctly non-empty) set was wrongly reported as empty.
         """
         pt = self._point_star([2.0, 5.0])
         # x0 <= 3, and the point has x0 = 2  ->  non-empty
         s = pt.intersect_half_space(np.array([[1.0, 0.0]]), np.array([[3.0]]))
-        assert not s.is_empty_set()
+        assert not s.is_empty()
 
     def test_point_on_halfspace_boundary_not_empty(self):
         """A point exactly on the boundary (``0 <= 0``) is feasible."""
         pt = self._point_star([2.0, 5.0])
         # x0 <= 2, and the point has x0 = 2  ->  non-empty
         s = pt.intersect_half_space(np.array([[1.0, 0.0]]), np.array([[2.0]]))
-        assert not s.is_empty_set()
+        assert not s.is_empty()
 
     def test_point_multiple_rows_one_violated_is_empty(self):
         """With several half-space rows, a single violated row empties the set."""
@@ -1766,7 +1766,7 @@ class TestStarIsEmptySet:
         H = np.array([[1.0, 0.0], [0.0, 1.0]])
         g = np.array([[3.0], [1.0]])
         s = pt.intersect_half_space(H, g)
-        assert s.is_empty_set()
+        assert s.is_empty()
 
     def test_point_constructed_directly(self):
         """Point Star built directly with a zero-column C: empty iff some
@@ -1774,11 +1774,11 @@ class TestStarIsEmptySet:
         V = np.array([[2.0], [5.0]])
         empty = Star(V, np.empty((1, 0)), np.array([[-1.0]]),
                      np.empty((0, 1)), np.empty((0, 1)))
-        assert empty.is_empty_set()
+        assert empty.is_empty()
 
         nonempty = Star(V, np.empty((1, 0)), np.array([[1.0]]),
                         np.empty((0, 1)), np.empty((0, 1)))
-        assert not nonempty.is_empty_set()
+        assert not nonempty.is_empty()
 
     def test_point_tiny_negative_d_within_tolerance_not_empty(self):
         """A constraint violated only within the -1e-9 tolerance band counts as
@@ -1787,7 +1787,7 @@ class TestStarIsEmptySet:
         V = np.array([[2.0], [5.0]])
         s = Star(V, np.empty((1, 0)), np.array([[-1e-12]]),
                  np.empty((0, 1)), np.empty((0, 1)))
-        assert not s.is_empty_set()
+        assert not s.is_empty()
 
     def test_point_negative_d_outside_tolerance_is_empty(self):
         """Just past the tolerance band (``d_i = -1e-6 < -1e-9``) the row
@@ -1795,7 +1795,7 @@ class TestStarIsEmptySet:
         V = np.array([[2.0], [5.0]])
         s = Star(V, np.empty((1, 0)), np.array([[-1e-6]]),
                  np.empty((0, 1)), np.empty((0, 1)))
-        assert s.is_empty_set()
+        assert s.is_empty()
 
 
 class TestStarBounds:

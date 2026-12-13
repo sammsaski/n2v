@@ -1,42 +1,30 @@
-"""Soundness of model preprocessing: the BatchNorm fusion that runs before a
-reach and the stripping of a final softmax (``n2v/utils/model_preprocessing.py``).
+"""Soundness of the reach of models with BatchNorm, and of the stripping of a
+final softmax (n2v/utils/model_preprocessing.py).
 
 What the file promises:
 
-- ``fuse_batchnorm`` returns a model that computes, in eval mode, the function
-  of the model it was given: every Conv2d or Linear followed by its BatchNorm
-  is folded, and every pair whose fold would change the function (a layer
-  whose output has a second user, a layer or BatchNorm called twice, a
-  subclass with its own forward, a BatchNorm without running statistics) is
-  left as it is.
-- ``reach_pytorch_model``, which fuses before every sound reach except on a
-  Box, returns sets that hold every true output of the original model, and
-  refuses a model it cannot reach.
-- ``strip_final_softmax`` returns a model whose output is exactly the input of
+- reach_pytorch_model returns sets that hold every true output of the model
+  it was given, and refuses a model it cannot reach. BatchNorm is a layer of
+  its own with its own rule.
+- strip_final_softmax returns a model whose output is exactly the input of
   the trailing plain softmax, and leaves every model whose last operation is
   something else (a LogSoftmax, a softmax in the middle, an add after the
   softmax) computing what it computed.
-- The fold is rounded once in float64 (``_fold_batchnorm`` docstring): a few
-  units in the last place of each folded weight, and of the terms folded into
-  each bias. Where that rounding escapes a zero-slack reach is registry
-  ROUND-22, marked in ``test_soundness_graph_walk.py`` and not marked again
-  here.
 
-Oracles, never the fused or stripped model itself: the original model in
+Oracles, never the stripped model itself: the original model in
 float64 (``replay_torch``) or onnxruntime for an ONNX file; exact equality on
 dyadic data, where every parameter is a multiple of a small power of two and
 every running variance plus eps is a power of four (eps 3/4, variances 1/4,
 13/4 and 61/4), so that gamma / sqrt(var + eps) and both forward passes are
 exact; the exact image in rationals (``tests/_oracles/rational``) for one
-reach; a fold at 60 decimal digits for the precision of the folded
-parameters; the original model's own layers for the logits of a stripped
+reach; the original model's own layers for the logits of a stripped
 model.
 
 Inputs that change the code path: Linear and Conv2d with and without bias,
 square and not; BatchNorm with affine=False, with an eps that is not
 negligible against the variance, without running statistics, first in a
-Sequential, after a layer it cannot be fused into, last in a Sequential and
-twice in a row; Conv2d with stride, padding, a kernel that is not square,
+Sequential, after a layer that is neither a Linear nor a Conv2d, last in a
+Sequential and twice in a row; Conv2d with stride, padding, a kernel that is not square,
 groups, dilation and reflect or circular padding; nested Sequentials and
 Sequential subclasses with their own forward; traced modules in which the
 layer's output has a second user, the layer or the BatchNorm is called twice,
@@ -48,7 +36,6 @@ are not float32 numbers; a model in training mode; ONNX models loaded by
 onnx2torch. Input boxes reach well beyond plus and minus 1.
 """
 
-from decimal import Decimal, localcontext
 from fractions import Fraction
 
 import numpy as np
@@ -60,15 +47,14 @@ import torch.nn.functional as F
 from onnx import helper
 
 from n2v.utils.model_loader import load_onnx
-from n2v.utils.model_preprocessing import (fuse_batchnorm, has_softmax,
-                                           strip_final_softmax)
+from n2v.utils.model_preprocessing import has_softmax, strip_final_softmax
 from tests._oracles import rational
 from tests.cell_support import (assert_covered, flat_box, flat_set, image_set,
                                 pixel_box, reach_model, replay_onnx,
                                 replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
 
-# eps and running variances whose sums are powers of four: the fold is exact.
+# eps and running variances whose sums are powers of four: the scale of the
+# BatchNorm, gamma / sqrt(var + eps), is exact.
 _EPS = 0.75
 _VARIANCES = (0.25, 3.25, 15.25)
 _GAMMAS = (-2.0, -1.0, -0.5, 0.5, 1.0, 2.0)
@@ -79,7 +65,7 @@ def _dyadic(model, seed=0):
     1/4 in [-1, 1], biases, running means and shifts in multiples of 1/2 in
     [-2, 2], scales gamma of both signs, running variances from
     ``_VARIANCES``. Every BatchNorm must have eps ``_EPS``, so that every
-    running variance plus eps is 1, 4 or 16 and the fold is exact."""
+    running variance plus eps is 1, 4 or 16 and the scale is exact."""
     rng = np.random.default_rng(seed)
     with torch.no_grad():
         for m in model.modules():
@@ -124,8 +110,7 @@ class _Residual(nn.Sequential):
 
 
 class _OutputUsedTwice(nn.Module):
-    """The Linear's output feeds the BatchNorm and the subtraction: a fused
-    Linear would hand BN(fc(x)) to both."""
+    """The Linear's output feeds the BatchNorm and the subtraction."""
 
     def __init__(self):
         super().__init__()
@@ -138,8 +123,8 @@ class _OutputUsedTwice(nn.Module):
 
 
 class _LinearCalledTwice(nn.Module):
-    """One Linear module called twice: fusing it with the BatchNorm after its
-    first call changes the second call too."""
+    """One Linear module called twice, with a BatchNorm after its first
+    call."""
 
     def __init__(self):
         super().__init__()
@@ -151,8 +136,7 @@ class _LinearCalledTwice(nn.Module):
 
 
 class _BatchNormCalledTwice(nn.Module):
-    """One BatchNorm module after two Linears: fusing it into the first and
-    replacing it by an identity drops the normalization at its second call."""
+    """One BatchNorm module after two Linears."""
 
     def __init__(self):
         super().__init__()
@@ -165,8 +149,7 @@ class _BatchNormCalledTwice(nn.Module):
 
 
 class _TwoBatchNorms(nn.Module):
-    """Two BatchNorms after one Linear: the second folds into the already
-    fused layer."""
+    """Two BatchNorms after one Linear."""
 
     def __init__(self):
         super().__init__()
@@ -204,8 +187,8 @@ class _PairInAChild(nn.Module):
 
 class _BatchNormCalledByKeyword(nn.Module):
     """The BatchNorm's input is passed as the keyword ``input=``, so its
-    graph node has no positional argument: the graph fusion must skip it (or
-    read the keyword), not index a missing first argument."""
+    graph node has no positional argument: the walk must read the keyword,
+    not index a missing first argument."""
 
     def __init__(self):
         super().__init__()
@@ -227,8 +210,7 @@ def _one_module_object_twice():
 
 class _BatchNormAfterAFunction(nn.Module):
     """The BatchNorm reads ``torch.flatten(torch.relu(fc(x)))``: two function
-    nodes stand between it and the Linear, so folding it into the Linear
-    would drop the ReLU."""
+    nodes stand between it and the Linear."""
 
     def __init__(self):
         super().__init__()
@@ -325,163 +307,9 @@ MODELS = {
                                                 FLAT),
 }
 
-_FUSION_DROPS_A_SECOND_USE = known_bug(
-    12, "fuse_batchnorm rebuilds an nn.Sequential from children(), which "
-        "yields a module object held twice only once, so the second use of a "
-        "shared layer is dropped: the fused model, and every reach of the "
-        "original that fuses it first, compute another function")
-MODEL_CASES = [pytest.param(name, marks=_FUSION_DROPS_A_SECOND_USE)
-               if name == "one-module-object-twice-in-a-sequential" else name
-               for name in MODELS]
-
-
 def _build(name, seed=0):
     build, in_shape = MODELS[name]
     return _dyadic(build(), seed), in_shape
-
-
-def _points(in_shape, seed=0, n=128):
-    """``n`` dyadic points of the box [-8, 8] of ``in_shape`` (batch axis
-    dropped): its two extreme corners, then points in multiples of 1/2."""
-    shape = tuple(in_shape[1:])
-    rng = np.random.default_rng(seed)
-    return ([np.full(shape, -8.0), np.full(shape, 8.0)]
-            + [rng.integers(-16, 17, size=shape) / 2.0 for _ in range(n - 2)])
-
-
-# --------------------------------------------------------------------------- #
-# fuse_batchnorm keeps the function                                             #
-# --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("name", MODEL_CASES)
-def test_fused_model_computes_the_original_function(name):
-    """The fused model and the original, both evaluated in float64 on 128
-    dyadic points of [-8, 8], agree exactly; the fused model run in the
-    network's own dtype takes and returns that dtype and agrees exactly with
-    the original run the same way. The data makes every fold and both forward
-    passes exact, so any change of the function shows. Catches a fold that
-    drops or misplaces a term (the layer's bias, the running mean, eps put
-    outside the square root or replaced by its default, beta = 1 for
-    affine=False, the scale broadcast over the wrong weight axis); a fused
-    Conv2d rebuilt without stride, groups, dilation or padding mode; a
-    BatchNorm left in place after its fold; a pair that must stay unfused and
-    is fused (a second user of the layer's output, a layer or BatchNorm called
-    twice, a subclass whose forward or ``_conv_forward`` is not the stock one,
-    a BatchNorm behind function nodes, after a Conv1d or after a Linear on a
-    rank-4 tensor, which also must not crash the fusion); a
-    Sequential subclass rebuilt as a plain Sequential; a second BatchNorm
-    folded into the original layer instead of the fused one; a fused layer
-    stored under the wrong name of a nested module; a graph fusion that
-    reads the missing positional argument of a BatchNorm called by keyword;
-    and a fused layer that returns float64 inside a float32 network. The
-    Sequential that holds one module object twice is marked: today its
-    rebuild drops the second uses; the other Sequential cases are its
-    passing neighbours."""
-    model, in_shape = _build(name)
-    points = _points(in_shape)
-    reference = replay_torch(model, points, in_shape)
-    fused = fuse_batchnorm(model)
-    got = replay_torch(fused, points, in_shape)
-    wrong = [k for k, (a, b) in enumerate(zip(got, reference))
-             if not np.array_equal(a, b)]
-    assert not wrong, (
-        f"{name}: the fused model differs from the original on {len(wrong)} "
-        f"of {len(points)} points; first point {wrong[0]}: fused "
-        f"{got[wrong[0]]}, original {reference[wrong[0]]}")
-
-    dtype = next(model.parameters()).dtype
-    x = torch.as_tensor(np.stack(points).reshape((-1,) + tuple(in_shape[1:])),
-                        dtype=dtype)
-    with torch.no_grad():
-        own, expected = fused(x), model(x)
-    assert own.dtype == dtype, (f"{name}: the fused model returns {own.dtype} "
-                                f"for a {dtype} network")
-    assert torch.equal(own, expected), (
-        f"{name}: run in {dtype}, the fused model differs from the original "
-        f"by up to {(own - expected).abs().max().item():.3g}")
-
-
-@pytest.mark.parametrize("dtype", [
-    pytest.param(torch.float32, id="float32-network"),
-    pytest.param(torch.float64, id="float64-network-not-float32-numbers")])
-def test_fold_is_rounded_once_in_float64(dtype):
-    """The folded weights and biases are float64 and within the rounding of
-    one float64 evaluation of gamma / sqrt(var + eps) times W and
-    scale (b - mean) + beta, against a 60-digit fold of the stored
-    parameters, on non-dyadic data: a Conv2d with BatchNorm2d, a Linear with
-    BatchNorm1d of eps 1e-3, and a Linear without bias with an affine=False
-    BatchNorm1d. The bound is 8 units of 2^-53 relative to the folded weight,
-    and for the bias relative to |scale (b - mean)| + |beta| (the docstring's
-    measure); the first-order rounding error of the code is 3.5 and 5.5 such
-    units. The float64 network's parameters are full float64 numbers, not
-    float32 ones, and the running means of the Linear's BatchNorm lie near
-    plus and minus 1e4, so that a parameter read through float32 moves its
-    fold by about 1e-3. Catches a fold computed or stored in float32 (an
-    error near 2^-24 relative), a float64 parameter read through float32
-    (which a float32 network cannot show), eps replaced by its default, and a
-    fold whose rounding is larger than one evaluation."""
-    rng = np.random.default_rng(11)
-    model = nn.Sequential(
-        nn.Conv2d(2, 3, 2), nn.BatchNorm2d(3), nn.Flatten(),
-        nn.Linear(3 * 2 * 4, 4), nn.BatchNorm1d(4, eps=1e-3), nn.ReLU(),
-        nn.Linear(4, 2, bias=False), nn.BatchNorm1d(2, affine=False)
-    ).to(dtype)
-    offset = {4: 1e4} if dtype == torch.float64 else {}
-    with torch.no_grad():
-        for k, m in enumerate(model):
-            if isinstance(m, (nn.Conv2d, nn.Linear)):
-                m.weight.copy_(torch.as_tensor(
-                    rng.uniform(-2, 2, tuple(m.weight.shape))))
-                if m.bias is not None:
-                    m.bias.copy_(torch.as_tensor(
-                        rng.uniform(-3, 3, tuple(m.bias.shape))))
-            elif isinstance(m, nn.modules.batchnorm._BatchNorm):
-                n = m.num_features
-                big = offset.get(k, 0.0) * np.where(np.arange(n) % 2, 1, -1)
-                m.running_mean.copy_(torch.as_tensor(
-                    rng.uniform(-5, 5, n) + big))
-                m.running_var.copy_(torch.as_tensor(rng.uniform(0.01, 5, n)))
-                if m.weight is not None:
-                    m.weight.copy_(torch.as_tensor(rng.uniform(-3, 3, n)))
-                    m.bias.copy_(torch.as_tensor(rng.uniform(-2, 2, n)))
-    model.eval()
-    if dtype == torch.float64 and all(
-            float(np.float32(v)) == v
-            for v in model[4].running_mean.tolist()):
-        pytest.fail("setup: the float64 running means are float32 numbers")
-    fused = fuse_batchnorm(model)
-    unit = Fraction(1, 2 ** 53)
-    for k_layer, k_bn in ((0, 1), (3, 4), (6, 7)):
-        layer, bn, got = model[k_layer], model[k_bn], fused[k_layer]
-        assert got.weight.dtype == torch.float64 and \
-            got.bias.dtype == torch.float64, (
-                f"layer {k_layer}: fused parameters are {got.weight.dtype}")
-        dec = lambda t: [Decimal(float(v)) for v in t.detach().reshape(-1)]  # noqa: E731
-        n = bn.num_features
-        weight = dec(layer.weight)
-        per_row = len(weight) // n
-        bias = dec(layer.bias) if layer.bias is not None else [Decimal(0)] * n
-        gamma = dec(bn.weight) if bn.weight is not None else [Decimal(1)] * n
-        beta = dec(bn.bias) if bn.bias is not None else [Decimal(0)] * n
-        mean, var = dec(bn.running_mean), dec(bn.running_var)
-        got_w = got.weight.detach().reshape(-1).tolist()
-        got_b = got.bias.detach().tolist()
-        with localcontext() as ctx:
-            ctx.prec = 60
-            for i in range(n):
-                scale = gamma[i] / (var[i] + Decimal(bn.eps)).sqrt()
-                for j in range(per_row):
-                    exact = Fraction(scale * weight[i * per_row + j])
-                    miss = abs(Fraction(got_w[i * per_row + j]) - exact)
-                    assert miss <= 8 * unit * abs(exact), (
-                        f"layer {k_layer}, weight ({i}, {j}): off by "
-                        f"{float(miss / abs(exact)):.3g} relative")
-                folded = scale * (bias[i] - mean[i])
-                exact = Fraction(folded + beta[i])
-                miss = abs(Fraction(got_b[i]) - exact)
-                size = Fraction(abs(folded)) + Fraction(abs(beta[i]))
-                assert miss <= 8 * unit * size, (
-                    f"layer {k_layer}, bias {i}: off by "
-                    f"{float(miss / size):.3g} of the folded terms")
 
 
 # --------------------------------------------------------------------------- #
@@ -529,23 +357,18 @@ def _assert_same_view(before, after, what):
     ("conv-pair", "ImageStar", False),
     ("conv-pair", "ImageZono", False),
     ("conv-groups-dilation-reflect-no-bias-no-affine", "ImageStar", False),
-    pytest.param("one-module-object-twice-in-a-sequential", "Star", False,
-                 marks=_FUSION_DROPS_A_SECOND_USE),
+    ("one-module-object-twice-in-a-sequential", "Star", False),
 ])
 def test_reach_holds_every_output_of_the_original_model(name, kind, training):
-    """``reach_pytorch_model`` (method approx), which fuses the model first
-    for every set type but Box, on a box reaching well beyond plus and minus
-    1: 128 points replayed on the original model in float64 are members of
-    the returned sets by the LP on their rows, and the caller's model comes
-    back as it was given (classes, training flags, hooks, parameters, graph).
-    A model handed over in training mode is reached for its eval-mode
-    function, which ``fuse_batchnorm`` documents. Catches every change of the
-    function by the fusion on the reach route, a fusion that works on the
-    caller's model in place, and a fused layer whose parameters the kernels
-    read differently from its forward. The Sequential that holds one module
-    object twice is marked (its fusion drops the second uses, so the reach
-    answers for another network); ``linear-pair-in-the-middle`` on a Star is
-    its passing neighbour."""
+    """Soundness test. reach_pytorch_model (method approx) on a box reaching
+    well beyond plus and minus 1: 128 points replayed on the original model
+    in float64 are members of the returned sets by the LP on their rows, and
+    the caller's model comes back as it was given (classes, training flags,
+    hooks, parameters, graph). A model handed over with its BatchNorm in
+    training mode is refused and comes back as it was given. Catches a reach
+    that works on the caller's model in place, a reach that runs or switches
+    a BatchNorm in training mode, and a BatchNorm rule that reads the
+    parameters differently from the layer's forward."""
     model, in_shape = _build(name)
     if training:
         model.train()
@@ -556,6 +379,11 @@ def test_reach_holds_every_output_of_the_original_model(name, kind, training):
     before = _callers_view(model)
     what = f"{name} on a {kind}{' in training mode' if training else ''}"
     options = {"input_shape": in_shape} if image else {}
+    if training:
+        with pytest.raises(NotImplementedError, match="training mode"):
+            reach_model(model, input_set, "approx", what, **options)
+        _assert_same_view(before, _callers_view(model), what)
+        return
     sets = reach_model(model, input_set, "approx", what, **options)
     _assert_same_view(before, _callers_view(model), what)
     out_shape = tuple(model.eval()(torch.zeros(in_shape)).shape[1:])
@@ -579,19 +407,19 @@ def _exact_sqrt(q):
     return Fraction(root[0], root[1])
 
 
-def test_exact_star_reach_of_a_fused_model_is_the_exact_image():
-    """Exact Star reach of Linear(3, 4), BatchNorm1d, ReLU, Linear(4, 2) on a
+def test_exact_star_reach_of_a_linear_and_batchnorm_is_the_exact_image():
+    """Soundness test. Exact Star reach of Linear(3, 4), BatchNorm1d, ReLU, Linear(4, 2) on a
     box of [-8, 8]-scale bounds, against the exact image of the original
     model in rationals (the BatchNorm as its own diagonal map, gamma /
     sqrt(var + eps) exact on this data): every vertex of every exact piece is
     in a returned set with zero slack, every vertex of every returned set has
-    a preimage, and 128 points replayed in float64 are covered. Catches a fold
-    whose error is too small for the replay's slack and a fused model whose
-    exact reach returns points the original model never outputs."""
+    a preimage, and 128 points replayed in float64 are covered. Catches a
+    rounding radius too small for the replay's slack and an exact reach that
+    returns points the original model never outputs."""
     model, in_shape = _build("linear-pair-in-the-middle", seed=3)
     lo, hi = _input_box(in_shape, seed=3)
     sets = reach_model(model, flat_set("Star", lo, hi), "exact",
-                       "exact Star reach of a fused Linear and BatchNorm")
+                       "exact Star reach of a Linear and BatchNorm")
     if len(sets) > 16:
         pytest.fail(f"{len(sets)} sets for 4 ReLU neurons")
     fc, bn, head = model[0], model[1], model[3]
@@ -621,13 +449,13 @@ def test_exact_star_reach_of_a_fused_model_is_the_exact_image():
         assert not extra, (f"set {k}: {len(extra)} vertices have no preimage, "
                            f"first {[float(v) for v in extra[0][1]]}")
     assert_covered(sets, replay_torch(model, samples(lo, hi), in_shape),
-                   "exact Star reach of a fused Linear and BatchNorm")
+                   "exact Star reach of a Linear and BatchNorm")
 
 
 def _onnx_residual(tmp_path):
     """Conv, BatchNormalization, Relu, Conv, BatchNormalization and an Add of
     the second BatchNormalization's output and the second Conv's output, all
-    dyadic: the first pair fuses, the second conv has two users and must not.
+    dyadic: the second conv has two users.
     The second conv is 1x1 and the scales are at most 1 in magnitude, so
     every value stays below 2^24 in units of its own last place and
     onnxruntime's float32 evaluation is exact on dyadic points of the
@@ -660,26 +488,17 @@ def _onnx_residual(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-def test_onnx_model_with_batchnorm_is_fused_and_reached_soundly(tmp_path, kind):
-    """An ONNX model loaded by onnx2torch (a GraphModule, fused by the graph
-    path) with one fusable pair and one conv whose output also feeds a
-    residual Add: the fused model agrees exactly with onnxruntime on 128
-    dyadic points, and the reach on the image set holds those 128 onnxruntime
-    outputs. Catches a fusion of the residual conv (the Add then reads the
-    normalized output twice) and every change of the fused function on the
-    route a competition model takes."""
+def test_onnx_model_with_batchnorm_is_reached_soundly(tmp_path, kind):
+    """Soundness test. An ONNX model loaded by onnx2torch (a GraphModule)
+    with a Conv and BatchNormalization pair and one conv whose output also
+    feeds a residual Add: the reach on the image set holds 128 onnxruntime
+    outputs. Catches a BatchNorm applied to the residual branch twice and
+    every change of the function on the route a competition model takes."""
     path, in_shape, out_chw = _onnx_residual(tmp_path)
     lo, hi = pixel_box(*in_shape[1:])
     points = samples(lo, hi)
     reference = replay_onnx(path, points, in_shape)
     model = load_onnx(path)
-    fused = fuse_batchnorm(model)
-    with torch.no_grad():
-        got = [fused(torch.as_tensor(p, dtype=torch.float32).reshape(in_shape))
-               .double().numpy().reshape(-1) for p in points]
-    wrong = sum(not np.array_equal(a, b) for a, b in zip(got, reference))
-    assert wrong == 0, (f"the fused ONNX model differs from onnxruntime on "
-                        f"{wrong} of {len(points)} points")
     what = f"ONNX Conv/BatchNormalization/Add on a {kind}"
     sets = reach_model(model, image_set(kind, lo, hi), "approx", what,
                        input_shape=in_shape)
@@ -693,8 +512,8 @@ def test_onnx_model_with_batchnorm_is_fused_and_reached_soundly(tmp_path, kind):
 def test_batchnorm_without_running_statistics_is_refused(kind):
     """A BatchNorm built with track_running_stats=False normalizes by the
     statistics of each batch even in eval mode, so it is no affine layer: the
-    reach refuses it with NotImplementedError. Catches a fusion that folds it
-    (it fails on the missing running variance with AttributeError)."""
+    reach refuses it with NotImplementedError. Catches a rule that reads the
+    missing running variance."""
     if kind == "Star":
         model = nn.Sequential(nn.Linear(3, 4),
                               nn.BatchNorm1d(4, track_running_stats=False))
@@ -712,38 +531,32 @@ def test_batchnorm_without_running_statistics_is_refused(kind):
                     **options)
 
 
-_REACH_TRAINS_THE_CALLERS_BATCHNORM = known_bug(
-    12, "registry SHAPE-9: the tensor-shape pass runs the caller's module "
-        "forward on its placeholder; a BatchNorm in training mode updates its "
-        "running statistics there, so a Box reach (BatchNorm kept unfused) "
-        "answers for the drifted statistics and leaves the caller's model "
-        "changed")
-
-
 @pytest.mark.parametrize("training", [
     pytest.param(False, id="eval-mode"),
-    pytest.param(True, id="training-mode",
-                 marks=_REACH_TRAINS_THE_CALLERS_BATCHNORM)])
+    pytest.param(True, id="training-mode")])
 def test_box_reach_of_a_batchnorm_model_holds_its_outputs_and_keeps_it(
         training):
-    """A Box reach keeps BatchNorm unfused (``reach.py``), so a model handed
-    over in training mode reaches the caller's own BatchNorm2d. The reach
-    must hold 128 outputs of the model as handed over (its eval-mode
-    function, which ``fuse_batchnorm`` documents and the Box rule reads from
-    the running statistics) and leave the model unchanged. The eval-mode case
-    is the passing neighbour, and the training-mode Star cell of
-    ``test_reach_holds_every_output_of_the_original_model`` passes because the
-    fused copy is in eval mode. Catches a reach that runs the caller's
-    BatchNorm in training mode."""
+    """Soundness test. In evaluation mode the reach holds 128 outputs of the
+    model, which the Box rule reads from the running statistics of the
+    BatchNorm2d. Handed over in training mode the model is refused before
+    any forward pass. Both cases leave the model unchanged: its running
+    statistics, which a forward pass in training mode rewrites, and its
+    training flag. Catches a reach that runs the caller's BatchNorm in
+    training mode and one that switches its mode."""
     model = _dyadic(nn.Sequential(_bn2d(2), nn.Flatten())).train(training)
     in_shape = (1, 2, 2, 3)
     lo, hi = _input_box(in_shape)
     reference = replay_torch(model, samples(lo, hi), in_shape)
     state = {k: v.clone() for k, v in model.state_dict().items()}
     what = f"BatchNorm2d on a Box, model in {'training' if training else 'eval'} mode"
-    sets = reach_model(model, flat_set("Box", lo, hi), "approx", what,
-                       input_shape=in_shape)
-    assert_covered(sets, reference, what)
+    if training:
+        with pytest.raises(NotImplementedError, match="training mode"):
+            reach_model(model, flat_set("Box", lo, hi), "approx", what,
+                        input_shape=in_shape)
+    else:
+        sets = reach_model(model, flat_set("Box", lo, hi), "approx", what,
+                           input_shape=in_shape)
+        assert_covered(sets, reference, what)
     changed = [k for k, v in state.items()
                if not torch.equal(v, model.state_dict()[k])]
     assert not changed, f"{what}: the reach changed the caller's {changed}"
@@ -752,23 +565,15 @@ def test_box_reach_of_a_batchnorm_model_holds_its_outputs_and_keeps_it(
 
 @pytest.mark.parametrize("out_features", [
     pytest.param(2, id="channels-equal-features"),
-    pytest.param(4, id="channels-differ-from-features", marks=known_bug(
-        23, "fuse_batchnorm folds a BatchNorm1d whose channel count differs "
-            "from the Linear's output features (legal on a rank-3 tensor, "
-            "where the BatchNorm normalizes axis 1) and the fold raises a "
-            "torch RuntimeError, so reach crashes where its docstring "
-            "promises a refusal", raises=RuntimeError))])
+    pytest.param(4, id="channels-differ-from-features")])
 def test_linear_then_batchnorm1d_on_a_rank_three_tensor_refuses_or_holds_every_output(
         out_features):
-    """Linear(4, out_features) then BatchNorm1d(2) on a (1, 2, 4) tensor: the
-    Linear maps the last axis and the BatchNorm normalizes axis 1, so the
-    pair is not a fold of the Linear's output features. The ``fuse_batchnorm``
-    docstring says reach refuses such a model; the promise checked is
-    "refuses (NotImplementedError or ValueError), or every output replayed on
-    the original model is covered". With 2 output features the fold is done
-    and computes another function (documented) and the Linear kernel refuses
-    the rank-3 set; with 4 the fold itself crashes. Catches a reach that
-    answers for the folded function."""
+    """Soundness test. Linear(4, out_features) then BatchNorm1d(2) on a
+    (1, 2, 4) tensor: the Linear maps the last axis and the BatchNorm
+    normalizes axis 1. The promise checked is "refuses (NotImplementedError
+    or ValueError), or every output replayed on the original model is
+    covered". Catches a reach that normalizes the Linear's output features
+    where torch normalizes axis 1."""
     model = _dyadic(nn.Sequential(nn.Linear(4, out_features), _bn1d(2)))
     in_shape = (1, 2, 4)
     lo, hi = _input_box(in_shape)
@@ -924,13 +729,7 @@ KEPT = {
         nn.Linear(4, 4), nn.Softmax(dim=-1)),
 }
 
-_STRIP_DROPS_THE_FORWARD = known_bug(
-    12, "strip_final_softmax rebuilds an nn.Sequential subclass that ends in "
-        "a softmax child as a plain nn.Sequential without that child, which "
-        "drops the subclass's own forward: x + softmax(f(x)) becomes f(x), "
-        "so a verification of the stripped model answers for another "
-        "function")
-KEPT_CASES = [pytest.param(name, marks=_STRIP_DROPS_THE_FORWARD)
+KEPT_CASES = [pytest.param(name)
               if name == "sequential-subclass-residual" else name
               for name in KEPT]
 

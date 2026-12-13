@@ -57,7 +57,6 @@ import torch.nn as nn
 from onnx import helper
 from onnx2torch.node_converters.transpose import OnnxTranspose
 
-from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import reach_pytorch_model
 from n2v.reachability.rule import NodeInputs
@@ -72,7 +71,6 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 flat_box, flat_set, hwc_index, image_set,
                                 pixel_box, reach_model, reach_one_layer,
                                 replay_onnx, replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
 
 _C, _H, _W = 2, 3, 5
 _ILO, _IHI = pixel_box(_C, _H, _W, seed=7)
@@ -777,11 +775,7 @@ def _no_shape_model(tmp_path, case):
     "squeeze-swap-flatten-axis1",
     "squeeze-swap-flatten-axis0",
     "default-perm-input-shape",
-    pytest.param("default-perm-no-input-shape", marks=known_bug(
-        12, "SHAPE-2: a flat set reached without input_shape on a model "
-        "whose input is (1, 2, 3) is analysed as the (1, 6) placeholder; the "
-        "Transpose with no perm is resolved for rank 2 and permutes nothing, "
-        "where the network reverses all three axes; every output escapes")),
+    pytest.param("default-perm-no-input-shape"),
 ])
 def test_transpose_of_a_flat_set_with_no_tracked_shape_refuses_or_holds_every_output(
         tmp_path, case):
@@ -808,16 +802,7 @@ def test_transpose_of_a_flat_set_with_no_tracked_shape_refuses_or_holds_every_ou
 
 @pytest.mark.parametrize("history", [
     "fresh-model",
-    pytest.param("reached-before-without-input-shape", marks=known_bug(
-        12, "The vendored OnnxTranspose.forward stores the default perm it "
-        "resolves in the module; a first reach of a flat set without "
-        "input_shape runs the shape pass's forward on the (1, 6) placeholder "
-        "and leaves perm [1, 0] in the model. A later reach of the same model "
-        "object with input_shape then records no shape (the rank-2 perm "
-        "cannot run on the (1, 2, 3) placeholder, the (2, 3) one fails at the "
-        "Mul), and the Transpose rule, which has no tensor shape, refuses the "
-        "flat set where a freshly loaded model is answered",
-        raises=UnsupportedError)),
+    pytest.param("reached-before-without-input-shape"),
 ])
 def test_a_model_reached_again_with_input_shape_holds_every_output(tmp_path,
                                                                    history):

@@ -58,7 +58,7 @@ from n2v.utils.model_loader import load_onnx
 from n2v.utils.verify_specification import verify_specification
 from tests._oracles import rational
 from tests._oracles.membership import hwc
-from tests.cell_support import assert_covered, samples
+from tests.cell_support import assert_covered, joins_as_approx, samples
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
@@ -409,7 +409,7 @@ def test_parallel_splits_cover_every_input(tmp_path, join, parallel):
     model = _parallel_split_model(tmp_path, join)
     out = reach_pytorch_model(
         model, Star.from_bounds(-np.ones(2), np.ones(2)), method='exact',
-        **_parallel_kwargs(parallel))
+        **_parallel_kwargs(parallel), **joins_as_approx('exact'))
     rng = np.random.default_rng(0)
     pts = rng.uniform(-1.0, 1.0, size=(60, 2))
     for x0, x1 in pts:
@@ -547,9 +547,11 @@ def test_descendant_pieces_are_paired_with_their_ancestor(tmp_path, tail,
     # cartesian product formed N^2 (or N*M) looser sets.
     S = Star.from_bounds(-np.ones(2), np.ones(2))
     ref, _ = _gate_model(tmp_path, pieces_of)
-    n_expected = len(reach_pytorch_model(ref, S, method='exact'))
+    n_expected = len(reach_pytorch_model(ref, S, method='exact',
+                                         **joins_as_approx('exact')))
     model, inits = _gate_model(tmp_path, tail)
-    out = reach_pytorch_model(model, S, method='exact')
+    out = reach_pytorch_model(model, S, method='exact',
+                              **joins_as_approx('exact'))
     assert len(out) == n_expected
     rng = np.random.default_rng(4)
     for x in np.vstack([rng.uniform(-1.0, 1.0, size=(30, 2)),
@@ -965,7 +967,7 @@ def test_predicates_of_two_nodes_are_not_shared(tmp_path, case, method):
     assert G * y[0] <= g
     out = reach_pytorch_model(
         model, Star.from_bounds(np.array([lo]), np.array([hi])),
-        method=method)
+        method=method, **joins_as_approx(method))
     assert _covered(out, y)
     spec = HalfSpace(np.array([[G]]), np.array([[g]]))
     assert verify_specification(out, spec).verdict != 'UNSAT'
@@ -1013,7 +1015,7 @@ def test_descendants_of_new_predicates_still_pair(tmp_path, caplog, first):
     with caplog.at_level('WARNING', logger='n2v.nn.reach'):
         out = reach_pytorch_model(
             model, Star.from_bounds(-2 * np.ones(3), 2 * np.ones(3)),
-            method='exact')
+            method='exact', **joins_as_approx('exact'))
     assert not [r for r in caplog.records
                 if 'do not descend' in r.getMessage()]
     xs = np.random.default_rng(0).uniform(-2, 2, size=(40, 3))

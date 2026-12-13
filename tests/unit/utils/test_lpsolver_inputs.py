@@ -300,7 +300,7 @@ def test_a_row_that_says_nothing_does_not_hide_an_empty_system():
     assert check_feasibility(A=A, b=b, lb=lb, ub=ub) is False
     star = Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), A,
                 b.reshape(-1, 1), lb.reshape(-1, 1), ub.reshape(-1, 1))
-    assert star.is_empty_set() is True
+    assert star.is_empty() is True
 
 
 # ---------------------------------------------------------------------------

@@ -40,7 +40,6 @@ from onnx import helper  # noqa: E402
 from n2v.errors import UnsupportedError  # noqa: E402
 from n2v.nn.layer_ops.conv2d_reach import conv2d_box_approx, conv2d_star_exact  # noqa: E402
 from n2v.nn.layer_ops.dispatcher import reach_layer  # noqa: E402
-from n2v.utils import fuse_batchnorm  # noqa: E402
 from n2v.utils.model_loader import load_onnx  # noqa: E402
 from tests._oracles import rational as R  # noqa: E402
 from tests.cell_support import (  # noqa: E402
@@ -1185,8 +1184,7 @@ def test_conv2d_with_a_hook_refuses_or_holds_every_torch_output(hook, kind,
     refuse with ``UnsupportedError`` or hold every output of the hooked
     layer (torch in float64 with the hooks running, on 16 corners and grid
     points), decided in rationals. The rules read the layer's weight and do
-    not run its hooks. The passing neighbour is the test below, whose fused
-    layer carries n2v's own two hooks."""
+    not run its hooks."""
     chw, kwargs = _CONV2D["stride-pad-dilation"]
     layer = _set_params(nn.Conv2d(chw[0], **kwargs), np.random.default_rng(0))
     out_chw = _out_chw(layer, chw)
@@ -1210,19 +1208,13 @@ def test_conv2d_with_a_hook_refuses_or_holds_every_torch_output(hook, kind,
     _held_in_rationals(result, outputs, out_chw, what)
 
 
-def test_conv2d_fused_with_a_float32_batchnorm_holds_every_torch_output():
+def test_conv2d_then_a_float32_batchnorm_holds_every_torch_output():
     """Soundness test. Conv2d then a float32 BatchNorm2d through
-    ``reach_pytorch_model`` on an ImageStar: the model entry fuses the two into one Conv2d with float64
-    parameters that carries n2v's own two cast hooks, which the reach must
-    accept, and the result must hold every torch output (float64, on 16
-    corners and grid points), decided in rationals. The neighbour of the
-    hooked layers above."""
+    reach_pytorch_model on an ImageStar: the result must hold every torch
+    output (float64, on 16 corners and grid points), decided in rationals."""
     chw, kwargs = _CONV2D["stride-pad-dilation"]
     conv = _set_params(nn.Conv2d(chw[0], **kwargs), np.random.default_rng(0))
     model = nn.Sequential(conv, _float32_batchnorm2d(kwargs["out_channels"]))
-    if not (fuse_batchnorm(model)[0]._forward_hooks
-            and fuse_batchnorm(model)[0]._forward_pre_hooks):
-        pytest.fail("test setup: the fused Conv2d carries no cast hooks")
     lo, hi = pixel_box(*chw, seed=26)
     what = "Conv2d and a float32 BatchNorm2d through reach_pytorch_model"
     result = reach_model(model, image_set("ImageStar", lo, hi), "approx", what)

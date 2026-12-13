@@ -127,10 +127,10 @@ class TestOctatope:
         assert result_lb[1] <= 0.0 + 1e-6
         assert result_ub[1] >= 2.0 - 1e-6
 
-    def test_is_empty_set(self, simple_octatope):
+    def test_is_empty(self, simple_octatope):
         """Test emptiness checking."""
         # Simple octatope from bounds should not be empty
-        assert not simple_octatope.is_empty_set()
+        assert not simple_octatope.is_empty()
 
     def test_contains_point_inside(self):
         """Test point containment for point inside."""
@@ -156,7 +156,7 @@ class TestOctatope:
 
         # Should be feasible
         assert octatope.utvpi.is_feasible()
-        assert not octatope.is_empty_set()
+        assert not octatope.is_empty()
 
     """Exact reachability tests for Octatope."""
 

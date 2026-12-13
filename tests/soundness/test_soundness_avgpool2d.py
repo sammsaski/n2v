@@ -40,7 +40,6 @@ from tests.cell_support import (assert_covered, constrained_image_star,
                                 image_set, image_split_cover, pixel_box,
                                 reach_model, reach_one_layer, replay_onnx,
                                 replay_torch, samples, save_onnx, split_cover)
-from tests.known_bugs import known_bug
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
 # =========================================================================== #
@@ -812,14 +811,6 @@ def test_avgpool_after_an_exact_relu_split_in_a_model(kind, method):
 # --------------------------------------------------------------------------- #
 # ONNX AveragePool attributes, one node, checked against onnxruntime           #
 # --------------------------------------------------------------------------- #
-_AP_ONNX_DILATIONS = known_bug(
-    23, "an ONNX AveragePool of opset 19 or later with dilations is loaded as "
-        "an AvgPool2d without dilation: onnx2torch has no converter for the "
-        "opset, load_onnx downgrades the model to opset 13, the dilations "
-        "attribute stays on the node and the version-11 converter ignores "
-        "it, so reach answers for another pooling and every onnxruntime "
-        "output escapes when the two output shapes agree (registry row "
-        "LOAD-7)")
 
 # name: (opset, AveragePool attributes, input (C, H, W), output (C, H, W)).
 _AP_ONNX_REGIMES = {
@@ -840,7 +831,7 @@ _AP_ONNX_REGIMES = {
 
 
 @pytest.mark.parametrize("name", [
-    pytest.param(n, marks=_AP_ONNX_DILATIONS) if n == "opset19-dilations"
+    pytest.param(n) if n == "opset19-dilations"
     else n for n in _AP_ONNX_REGIMES])
 def test_avgpool_onnx_attributes_hold_every_onnxruntime_output(tmp_path,
                                                                name):

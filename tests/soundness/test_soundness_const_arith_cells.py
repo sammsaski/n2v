@@ -68,7 +68,6 @@ from tests.cell_support import (FLAT_KINDS, IMAGE_KINDS, assert_covered,
                                 flat_box, flat_set, hwc_index, image_set,
                                 pixel_box, reach_model, replay_onnx,
                                 replay_torch, samples, save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 def _reach(model, input_set, method, what, **options):
@@ -349,17 +348,10 @@ def test_constant_first_operand_on_a_flat_set(tmp_path, kind, op):
                seed=3)
 
 
-_SAME_SIZE_EXPANDING = known_bug(
-    7, "a constant with as many entries as the set whose broadcast adds "
-       "entries ((1, 3, 1) op (1, 1, 3) gives (1, 3, 3)) is applied entry by "
-       "entry: the result has the set's 3 entries where the output has 9, "
-       "with or without the recorded tensor shape, for every flat set type "
-       "and operation (GRAPH-9)")
 
 
 @pytest.mark.parametrize("op", ["Add"])
 @pytest.mark.parametrize("kind", ["Star"])
-@_SAME_SIZE_EXPANDING
 def test_constant_of_the_sets_size_that_adds_entries(tmp_path, kind, op):
     """(1, 3, 1) op (1, 1, 3) = (1, 3, 3). The handler compares only the
     number of entries of the constant with the set's, before the set type or
@@ -438,12 +430,6 @@ def test_constant_first_operand_on_an_image_set(tmp_path, kind, op):
                 seed=2)
 
 
-_SIZE_OF_C = known_bug(
-    7, "a constant with as many entries as the image has channels is applied "
-       "per channel whatever its shape: a (1, 1, W) constant with W = C, or a "
-       "(1, H, W) constant with H * W = C, scales or shifts each pixel by "
-       "another entry, and true outputs fall outside the result; Sub and Div "
-       "go through the same Add and Mul branches (registry GRAPH-10)")
 
 # name: ((C, H, W), constant shape): the constant has C entries but runs along
 # the width, or over the whole plane.
@@ -454,10 +440,10 @@ _SIZE_C_CASES = {"width-is-C": ((2, 3, 2), (1, 1, 2)),
 @pytest.mark.parametrize("kind, op, case", [
     ("Star", "Add", "plane-is-C"), ("Star", "Add", "width-is-C"),
     ("Star", "Mul", "plane-is-C"), ("Star", "Mul", "width-is-C"),
-    pytest.param("ImageStar", "Add", "width-is-C", marks=_SIZE_OF_C),
-    pytest.param("ImageStar", "Mul", "plane-is-C", marks=_SIZE_OF_C),
-    pytest.param("ImageZono", "Add", "plane-is-C", marks=_SIZE_OF_C),
-    pytest.param("ImageZono", "Mul", "width-is-C", marks=_SIZE_OF_C),
+    pytest.param("ImageStar", "Add", "width-is-C"),
+    pytest.param("ImageStar", "Mul", "plane-is-C"),
+    pytest.param("ImageZono", "Add", "plane-is-C"),
+    pytest.param("ImageZono", "Mul", "width-is-C"),
 ])
 def test_constant_with_as_many_entries_as_channels(tmp_path, kind, op, case):
     """The image branches tell a per-channel constant from others by its
@@ -473,17 +459,11 @@ def test_constant_with_as_many_entries_as_channels(tmp_path, kind, op, case):
     _image_cell(tmp_path, kind, op, k_shape, chw=chw, seed=4)
 
 
-_PLANE_CRASH = known_bug(
-    23, "Mul and Div of an ImageStar or ImageZono by a (1, H, W) constant "
-        "raise ValueError ('Scale size ... does not match') from "
-        "_mul_sets_by_constant where an answer or a NotImplementedError "
-        "refusal is due, as Add and Sub refuse (registry GRAPH-11)",
-    raises=ValueError)
 
 
 @pytest.mark.parametrize("kind, op", [
     (kind, op) if kind == "Star" or op == "Add"
-    else pytest.param(kind, op, marks=_PLANE_CRASH)
+    else pytest.param(kind, op)
     for kind in ("Star",) + IMAGE_KINDS for op in ("Add", "Mul")])
 def test_constant_over_the_image_plane_is_answered_or_refused(tmp_path, kind,
                                                               op):
@@ -881,18 +861,11 @@ def test_trailing_constant_after_a_reshape(tmp_path, kind, op):
     _after_reshape(tmp_path, kind, op, (5,))
 
 
-_UNTRACKED_EXPANSION = known_bug(
-    7, "the tile fallback of a constant operand (no tracked tensor shape) "
-       "assumes the broadcast adds no entries: an ImageZono reached without "
-       "input_shape has no tracked shape after an image layer (SHAPE-3), so "
-       "after Conv and a Reshape to (1, 30, 1) a (2,) constant, whose "
-       "broadcast gives (1, 30, 2), is tiled over the 30 entries and the "
-       "result has 30 entries where the output has 60")
 
 
 @pytest.mark.parametrize("op", ["Add"])
 @pytest.mark.parametrize("kind", [
-    "ImageStar", pytest.param("ImageZono", marks=_UNTRACKED_EXPANSION)])
+    "ImageStar", "ImageZono"])
 def test_constant_that_adds_entries_after_a_reshape(tmp_path, kind, op):
     """Conv, Reshape to (1, 30, 1), Add of a (2,) constant: the output is
     (1, 30, 2), each of the 30 entries repeated with the two constants. The
@@ -920,17 +893,11 @@ def test_constant_with_an_inner_unit_axis_is_answered_or_refused(tmp_path,
 # --------------------------------------------------------------------------- #
 # The opset 6 broadcast attribute                                            #
 # --------------------------------------------------------------------------- #
-_OLD_BROADCAST = known_bug(
-    7, "the opset 6 'broadcast'/'axis' attributes of Add, Sub, Mul and Div "
-       "are ignored: a (2,) constant at axis 1 of a (1, 2, 3, 2) tensor is "
-       "broadcast along the last axis, and true outputs fall outside the "
-       "result (registry GRAPH-12; "
-       "the row also holds two computed operands)")
 
 
 @pytest.mark.parametrize("op", ["Add"])
 @pytest.mark.parametrize("axis, k_shape", [
-    pytest.param(1, (2,), marks=_OLD_BROADCAST, id="axis1"),
+    pytest.param(1, (2,), id="axis1"),
     pytest.param(2, (3, 2), id="trailing")])
 def test_opset6_broadcast_axis_is_followed(tmp_path, op, axis, k_shape):
     """Opset 6 Add(X, K, broadcast=1, axis=a) places K at axis a. With K
@@ -965,28 +932,15 @@ def test_opset6_broadcast_axis_is_followed(tmp_path, op, axis, k_shape):
 # --------------------------------------------------------------------------- #
 # Division by a constant with a zero entry                                   #
 # --------------------------------------------------------------------------- #
-_ZERO_DIVISOR = known_bug(
-    7, "Div of a Star, Zono, ImageStar or ImageZono by a constant with a zero "
-       "entry computes a non-finite basis (1 / 0, and 0 times infinity), "
-       "which the set's constructor refuses with ValueError, instead of the "
-       "NotImplementedError of the Box path: the zero check of "
-       "_div_sets_by_constant comes after the early return for a list "
-       "without a Box (GRAPH-13)",
-    raises=ValueError)
-
-
 @pytest.mark.parametrize("kind", [
-    "Box",
-    pytest.param("Star", marks=_ZERO_DIVISOR)])
+    "Box", "Star"])
 def test_division_by_a_zero_constant_is_refused(tmp_path, kind):
     """X / K with K = (2, 0) per channel: the true output is infinite where
     K is 0, so no set holds it and the call must refuse. The numpy warning
     of 1 / 0 is silenced so that the refusal, not the warning, decides. The
-    reach goes through ``reach_model`` itself: an empty result is an
-    ``AssertionError`` there, which the marker (``DID_NOT_RAISE``) does not
-    absorb. Every set type but the
-    Box leaves ``_div_sets_by_constant`` by the same early return before the
-    zero check, so the Star is the one marked cell."""
+    reach goes through ``reach_model`` itself. Every set type but the Box
+    takes the same path of ``_div_sets_by_constant``, so the Star stands for
+    them."""
     channels, height, width = _IMAGE
     k = np.array([2.0, 0.0], dtype=np.float32).reshape(1, channels, 1, 1)
     shape = [1, channels, height, width]
@@ -1053,18 +1007,12 @@ def test_box_constant_arithmetic_is_rounded_outward(tmp_path, op,
     _rounding_cell(tmp_path, "Box", op, constant_first, width)
 
 
-_ROUND_8 = known_bug(
-    "7b", "ROUND-8: a Star or Zono is translated, scaled or divided by a "
-          "constant with round-to-nearest arithmetic (the divisor through a "
-          "rounded reciprocal), so the set can leave out the exact value by "
-          "one unit in the last place")
 
 
 @pytest.mark.parametrize("op, constant_first", [
     ("Add", False), ("Mul", False), ("Div", False)])
 @pytest.mark.parametrize("width", ["point"])
 @pytest.mark.parametrize("kind", ["Star", "Zono"])
-@_ROUND_8
 def test_star_and_zono_constant_arithmetic_holds_the_exact_value(
         tmp_path, kind, op, constant_first, width):
     """The Box rounding cell above (the passing neighbour, same model, data
@@ -1132,29 +1080,14 @@ def test_a_float64_constant_that_is_no_float32_number_is_kept_exact(
 # --------------------------------------------------------------------------- #
 # A flat set reached without input_shape                                      #
 # --------------------------------------------------------------------------- #
-_NO_INPUT_SHAPE = known_bug(
-    12, "SHAPE-2: a flat set reached without input_shape on a model whose "
-        "input is (1, 2, 3) is analysed as if the input were (1, 6): a (2, "
-        "1) constant is broadcast against (1, 6) and the set is expanded to "
-        "12 entries where the output has 6")
-_UNTRACKED_EXPANSION_CRASH = known_bug(
-    23, "the tile fallback of a constant operand (no tracked tensor shape) "
-        "hands a constant whose size does not divide the set's size to the "
-        "kernels unchanged: (1, 6, 1) + (5,) on a flat set reached without "
-        "input_shape makes numpy raise ValueError in the Zono, Box, Hexatope "
-        "and Octatope translation and in the Star, Zono and Box scaling "
-        "where a refusal is due (the Star translation refuses)",
-    raises=ValueError)
 
 
 @pytest.mark.parametrize("kind, in_shape, k_shape", [
     pytest.param("Star", (1, 2, 3), (3,), id="trailing"),
-    pytest.param("Star", (1, 2, 3), (2, 1), id="inner-axis",
-                 marks=_NO_INPUT_SHAPE),
+    pytest.param("Star", (1, 2, 3), (2, 1), id="inner-axis"),
     pytest.param("Star", (1, 2, 3), (1, 2, 3), id="full"),
     pytest.param("Star", (1, 6, 1), (5,), id="adds-entries-Star"),
-    pytest.param("Zono", (1, 6, 1), (5,), id="adds-entries-Zono",
-                 marks=_UNTRACKED_EXPANSION_CRASH)])
+    pytest.param("Zono", (1, 6, 1), (5,), id="adds-entries-Zono")])
 def test_flat_set_without_input_shape_refuses_or_holds_every_output(
         tmp_path, kind, in_shape, k_shape):
     """Add(X, K) on a flat set that stands for a tensor of rank 3, reached

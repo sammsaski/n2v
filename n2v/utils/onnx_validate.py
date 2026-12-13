@@ -18,11 +18,25 @@ rather than emit a witness that would score −150.
 """
 
 import numpy as np
+import onnxruntime as ort
+
+# The numpy type of each floating input type an ONNX model can declare.
+_INPUT_TYPES = {'tensor(float)': np.float32, 'tensor(double)': np.float64,
+                'tensor(float16)': np.float16}
 
 
 def _concrete_input_shape(inp) -> list:
     """Declared ONNX input shape with dynamic/symbolic/batch dims coerced to 1."""
     return [d if isinstance(d, int) and d > 0 else 1 for d in inp.shape]
+
+
+def _input_type(inp) -> type:
+    """The numpy type of the input the ONNX model declares; the replay feeds
+    the witness in that type, as the grader does."""
+    if inp.type not in _INPUT_TYPES:
+        raise ValueError(f"ONNX input {inp.name!r} has type {inp.type}; a replay feeds "
+                         f"{sorted(_INPUT_TYPES)}")
+    return _INPUT_TYPES[inp.type]
 
 
 def onnx_forward(onnx_path: str, x_flat) -> np.ndarray:
@@ -32,13 +46,11 @@ def onnx_forward(onnx_path: str, x_flat) -> np.ndarray:
 
     For a single witness re-check. For many forwards over one model (a sampling
     search), build a reusable session once via :func:`make_onnx_forward`."""
-    import onnxruntime as ort
-
     so = ort.SessionOptions()
     so.intra_op_num_threads = 1
     sess = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
     inp = sess.get_inputs()[0]
-    x = np.asarray(x_flat, dtype=np.float32).reshape(_concrete_input_shape(inp))
+    x = np.asarray(x_flat, dtype=_input_type(inp)).reshape(_concrete_input_shape(inp))
     out = sess.run(None, {inp.name: x})[0]
     return np.asarray(out).reshape(-1)
 
@@ -55,8 +67,6 @@ def make_onnx_forward(onnx_path: str):
     it runs the whole batch in ONE ``sess.run`` call; otherwise it loops rows
     over the single cached session (still far cheaper than rebuilding a session
     per sample as :func:`onnx_forward` would)."""
-    import onnxruntime as ort
-
     so = ort.SessionOptions()
     so.intra_op_num_threads = 1
     sess = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
@@ -64,6 +74,7 @@ def make_onnx_forward(onnx_path: str):
     shapes = [_concrete_input_shape(i) for i in inps]
     sizes = [int(np.prod(s)) for s in shapes]
     names = [i.name for i in inps]
+    types = [_input_type(i) for i in inps]
     # True batching is available only for a single input whose leading dim is
     # dynamic (not a fixed positive int).
     can_batch = (len(inps) == 1 and len(inps[0].shape) >= 1
@@ -71,8 +82,8 @@ def make_onnx_forward(onnx_path: str):
 
     def _row(xrow):
         feeds, off = {}, 0
-        for nm, s, sz in zip(names, shapes, sizes):
-            feeds[nm] = xrow[off:off + sz].astype(np.float32).reshape(s)
+        for nm, s, sz, tp in zip(names, shapes, sizes, types):
+            feeds[nm] = xrow[off:off + sz].astype(tp).reshape(s)
             off += sz
         outs = sess.run(None, feeds)
         return np.concatenate([np.asarray(o, dtype=np.float64).ravel() for o in outs])
@@ -83,7 +94,7 @@ def make_onnx_forward(onnx_path: str):
             X = X.reshape(1, -1)
         N = X.shape[0]
         if can_batch and N > 1:
-            batched = X.astype(np.float32).reshape([N] + shapes[0][1:])
+            batched = X.astype(types[0]).reshape([N] + shapes[0][1:])
             outs = sess.run(None, {names[0]: batched})
             return np.concatenate(
                 [np.asarray(o, dtype=np.float64).reshape(N, -1) for o in outs], axis=1)
@@ -92,16 +103,18 @@ def make_onnx_forward(onnx_path: str):
     return forward
 
 
-def in_unsafe_region(y, groups, tol: float = 1e-4) -> bool:
+def in_unsafe_region(y, groups, tol: float = 0.0) -> bool:
     """AND-of-OR unsafe-region membership for output ``y`` (``G @ y <= g + tol``).
 
     ``groups`` is the ``List[List[HalfSpace]]`` produced by
     ``_extract_halfspace_groups``: AND across groups, OR within a group, and all
-    rows of a halfspace must hold. The default ``tol=1e-4`` is a permissive
-    membership check; the VNN-COMP 2026 grader uses **output tolerance 0**, so
-    the runner's ``sat`` gate passes ``tol=0.0`` to match the grader exactly
-    (emitting a witness only the raw-ONNX replay confirms with no slack).
+    rows of a halfspace must hold. The default tolerance is 0, the output
+    tolerance of the VNN-COMP 2026 grader; a tolerance above 0 is a named
+    argument of the caller. An empty list of groups names no region and is
+    refused.
     """
+    if len(groups) == 0:
+        raise ValueError("in_unsafe_region: an empty list of groups names no region")
     y = np.asarray(y, dtype=np.float64).reshape(-1, 1)
     for group in groups:                       # AND across groups
         hit = False

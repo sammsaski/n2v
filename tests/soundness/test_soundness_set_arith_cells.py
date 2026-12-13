@@ -83,7 +83,8 @@ from tests._oracles import interval_proof, rational
 from tests.cell_support import (N_SAMPLES, assert_covered,
                                 constrained_image_star,
                                 constrained_star, flat_set, hwc_index,
-                                image_set, pixel_box, reach_model,
+                                image_set, joins_as_approx, pixel_box,
+                                reach_model,
                                 replay_onnx, replay_torch, samples, save_onnx)
 from tests.known_bugs import DID_NOT_RAISE, known_bug
 
@@ -597,13 +598,12 @@ def test_exact_splits_are_paired_to_cover_every_input(tmp_path, op, pairing):
     in one returned set) and replayed. Catches a pairing that combines
     pieces index by index, takes the shortest list, or indexes the lineage
     groups with the wrong position, all of which drop the inputs of the
-    combinations they never form. The joins under method='exact' are not
-    the exact image (REACH-4, marked in
-    :func:`test_exact_add_or_sub_is_the_exact_image`); only enclosure is
-    checked here. When PLAN step 18 makes method='exact' refuse these joins,
-    this cell must move to the approximate method with
-    split_piecewise_linear=True, which keeps today's pairing; left as it is
-    it goes red and the pairing code loses its only cell."""
+    combinations they never form. These joins are not the exact image and
+    a plain method='exact' refuses them
+    (:func:`test_exact_add_or_sub_is_the_exact_image`), so the cell names
+    the join as approx in `layer_methods`, which keeps the pairing of the
+    exact pieces; only enclosure is checked here. This is the only cell of
+    the pairing code."""
     nodes, inits = [], {}
     r1 = _branch(nodes, inits, "A", "X", _WA, _BA, True, np.float32)
     pieces = rational.affine(_predicate_pieces(flat_set("Star", _LO, _HI)),
@@ -628,7 +628,7 @@ def test_exact_splits_are_paired_to_cover_every_input(tmp_path, op, pairing):
     path = save_onnx(tmp_path, nodes, [1, 2], [1, 3], inits=inits)
     what = f"exact {op} of operands with {pairing}"
     sets = _reach(load_onnx(path), flat_set("Star", _LO, _HI), "exact",
-                       what)
+                  what, **joins_as_approx("exact", op))
     if len(sets) < 2:
         pytest.fail(f"{what}: {len(sets)} set came back; the cell needs an "
                     f"operand split into several pieces")
@@ -670,7 +670,8 @@ def test_concat_of_three_predicate_systems(tmp_path, kind, method, order):
     path = save_onnx(tmp_path, nodes, [1, 2], [1, 9], inits=inits)
     input_set, points = _input(kind)
     what = f"{method} Concat in the order {sequence} on a {kind}"
-    sets = _reach(load_onnx(path), input_set, method, what)
+    sets = _reach(load_onnx(path), input_set, method, what,
+                  **joins_as_approx(method, "Concat"))
     block = {"A": 0, "B": 3, "C": 6}
     pieces = rational.affine(_predicate_pieces(input_set),
                              np.vstack([_WA.T, _WB.T, _WC.T]).tolist(),
@@ -1060,14 +1061,8 @@ def test_mccormick_ranges_come_from_highs_whatever_the_lp_solver(tmp_path,
                        (0, 1), False, what, options=options)
 
 
-_REACH_4_PRODUCT = known_bug(
-    18, "REACH-4: method='exact' answers the product or quotient of two "
-        "computed sets with the McCormick relaxation and returns it as "
-        "exact, where the exact method must refuse an operation it has no "
-        "exact rule for", raises=DID_NOT_RAISE)
 
 
-@_REACH_4_PRODUCT
 @pytest.mark.parametrize("op", ["Mul", "Div"])
 def test_exact_product_or_quotient_is_refused(tmp_path, op):
     """method='exact' on A * B or A / B of two affine branches of a Star (B
@@ -1108,20 +1103,18 @@ def test_exact_split_operand_of_a_product_or_quotient(tmp_path, op):
     single second operand. The exact outputs of the sample points are decided
     by exact membership in the union of the returned Stars, and replayed.
     Catches a product or quotient that combines the lists index by index or
-    passes on only the first piece. The result is not the exact image under
-    method='exact' (REACH-4, marked by
-    :func:`test_exact_product_or_quotient_is_refused`); only enclosure is
-    checked. When PLAN step 18 makes method='exact' refuse a product or
-    quotient, this cell must move to the approximate method with
-    split_piecewise_linear=True, which keeps today's pairing; left as it is
-    it goes red and the pairing of split operands loses its only Mul and
-    Div cell."""
+    passes on only the first piece. A product or quotient of two sets has
+    no exact rule and a plain method='exact' refuses it
+    (:func:`test_exact_product_or_quotient_is_refused`), so the cell names
+    it as approx in `layer_methods`, which keeps the pairing of the exact
+    pieces; only enclosure is checked. This is the only Mul and Div cell of
+    the pairing of split operands."""
     cols, bb = ((0, 2), _BB) if op == "Mul" else ((0, 1), _BB_DIV)
     path = _two_branch_model(tmp_path, op, True, False, bb=bb, cols=cols)
     points = samples(_LO, _HI, N_POINTS)
     what = f"exact {op} of a split operand and a single set"
     sets = _reach(load_onnx(path), flat_set("Star", _LO, _HI), "exact",
-                       what)
+                  what, **joins_as_approx("exact", op))
     if len(sets) < 2:
         pytest.fail(f"{what}: {len(sets)} set came back; the cell needs an "
                     f"operand split into several pieces")
@@ -1476,14 +1469,14 @@ def test_exact_split_of_an_image_branch(tmp_path, op):
     to the stored order), and replayed outputs too. Catches a pairing of
     image pieces that drops pieces or combinations, and a sum of a piece and
     the single operand in the wrong layout. Only enclosure is checked: the
-    joins are not the exact image (REACH-4); when PLAN step 18 makes them a
-    refusal, this cell moves to the approximate method with
-    split_piecewise_linear=True."""
+    joins are not the exact image and a plain method='exact' refuses them,
+    so the cell names the join as approx in `layer_methods`."""
     path = _image_branch_model(tmp_path, op, True)
     lo, hi = _live_box(seed=1)
     input_set = image_set("ImageStar", lo, hi)
     what = f"exact {op} of a split image branch and a single one"
-    sets = _reach(load_onnx(path), input_set, "exact", what)
+    sets = _reach(load_onnx(path), input_set, "exact", what,
+                  **joins_as_approx("exact", op))
     if len(sets) < 2:
         pytest.fail(f"{what}: {len(sets)} set came back; the cell needs an "
                     f"operand split into several pieces")
@@ -1531,12 +1524,6 @@ def test_concat_of_a_system_without_a_predicate_box_and_one_with(tmp_path,
 # --------------------------------------------------------------------------- #
 # The exact method: the result must be the exact image                       #
 # --------------------------------------------------------------------------- #
-_REACH_4 = known_bug(
-    18, "REACH-4: method='exact' joins the pieces of a split operand with an "
-        "operand on another predicate system block-diagonally, which drops "
-        "their correlation: the result holds every output but is not the "
-        "exact image (returned vertices have no preimage), where the exact "
-        "method must return the image or refuse")
 # With two live pixels the joined ImageStar has four predicate variables.
 _EXACT_VARIABLES = 6
 
@@ -1575,9 +1562,9 @@ def _assert_no_vertex_without_preimage(sets, pieces, what, out_chw=None):
 
 @pytest.mark.parametrize("kind, op, split", [
     ("Star", "Add", False), ("Star", "Sub", False),
-    pytest.param("Star", "Sub", True, marks=_REACH_4),
+    pytest.param("Star", "Sub", True),
     ("ImageStar", "Sub", False),
-    pytest.param("ImageStar", "Add", True, marks=_REACH_4)],
+    pytest.param("ImageStar", "Add", True)],
     ids=["Star-Add-shared", "Star-Sub-shared", "Star-Sub-split",
          "ImageStar-Sub-shared", "ImageStar-Add-split"])
 def test_exact_add_or_sub_is_the_exact_image(tmp_path, kind, op, split):
@@ -1626,16 +1613,8 @@ def test_exact_add_or_sub_is_the_exact_image(tmp_path, kind, op, split):
     _assert_no_vertex_without_preimage(sets, pieces, what, out_chw=out_chw)
 
 
-_IMAGEZONO_PRODUCT = known_bug(
-    7, "Mul of two ImageZonos returns a flat Zono whose entries are in the "
-       "stored (height, width, channel) order, while a flat set stands for "
-       "the tensor in its own (channel, height, width) order: read as the "
-       "output tensor, the true outputs fall outside it")
-
-
 @pytest.mark.parametrize("op, kind, method", [
-    pytest.param("Mul", "ImageZono", "approx", marks=_IMAGEZONO_PRODUCT,
-                 id="Mul-ImageZono"),
+    pytest.param("Mul", "ImageZono", "approx", id="Mul-ImageZono"),
     pytest.param("Mul", "ImageStar", "approx", id="Mul-ImageStar"),
     pytest.param("Div", "ImageStar", "approx", id="Div-ImageStar"),
     pytest.param("Div", "ImageZono", "approx", id="Div-ImageZono"),
@@ -1659,9 +1638,11 @@ def test_product_or_quotient_of_two_image_branches(tmp_path, op, kind,
     model = load_onnx(path)
     if not (op == "Mul" and kind == "ImageZono"):
         with pytest.raises(NotImplementedError, match="not supported"):
-            _reach(model, image_set(kind, lo, hi), method, what)
+            _reach(model, image_set(kind, lo, hi), method, what,
+                   **joins_as_approx(method, op))
         return
-    sets = _reach(model, image_set(kind, lo, hi), method, what)
+    sets = _reach(model, image_set(kind, lo, hi), method, what,
+                  **joins_as_approx(method, op))
     assert_covered(sets, replay_onnx(path, samples(lo, hi, N_POINTS),
                                      [1, *_IMAGE]), what, out_chw=_IMAGE)
 
@@ -1798,12 +1779,6 @@ _REDUCERS = {"GlobalAveragePool": (("GlobalAveragePool", {}), (2, 3), 1 / 8),
                              (2,), 1),
              "ReduceSum-W": (("ReduceSum", {"axes": [3], "keepdims": 1}),
                              (3,), 1)}
-_SHAPE_3 = known_bug(
-    12, "SHAPE-3: an ImageZono gets no tracked tensor shape without "
-        "input_shape, so Add or Sub of an image and a reduced copy of it is "
-        "not broadcast and crashes with a numpy ValueError (with operands of "
-        "equal entry count and different shapes it adds them entry by entry "
-        "into a set of the wrong size)", raises=ValueError)
 
 
 def _reduce_broadcast_matrix(chw, axes, scale):
@@ -1827,8 +1802,7 @@ def _reduce_broadcast_matrix(chw, axes, scale):
     ("Sub", "R op X", "ReduceSum-W", "ImageStar", False),
     ("Sub", "X op R", "ReduceSum-H", "ImageZono", True),
     ("Add", "R op X", "GlobalAveragePool", "ImageZono", True),
-    pytest.param("Sub", "X op R", "GlobalAveragePool", "ImageZono", False,
-                 marks=_SHAPE_3)],
+    ("Sub", "X op R", "GlobalAveragePool", "ImageZono", False)],
     ids=["Add-X-gap-ImageStar", "Sub-R-sumW-ImageStar",
          "Sub-X-sumH-ImageZono-shape", "Add-R-gap-ImageZono-shape",
          "Sub-X-gap-ImageZono-noshape"])
@@ -1882,19 +1856,13 @@ def test_add_or_sub_of_an_image_and_a_reduced_copy(tmp_path, op, order,
                    out_chw=_SE_IMAGE)
 
 
-_SHAPE_3_PRODUCT = known_bug(
-    12, "SHAPE-3: an ImageZono gets no tracked tensor shape without "
-        "input_shape, so the product of an image and a reduced copy of it "
-        "is not broadcast and _mul_zonos crashes with a numpy ValueError "
-        "where an answer or a refusal is due", raises=ValueError)
 
 
 @pytest.mark.parametrize("op, order, reducer, kind, shape_given", [
     ("Mul", "X op R", "GlobalAveragePool", "ImageStar", False),
     ("Div", "R op X", "ReduceSum-W", "ImageStar", False),
     ("Mul", "R op X", "ReduceSum-H", "ImageZono", True),
-    pytest.param("Mul", "X op R", "GlobalAveragePool", "ImageZono", False,
-                 marks=_SHAPE_3_PRODUCT)],
+    ("Mul", "X op R", "GlobalAveragePool", "ImageZono", False)],
     ids=["Mul-X-gap-ImageStar", "Div-R-sumW-ImageStar",
          "Mul-R-sumH-ImageZono-shape", "Mul-X-gap-ImageZono-noshape"])
 def test_product_or_quotient_of_an_image_and_a_reduced_copy(
@@ -1941,16 +1909,9 @@ def test_product_or_quotient_of_an_image_and_a_reduced_copy(
 
 _OPSET6_IMAGE = (3, 2, 3)
 _OPSET6_LIVE = [(0, 0, 1), (2, 1, 0), (1, 0, 2)]
-_OPSET6_AXIS_IGNORED = known_bug(
-    7, "Add or Sub of two computed sets at opset 6 with broadcast=1 and an "
-       "inner axis: the graph walk ignores the broadcast and axis attributes "
-       "and broadcasts the second operand along the trailing axes, so the "
-       "result is for another network and every true output falls outside "
-       "(registry GRAPH-12; the same attributes are ignored for a "
-       "constant operand)")
 
 
-@pytest.mark.parametrize("axis", [pytest.param(1, marks=_OPSET6_AXIS_IGNORED),
+@pytest.mark.parametrize("axis", [pytest.param(1),
                                   3], ids=["axis1", "axis3"])
 def test_opset6_broadcast_of_a_computed_operand_follows_its_axis(tmp_path,
                                                                  axis):
@@ -2030,19 +1991,6 @@ def test_unsupported_two_set_operations_are_refused(tmp_path, kind, op):
 # Rounding: two-set arithmetic on float64 data that is not dyadic            #
 # --------------------------------------------------------------------------- #
 _ROUNDING_N = 12
-_ROUND_8 = known_bug(
-    "7b", "ROUND-8: the sum or difference of two Stars or two Zonos adds "
-          "centres and generators with round-to-nearest, so the set can leave "
-          "out the exact sum of its operands by one unit in the last place")
-_ZONO_PRODUCT_ROUNDING = known_bug(
-    7, "Mul of two Zonos multiplies the operands' bounds with "
-       "round-to-nearest and builds the Zono from those bounds, so the "
-       "exact product can fall outside it")
-_STAR_PRODUCT_ROUNDING = known_bug(
-    7, "Mul of two Stars on an operand entry with no generator pins the "
-       "product to its round-to-nearest value through the McCormick rows, "
-       "whose right-hand sides are not moved outward, so the exact product "
-       "falls outside")
 
 
 def _rounding_model(tmp_path, op, n=_ROUNDING_N, split=False):
@@ -2109,11 +2057,11 @@ def test_box_two_set_arithmetic_is_rounded_outward(tmp_path, op, width):
 
 @pytest.mark.parametrize("width", ["point", "interval"])
 @pytest.mark.parametrize("op, kind", [
-    pytest.param("Add", "Star", marks=_ROUND_8),
-    pytest.param("Add", "Zono", marks=_ROUND_8),
-    pytest.param("Sub", "Star", marks=_ROUND_8),
-    pytest.param("Sub", "Zono", marks=_ROUND_8),
-    pytest.param("Mul", "Zono", marks=_ZONO_PRODUCT_ROUNDING),
+    pytest.param("Add", "Star"),
+    pytest.param("Add", "Zono"),
+    pytest.param("Sub", "Star"),
+    pytest.param("Sub", "Zono"),
+    ("Mul", "Zono"),
     ("Div", "Star")])
 def test_star_and_zono_two_set_arithmetic_holds_the_exact_value(
         tmp_path, op, kind, width):
@@ -2125,7 +2073,7 @@ def test_star_and_zono_two_set_arithmetic_holds_the_exact_value(
 
 
 @pytest.mark.parametrize("width", [
-    pytest.param("point", marks=_STAR_PRODUCT_ROUNDING), "interval"])
+    pytest.param("point"), "interval"])
 def test_star_product_holds_the_exact_value(tmp_path, width):
     """The rounding cell on the McCormick product of two Stars. On an
     interval input the padded operand ranges leave room and the cell passes

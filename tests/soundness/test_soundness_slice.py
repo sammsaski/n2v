@@ -1,20 +1,17 @@
-"""Soundness cells for ONNX Slice, the kernel ``_slice_set`` and tensor
-indexing (``n2v/nn/reach.py``: ``_handle_onnx_slice``, ``_select_rows``,
-``_slice_set``).
+"""Soundness cells for ONNX Slice and tensor indexing (``n2v/nn/reach.py``:
+``_handle_onnx_slice``, ``_select_rows``, `_image_from_index_tensor`).
 
 How a Slice is answered
 -----------------------
-Only the graph walker answers a Slice. ``_handle_onnx_slice`` takes one of two
-paths. A flat Star, Zono or Box whose tensor shape is tracked takes the
-shape-aware path: the ONNX starts, ends, axes and steps (or the attribute
-slices of the opset-9 module ``OnnxSliceV9``) index an index tensor of the
-tracked shape, and ``_select_rows`` keeps those rows. An ImageStar or
-ImageZono (and a flat set whose shape is not tracked) takes the legacy path:
-the batch axis is removed, the ONNX channel, height and width axes are mapped
-to the stored height, width and channel axes, and ``_slice_set`` cuts the
-stored arrays. ``reach_layer`` handed a Slice module, and indexing a tensor
-(``x[:, 1:3]``) in a torch model, are refused with ``NotImplementedError``; a
-Hexatope or an Octatope is refused on both paths.
+Only the graph walker answers a Slice. The ONNX starts, ends, axes and steps
+(or the attribute slices of the opset-9 module ``OnnxSliceV9``) index a
+tensor of positions, and the result keeps the entries at those positions. A
+flat Star, Zono or Box needs its tracked tensor shape for this
+(``_select_rows``) and is refused without one; an ImageStar or ImageZono is
+read as the (1, C, H, W) tensor it stands for and stays an image set
+(`_image_from_index_tensor`). ``reach_layer`` handed a Slice module, and
+indexing a tensor (``x[:, 1:3]``) in a torch model, are refused with
+``NotImplementedError``; a Hexatope or an Octatope is refused.
 
 What a cell checks
 ------------------
@@ -51,7 +48,7 @@ import torch.nn as nn
 from onnx import TensorProto, helper, numpy_helper
 from onnx2torch.node_converters.slice import OnnxSlice, OnnxSliceV9
 
-from n2v.nn.reach import _slice_set
+from tests.cell_support import slice_of_set
 from n2v.sets import Box, Hexatope, Octatope, Zono
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
@@ -60,7 +57,6 @@ from tests.cell_support import (
     assert_covered, constrained_image_star, constrained_star, coupled_star,
     flat_set, hwc_index, image_set, reach_model, reach_one_layer, replay_onnx,
     samples, save_onnx)
-from tests.known_bugs import known_bug
 
 INT_MAX = 2 ** 63 - 1
 INT_MIN = -2 ** 63
@@ -486,7 +482,7 @@ def test_exact_slice_is_the_exact_image(tmp_path, kind, case):
 
 
 # --------------------------------------------------------------------------- #
-# The kernel _slice_set                                                        #
+# The slice selection                                                     #
 # --------------------------------------------------------------------------- #
 _FLAT_SLICES = [slice(1, 5, 2), slice(4, 0, -1)]
 
@@ -507,7 +503,7 @@ def _mixed_zono(n, k, seed):
 @pytest.mark.parametrize("sl", _FLAT_SLICES)
 @pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
 def test_slice_kernel_on_a_flat_set_holds_every_sliced_point(kind, sl):
-    """_slice_set on a flat Star cut by a non-box row, a Zono whose generators
+    """The slice selection on a flat Star cut by a non-box row, a Zono whose generators
     mix its entries (no generator is a multiple of the centre) and a Box,
     with a forward slice of step 2 and a reversed slice (each branch indexes
     its arrays with the slice as given): every member point, sliced, is in
@@ -522,9 +518,9 @@ def test_slice_kernel_on_a_flat_set_holds_every_sliced_point(kind, sl):
         s, points = _mixed_zono(6, 4, seed=5)
     else:
         s, points = Box(lo, hi), samples(lo, hi)
-    out = _slice_set(s, {0: sl})
+    out = slice_of_set(s, {0: sl})
     assert_covered([out], [np.asarray(p)[sl] for p in points],
-                   f"_slice_set {kind} {sl}")
+                   f"slice selection {kind} {sl}")
 
 
 _IMAGE_SLICES = [{0: slice(1, 3)}, {1: slice(4, None, -2)}, {2: slice(1, 2)},
@@ -534,7 +530,7 @@ _IMAGE_SLICES = [{0: slice(1, 3)}, {1: slice(4, None, -2)}, {2: slice(1, 2)},
 @pytest.mark.parametrize("which", range(len(_IMAGE_SLICES)))
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 def test_slice_kernel_on_an_image_set_holds_every_sliced_point(kind, which):
-    """_slice_set on a (2, 3, 5) ImageStar cut by a non-box row and on an
+    """The slice selection on a (2, 3, 5) ImageStar cut by a non-box row and on an
     ImageZono whose generators mix its pixels, along the stored height,
     width and channel axes and all three at once: every member point,
     sliced along the matching tensor axes, is in the result, compared in the
@@ -557,9 +553,9 @@ def test_slice_kernel_on_an_image_set_holds_every_sliced_point(kind, which):
     chw = [slice(None)] * 3
     for hwc_axis, sl in hwc_slices.items():
         chw[{0: 1, 1: 2, 2: 0}[hwc_axis]] = sl
-    out = _slice_set(s, hwc_slices)
+    out = slice_of_set(s, hwc_slices)
     sliced = [np.asarray(p)[tuple(chw)] for p in points]
-    assert_covered([out], sliced, f"_slice_set {kind} {hwc_slices}",
+    assert_covered([out], sliced, f"slice selection {kind} {hwc_slices}",
                    out_chw=sliced[0].shape)
 
 
@@ -581,11 +577,11 @@ def test_slice_of_a_hexatope_or_octatope_is_refused(tmp_path, kind):
 
 @pytest.mark.parametrize("cls", [Hexatope, Octatope])
 def test_slice_kernel_refuses_an_unsupported_set_type(cls):
-    """_slice_set on a Hexatope or Octatope raises NotImplementedError instead
+    """The slice selection on a Hexatope or Octatope raises NotImplementedError instead
     of returning the input unsliced."""
     lo, hi = _tensor_box((4,), crossing=())
     with pytest.raises(NotImplementedError):
-        _slice_set(cls.from_bounds(lo, hi), {0: slice(1, 3)})
+        slice_of_set(cls.from_bounds(lo, hi), {0: slice(1, 3)})
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -746,21 +742,13 @@ def _onnx_axis_indices(dim, start, end, step):
     return list(range(start, end, step))
 
 
-_NEG_STEP_START = known_bug(
-    7, "GRAPH-20: ONNX Slice with negative step and a start before the first "
-       "entry (start < -dim: -6 on an axis of 5, or INT_MIN) selects nothing "
-       "(Python's clamping) or, for |start| >= 2**31 - 1 on a flat set, the "
-       "whole reversed axis, where ONNX clamps the start to index 0: the "
-       "result has the wrong number of entries (behind a ReduceSum, a "
-       "one-entry set that leaves out every onnxruntime output)")
-
 
 @pytest.mark.parametrize("kind,start", [
     ("Star", -5),
-    pytest.param("Star", -6, marks=_NEG_STEP_START),
-    pytest.param("Star", INT_MIN, marks=_NEG_STEP_START),
+    pytest.param("Star", -6),
+    pytest.param("Star", INT_MIN),
     ("ImageStar", -5),
-    pytest.param("ImageStar", -6, marks=_NEG_STEP_START)])
+    pytest.param("ImageStar", -6)])
 def test_slice_with_a_negative_step_from_before_the_first_entry(
         tmp_path, kind, start):
     """Relu, then Slice of the width (length 5) of a (1, 2, 3, 5) tensor with
@@ -783,19 +771,12 @@ def test_slice_with_a_negative_step_from_before_the_first_entry(
                  box=_tensor_box((2, 3, 5), crossing=(0, 15), flat=20))
 
 
-_STEPS_AS_KEYWORD = known_bug(
-    7, "GRAPH-21: ONNX Slice whose axes input is omitted (empty name) while "
-       "steps is given: onnx2torch passes steps as a keyword argument, "
-       "_handle_onnx_slice reads only the positional arguments and takes "
-       "every step as 1, so the result has the wrong entries and the wrong "
-       "number of them (every onnxruntime output outside)")
-
 
 @pytest.mark.parametrize("kind,form", [
     ("Box", "axes_given"),
-    pytest.param("Box", "axes_omitted", marks=_STEPS_AS_KEYWORD),
+    pytest.param("Box", "axes_omitted"),
     ("ImageStar", "axes_given"),
-    pytest.param("ImageStar", "axes_omitted", marks=_STEPS_AS_KEYWORD)])
+    pytest.param("ImageStar", "axes_omitted")])
 def test_slice_with_steps_and_no_axes_input(tmp_path, kind, form):
     """Relu, Slice, Neg on (1, 2, 3, 5): starts [0, 1, 0, 0], ends [INT_MAX,
     2, 3, 5], steps [1, 1, 1, 2] (channel 1, every row, columns 0, 2, 4),

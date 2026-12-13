@@ -365,14 +365,8 @@ def test_relu_hexoct_returns_no_piece_proven_empty(kind, solver):
 
 
 @pytest.mark.parametrize("kind", [
-    pytest.param("Hexatope", marks=known_bug(
-        18, "reach_layer with method='exact' on a Hexatope runs the "
-            "over-approximating ReLU split (bounding boxes of the pieces) "
-            "and returns it as the exact result", raises=DID_NOT_RAISE)),
-    pytest.param("Octatope", marks=known_bug(
-        18, "reach_layer with method='exact' on an Octatope runs the "
-            "over-approximating ReLU split (bounding boxes of the pieces) "
-            "and returns it as the exact result", raises=DID_NOT_RAISE))])
+    pytest.param("Hexatope"),
+    pytest.param("Octatope")])
 def test_exact_relu_on_a_hexatope_or_octatope_refuses(kind):
     """The Hexatope and Octatope ReLU intersects each piece with a half-space
     by a bounding box of the difference or UTVPI system, which is not the

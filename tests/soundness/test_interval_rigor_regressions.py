@@ -321,7 +321,7 @@ def test_point_star_zero_column_constraints_are_kept():
     V = np.array([[2.0], [5.0]])
     S = Star(V, np.empty((1, 0)), np.array([[-1.0]]),
              np.empty((0, 1)), np.empty((0, 1)))
-    assert S.C.shape == (1, 0) and S.is_empty_set()
+    assert S.C.shape == (1, 0) and S.is_empty()
 
 
 def test_imagestar_without_constraints_stores_nvar_columns():

@@ -127,10 +127,10 @@ class TestHexatope:
         assert result_lb[1] <= 0.0 + 1e-6
         assert result_ub[1] >= 2.0 - 1e-6
 
-    def test_is_empty_set(self, simple_hexatope):
+    def test_is_empty(self, simple_hexatope):
         """Test emptiness checking."""
         # Simple hexatope from bounds should not be empty
-        assert not simple_hexatope.is_empty_set()
+        assert not simple_hexatope.is_empty()
 
     def test_contains_point_inside(self):
         """Test point containment for point inside."""

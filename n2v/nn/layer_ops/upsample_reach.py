@@ -19,9 +19,6 @@ elsewhere 0 gives an image of height or width 0, and a negative factor
 raises ValueError.
 """
 
-import math
-from fractions import Fraction
-from functools import lru_cache
 
 import numpy as np
 import torch.nn as nn
@@ -33,6 +30,7 @@ from n2v.sets import Star, Box
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.utils.onnx_resize import COORDINATE_RULES, NEAREST_RULES, is_block_copy
 
 
 def _upsample_factors(layer: nn.Upsample, h_in: int, w_in: int) -> Tuple[int, int]:
@@ -115,49 +113,6 @@ def _scale_factors_from_onnx(scales, sizes, h_in: int, w_in: int,
     return None
 
 
-_HALF = Fraction(1, 2)
-_COORDINATE_RULES = ('half_pixel', 'pytorch_half_pixel', 'align_corners',
-                     'asymmetric', 'tf_half_pixel_for_nn')
-_NEAREST_RULES = ('round_prefer_floor', 'round_prefer_ceil', 'floor', 'ceil')
-
-
-def _source_index(ctm: str, nearest_mode: str, x: int, factor: int, n_in: int) -> int:
-    """The input index that output index x reads along one axis of an ONNX
-    Resize in nearest mode, by the formula of the ONNX specification, in
-    exact fractions: the input coordinate of x under the coordinate rule,
-    rounded by the nearest rule and clamped to the input."""
-    n_out = factor * n_in
-    if ctm == 'asymmetric':
-        coordinate = Fraction(x, factor)
-    elif ctm == 'tf_half_pixel_for_nn':
-        coordinate = (x + _HALF) / factor
-    elif ctm == 'align_corners':
-        coordinate = Fraction(x * (n_in - 1), n_out - 1) if n_out > 1 else Fraction(0)
-    elif ctm == 'pytorch_half_pixel' and n_out == 1:
-        coordinate = Fraction(0)
-    else:
-        coordinate = (x + _HALF) / factor - _HALF
-    whole = math.floor(coordinate)
-    part = coordinate - whole
-    if part == 0 or nearest_mode == 'floor':
-        index = whole
-    elif nearest_mode == 'ceil':
-        index = whole + 1
-    elif nearest_mode == 'round_prefer_floor':
-        index = whole if part <= _HALF else whole + 1
-    else:
-        index = whole if part < _HALF else whole + 1
-    return min(max(index, 0), n_in - 1)
-
-
-@lru_cache(maxsize=None)
-def _is_block_copy(ctm: str, nearest_mode: str, factor: int, n_in: int) -> bool:
-    """Whether output index x reads input index x // factor for every x of
-    one axis."""
-    return all(_source_index(ctm, nearest_mode, x, factor, n_in) == x // factor
-               for x in range(factor * n_in))
-
-
 def _check_rounding_rule(ctm: str, nearest_mode: str, factors: Tuple[int, int],
                          lengths: Tuple[int, int]) -> None:
     """Refuse a pair of rules whose index map is not the block copy.
@@ -166,13 +121,13 @@ def _check_rounding_rule(ctm: str, nearest_mode: str, factors: Tuple[int, int],
         UnsupportedError: A rule is not one of the ONNX specification, or
             output (i, j) does not read input (i // factor_h, j // factor_w).
     """
-    if ctm not in _COORDINATE_RULES or nearest_mode not in _NEAREST_RULES:
+    if ctm not in COORDINATE_RULES or nearest_mode not in NEAREST_RULES:
         raise UnsupportedError(
             f"Resize with coordinate_transformation_mode '{ctm}' and nearest_mode "
-            f"'{nearest_mode}' has no rule; known are {_COORDINATE_RULES} and {_NEAREST_RULES}"
+            f"'{nearest_mode}' has no rule; known are {COORDINATE_RULES} and {NEAREST_RULES}"
         )
     for factor, n_in in zip(factors, lengths):
-        if not _is_block_copy(ctm, nearest_mode, factor, n_in):
+        if not is_block_copy(ctm, nearest_mode, factor, n_in):
             raise UnsupportedError(
                 f"Resize with coordinate_transformation_mode '{ctm}' and nearest_mode "
                 f"'{nearest_mode}' at factors {factors} on an input of {lengths[0]}x"

@@ -86,7 +86,6 @@ from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import ImageStar, ImageZono, Star
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as R
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 from tests.cell_support import (N_SAMPLES, assert_covered,
                                 constrained_image_star, flat_set, hwc_index,
                                 image_set, image_split_cover, pixel_box,
@@ -627,17 +626,6 @@ def test_a_linear_layer_on_a_partly_flattened_image_refuses_or_is_sound(
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("axes", [pytest.param((2, 1), id="axis2-then-axis1")])
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
-@known_bug(12, "ONNX Flatten with axis 2 or 3 keeps a leading axis ((2, 15) "
-               "or (6, 5) for a (1, 2, 3, 5) input, and a second "
-               "Flatten(axis=1) keeps it), so a following Gemm over 30 inputs "
-               "fails in onnxruntime and torch; n2v keeps no tensor shape for "
-               "the flattened set (the shape pass swallows the failing "
-               "forward and records no shapes, and the Linear kernel never "
-               "checks one), so it applies the 30-wide map to all 30 entries "
-               "and answers instead of refusing (AFFINE-6; "
-               "the row also holds the missing check on a "
-               "Linear route)",
-           raises=DID_NOT_RAISE)
 def test_onnx_flatten_chain_that_onnxruntime_rejects_is_refused(tmp_path,
                                                                kind, axes):
     """ONNX Flatten(axis=2), then Flatten(axis=1), then a Gemm whose weight

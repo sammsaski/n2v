@@ -4,13 +4,16 @@ Neural Network wrapper for verification.
 Wraps PyTorch models to enable reachability analysis and verification.
 """
 
-from typing import Union, List, Optional
+import itertools
+from typing import List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
 import torch.fx as fx
 
-from n2v.nn.reach import _function_node_to_module, reach_pytorch_model
+from n2v.nn.reach import _function_node_to_module, network_breakdown, reach_pytorch_model
+from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.utils.model_preprocessing import refuse_training_mode
 
 
 class NeuralNetwork:
@@ -21,7 +24,12 @@ class NeuralNetwork:
     set-based methods (Star, Zono, Box).
 
     Attributes:
-        model: PyTorch model
+        model: The given module itself. n2v never switches its mode: a
+            module that holds a Dropout or a BatchNorm in training mode is
+            refused.
+        weight_dtypes: The floating types of the model's parameters and
+            buffers, read once here (for example (torch.float32,)); empty
+            for a model without one.
         layers: List of individual layers, populated lazily on first
             access. Triggers ``torch.fx.symbolic_trace`` on the model,
             which can fail for models with data-dependent control flow
@@ -44,8 +52,11 @@ class NeuralNetwork:
         if not isinstance(model, nn.Module):
             raise TypeError("Model must be a PyTorch nn.Module")
 
+        refuse_training_mode(model)
         self.model = model
-        self.model.eval()  # Set to evaluation mode
+        self.weight_dtypes: Tuple[torch.dtype, ...] = tuple(sorted(
+            {t.dtype for t in itertools.chain(model.parameters(), model.buffers())
+             if t.is_floating_point()}, key=str))
         self._layers_cache: Optional[List[nn.Module]] = None
 
         # Determine input/output sizes
@@ -106,54 +117,64 @@ class NeuralNetwork:
     def _extract_layers_from_graph(
         self, gm: fx.GraphModule,
     ) -> List[nn.Module]:
-        """Extract layers from a torch.fx.GraphModule's graph.
+        """The layers of a model that is a chain, in order.
 
-        Walks the graph nodes and collects call_module targets
-        plus call_function / call_method ops that map to
-        nn.Module equivalents.
+        A chain has one input, and every operation reads the output of the
+        one before it and nothing else. A flatten called without a start
+        axis flattens from axis 0, as torch does.
+
+        Raises:
+            NotImplementedError: The model is not a chain (a residual
+                connection, an operation with a second tensor or a constant
+                of the graph as input), or an operation has no layer.
         """
         named_modules = dict(gm.named_modules())
         layers = []
+        previous = None
 
         for node in gm.graph.nodes:
+            if node.op == 'placeholder' and previous is None:
+                previous = node
+                continue
+            if node.all_input_nodes != [previous]:
+                raise NotImplementedError(
+                    f"layers lists a chain of one-input layers, and node {node.name!r} "
+                    f"({node.op}) reads {[n.name for n in node.all_input_nodes]}, not the "
+                    f"output of {getattr(previous, 'name', None)!r} alone")
+            if node.op == 'output':
+                continue
+            layer = None
             if node.op == 'call_module':
-                mod = named_modules.get(node.target)
-                if mod is not None:
-                    layers.append(mod)
+                layer = named_modules.get(node.target)
             elif node.op == 'call_function':
-                equiv = _function_node_to_module(node)
-                if equiv is not None:
-                    layers.append(equiv)
-            elif node.op == 'call_method':
-                if node.target == 'flatten':
-                    start_dim = (
-                        node.args[1]
-                        if len(node.args) > 1
-                        else node.kwargs.get('start_dim', 1)
-                    )
-                    end_dim = (
-                        node.args[2]
-                        if len(node.args) > 2
-                        else node.kwargs.get('end_dim', -1)
-                    )
-                    layers.append(
-                        nn.Flatten(
-                            start_dim=start_dim,
-                            end_dim=end_dim,
-                        )
-                    )
+                layer = _function_node_to_module(node)
+            elif node.op == 'call_method' and node.target == 'flatten':
+                layer = nn.Flatten(
+                    start_dim=node.args[1] if len(node.args) > 1 else node.kwargs.get('start_dim', 0),
+                    end_dim=node.args[2] if len(node.args) > 2 else node.kwargs.get('end_dim', -1))
+            if layer is None:
+                raise NotImplementedError(
+                    f"layers has no layer for node {node.name!r} ({node.op} {node.target})")
+            layers.append(layer)
+            previous = node
 
         return layers
 
     def _validate_input_size(self, input_size: tuple) -> None:
-        """Validate input size by running a forward pass."""
+        """Validate input size by running a forward pass on zeros of the
+        model's own floating type."""
+        dtype = next((t.dtype for t in itertools.chain(self.model.parameters(), self.model.buffers())
+                      if t.is_floating_point()), torch.float32)   # in the model's own order
         try:
             with torch.no_grad():
-                dummy_input = torch.randn(1, *input_size)
-                output = self.model(dummy_input)
-                self.output_size = tuple(output.shape[1:])
+                output = self.model(torch.zeros(1, *input_size, dtype=dtype))
         except Exception as e:
             raise ValueError(f"Model forward pass failed with input size {input_size}: {e}")
+        if not isinstance(output, torch.Tensor):
+            raise ValueError(
+                f"the model returns a {type(output).__name__}, not one tensor; NeuralNetwork "
+                f"takes a model with one output")
+        self.output_size = tuple(output.shape[1:])
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -187,6 +208,9 @@ class NeuralNetwork:
                 Probabilistic methods (``'flow_matching'``) require a ``Box``.
             method: Reachability method to use:
                 - ``'exact'`` (Star only): exact reachability with splitting.
+                  A layer whose only rule is an over-approximation stops the
+                  run before the first layer; `layer_methods` names the
+                  layers where 'approx' is accepted.
                 - ``'approx'`` (Star, Box, Zono, Hexatope, Octatope):
                   over-approximate reachability with relaxation.
                 - ``'flow_matching'`` (Box only): probabilistic reachability
@@ -205,6 +229,12 @@ class NeuralNetwork:
                 (``ReachConfig`` for sound, ``FlowReachConfig`` for
                 flow_matching) via ``config=``. The two styles are
                 mutually exclusive; passing both raises ``TypeError``.
+                For the sound methods the keywords are the fields of
+                `ReachConfig`, checked the same way in both styles; among
+                them `layer_methods` gives single layers a method of their
+                own, by n2v's layer reference (ReLU_2: the type and the
+                number of the layer, as printing the handle lists them)
+                or by layer type.
 
         Returns:
             For sound methods: list of output sets (same type as input).
@@ -228,12 +258,36 @@ class NeuralNetwork:
             ...     config=FlowReachConfig(epsilon=0.001, m=8000, seed=42),
             ... )
         """
+        if self.input_size is not None and method in ('exact', 'approx'):
+            given = kwargs.setdefault('input_shape', self.input_size)
+            if tuple(given) != tuple(self.input_size):
+                raise ValueError(
+                    f"input_shape={tuple(given)} is not the input_size "
+                    f"{tuple(self.input_size)} of this NeuralNetwork")
         return reach_pytorch_model(
             self.model,
             input_set,
             method=method,
             **kwargs
         )
+
+    def __str__(self) -> str:
+        """The breakdown of the network: one line per layer with n2v's
+        reference of the layer (a key of `layer_methods`), its type, its
+        output shape where the input size is known, and what it reads.
+        Printing traces the model; a model that torch.fx cannot trace
+        prints as its repr."""
+        graph = self.model
+        if not isinstance(graph, fx.GraphModule):
+            try:
+                graph = fx.symbolic_trace(graph)
+            except Exception:  # noqa: BLE001 - not traceable: no breakdown
+                return repr(self)
+        table = network_breakdown(graph, self.input_size)
+        weights = ' and '.join(str(t).replace('torch.', '') for t in self.weight_dtypes) or 'none'
+        return (f"NeuralNetwork: {len(table.splitlines()) - 1} layers, weights {weights}"
+                + (f", input {tuple(self.input_size)}" if self.input_size is not None else '')
+                + '\n' + table)
 
     def __repr__(self) -> str:
         # Don't trigger the lazy ``layers`` property — that would

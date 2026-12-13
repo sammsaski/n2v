@@ -17,9 +17,9 @@ non-negative axes (``test_soundness_slice.py``, ``test_soundness_concat.py``,
 ``test_soundness_split.py``) and of negative axes on flat sets; this file
 holds negative axes on image sets, the batch axis, the constant Concat
 operand next to an image set, the opset 9 Slice with a negative axis (image
-and flat sets) and the chunk with zero entries. Each defect keeps one marked
-cell per failing code path (set-type branch and method), with a passing
-neighbour on a non-negative axis built by the same code.
+and flat sets) and the chunk with zero entries. Each code path (set-type
+branch and method) has a neighbour on a non-negative axis built by the same
+code.
 
 The promise of every cell (``tests/README.md``, "A soundness cell"): either
 the call refuses with ``NotImplementedError``, or every returned set has the
@@ -53,18 +53,6 @@ The exact method: ``test_exact_slice_and_split_return_the_exact_image``
 checks Slice and Split under ``method='exact'`` in both directions against
 the exact image in rationals (``tests/_oracles/rational``), on a (2, 3, 2)
 image small enough for vertex enumeration.
-
-The defects marked here: GRAPH-1 (Slice, negative axis, also
-over several axes), GRAPH-2 (Concat, negative axis; on axis -1 a crash where
-an answer is due), GRAPH-3 (Concat on the batch axis),
-GRAPH-4 (Split, negative axis), GRAPH-5 (a chunk with zero entries), GRAPH-6
-(a constant Concat operand next to an ImageZono; with the image before the
-constant a crash, ``AttributeError``, with its own marker), GRAPH-7 (opset 9
-Slice, negative axis). Three more cases of these rows have their own
-markers: GRAPH-1 (Slice on axis -4 raises ``IndexError``), GRAPH-4 (Split on
-the batch axis by sizes cuts the height), GRAPH-3 (Concat on axis -4 of an
-ImageZono raises numpy's ``AxisError``). Also in GRAPH-4: Split on axis -1
-crashes with ``ValueError``.
 """
 
 from fractions import Fraction
@@ -81,87 +69,14 @@ from n2v.utils.model_loader import load_onnx
 from n2v.utils.verify_specification import verify_specification
 from tests._oracles import rational
 from tests._oracles.membership import LP_TOL, hwc, rows, uncovered
-from tests.cell_support import (flat_set, image_set, reach_model,
-                                replay_onnx, samples, save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.cell_support import (flat_set, image_set, joins_as_approx,
+                                reach_model, replay_onnx, samples, save_onnx)
 
 INT_MIN = -2 ** 63
 
 # --------------------------------------------------------------------------- #
 # Markers: one per defect and failure type                                      #
 # --------------------------------------------------------------------------- #
-GRAPH_1 = known_bug(
-    7, "GRAPH-1: ONNX Slice (opset 10 and later) with a negative axis on an "
-       "ImageStar or ImageZono slices the wrong stored axis (-3 the height, -2 "
-       "the width, -1 the channels): the result has the wrong entry count or "
-       "leaves out every true output")
-GRAPH_1_AXES = known_bug(
-    7, "GRAPH-1 (several axes): ONNX Slice over the axes [3, -2] of an image "
-       "set keeps the two slices under the stored keys 1 and -3, which "
-       "_slice_set both reads as the width: the height slice overwrites the "
-       "width slice and the height is not cut, so the result has the wrong "
-       "entry count")
-SLICE_BATCH_CRASH = known_bug(
-    7, "GRAPH-1: "
-       "ONNX Slice on axis -4, the batch axis, of an image set "
-       "crashes with IndexError in _slice_set (stored axis -5) instead of "
-       "refusing or answering", raises=IndexError)
-GRAPH_2 = known_bug(
-    7, "GRAPH-2: ONNX Concat of image sets with a negative axis joins along "
-       "the wrong stored axis (-3 the width, -2 the channels; for an ImageZono "
-       "centre and generators along two different axes): every true output "
-       "is outside the result")
-CONCAT_AXIS_M1_CRASH = known_bug(
-    7, "GRAPH-2 (axis -1, not a refusal by an accident "
-       "of sizes): ONNX Concat on axis -1 of an ImageStar joins the bases "
-       "along their predicate-column axis, and of an ImageZono the centres on "
-       "the channels and the generators on the generator axis; the set "
-       "constructor raises ValueError where an answer is due",
-    raises=ValueError)
-GRAPH_3 = known_bug(
-    7, "GRAPH-3: ONNX Concat on the batch axis (0, or -4 on an ImageStar) of "
-       "an image set is not refused: one image of doubled height stands for "
-       "an output of batch 2", raises=DID_NOT_RAISE)
-CONCAT_BATCH_CRASH = known_bug(
-    7, "GRAPH-3: ONNX Concat on "
-       "axis -4, the batch axis, of an ImageZono crashes with numpy's "
-       "AxisError (the raw axis is handed to np.concatenate on the 3-d "
-       "centre) instead of refusing with NotImplementedError",
-    raises=np.exceptions.AxisError)
-GRAPH_4 = known_bug(
-    7, "GRAPH-4: ONNX Split of an image set with a negative axis cuts the "
-       "wrong stored axis (-3 the width, -2 the channels) and an even split "
-       "reads the chunk length from yet another axis: wrong entry count or "
-       "every true output outside the chunk")
-SPLIT_AXIS_M1_CRASH = known_bug(
-    7, "GRAPH-4: ONNX Split on axis -1 of an ImageStar cuts "
-       "the predicate columns of the basis, and of an ImageZono the "
-       "generators; the ImageStar constructor or a numpy reshape raises "
-       "ValueError where an answer is due", raises=ValueError)
-SPLIT_BATCH = known_bug(
-    7, "GRAPH-4: "
-       "ONNX Split on the batch axis (0 or -4) of an image set with "
-       "listed sizes is not refused: it cuts the height instead and returns "
-       "a chunk of the wrong size. A Split whose axis attribute is left out "
-       "reaches the same path (onnx2torch reads it as axis 0)")
-GRAPH_5 = known_bug(
-    7, "GRAPH-5: an even Split with axis -2 of an ImageStar of tensor "
-       "(1, 2, 4, 6) gives a second chunk with zero channels (length 3 read "
-       "from the width, cut on the channels) and the next ReLU returns no sets "
-       "for a non-empty input")
-GRAPH_6 = known_bug(
-    7, "GRAPH-6: ONNX Concat of a constant operand first and an ImageZono "
-       "returns a flat Zono whose entries leave out every true output "
-       "(_const_set_like takes an ImageZono for a Zono)")
-GRAPH_6_CRASH = known_bug(
-    7, "GRAPH-6: ONNX Concat of an ImageZono followed by a constant operand "
-       "crashes with AttributeError ('Zono' object has no attribute "
-       "'height') instead of refusing or answering", raises=AttributeError)
-GRAPH_7 = known_bug(
-    7, "GRAPH-7: ONNX Slice of opset 9 with a negative axis is reached as the "
-       "identity (only _pos_axes_slices is read): the result has the wrong "
-       "entry count, and after a ReduceSum a one-entry set that leaves out "
-       "every true output")
 
 # --------------------------------------------------------------------------- #
 # Inputs                                                                        #
@@ -370,7 +285,7 @@ def _replayed(tmp_path, nodes, in_shape, out_shape, inits, opset, lo, hi):
 
 
 def _image_cell(tmp_path, nodes, in_shape, out_shape, inits, opset, kind,
-                entry, may_refuse, what):
+                entry, may_refuse, what, **options):
     """Reach the model from the image box of ``in_shape`` and check the
     promise; returns the result (None for a refusal)."""
     set_kind, method = KINDS[kind]
@@ -378,7 +293,7 @@ def _image_cell(tmp_path, nodes, in_shape, out_shape, inits, opset, kind,
     path, outputs = _replayed(tmp_path, nodes, in_shape, out_shape, inits,
                               opset, lo, hi)
     sets = _answer(path, image_set(set_kind, lo, hi), method, entry, what,
-                   may_refuse)
+                   may_refuse, **options)
     if sets is not None:
         _assert_holds(sets, outputs, out_shape, what)
     return sets
@@ -502,9 +417,9 @@ def _slice_params():
 
     # GRAPH-1: one marked cell per set-type branch and method, the three
     # negative axes spread over them
-    add("3x4x5[::-1]", -3, "IS-approx", marks=GRAPH_1)
-    add("3x4x5[::-1]", -2, "IZ-approx", marks=GRAPH_1)
-    add("4x4x4[1:3]", -1, "IS-exact", marks=GRAPH_1)
+    add("3x4x5[::-1]", -3, "IS-approx")
+    add("3x4x5[::-1]", -2, "IZ-approx")
+    add("4x4x4[1:3]", -1, "IS-exact")
     # passing neighbours on the non-negative axes, same builder and check
     add("3x4x5[::-1]", 1, "IS-approx")
     add("3x4x5[::-1]", 2, "IZ-approx")
@@ -516,7 +431,7 @@ def _slice_params():
     # refused, axis -4 crashes (one cell per set-type branch)
     for kind in ("IS-approx", "IZ-approx"):
         add("3x4x5[0:1]", 0, kind)
-        add("3x4x5[0:1]", -4, kind, marks=SLICE_BATCH_CRASH)
+        add("3x4x5[0:1]", -4, kind)
     return out
 
 
@@ -550,11 +465,11 @@ _AXES_SLICES = {"[2,3]": ([2, 3], [1, 1], [3, 4]),
 
 
 @pytest.mark.parametrize("axes, kind", [
-    pytest.param("[-2,-1]", "IS-approx", marks=GRAPH_1,
+    pytest.param("[-2,-1]", "IS-approx",
                  id="axes[-2,-1]-IS-approx"),
-    pytest.param("[3,-2]", "IS-approx", marks=GRAPH_1_AXES,
+    pytest.param("[3,-2]", "IS-approx",
                  id="axes[3,-2]-IS-approx"),
-    pytest.param("[3,-2]", "IZ-approx", marks=GRAPH_1_AXES,
+    pytest.param("[3,-2]", "IZ-approx",
                  id="axes[3,-2]-IZ-approx"),
     pytest.param("[2,3]", "IS-approx", id="axes[2,3]-IS-approx"),
     pytest.param("[2,3]", "IZ-approx", id="axes[2,3]-IZ-approx")])
@@ -645,13 +560,13 @@ def _concat_params():
 
     # GRAPH-2: one marked cell per set-type branch and method (-3 and -2 on
     # the ImageStar approx branch, whose two stored axes differ)
-    add("3x4x5-AB", -3, "IS-approx", marks=GRAPH_2)
-    add("3x4x5-AB", -2, "IS-approx", marks=GRAPH_2)
-    add("3x4x5-AB", -3, "IS-exact", marks=GRAPH_2)
-    add("3x4x5-AB", -3, "IZ-approx", marks=GRAPH_2)
+    add("3x4x5-AB", -3, "IS-approx")
+    add("3x4x5-AB", -2, "IS-approx")
+    add("3x4x5-AB", -3, "IS-exact")
+    add("3x4x5-AB", -3, "IZ-approx")
     # axis -1: a crash in the set constructor of each branch
-    add("3x4x5-AB", -1, "IS-approx", marks=CONCAT_AXIS_M1_CRASH)
-    add("3x4x5-AB", -1, "IZ-approx", marks=CONCAT_AXIS_M1_CRASH)
+    add("3x4x5-AB", -1, "IS-approx")
+    add("3x4x5-AB", -1, "IZ-approx")
     # passing neighbours: the same concatenations on the non-negative axes
     for axis in (1, 2, 3):
         add("3x4x5-AB", axis, "IS-approx")
@@ -678,17 +593,15 @@ def test_concat_on_image_sets_holds_every_model_output(
     out_shape[axis] = shape[axis] * len(operands)
     nodes, inits = _concat_nodes(axis, operands)
     _image_cell(tmp_path, nodes, shape, out_shape, inits, opset, kind, entry,
-                axis < 0, f"Concat {family} axis {axis} {kind} {entry}")
+                axis < 0, f"Concat {family} axis {axis} {kind} {entry}",
+                **joins_as_approx(KINDS[kind][1], "Concat"))
 
 
 def _batch_concat_params():
     out = []
-    for axis, kind, marks in ((0, "IS-approx", GRAPH_3),
-                              (0, "IS-exact", GRAPH_3),
-                              (0, "IZ-approx", GRAPH_3),
-                              (-4, "IS-approx", GRAPH_3),
-                              (-4, "IZ-approx", CONCAT_BATCH_CRASH)):
-        out.append(pytest.param(axis, kind, "model", marks=marks,
+    for axis, kind in ((0, "IS-approx"), (0, "IS-exact"), (0, "IZ-approx"),
+                       (-4, "IS-approx"), (-4, "IZ-approx")):
+        out.append(pytest.param(axis, kind, "model",
                                 id=f"axis{axis}-{kind}-model"))
     return out
 
@@ -737,8 +650,8 @@ def _const_concat(axis, order, shape):
 
 
 @pytest.mark.parametrize("order, axis, kind", [
-    pytest.param("KA", 1, "ImageZono", marks=GRAPH_6, id="KA-axis1-ImageZono"),
-    pytest.param("AK", 1, "ImageZono", marks=GRAPH_6_CRASH,
+    pytest.param("KA", 1, "ImageZono", id="KA-axis1-ImageZono"),
+    pytest.param("AK", 1, "ImageZono",
                  id="AK-axis1-ImageZono"),
     pytest.param("KA", 3, "ImageStar", id="KA-axis3-ImageStar"),
     pytest.param("AK", 2, "ImageStar", id="AK-axis2-ImageStar"),
@@ -797,13 +710,13 @@ def _split_params():
 
     # GRAPH-4, listed sizes: one marked cell per set-type branch and method
     for kind in KINDS:
-        add("4x4x4-[1,3]", -3, 1, kind, marks=GRAPH_4)
+        add("4x4x4-[1,3]", -3, 1, kind)
     # GRAPH-4, even split: the chunk length read from another axis
-    add("2x4x6-even", -3, 0, "IS-approx", marks=GRAPH_4)
-    add("2x4x6-even", -3, 1, "IZ-approx", marks=GRAPH_4)
+    add("2x4x6-even", -3, 0, "IS-approx")
+    add("2x4x6-even", -3, 1, "IZ-approx")
     # axis -1: a crash in each set-type branch
-    add("4x4x4-[1,3]", -1, 0, "IS-approx", marks=SPLIT_AXIS_M1_CRASH)
-    add("4x4x4-[1,3]", -1, 1, "IZ-approx", marks=SPLIT_AXIS_M1_CRASH)
+    add("4x4x4-[1,3]", -1, 0, "IS-approx")
+    add("4x4x4-[1,3]", -1, 1, "IZ-approx")
     # passing neighbours: the same splits on the non-negative axes
     add("4x4x4-[1,3]", 1, 1, "IS-approx")
     add("4x4x4-[1,3]", 3, 1, "IS-approx")
@@ -815,8 +728,8 @@ def _split_params():
     add("4x4x4-[1,3]", 1, 1, "IS-approx", compose=True)
     # the batch axis: sizes [1, 0] of a batch of one keep the whole tensor
     for kind in KINDS:
-        add("3x4x5-[L,0]", 0, 0, kind, marks=SPLIT_BATCH)
-    add("3x4x5-[L,0]", -4, 0, "IS-approx", marks=SPLIT_BATCH)
+        add("3x4x5-[L,0]", 0, 0, kind)
+    add("3x4x5-[L,0]", -4, 0, "IS-approx")
     add("3x4x5-[L,0]", 1, 0, "IS-approx")
     add("3x4x5-[L,0]", 1, 0, "IZ-approx")
     return out
@@ -853,9 +766,9 @@ def test_split_of_an_image_set_holds_every_model_output(
 # N1: a chunk with zero entries                                                 #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("axis, kind, entry", [
-    pytest.param(-2, "IS-approx", "model", marks=GRAPH_5,
+    pytest.param(-2, "IS-approx", "model",
                  id="axis-2-IS-approx-model"),
-    pytest.param(-2, "IS-exact", "model", marks=GRAPH_5,
+    pytest.param(-2, "IS-exact", "model",
                  id="axis-2-IS-exact-model"),
     pytest.param(2, "IS-approx", "model", id="axis2-IS-approx-model"),
     pytest.param(2, "IS-exact", "model", id="axis2-IS-exact-model")])
@@ -941,13 +854,9 @@ _EXACT_CELLS = {
     "split-axis-2-[1,2]-chunk1": ("split", -2, (1, 2), 1,
                                   lambda t: t[:, 1:3, :]),
 }
-_EXACT_MARKS = {"slice-axis-1-[::-1]": GRAPH_1,
-                "split-axis-2-[1,2]-chunk1": GRAPH_4}
 
 
-@pytest.mark.parametrize("cell", [
-    pytest.param(cell, marks=_EXACT_MARKS.get(cell, ()), id=cell)
-    for cell in _EXACT_CELLS])
+@pytest.mark.parametrize("cell", list(_EXACT_CELLS))
 def test_exact_slice_and_split_return_the_exact_image(tmp_path, cell):
     """``Relu -> Slice`` and ``Relu -> Split -> Neg`` (one chunk) on an
     ImageStar under ``method='exact'``, which claims the exact image: every
@@ -958,8 +867,7 @@ def test_exact_slice_and_split_return_the_exact_image(tmp_path, cell):
     exact piece (the result then holds points no input reaches), that pairs a
     piece with another piece's rows (every selection holds a pixel that
     straddles zero, so the pieces differ on it), or that selects the wrong
-    entries. The negative-axis cells (marked GRAPH-1 and GRAPH-4 today) keep
-    the two-direction check for the day those axes answer. The rational
+    entries. The rational
     model of each node is first checked against onnxruntime at 128 member
     points, exactly (dyadic data).
 
@@ -1027,9 +935,9 @@ def test_exact_slice_and_split_return_the_exact_image(tmp_path, cell):
 # A5: Slice of opset 9                                                          #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("follow, axis, kind", [
-    pytest.param("alone", -1, "IZ-approx", marks=GRAPH_7,
+    pytest.param("alone", -1, "IZ-approx",
                  id="alone-axis-1-IZ-approx"),
-    pytest.param("reducesum", -3, "IS-approx", marks=GRAPH_7,
+    pytest.param("reducesum", -3, "IS-approx",
                  id="reducesum-axis-3-IS-approx"),
     pytest.param("alone", 2, "IZ-approx", id="alone-axis2-IZ-approx"),
     pytest.param("reducesum", 1, "IS-approx", id="reducesum-axis1-IS-approx"),
@@ -1059,7 +967,7 @@ def _slice9_flat_params():
     out = []
     for kind, method in (("Star", "approx"), ("Star", "exact"),
                          ("Zono", "approx"), ("Box", "approx")):
-        out.append(pytest.param(-1, kind, method, marks=GRAPH_7,
+        out.append(pytest.param(-1, kind, method,
                                 id=f"axis-1-{kind}-{method}"))
     for kind in ("Star", "Zono", "Box"):
         out.append(pytest.param(1, kind, "approx", id=f"axis1-{kind}-approx"))

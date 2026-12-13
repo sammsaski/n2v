@@ -111,7 +111,11 @@ class TestImageStarConstantOps:
         x = np.ones(C * H * W)
         scale = np.array([1.0, 2.0, 3.0])
         s = self._point_imagestar(x, C, H, W)
-        out = _mul_sets_by_constant([s], scale)[0]
+        # The walk broadcasts a constant by its shape before the helper: a
+        # (C, 1, 1) constant arrives with one value per entry, in (C, H, W)
+        # order.
+        full = np.broadcast_to(scale.reshape(C, 1, 1), (C, H, W)).reshape(-1)
+        out = _mul_sets_by_constant([s], full)[0]
         lo, _ = out.get_ranges()
         expected = (x.reshape(C, H, W) * scale.reshape(C, 1, 1)) \
             .transpose(1, 2, 0).flatten()

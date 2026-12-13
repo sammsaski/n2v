@@ -30,10 +30,9 @@ from onnx import helper
 
 import n2v
 from n2v.nn import NeuralNetwork, ReachConfig
-from n2v.nn import reach as reach_module
 from n2v.nn.bab import verify_bab
 from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.nn.reach import reach_pytorch_model
+from n2v.nn.reach import layer_references, network_breakdown, reach_pytorch_model
 from n2v.probabilistic import ConformalReachConfig
 from n2v.sets import Box, HalfSpace, Star
 from n2v.utils import lpsolver
@@ -141,7 +140,7 @@ def test_reach_never_returns_nothing_for_a_feasible_input(monkeypatch, method):
     net = NeuralNetwork(nn.Sequential(_affine([[1.0, -1.0], [0.5, 1.0]]),
                                       nn.ReLU()))
     star = Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1)))
-    if star.is_empty_set():
+    if star.is_empty():
         # pytest.fail, not an assert: the marker absorbs AssertionError only.
         pytest.fail("setup: the input star is reported empty")
     try:
@@ -404,22 +403,18 @@ def _relu_then(tail, tmp_path):
 
 _TAILS = ("Gemm", "Sigmoid", "Pow", "Add", "Mul", "Sin", "Cos", "Round",
           "Floor", "Ceil")
-# Operations with no exact rule: DESIGN section 17 and registry REACH-4 say
-# method='exact' on them raises NotImplementedError (UnsupportedError), which
-# is a correct outcome here; every
-# assertion still holds when an answer comes back.
+# Operations with no exact rule: a plain method='exact' refuses them, so the
+# cells below name the tail as approx in layer_methods and check the answer.
 _NO_EXACT_RULE = ("Sigmoid", "Pow", "Sin", "Cos", "Round", "Floor", "Ceil")
 
 
 def _reach_tail(model, star, method, tail):
-    """The reach sets, or None for the refusal of an exact rule that does not
-    exist."""
-    try:
-        return reach_pytorch_model(model, star, method=method)
-    except NotImplementedError:
-        if method == "exact" and tail in _NO_EXACT_RULE:
-            return None
-        raise
+    """The reach sets; under exact, a tail with no exact rule runs under
+    approx by name."""
+    options = {}
+    if method == "exact" and tail in _NO_EXACT_RULE:
+        options["layer_methods"] = {tail: "approx"}
+    return reach_pytorch_model(model, star, method=method, **options)
 
 
 @pytest.mark.parametrize("method,tail", [
@@ -433,13 +428,11 @@ def test_a_certified_empty_star_stays_unsat_through_the_rest_of_a_graph(
     carried through the rest of the graph today; this guards the loop over
     model nodes and the kernels after the empty one. Under
     ``method='exact'`` a Sigmoid, Pow, Sin, Cos, Round, Floor or Ceil tail
-    may be refused with ``NotImplementedError`` (no exact rule, REACH-4)."""
+    has no exact rule and is named approx in `layer_methods`."""
     if not _rows_contradict():
         pytest.fail("the rows of the empty star do not contradict")
     model, unsafe = _relu_then(tail, tmp_path)
     result = _reach_tail(model, _case_star("B-certified-empty"), method, tail)
-    if result is None:
-        return                                  # the refusal is correct
     assert verify_specification(result, unsafe).verdict == "UNSAT"
 
 
@@ -484,12 +477,10 @@ def test_a_feasible_star_through_the_rest_of_a_graph_is_not_unsat(
     """The neighbour: the feasible box A through the same graphs gives sets,
     and the unsafe region y0 <= (the output at x = 0), which every input with
     x0 <= 0 reaches, is not answered UNSAT. Under ``method='exact'`` a
-    Sigmoid, Pow, Sin, Cos, Round, Floor or Ceil tail may be refused with
-    ``NotImplementedError`` (no exact rule, REACH-4)."""
+    Sigmoid, Pow, Sin, Cos, Round, Floor or Ceil tail has no exact rule and
+    is named approx in `layer_methods`."""
     model, unsafe = _relu_then(tail, tmp_path)
     result = _reach_tail(model, _case_star("A-feasible"), method, tail)
-    if result is None:
-        return                                  # the refusal is correct
     assert len(result) >= 1
     assert verify_specification(result, unsafe).verdict != "UNSAT"
 
@@ -667,28 +658,20 @@ def test_an_unknown_reach_method_is_refused_with_the_valid_names(input_set):
 # --------------------------------------------------------------------------- #
 # Options of the top-level reach (DESIGN sections 4 and 7)                      #
 # --------------------------------------------------------------------------- #
-# Today's entry (NeuralNetwork.reach) takes **kwargs: a misspelled keyword is
-# dropped, an unknown relax_method runs the standard relaxation and
-# relax_factor=0 runs exact splitting under "approx". PLAN step 16 keeps that
-# entry as a forward with today's meaning and puts the validation on
-# ``n2v.reach``, so these three tests are written against that name and fail
-# today because it does not exist.
-_NO_TOP_LEVEL_REACH = known_bug(
-    16, "n2v.reach, the entry that validates its options, does not exist; "
-        "today's entry accepts this call silently", raises=AttributeError)
+# ``n2v.reach`` takes its options through ``config`` alone, so a misspelled
+# keyword is a TypeError of the call and a value out of range is refused when
+# the configuration is built.
 
 
 def _relu_net():
     return nn.Sequential(_affine([[1.0, -1.0], [0.5, 1.0]]), nn.ReLU())
 
 
-@_NO_TOP_LEVEL_REACH
 def test_reach_rejects_a_misspelled_option():
     with pytest.raises(TypeError):
         n2v.reach(_relu_net(), _unit_star(2), "approx", relax_mehtod="area")
 
 
-@_NO_TOP_LEVEL_REACH
 def test_reach_rejects_an_unknown_relax_method():
     with pytest.raises(ValueError, match="relax_method"):
         n2v.reach(_relu_net(), _unit_star(2), "approx",
@@ -696,13 +679,95 @@ def test_reach_rejects_an_unknown_relax_method():
                                          relax_factor=0.5))
 
 
-@_NO_TOP_LEVEL_REACH
 def test_reach_rejects_relax_factor_zero():
-    """Zero means exact splitting today. That is not an over-approximation
-    setting, so it is refused with a pointer to the honest option."""
-    with pytest.raises(ValueError, match="split_piecewise_linear"):
+    """A factor of zero is not an over-approximation setting, so it is
+    refused with a pointer to the honest option, the exact method at the
+    layer."""
+    with pytest.raises(ValueError, match="'exact'"):
         n2v.reach(_relu_net(), _unit_star(2), "approx",
                   config=n2v.ReachConfig(relax_method="area", relax_factor=0))
+
+
+def test_reach_returns_the_sets_with_the_record_of_the_run():
+    """Unit test of an API: ``n2v.reach`` and its `ReachResult`. On Linear,
+    ReLU, Linear with a Star: the result is a sequence of the sets that
+    ``NeuralNetwork.reach`` gives; its record has one row per layer with
+    n2v's reference, the rule that ran and the sets in and out; `exact` is
+    True under exact and False under approx, where the record names the
+    approximate rule; `bounds()` holds every sampled output and
+    `estimate_bounds()` is never tighter. A NeuralNetwork is taken like its
+    module; anything else is a TypeError. An empty result says so and has no
+    bounds. Catches a record row for the wrong layer or rule, an exact flag
+    that does not follow the rules that ran, and bounds that miss an
+    output."""
+    model = nn.Sequential(_affine([[1.0, -1.0], [0.5, 1.0]], [0.25, -0.5]),
+                          nn.ReLU(), _affine([[1.0, 2.0], [-1.0, 0.5]]))
+    star = Star.from_bounds(-np.ones((2, 1)), np.ones((2, 1)))
+    result = n2v.reach(model, star, "exact")
+    assert isinstance(result, n2v.ReachResult)
+    assert len(result) == len(NeuralNetwork(model).reach(star, method="exact")) > 1
+    assert all(isinstance(piece, Star) for piece in result)
+    assert result.method == "exact" and result.exact and not result.is_empty()
+    rows = result.record.layers
+    assert [row.reference for row in rows] == ["Linear_1", "ReLU_2", "Linear_3"]
+    assert [row.rule for row in rows] == [
+        "linear_star_exact", "relu_star_exact", "linear_star_exact"]
+    assert [row.sets_in for row in rows] == [1, 1, len(result)]
+    assert [row.sets_out for row in rows] == [1, len(result), len(result)]
+    assert "method 'exact'" in result.record.header
+    assert "ReLU_2" in str(result.record)
+
+    lb, ub = result.bounds()
+    est_lb, est_ub = result.estimate_bounds()
+    points = np.random.default_rng(5).uniform(-1.0, 1.0, (200, 2))
+    with torch.no_grad():
+        outputs = model(torch.as_tensor(points)).numpy()
+    assert np.all(outputs >= lb) and np.all(outputs <= ub)
+    assert np.all(est_lb <= lb) and np.all(ub <= est_ub)
+
+    relaxed = n2v.reach(NeuralNetwork(model), star, "approx")
+    assert len(relaxed) == 1 and not relaxed.exact
+    assert relaxed.record.layers[1].rule == "relu_star_approx"
+    assert "ReLU_2 ran relu_star_approx" in relaxed.record.result
+    with pytest.raises(TypeError):
+        n2v.reach("model.onnx", star, "approx")
+
+    nothing = n2v.ReachResult([], "exact", result.record, 0.0)
+    assert nothing.is_empty() and len(nothing) == 0
+    with pytest.raises(ValueError):
+        nothing.bounds()
+
+
+def test_printing_a_network_lists_its_layers_with_their_references():
+    """Unit test of an API: `str(NeuralNetwork)` and
+    `network_breakdown`. One row per layer with the reference that
+    `layer_methods` takes (the type and the number of the layer, from 1),
+    the output shape where the input size is known, and what the layer
+    reads; a layer that joins two branches reads both. Catches a reference
+    that is not the one the reach options take, a layer left out, and a
+    join shown as a chain."""
+    class Residual(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = _affine([[1.0, -1.0], [0.5, 1.0]])
+            self.second = _affine([[1.0, 2.0], [-1.0, 0.5]])
+
+        def forward(self, x):
+            return self.second(torch.relu(self.first(x))) + x
+
+    text = str(NeuralNetwork(Residual(), input_size=(2,)))
+    lines = [line.split() for line in text.splitlines()]
+    assert "4 layers" in text.splitlines()[0]
+    assert lines[1] == ["ref", "layer", "output", "shape", "reads"]
+    assert [line[0] for line in lines[2:]] == ["Linear_1", "ReLU_2", "Linear_3", "add_4"]
+    assert text.splitlines()[2].endswith("input")
+    assert text.splitlines()[3].endswith("Linear_1")
+    assert text.splitlines()[5].endswith("Linear_3, input")
+    assert "(1, 2)" in text.splitlines()[2]
+    assert list(layer_references(torch.fx.symbolic_trace(Residual())).values())[1] == (
+        "ReLU_2", "ReLU")
+    bare = network_breakdown(torch.fx.symbolic_trace(Residual()))
+    assert bare.splitlines()[0].split() == ["ref", "layer", "reads"]
 
 
 # --------------------------------------------------------------------------- #
@@ -823,29 +888,31 @@ def test_the_callers_model_keeps_its_dtype_and_values(dtype):
     assert not any(m.training for m in model.modules())
 
 
-@known_bug(12, "NeuralNetwork(model) calls eval() on the caller's module "
-               "instead of on a private copy, so a model the caller is "
-               "training leaves training mode (registry SHAPE-4)")
 def test_wrapping_a_model_leaves_its_training_flag_unchanged():
-    """A module in training mode (torch's default for a new module), with a
-    BatchNorm and a Dropout whose forward depends on the flag, keeps the
-    flag of every submodule after ``NeuralNetwork(model)`` (DESIGN section 9:
-    a private copy is put in inference mode)."""
+    """A module in training mode (torch's default for a new module) keeps the
+    flag of every submodule when it is handed to `NeuralNetwork`. With a
+    BatchNorm and a Dropout, whose forward depends on the flag, the handle
+    refuses the module. Without such a layer the handle holds the module
+    itself. Catches a handle that switches the mode of the caller's module,
+    and one that accepts a BatchNorm or a Dropout in training mode."""
     model = nn.Sequential(_batchnorm_net(torch.float64), nn.Dropout(0.5))
     flags = [m.training for m in model.modules()]
     if not all(flags):
         pytest.fail("setup: the model is not in training mode")
-    NeuralNetwork(model)
+    with pytest.raises(NotImplementedError, match="training mode"):
+        NeuralNetwork(model)
     assert [m.training for m in model.modules()] == flags
+    plain = nn.Sequential(
+        _affine([[1.0, -0.5], [0.25, 2.0]], [0.5, -1.0], torch.float64), nn.ReLU())
+    assert NeuralNetwork(plain).model is plain
+    assert all(m.training for m in plain.modules())
 
 
-def _training_mode_net(dtype=torch.float64):
-    """x -> Linear(2, 2) -> BatchNorm1d(2, eps=0) -> Dropout(0.5), left in
-    training mode. Its inference function is
+def _batchnorm_dropout_net(dtype=torch.float64):
+    """x -> Linear(2, 2) -> BatchNorm1d(2, eps=0) -> Dropout(0.5), in
+    evaluation mode. Its function is
     y = (W x + b - mean) / sqrt(var) * gamma + beta, every value dyadic for a
-    dyadic x (var = (4, 1/4)), so float32 and float64 compute it exactly. In
-    training mode BatchNorm normalises by the batch and Dropout zeroes and
-    scales entries at random."""
+    dyadic x (var = (4, 1/4)), so float32 and float64 compute it exactly."""
     bn = nn.BatchNorm1d(2, eps=0.0).to(dtype)
     with torch.no_grad():
         bn.running_mean.copy_(torch.tensor([-5.0, 3.0], dtype=dtype))
@@ -854,27 +921,16 @@ def _training_mode_net(dtype=torch.float64):
         bn.bias.copy_(torch.tensor([0.25, 0.5], dtype=dtype))
     return nn.Sequential(
         _affine([[1.0, -0.5], [0.25, 2.0]], [0.5, -1.0], dtype),
-        bn, nn.Dropout(0.5))
+        bn, nn.Dropout(0.5)).eval()
 
 
-def _training_mode_net_inference(x):
-    """The inference function of ``_training_mode_net`` in numpy, rows of x
-    are points."""
+def _batchnorm_dropout_net_function(x):
+    """The function of `_batchnorm_dropout_net` in numpy, rows of x are
+    points."""
     W, b = np.array([[1.0, -0.5], [0.25, 2.0]]), np.array([0.5, -1.0])
     z = np.asarray(x, dtype=np.float64) @ W.T + b
     return ((z - np.array([-5.0, 3.0])) / np.sqrt(np.array([4.0, 0.25]))
             * np.array([2.0, -1.0]) + np.array([0.25, 0.5]))
-
-
-def test_forward_of_a_model_wrapped_in_training_mode_is_its_inference_function():
-    """``forward`` of a handle around a module left in training mode returns
-    the inference function, computed independently in numpy (exact: dyadic
-    data). Catches a handle that does not put its model in inference mode:
-    BatchNorm then normalises by the batch of three points and Dropout zeroes
-    entries."""
-    x = np.array([[0.0, 0.0], [1.0, 0.5], [-0.25, 1.0]])
-    y = NeuralNetwork(_training_mode_net()).forward(torch.as_tensor(x))
-    assert np.array_equal(y.numpy(), _training_mode_net_inference(x))
 
 
 @pytest.mark.parametrize("dtype", [
@@ -884,29 +940,26 @@ def test_forward_of_a_model_wrapped_in_training_mode_is_its_inference_function()
             "dtype, so the conformal reach of a float64 model fails with "
             "'mat1 and mat2 must have the same dtype'", raises=RuntimeError)),
 ])
-def test_conformal_reach_of_a_model_wrapped_in_training_mode_covers_its_inference_function(
-        dtype):
-    """``reach(method='conformal')`` through a handle around a module left in
-    training mode covers the inference function, for a float32 and a float64
-    module. On [0, 1]^2 the inference
-    outputs lie in [5.25, 6.75] x [4, 8.5]; the batch-normalised outputs of
-    training mode lie near [-2, 2]. Of 256 fresh uniform points (the
+def test_conformal_reach_through_a_handle_covers_the_function_of_the_model(dtype):
+    """`reach(method='conformal')` through a handle covers the function of
+    the wrapped module, for a float32 and a float64 module. On [0, 1]^2 the
+    outputs lie in [5.25, 6.75] x [4, 8.5]. Of 256 fresh uniform points (the
     distribution the calibration draws from), more than half outside the
     returned box fails the case. The box claims miscoverage at most
     epsilon = 0.01 with the coverage of a fresh score distributed as
     Beta(ell, m + 1 - ell) = Beta(999, 2) (m = 1000, ell = m - 1), so a
     correct implementation fails only if the coverage is below 0.9
     (probability 2.0e-44) or if 128 or more of 256 points fall outside at a
-    miscoverage of at most 0.1 (probability 9.0e-59). Catches a handle that
-    leaves the model in training mode (every fresh output outside)."""
-    net = NeuralNetwork(_training_mode_net(dtype))
+    miscoverage of at most 0.1 (probability 9.0e-59). Catches a handle
+    whose conformal reach does not evaluate the wrapped module."""
+    net = NeuralNetwork(_batchnorm_dropout_net(dtype))
     box = net.reach(Box(np.zeros(2), np.ones(2)), method="conformal",
                     config=ConformalReachConfig(m=1000, epsilon=0.01,
                                                 surrogate="naive", seed=3))
     lo = np.asarray(box.lb, dtype=np.float64).ravel()
     hi = np.asarray(box.ub, dtype=np.float64).ravel()
     x = np.random.default_rng(1).random((256, 2))
-    y = _training_mode_net_inference(x)
+    y = _batchnorm_dropout_net_function(x)
     outside = int(np.sum(np.any((y < lo) | (y > hi), axis=1)))
     assert outside <= 128, (
         f"{outside} of 256 inference outputs lie outside the conformal box "
@@ -947,10 +1000,6 @@ def test_an_input_size_the_model_cannot_take_is_refused(input_size):
         NeuralNetwork(nn.Linear(3, 5), input_size=input_size)
 
 
-@known_bug(12, "NeuralNetwork(model, input_size=...) checks the size with a "
-               "float32 input whatever the model's dtype, so a legal float64 "
-               "model is refused with ValueError ('mat1 and mat2 must have "
-               "the same dtype')", raises=ValueError)
 def test_input_size_of_a_float64_model_gives_its_output_shape():
     """The float64 sibling of the linear case above: Linear(3, 5) in float64
     with ``input_size=(3,)`` has the output size (5,)."""
@@ -1039,24 +1088,6 @@ def _onnx_reshape_tail(tmp_path):
          "S": np.array([1, 2, 2], dtype=np.int64)}, name="reshape_tail"))
 
 
-_LAYERS_DROP_A_FUNCTION = known_bug(
-    12, "NeuralNetwork.layers drops every function call it cannot map to a "
-        "layer (the + of a residual connection, torch.cat, F.gelu), so a "
-        "model it cannot read is listed as a shorter chain instead of "
-        "refused")
-_LAYERS_DROP_A_METHOD = known_bug(
-    12, "NeuralNetwork.layers drops every tensor method call but flatten "
-        "(x.relu(), x.sigmoid(), x.view), so the model is listed as a "
-        "shorter chain instead of refused or mapped")
-_LAYERS_MODULE_WITH_A_SECOND_INPUT = known_bug(
-    12, "NeuralNetwork.layers lists a module call that takes more than the "
-        "set (an ONNX Reshape and its shape input) as a one-input layer, so "
-        "replaying the list in order fails", raises=TypeError)
-_LAYERS_FLATTEN_START = known_bug(
-    12, "NeuralNetwork.layers maps a flatten whose start_dim is left out "
-        "(x.flatten(), torch.flatten(x)) to nn.Flatten(start_dim=1), while "
-        "torch flattens from axis 0, so the listed chain computes another "
-        "shape")
 
 
 @pytest.mark.parametrize("make,in_shape,may_refuse", [
@@ -1077,22 +1108,17 @@ _LAYERS_FLATTEN_START = known_bug(
                  (2, 2, 3, 4), False, id="torch-flatten-start-and-end"),
     pytest.param(_onnx_chain, (3, 2), False, id="graph-module-from-onnx"),
     pytest.param(_onnx_reshape_tail, (1, 2, 3), True,
-                 id="graph-module-module-with-a-second-input",
-                 marks=_LAYERS_MODULE_WITH_A_SECOND_INPUT),
+                 id="graph-module-module-with-a-second-input"),
     pytest.param(lambda tmp: _Wrap(lambda m, x: F.relu(m.a(x)) + x,
                                    a=nn.Linear(3, 3)),
-                 (4, 3), True, id="residual-add",
-                 marks=_LAYERS_DROP_A_FUNCTION),
+                 (4, 3), True, id="residual-add"),
     pytest.param(lambda tmp: _Wrap(lambda m, x: m.b(m.a(x).relu()),
                                    a=nn.Linear(3, 4), b=nn.Linear(4, 2)),
-                 (4, 3), True, id="tensor-method-relu",
-                 marks=_LAYERS_DROP_A_METHOD),
+                 (4, 3), True, id="tensor-method-relu"),
     pytest.param(lambda tmp: _Wrap(lambda m, x: x.flatten()),
-                 (2, 2, 3, 4), True, id="flatten-method-no-argument",
-                 marks=_LAYERS_FLATTEN_START),
+                 (2, 2, 3, 4), True, id="flatten-method-no-argument"),
     pytest.param(lambda tmp: _Wrap(lambda m, x: torch.flatten(x)),
-                 (2, 2, 3, 4), True, id="torch-flatten-no-start",
-                 marks=_LAYERS_FLATTEN_START),
+                 (2, 2, 3, 4), True, id="torch-flatten-no-start"),
 ])
 def test_layers_replayed_in_order_compute_the_model(make, in_shape, may_refuse,
                                                     tmp_path):
@@ -1239,16 +1265,6 @@ def test_reach_hands_input_shape_on_to_the_model_entry(tmp_path):
                    "x - ReduceMean(x, axis 1) with input_shape (2, 3)")
 
 
-_BARE_OPTION_NOT_VALIDATED = known_bug(
-    16, "a reach option given as a bare keyword is not validated (registry "
-        "REACH-3): a relaxation factor outside [0, 1] under the standard "
-        "rule, an unknown relax_method and n_workers below 1 are answered",
-    raises=DID_NOT_RAISE)
-_LP_SOLVER_NAME_NOT_CHECKED = known_bug(
-    16, "an unknown LP solver name is refused only by the Star lanes, which "
-        "resolve it; the Box, Zono, Hexatope and Octatope lanes never read "
-        "it and answer, as a bare keyword and in a ReachConfig alike",
-    raises=DID_NOT_RAISE)
 
 
 def _star_of_the_box():
@@ -1283,16 +1299,10 @@ def _star_of_the_box():
     pytest.param(lambda net: net.reach(Box(_LO, _HI), method="approx",
                                        config=ReachConfig(method="approx",
                                                           lp_solver="higsh")),
-                 ValueError, id="config-unknown-lp-solver-on-a-box",
-                 marks=_LP_SOLVER_NAME_NOT_CHECKED),
+                 ValueError, id="config-unknown-lp-solver-on-a-box"),
     pytest.param(lambda net: net.reach(_star_of_the_box(), method="approx",
                                        input_shape=(3,)),
-                 ValueError, id="input-shape-of-another-size",
-                 marks=known_bug(
-                     12, "an input_shape whose number of entries is not the "
-                         "set's dimension is checked only by an operation "
-                         "that reads the tracked shape; on a model with "
-                         "none it is answered", raises=DID_NOT_RAISE)),
+                 ValueError, id="input-shape-of-another-size"),
     pytest.param(lambda net: net.reach(_star_of_the_box(), method="conformal",
                                        m=50, epsilon=0.1, seed=0),
                  (TypeError, NotImplementedError),
@@ -1317,9 +1327,6 @@ def test_reach_refuses_an_option_value_it_cannot_honour(call, expected):
         call(NeuralNetwork(_two_layer_net()))
 
 
-@known_bug(16, "unknown reach keywords are accepted silently: a misspelt "
-               "option is dropped and the default runs (registry REACH-3)",
-           raises=DID_NOT_RAISE)
 def test_reach_refuses_a_keyword_no_part_of_the_call_reads():
     """``relax_mehtod='area'`` (misspelt) is read by nothing: the call runs
     the standard relaxation as if it had not been given. The sibling through
@@ -1333,15 +1340,13 @@ def test_reach_refuses_a_keyword_no_part_of_the_call_reads():
 @pytest.mark.parametrize("kind,method,values", [
     pytest.param("Star", "approx",
                  ({"relax_factor": 1.25}, {"relax_factor": -0.25}),
-                 id="relax-factor-outside-0-1",
-                 marks=_BARE_OPTION_NOT_VALIDATED),
+                 id="relax-factor-outside-0-1"),
     pytest.param("Star", "approx", ({"relax_method": "bogus"},),
-                 id="unknown-relax-method", marks=_BARE_OPTION_NOT_VALIDATED),
+                 id="unknown-relax-method"),
     pytest.param("Star", "exact", ({"parallel": True, "n_workers": 0},),
-                 id="n-workers-below-one", marks=_BARE_OPTION_NOT_VALIDATED),
+                 id="n-workers-below-one"),
     pytest.param("Box", "approx", ({"lp_solver": "higsh"},),
-                 id="unknown-lp-solver-on-a-box",
-                 marks=_LP_SOLVER_NAME_NOT_CHECKED),
+                 id="unknown-lp-solver-on-a-box"),
 ])
 def test_reach_refuses_an_out_of_range_option_given_as_a_keyword(kind, method,
                                                                  values):

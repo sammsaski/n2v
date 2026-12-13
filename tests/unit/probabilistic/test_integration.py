@@ -234,8 +234,8 @@ class TestConformalMethod:
         inflation or centre of the box on this route."""
         options = dict(m=30, ell=28, epsilon=0.25, surrogate="naive",
                        training_samples=10, seed=4)
-        module = _BudgetModule(40)
-        net = NeuralNetwork(module)
+        net = NeuralNetwork(_BudgetModule(40))
+        module = net.model   # the module the wrapper analyzes records the calls
         if route == "config":
             result = net.reach(_BOX3, method="conformal",
                                config=ConformalReachConfig(**options))

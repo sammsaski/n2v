@@ -82,7 +82,8 @@ from tests._oracles import interval_proof as proof
 from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_box, flat_set,
-                                image_set, pixel_box, reach_model,
+                                image_set, joins_as_approx, pixel_box,
+                                reach_model,
                                 replay_onnx, replay_torch, samples, save_onnx)
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -879,7 +880,8 @@ def test_onnx_softmax_after_an_exact_split_holds_every_piece(tmp_path, kind,
         input_set, points = flat_set("Star", lo, hi), samples(lo, hi)
     what = f"Relu (exact) then Softmax axis {axis} of {shape} on {kind}"
     sets = reach_model(load_onnx(path), input_set, "exact", what,
-                       input_shape=shape[1:])
+                       input_shape=shape[1:],
+                       **joins_as_approx("exact", "Softmax"))
     if len(sets) < 2:
         pytest.fail(f"{what}: the ReLU must split the input")
     assert_covered(sets, replay_onnx(path, points, shape), what)

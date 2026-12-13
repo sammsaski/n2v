@@ -88,57 +88,12 @@ from tests.cell_support import (N_SAMPLES, assert_covered,
                                 flat_box, flat_set, hwc_index, image_set,
                                 pixel_box, reach_model, replay_onnx,
                                 replay_torch, samples, save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 _SET_TYPES = (Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope)
 
 # Flat and image input boxes are the dyadic boxes of cell_support times this.
 _SCALE = 8.0
 
-_SHAPE_1 = known_bug(
-    12, "a model input with no batch axis is analysed through the placeholder "
-        "(1, *input_shape), whose forward also runs, so every non-negative "
-        "axis names the axis to its left: Softmax, Reduce, Concat, Slice, "
-        "Gather and Split return sets that leave out the model's outputs or "
-        "hold the wrong number of entries (registry SHAPE-1)")
-_SHAPE_1_RANK_1 = known_bug(
-    12, "a rank-1 model input (6,) reached with a flat set and no input_shape "
-        "keeps the placeholder (1, 6), whose forward also runs, so axis 0 "
-        "names a batch axis the model does not have: a Softmax over axis 0 "
-        "returns all ones (registry SHAPE-1, through the flat guess)")
-_SHAPE_1_DISAGREES = known_bug(
-    12, "an input_shape that disagrees with the model's declared input (3, 2) "
-        "for a declared (1, 2, 3) is not refused: the placeholder (1, 3, 2) "
-        "runs and every axis reads the wrong tensor (registry SHAPE-1, whose "
-        "fix raises when input_shape disagrees with the declared shape)",
-    raises=DID_NOT_RAISE)
-_SHAPE_3 = known_bug(
-    12, "an ImageZono given without input_shape gets the flat placeholder "
-        "(1, dim) instead of (1, C, H, W), so Reduce chains, Gather and "
-        "Flatten then Reduce read the wrong tensor: wrong entry counts, and "
-        "a three-Reduce chain of the right size that leaves out the outputs "
-        "(registry SHAPE-3)")
-_SHAPE_2 = known_bug(
-    12, "a flat set on a model whose input has rank 3 or 4, given without "
-        "input_shape, is analysed as the tensor (1, dim) with no error: "
-        "Reduce, reversing Slice, Concat and Split return sets that leave out "
-        "the outputs or hold the wrong number of entries (registry SHAPE-2)")
-_SHAPE_2_RANK_2 = known_bug(
-    12, "a flat set on a model whose input (2, 3) has no batch axis, given "
-        "without input_shape, is analysed as the tensor (1, 6) with no error: "
-        "a Softmax over the last axis is computed over all six entries "
-        "(registry SHAPE-2, the same (1, dim) guess on a rank-2 input; the "
-        "fix of SHAPE-1, which runs the declared shape, also removes it)")
-_GRAPH_8 = known_bug(
-    16, "a graph output that is directly one output of a Split node comes "
-        "back as a list holding one list per Split output instead of the "
-        "sets of the named output (registry GRAPH-8)")
-_LOAD_1 = known_bug(
-    23, "an opset-18 Reduce node with its axes given as a second input "
-        "(ReduceMean, ReduceMax, ReduceMin, ReduceProd, ReduceL1, ReduceL2, "
-        "ReduceSumSquare, ReduceLogSum, ReduceLogSumExp) is converted with "
-        "the version-13 converter, which raises TypeError instead of a clear "
-        "refusal (registry LOAD-1)", raises=TypeError)
 
 
 # --------------------------------------------------------------------------- #
@@ -562,7 +517,7 @@ _RECORDS = {
         {"input_shape": (3, 3), "entry": "NeuralNetwork.reach"}, True, []),
     "no-batch-axis-prefixed-placeholder-runs": (
         (3, 3), 13, _slice(1, 0, 2), "float32", "Box",
-        {"input_shape": (3, 3)}, True, [_SHAPE_1]),
+        {"input_shape": (3, 3)}, True, []),
     "no-batch-axis-prefixed-placeholder-raises": (
         (4, 4), 13, _split_then_softmax(0, [2, 2], 1, 0), "float32", "Box",
         {"input_shape": (4, 4)}, True, []),
@@ -579,10 +534,10 @@ _RECORDS = {
         (8,), 13, _split_then_softmax(0, [2, 6], 1, 1, reshape=[1, 2, 3]),
         "float32", "Box", {}, True, []),
     "rank-1-prefixed-placeholder-runs-no-input_shape": (
-        (6,), 13, _softmax(0), "float32", "Box", {}, True, [_SHAPE_1_RANK_1]),
+        (6,), 13, _softmax(0), "float32", "Box", {}, True, []),
     "rank-3-flat-no-input_shape": (
         (1, 3, 4), 13, _x_minus_mean([-1]), "float32", "Box", {}, False,
-        [_SHAPE_2]),
+        []),
     "ImageStar-no-input_shape": (
         _IMG, 11, _chain(("ReduceMean", [3], 0), ("ReduceSum", [1], 0)),
         "float32", "ImageStar", {}, True, []),
@@ -739,7 +694,7 @@ def _no_batch_cells():
     for key, (shape, opset, build, fails, calls) in _NO_BATCH.items():
         for entry, dtype, kind in calls:
             cells.append(pytest.param(
-                key, entry, dtype, kind, marks=[_SHAPE_1] if fails else [],
+                key, entry, dtype, kind, marks=[],
                 id=f"{key}-{entry}-{dtype}-{kind}"))
     return cells
 
@@ -819,10 +774,10 @@ def test_the_same_model_with_a_batch_axis_holds_every_output(models, key,
 # placeholder (1, dim) is the model's input only for a (1, n) model.
 _NO_INPUT_SHAPE = (
     # (graph family, key, calls, marks)
-    ("nobatch", "rank1-softmax13-axis0", _BOX, [_SHAPE_1_RANK_1]),
+    ("nobatch", "rank1-softmax13-axis0", _BOX, []),
     ("nobatch", "rank1-softmax13-axis-1", _BOX, []),
     ("nobatch", "softmax13-axis-1", (("reach_pytorch_model", "float32",
-                                      "Star"),), [_SHAPE_2_RANK_2]),
+                                      "Star"),), []),
     ("batch", "rank1-softmax13-axis1", _BOX, []),
     ("batch", "row-reducesum11-axis0-keepdims1",
      _F32 + (("NeuralNetwork.reach", "float32", "Box"),), []),
@@ -879,10 +834,10 @@ def test_a_flat_set_without_input_shape_on_a_rank_1_or_2_input_refuses_or_holds_
 # A declared (1, 2, 3) input reached with input_shape (3, 2): same number of
 # entries, another tensor. onnxruntime rejects a (1, 3, 2) input.
 _DISAGREES = {
-    "softmax13-axis2": (_softmax(2), 13, "Box", [_SHAPE_1_DISAGREES]),
+    "softmax13-axis2": (_softmax(2), 13, "Box", []),
     "reducesum11-axis-1-keepdims0": (_reduce_attr("ReduceSum", [-1], 0), 11,
-                                     "Star", [_SHAPE_1_DISAGREES]),
-    "slice-axis2": (_slice(2, 0, 2), 13, "Zono", [_SHAPE_1_DISAGREES]),
+                                     "Star", []),
+    "slice-axis2": (_slice(2, 0, 2), 13, "Zono", []),
     # Gather [0, 2] over axis 2 runs neither on (1, 3, 2) nor on (3, 2): no
     # record, and the Gather refuses.
     "gather-axis2": (_gather(2), 13, "Box", []),
@@ -951,16 +906,6 @@ def test_a_softmax_behind_a_split_part_or_a_weight_holds_every_output(
         outputs, f"{key} ({kind}, {dtype})", graph.out_shape)
 
 
-_REACHED_BEFORE = known_bug(
-    12, "a reach changes the model object it is given: the vendored Reduce "
-        "forward (ReduceMean, ReduceSum up to opset 12, and ReduceSum 13 with "
-        "an empty constant axes input) writes the axes it resolves for a "
-        "Reduce over every axis with keepdims=1 into the module, and the "
-        "shape pass runs that forward on its placeholder; after a reach "
-        "without input_shape (placeholder (1, 12)) the module keeps axes "
-        "[0, 1], and a second reach of the same object with input_shape "
-        "returns 4 entries where the output has 1 (registry row SHAPE-9, which "
-        "names the same write-back in the vendored Transpose)")
 
 # id -> (opset, builder): a Reduce over every axis with keepdims=1, read by
 # the flat handler through ``OnnxReduceStaticAxes.axes`` (ReduceMean) and
@@ -983,7 +928,7 @@ _EVERY_AXIS = {
     for order, first, second, marks in (
         ("fresh-model", None, {"input_shape": (3, 4)}, []),
         ("reached-before-without-input_shape", {}, {"input_shape": (3, 4)},
-         [_REACHED_BEFORE]),
+         []),
         ("reached-before-with-input_shape-then-without",
          {"input_shape": (3, 4)}, {}, []))])
 def test_a_model_reached_again_refuses_or_holds_every_output(models, key,
@@ -1029,7 +974,7 @@ def _box_region(low, high):
 
 @pytest.mark.parametrize("kind", ["Box", "Star", "Zono"])
 @pytest.mark.parametrize("batch", [
-    pytest.param(False, marks=_SHAPE_1, id="no-batch-axis"),
+    pytest.param(False, id="no-batch-axis"),
     pytest.param(True, id="batch-axis"),
 ])
 def test_gather_without_a_batch_axis_is_never_a_false_unsat(models, batch,
@@ -1093,9 +1038,8 @@ def _image_cells():
     cells = []
     for key, (_, _, _, fails, calls) in _IMAGE_GRAPHS.items():
         for kind, entry, given in calls:
-            marked = fails and kind == "ImageZono" and not given
             cells.append(pytest.param(
-                key, kind, entry, given, marks=[_SHAPE_3] if marked else [],
+                key, kind, entry, given,
                 id=f"{key}-{kind}-{entry}-"
                    f"{'input_shape' if given else 'no_input_shape'}"))
     return cells
@@ -1196,14 +1140,14 @@ _FLAT_RANK = {
     "mean-axis1-then-sum-axis1": ((1, 3, 4), 11, _chain(
         ("ReduceMean", [1], 0), ("ReduceSum", [1], 0)), False, True,
         (_B_NO, _S_NO, _Z_NO) + _GIVEN),
-    "relu-slice-reversed-axis2": (_IMG, 13, _relu_slice_reversed(2), True,
+    "relu-slice-reversed-axis2": (_IMG, 13, _relu_slice_reversed(2), False,
                                   False, (_B_NO,) + _GIVEN),
     "concat-relu-neg-axis-1": (_IMG, 13, _concat_relu_neg(-1), True, False,
                                (_B_NO, _S_NO, _Z_NO) + _GIVEN),
     "concat-relu-neg-axis1": (_IMG, 13, _concat_relu_neg(1), False, False,
                               (_B_NO,) + _GIVEN),
     "split-axis2-then-relu": (_IMG, 13, _split(2, [2, 2], 1, after="Relu"),
-                              True, False, (_B_NO, _S_NO, _Z_NO) + _GIVEN),
+                              False, False, (_B_NO, _S_NO, _Z_NO) + _GIVEN),
 }
 
 
@@ -1213,7 +1157,7 @@ def _flat_rank_cells():
         for kind, entry, given in calls:
             marked = fails and not given
             cells.append(pytest.param(
-                key, kind, entry, given, marks=[_SHAPE_2] if marked else [],
+                key, kind, entry, given, marks=[],
                 id=f"{key}-{kind}-{entry}-"
                    f"{'input_shape' if given else 'no_input_shape'}"))
     return cells
@@ -1247,7 +1191,7 @@ def test_a_flat_set_on_a_rank3_or_rank4_input_holds_every_output(
 
 
 @pytest.mark.parametrize("given,kind", [
-    pytest.param(False, "Box", marks=_SHAPE_2, id="no-input_shape-Box"),
+    pytest.param(False, "Box", id="no-input_shape-Box"),
     pytest.param(True, "Box", id="input_shape-Box"),
     pytest.param(True, "Star", id="input_shape-Star"),
     pytest.param(True, "Zono", id="input_shape-Zono"),
@@ -1297,7 +1241,6 @@ def _split_cells():
             for kind in kinds:
                 cells.append(pytest.param(
                     key, after, kind, "reach_pytorch_model",
-                    marks=[_GRAPH_8] if after is None else [],
                     id=f"{key}-{'raw' if after is None else 'then-relu'}-"
                        f"{kind}-reach_pytorch_model"))
     return cells
@@ -1321,9 +1264,8 @@ def test_a_split_output_as_the_graph_output_is_a_flat_list(models, key,
                                               seed=len(key))
     outputs = replay_onnx(graph.reference, points, shape)
     options = {"input_shape": given} if given is not None else {}
-    model = load_onnx(graph.path)
     _keeps_the_promise(
-        lambda: _reach(entry, model, input_set, **options), outputs,
+        lambda: _reach(entry, load_onnx(graph.path), input_set, **options), outputs,
         f"Split part {keep} of {key} ({'raw' if after is None else after}, "
         f"{kind}, {entry})", graph.out_shape)
 
@@ -1332,7 +1274,7 @@ def test_a_split_output_as_the_graph_output_is_a_flat_list(models, key,
 # 5. Reduce with its axes as a second input (LOAD-1)                           #
 # =========================================================================== #
 @pytest.mark.parametrize("op,keepdims", [
-    pytest.param(op, kd, marks=_LOAD_1, id=f"{op}-{kd}")
+    pytest.param(op, kd, id=f"{op}-{kd}")
     for op, kd in (("ReduceMean", 0), ("ReduceMean", 1), ("ReduceMax", 0),
                    ("ReduceL1", 1))])
 def test_an_opset18_reduce_with_axes_as_input_is_refused_at_load(

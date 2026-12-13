@@ -439,16 +439,16 @@ def test_wave_witness_lp_failure_is_unknown(monkeypatch):
 @pytest.mark.parametrize("driver", _DRIVERS)
 def test_unconfirmed_empty_input_is_unknown(driver, arm, monkeypatch):
     """The finitizer's emptiness report is acted on only when
-    ``Star.is_empty_set`` confirms it (UNSAT at no cost); otherwise the run is
+    ``Star.is_empty`` confirms it (UNSAT at no cost); otherwise the run is
     UNKNOWN, never a vacuous UNSAT. The input set here is feasible, so the
     unconfirmed report is exactly the false-empty case."""
     monkeypatch.setattr(Star, "with_finite_predicate_box",
                         lambda self, *, lp_solver=None: (self, True))
     if arm == "confirmed":
-        monkeypatch.setattr(Star, "is_empty_set",
+        monkeypatch.setattr(Star, "is_empty",
                             lambda self, lp_solver=None: True)
     elif arm == "confirmation_raises":
-        monkeypatch.setattr(Star, "is_empty_set", _raise_lp_failure)
+        monkeypatch.setattr(Star, "is_empty", _raise_lp_failure)
     _, _, S_in = _box()
     res = _run_driver(driver, S_in, seq_net(2, 5, 5, 2, seed=0),
                       spec_everything)

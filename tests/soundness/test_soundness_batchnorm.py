@@ -6,8 +6,8 @@ s = gamma / sqrt(var + eps) and t = beta - s mean. Three code paths answer it:
 - the kernels of ``n2v/nn/layer_ops/batchnorm_reach.py`` through the
   dispatcher, one per set type (the Hexatope and Octatope lanes map by a
   diagonal float64 ``nn.Linear``); they read no option and not the method;
-- the graph handler ``n2v.nn.reach._handle_batchnorm_flat`` for a flat set
-  that stands for an (N, C, ...) tensor (through ONNX also in
+- the graph walk on a flat set that stands for an (N, C, ...) tensor, which
+  hands the rule the tracked shape of its input (through ONNX also in
   ``test_soundness_batchnorm_flat_cells.py``);
 - the fusion of a Conv2d or Linear with the BatchNorm after it at the model
   entry (``n2v/utils/model_preprocessing.py``), never for a Box, whose rule
@@ -899,7 +899,7 @@ def test_batchnorm_with_degenerate_statistics_is_refused(case, kind):
 # --------------------------------------------------------------------------- #
 # Through the model entry with an input shape, a BatchNorm on a flat set of
 # C x (other axes) entries expands its per-channel scale, shift and rounding
-# margin over the other axes (n2v/nn/reach.py, _handle_batchnorm_flat). The
+# margin over the other axes (the rule reads the tracked tensor shape). The
 # flat set is in the tensor's row-major order, channel first.
 _BN_TENSOR_SHAPES = {
     "bn1d-3x2": (nn.BatchNorm1d, (3, 2),

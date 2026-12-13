@@ -213,79 +213,24 @@ class TestPrePassHelpers:
             assert lo.ravel().tolist() == lb.tolist()
             assert hi.ravel().tolist() == ub.tolist()
 
-    def test_layer_bounds_hull_every_set_and_widen_by_the_allowance(self):
-        """Two sets entering one layer: the recorded interval holds both
-        sets' row bounds; with an allowance of the layer's size it is
-        widened outward by at least that much on each side; an allowance
-        that is None or of another size is not applied. Catches a hull of
-        the wrong ends or of the first set only, and an allowance applied
-        inward or from one side only."""
-        b1 = (np.array([-1.0, 0.5, 2.0]), np.array([1.0, 0.75, 3.0]))
-        b2 = (np.array([-0.5, -4.0, 2.5]), np.array([2.0, 0.25, 2.75]))
-        err = np.array([2.0 ** -40, 0.0, 0.5])
+    def test_layer_bounds_hull_every_set_with_its_rounding_radius(self):
+        """Two zonotopes entering one layer: the recorded interval holds
+        both sets' bounds, and the rounding radius of a set moves it outward
+        by at least that much on each side. Catches a hull of the wrong ends
+        or of the first set only, and a radius left out or applied from one
+        side only."""
+        z1 = Zono.from_bounds(np.array([-1.0, 0.5, 2.0]), np.array([1.0, 0.75, 3.0]))
+        z2 = Zono.from_bounds(np.array([-0.5, -4.0, 2.5]), np.array([2.0, 0.25, 2.75]))
+        radius = np.array([2.0 ** -40, 0.0, 0.5])
+        z1.rounding_radius = radius
+        z2.rounding_radius = radius
         hull_lo = np.array([-1.0, -4.0, 2.0])
         hull_hi = np.array([2.0, 0.75, 3.0])
-        lo, hi = bp._zono_layer_bounds([b1, b2], err)
+        lo, hi = bp._zono_layer_bounds([z1, z2])
         assert lo.shape == hi.shape == (3, 1)
         for i in range(3):
-            assert Fraction(lo[i, 0]) <= Fraction(hull_lo[i]) - Fraction(err[i])
-            assert Fraction(hi[i, 0]) >= Fraction(hull_hi[i]) + Fraction(err[i])
-        for e in (None, np.zeros(2)):
-            lo, hi = bp._zono_layer_bounds([b1, b2], e)
-            assert np.all(lo.ravel() <= hull_lo) and np.all(hi.ravel() >= hull_hi)
-
-    def test_row_bounds_hold_a_zonotope_and_a_set_that_is_not_one(self):
-        """The row bounds of a Zono hold c +- sum |V| (exact for these
-        dyadic numbers); of a Star (a set the zonotope reach does not
-        produce today) they hold its range. Catches a generator range of
-        [0, 1] instead of [-1, 1] and ends swapped."""
-        z = Zono(np.array([[0.5], [-2.0]]),
-                 np.array([[1.0, -0.25, 0.0], [0.5, 0.5, -3.0]]))
-        lo, hi = bp._zono_row_bounds(z)
-        assert lo[0] <= -0.75 and hi[0] >= 1.75
-        assert lo[1] <= -6.0 and hi[1] >= 2.0
-        s = Star.from_bounds(np.array([[-3.0], [1.0]]), np.array([[2.0], [5.0]]))
-        lo, hi = bp._zono_row_bounds(s)
-        assert lo[0] <= -3.0 and hi[0] >= 2.0 and lo[1] <= 1.0 and hi[1] >= 5.0
-
-    def test_magnitude_is_the_largest_over_the_sets(self):
-        """Per row the largest |c| + sum |V| over the sets: (3, 9) here.
-        Catches a magnitude without the centre or of the first set only."""
-        z1 = Zono(np.array([[-1.0], [2.0]]),
-                  np.array([[0.5, -1.5], [1.0, 0.0]]))
-        z2 = Zono(np.array([[0.5], [-4.0]]),
-                  np.array([[2.5, 0.0], [-1.0, 4.0]]))
-        mag = bp._zono_magnitude([z1, z2])
-        assert mag[0] >= 3.0 and mag[1] >= 9.0
-
-    def test_underflow_allowance_counts_every_product(self):
-        """``_SAFETY * (n_gens + 1) * count`` half-subnormals per row,
-        computed exactly: 0, 4 * 4 * 1 and 4 * 4 * 5 subnormals for counts
-        0, 1 and 5 with three generators. Catches one allowance per inner
-        product instead of one per product."""
-        out = bp._underflow_error(3, np.array([0.0, 1.0, 5.0]))
-        assert out[0] == 0.0
-        assert out[1] >= 16 * _ETA and out[2] >= 80 * _ETA
-
-    def test_nonzero_products_count_the_live_columns(self):
-        """Per row the nonzero weights on live columns, counted exactly;
-        none live gives zeros. Catches the dead columns counted instead and
-        a count over every column."""
-        W = np.array([[1.0, 0.0, 2.0], [0.0, 0.0, 3.0], [4.0, 5.0, 0.0]])
-        live = np.array([True, False, True])
-        assert bp._nonzero_products(W, live).tolist() == [2.0, 1.0, 1.0]
-        assert bp._nonzero_products(W, np.zeros(3, bool)).tolist() == [0.0] * 3
-
-    def test_error_step_keeps_the_allowance_through_a_pass_through_layer(self):
-        """Output sets that are the input sets (an Identity or Dropout) keep
-        the allowance as it is; an unknown allowance stays unknown. Catches
-        an allowance dropped or reset at such a layer."""
-        z = Zono(np.array([[1.0], [2.0]]), np.array([[1.0], [0.5]]))
-        err = np.array([2.0 ** -50, 2.0 ** -48])
-        out = bp._zono_error_step(nn.Identity(), [z], [z], err)
-        assert out is not None and np.array_equal(out, err)
-        assert bp._zono_error_step(nn.Linear(2, 2).double(), [z], [z], None) \
-            is None
+            assert Fraction(lo[i, 0]) <= Fraction(hull_lo[i]) - Fraction(radius[i])
+            assert Fraction(hi[i, 0]) >= Fraction(hull_hi[i]) + Fraction(radius[i])
 
     def test_zono_method_runs_the_zonotope_pass(self):
         """On ``y = x - x`` (Linear(1, 2) of (1, 1), Linear(2, 1) of

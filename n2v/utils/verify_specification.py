@@ -922,6 +922,6 @@ def _verify_specification_star(star: Star, halfspace: HalfSpace) -> bool:
 
     S = star.intersect_half_space(G, g)
 
-    if S is None or (isinstance(S, list) and len(S) == 0) or (isinstance(S, Star) and S.is_empty_set()):
+    if S is None or (isinstance(S, list) and len(S) == 0) or (isinstance(S, Star) and S.is_empty()):
         return True  # empty intersection → disjoint
     return False

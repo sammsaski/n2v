@@ -17,9 +17,10 @@ copies is found by torch itself: the layer's pad runs on a tensor of the
 stored indices. A constant that is not finite (the -inf that onnx2torch puts
 in front of an asymmetrically padded MaxPool), a negative amount (torch
 crops), and a pad of the channel or batch axis have no rule. A constant that
-is not a float32 number (0.1) has no rule either: a float32 network writes
-its float32 rounding in the frame, a float64 network the constant itself,
-and the rules do not know the network's number type.
+is not a float32 number (0.1) is written as the network writes it: a float32
+network writes its float32 rounding in the frame, a float64 network the
+constant itself. The network's number type comes with the node; without it
+such a constant has no rule.
 """
 
 from typing import List, Optional, Tuple
@@ -123,7 +124,9 @@ def _extract_padding(layer: nn.Module, node: NodeInputs) -> Tuple[List[int], str
     if mode == 'constant':
         with np.errstate(over='ignore'):
             as_float32 = float(np.float32(value))
-        if as_float32 != value:
+        if as_float32 != value and node.dtype == 'float32':
+            value = as_float32
+        elif as_float32 != value and node.dtype != 'float64':
             raise UnsupportedError(
                 f"{name} pads with the constant {value!r}, which is not a float32 number: a float32 "
                 f"network writes {as_float32!r} in its place, and the rule does not know the network's "

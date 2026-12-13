@@ -409,6 +409,23 @@ def _resolve_workers(workers):
     return multiprocessing.cpu_count()
 
 
+# Layer types whose only rule is an over-approximation: the arithmetic and the
+# joins of the graph walk, and the layers without an exact rule.
+_APPROX_ONLY_LAYERS = ("Add", "Sub", "Mul", "Div", "Concat", "MatMul", "Pow", "Softmax",
+                       "Sigmoid", "Tanh", "Sin", "Cos", "Round", "Floor", "Ceil")
+
+
+def _reach_options(method, kwargs):
+    """The options of one reach attempt. An exact attempt accepts the
+    over-approximating rule at the layers that have no exact one, unless the
+    benchmark's settings name the layers themselves: the result is then an
+    over-approximation where such a layer is met, which still proves UNSAT."""
+    options = dict(kwargs)
+    if method == "exact":
+        options.setdefault("layer_methods", dict.fromkeys(_APPROX_ONLY_LAYERS, "approx"))
+    return options
+
+
 @_restores_global_config
 def verify_instance(onnx_path, vnnlib_path, category, workers=None):
     t0 = time.time()
@@ -532,7 +549,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
             try:
                 input_set = create_input_set(pair["lb"], pair["ub"],
                                              input_shape)
-                extra = dict(kwargs)
+                extra = _reach_options(method, kwargs)
                 extra["input_shape"] = input_shape
                 if method != "probabilistic":
                     extra["precompute_bounds"] = "ibp"
@@ -682,7 +699,7 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
         if method == "probabilistic":
             continue  # sound-only path for nonlinear specs
         try:
-            extra = dict(kwargs)
+            extra = _reach_options(method, kwargs)
             extra["input_shape"] = input_shape
             extra["precompute_bounds"] = "ibp"
             reach_sets = net.reach(input_set, method=method, **extra)

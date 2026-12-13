@@ -1,12 +1,12 @@
 """Soundness cells for ONNX BatchNormalization on flat sets whose tensor is
-(N, C, L) or (N, C, H, W): the shape-aware graph handler
-``n2v.nn.reach._handle_batchnorm_flat``.
+(N, C, L) or (N, C, H, W): the graph walk hands the BatchNorm rule the
+tracked shape of the input tensor.
 
-The handler expands the per-channel scale and shift to one value per flat
+The rule expands the per-channel scale and shift to one value per flat
 entry (broadcast along the axes after the channel axis) and applies the
-elementwise affine map; a Box takes the map with a rounding margin. It
-returns nothing (and the dispatcher's BatchNorm takes over) for image sets,
-for a set without a tracked tensor shape and for the plain (N, C) tensor.
+elementwise affine map with a rounding margin. A set without a tracked
+tensor shape of that form, and the plain (N, C) tensor, have one entry per
+channel.
 BatchNorm on image sets, and BatchNorm1d / BatchNorm2d handed to the
 dispatcher directly, are cells of ``test_soundness_batchnorm.py``; the
 rounding margin of the Box fold on non-dyadic parameters is checked in exact
@@ -34,7 +34,6 @@ from n2v.utils.model_loader import load_onnx
 from tests.cell_support import (assert_covered, constrained_star, flat_set,
                                 image_set, reach_model, replay_onnx, samples,
                                 save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 EPS = 2.0 ** -10
 
@@ -237,9 +236,8 @@ def test_batchnorm_of_a_flat_set_without_a_tensor_shape_refuses_or_holds_every_o
 def test_batchnorm_of_a_plain_vector_holds_every_output(tmp_path, kind,
                                                         method):
     """BatchNormalization on a (1, 5) tensor, where the flat set has one entry
-    per channel: the handler returns nothing and the dispatcher's BatchNorm
-    answers. Neighbour of the (N, C, L) cells: the same parameters and
-    reference with the other path."""
+    per channel. Neighbour of the (N, C, L) cells: the same parameters and
+    reference with the other reading of the entries."""
     nodes, inits = _bn_nodes(5)
     _check(tmp_path, nodes, inits, [1, 5], [1, 5], kind, method,
            f"BatchNorm on (1, 5), {kind} {method}")
@@ -267,19 +265,11 @@ def test_batchnorm_of_an_image_set_in_the_graph_holds_every_output(
                    out_chw=(2, 3, 5))
 
 
-_TRAINING_MODE_ANSWERED = known_bug(
-    23, "an ONNX BatchNormalization with training_mode=1 and only the output "
-        "Y is loaded as an inference-mode BatchNorm (the vendored converter "
-        "does not read training_mode) and answered with the running "
-        "statistics; onnxruntime and onnx's full check reject the model "
-        "(training mode needs the three outputs), and in training mode Y is "
-        "normalised by the batch's own statistics", raises=DID_NOT_RAISE)
 
 
 @pytest.mark.parametrize("opset,attributes,outputs", [
     pytest.param(15, {"training_mode": 0}, 1, id="opset15-training_mode-0"),
-    pytest.param(15, {"training_mode": 1}, 1, id="opset15-training_mode-1",
-                 marks=_TRAINING_MODE_ANSWERED),
+    pytest.param(15, {"training_mode": 1}, 1, id="opset15-training_mode-1"),
     pytest.param(7, {"spatial": 1}, 1, id="opset7-spatial-1")])
 def test_batchnorm_onnx_attributes_answer_only_where_onnxruntime_answers(
         tmp_path, opset, attributes, outputs):

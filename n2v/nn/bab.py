@@ -226,7 +226,7 @@ def _seq_reach_relu(layers, input_star, splits, relax_factor, lp_solver):
                     rows.append(r); gs.append(0.0)
                 s = s.intersect_half_space(np.array(rows), np.array(gs))
                 try:
-                    empty = s.is_empty_set(lp_solver)
+                    empty = s.is_empty(lp_solver=lp_solver)
                 except LPFailure:
                     # SOUNDNESS: a solver failure is not an emptiness
                     # certificate; keep exploring rather than declare safe.
@@ -261,7 +261,7 @@ def _seq_reach_relu(layers, input_star, splits, relax_factor, lp_solver):
             for n in np.flatnonzero((lb < 0) & (ub > 0)):
                 unstable.append((relu_id, int(n), float(lb[n]), float(ub[n])))
             out = relu_star_approx(layer, [s], NodeInputs(bounds=(lb, ub)),
-                                   RuleOptions(lp_solver=lp_solver, relax_factor=relax_factor))
+                                   RuleOptions(lp_solver=lp_solver))
             if len(out) != 1:
                 # SOUNDNESS: keeping one star of a split output would drop
                 # reachable states; this search needs one relaxed star.

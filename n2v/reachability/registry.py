@@ -20,6 +20,7 @@ from onnx2torch.node_converters.cast import OnnxCast
 from onnx2torch.node_converters.dropout import OnnxDropoutDynamic
 from onnx2torch.node_converters.flatten import OnnxFlatten
 from onnx2torch.node_converters.functions import OnnxFunction
+from onnx2torch.node_converters.identity import OnnxCopyIdentity
 from onnx2torch.node_converters.global_average_pool import (
     OnnxGlobalAveragePool,
     OnnxGlobalAveragePoolWithKnownInputShape,
@@ -220,7 +221,7 @@ def layer_word(layer: nn.Module) -> Optional[str]:
         return 'Squeeze'
     if isinstance(layer, (OnnxUnsqueezeStaticAxes, OnnxUnsqueezeDynamicAxes)):
         return 'Unsqueeze'
-    if isinstance(layer, nn.Identity):
+    if isinstance(layer, (nn.Identity, OnnxCopyIdentity)):
         return 'Identity'
     if isinstance(layer, (nn.Dropout, nn.Dropout2d, nn.Dropout3d, OnnxDropoutDynamic)):
         return 'Dropout'

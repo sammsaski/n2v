@@ -25,22 +25,14 @@ Two kinds of cell:
 Sections: 1 and 2 the direct cells on torch models and ONNX graphs (1 also
 on input sets that are not boxes); 3 the rounding cells (inputs where
 round-to-nearest lands inside the real value); 4 the zonotope pass behind
-layers whose rounding it does not bound (registry ROUND-11, marked); 5 the
+layers whose rounding the kernels bound (registry ROUND-11); 5 the
 graph walk and the sequential walk (trust, operations without a rule,
 functional layers, bare modules, Conv1d, a flat input in front of a Conv2d,
 the walk order of a module that is not a GraphModule, ``getitem`` of a
 tensor, a broadcasting constant, refusals); 6 end to end through
 ``reach_pytorch_model`` and ``load_onnx``; 7 the ReLU and LeakyReLU kernels
-given bounds through ``reach_layer``. Known defects marked here: AFFINE-3 (a
-Cast to an integer type passed through), ROUND-11 (a float32 Zono in the
-zonotope pass too), SHAPE-10 (the Conv2d shape guess of the interval pass),
-REACH-7 (Hexatope and Octatope crash the option), and four
-that show only through a direct call (the sequential walkers walk a module
-that is not a Sequential in the order its children were registered; the
-interval walker crashes on a BatchNorm without running statistics; a
-``getitem`` of a tensor copies its source's bounds; a constant that
-broadcasts to a larger tensor is applied entry by entry). A Sequential that
-holds one module object at two places is marked in
+given bounds through ``reach_layer``. A Sequential that holds one module
+object at two places is checked in
 ``tests/soundness/test_soundness_prepass_handover.py``, not here.
 
 Oracles, none of them n2v: for torch models an exact evaluator in
@@ -84,10 +76,9 @@ from tests._oracles.interval_proof import SIGMOID, TANH, chain, value
 from tests._oracles.membership import hwc
 from tests.cell_support import (
     assert_covered, constrained_image_star, constrained_star, flat_set,
-    hwc_index, image_set, image_split_cover, reach_model, replay_onnx,
-    replay_torch, samples, split_cover,
+    hwc_index, image_set, image_split_cover, joins_as_approx, reach_model,
+    replay_onnx, replay_torch, samples, split_cover,
 )
-from tests.known_bugs import known_bug
 
 F = Fraction
 N_POINTS = 128
@@ -1137,11 +1128,7 @@ def test_onnx_image_recorded_bounds_hold_every_member_point(graph, kind,
 @pytest.mark.parametrize("kind", ["Box", "Star"])
 @pytest.mark.parametrize("target", [
     pytest.param(TensorProto.DOUBLE, id="to-double"),
-    pytest.param(TensorProto.INT64, id="to-int64", marks=known_bug(
-        7, "AFFINE-3: the interval pre-pass treats an ONNX Cast as the "
-           "identity whatever the target, so behind a Cast to INT64 it "
-           "records the bounds of the untruncated input and a real "
-           "pre-activation (0 for x in [0.25, 0.75]) lies outside them")),
+    pytest.param(TensorProto.INT64, id="to-int64"),
 ])
 def test_onnx_cast_recorded_bounds_hold(target, kind, tmp_path):
     """The interval pre-pass behind ``Cast(X, target)`` then ``Cast(.,
@@ -1603,23 +1590,12 @@ def _r11_model(name):
     return model, image, lo, hi
 
 
-def _r11_known_bug(name):
-    return known_bug(
-        7, f"ROUND-11: the zonotope pre-pass does not bound its own rounding "
-           f"behind {name}, and records the row bounds of the computed "
-           f"zonotope unwidened: the ReLU input (1 + 2^-30)^2 - (1 + 2^-29) "
-           f"= 2^-60 is recorded as [0, 0]")
-
-
 def _r11_params():
     out = []
     for name in _R11_FRONTS:
         for walker in ("sequential", "traced"):
             for method in ("zono", "ibp"):
-                marks = (_r11_known_bug(name)
-                         if method == "zono" and name in _R11_UNBOUNDED
-                         else ())
-                out.append(pytest.param(name, walker, method, marks=marks,
+                out.append(pytest.param(name, walker, method,
                                         id=f"{name}-{walker}-{method}"))
     return out
 
@@ -1713,15 +1689,7 @@ def _r11_onnx_params():
     out = []
     for front in _R11_ONNX + ("gemm",):
         for method in ("zono", "ibp"):
-            marks = ()
-            if front in _R11_ONNX and method == "zono":
-                marks = known_bug(
-                    7, f"ROUND-11: behind the ONNX graph operation of "
-                       f"'{front}' the zonotope pre-pass does not bound its "
-                       f"own rounding and records the unwidened row bounds "
-                       f"[0, 0] of a Relu input that is 2^-60")
-            out.append(pytest.param(front, method, marks=marks,
-                                    id=f"{front}-{method}"))
+            out.append(pytest.param(front, method, id=f"{front}-{method}"))
     return out
 
 
@@ -1734,7 +1702,7 @@ def test_onnx_bounds_behind_graph_operations_hold_at_rounding_scale(
 
     Catches the zonotope pass recording unwidened row bounds behind an ONNX
     MatMul, Add, Reshape, Neg or Mul by a constant, which it runs without
-    bounding their rounding (ROUND-11, marked); the Gemm neighbour (two torch
+    bounding their rounding (ROUND-11); the Gemm neighbour (two torch
     Linear layers after loading) passes with the pass's rounding bound, and
     the interval pass passes on every graph. The interval pass, which has no
     rule for Reshape, may record nothing behind it."""
@@ -1790,14 +1758,7 @@ def _r11_e2e_params():
     out = []
     for graph in ("onnx-matmul-add", "torch-leakyrelu"):
         for pre in (None, "ibp", "zono"):
-            marks = () if (pre, graph) != ("zono", "onnx-matmul-add") else known_bug(
-                7, "ROUND-11: the zonotope pre-pass records a lower bound "
-                   "1.1e-16 above the real minimum of a ReLU input (no "
-                   "margin for its own rounding behind an ONNX MatMul/Add), "
-                   "and the approx ReLU's triangle row cuts off the true "
-                   "output (0, 0) of the member point x = 1")
-            out.append(pytest.param(graph, pre, marks=marks,
-                                    id=f"{graph}-{pre}"))
+            out.append(pytest.param(graph, pre, id=f"{graph}-{pre}"))
     return out
 
 
@@ -1812,7 +1773,7 @@ def test_reach_with_zonotope_bounds_holds_outputs_at_rounding_scale(
 
     Catches a recorded bound that sits inside the real range by a rounding
     error and is then used as given by the approx ReLU (ROUND-11 on the
-    zonotope pass behind the ONNX graph, marked; behind the torch Linear the
+    zonotope pass behind the ONNX graph; behind the torch Linear the
     star carries the rounding radius of that layer, which covers the error:
     the approx ReLU keeps the radius on its result and moves the given
     bounds outward by it); the interval pass and no pre-pass are the
@@ -2281,13 +2242,7 @@ def _conv_on_flat_model():
 @pytest.mark.parametrize("kind", ["Box", "Star"])
 @pytest.mark.parametrize("chw", [
     pytest.param((1, 4, 4), id="square-4x4"),
-    pytest.param((1, 2, 8), id="2x8", marks=known_bug(
-        12, "SHAPE-10: the interval pre-pass ignores input_shape for a flat "
-            "set in front of a Conv2d and guesses a square image (4 x 4 for "
-            "16 pixels of a 2 x 8 image), so the convolution windows are the "
-            "wrong pixels and a recorded ReLU bound misses the real "
-            "pre-activation (neuron 0 recorded as [-0.72, -0.03], real "
-            "range [-0.34, 0.34])")),
+    pytest.param((1, 2, 8), id="2x8"),
 ])
 def test_conv_on_a_flat_input_set_uses_the_given_image_shape(chw, kind):
     """``compute_intermediate_bounds`` on a Conv2d network given a flat input
@@ -2295,9 +2250,8 @@ def test_conv_on_a_flat_input_set_uses_the_given_image_shape(chw, kind):
     the real pre-activation of every member point, or refuses with
     ``NotImplementedError``.
 
-    Catches the interval pass's shape inference for a convolution whose
-    input has no image shape: a square guess is right for a square image
-    (the passing neighbour) and wrong for a 2 x 8 one."""
+    Catches an image shape guessed from the entry count: a square guess is
+    right for a square image and wrong for a 2 x 8 one."""
     model = _conv_on_flat_model()
     n = int(np.prod(chw))
     lo = (np.arange(n) / 8.0 - 1.0).reshape(chw)
@@ -2361,19 +2315,12 @@ def test_an_unknown_bounds_method_is_refused(method):
                     precompute_bounds=method + "x")
 
 
-_REACH7 = known_bug(
-    16, "REACH-7: precompute_bounds='ibp' or 'zono' on a Hexatope or an "
-        "Octatope input, through reach and through a direct "
-        "compute_intermediate_bounds call, crashes with TypeError "
-        "('Unsupported input_set type') from _extract_bounds or "
-        "_convert_to_zono instead of refusing the option",
-    raises=TypeError)
 
 
 @pytest.mark.parametrize("method", ["ibp", "zono"])
 @pytest.mark.parametrize("kind", [
-    pytest.param("Hexatope", marks=_REACH7),
-    pytest.param("Octatope", marks=_REACH7),
+    pytest.param("Hexatope"),
+    pytest.param("Octatope"),
     "Star"])
 def test_the_pre_pass_refuses_hexatope_and_octatope(kind, method):
     """The pre-pass has no rule for a Hexatope or Octatope input: reach with
@@ -2490,14 +2437,7 @@ def _walker_model(name):
 @pytest.mark.parametrize("method", ["ibp", "zono"])
 @pytest.mark.parametrize("name", [
     "plain",
-    pytest.param("custom", marks=known_bug(
-        16, "registry REACH-16: "
-            "the sequential walkers of the bound pre-pass walk "
-            "model.children() of any module that is not a GraphModule as if "
-            "it were a chain: a module that is not a Sequential (the "
-            "docstring admits a Sequential or a GraphModule) is walked in the "
-            "order its children were registered, not refused, so the ReLU "
-            "called on fc(x) is recorded with the bounds of x")),
+    pytest.param("custom"),
 ])
 def test_the_sequential_walker_follows_the_forward_order(name, method):
     """A direct ``compute_intermediate_bounds`` call on a module that is not
@@ -2532,14 +2472,7 @@ def test_the_sequential_walker_follows_the_forward_order(name, method):
 
 @pytest.mark.parametrize("name", [
     "nested-sequential",
-    pytest.param("batch-statistics-batchnorm", marks=known_bug(
-        16, "registry REACH-17: "
-            "the sequential walker of the interval pre-pass crashes "
-            "with AttributeError ('NoneType' object has no attribute "
-            "'detach') on a BatchNorm without running statistics "
-            "(track_running_stats=False), where it must refuse; reach "
-            "refuses that layer with NotImplementedError",
-        raises=AttributeError)),
+    pytest.param("batch-statistics-batchnorm"),
 ])
 def test_the_sequential_walker_refuses_what_it_cannot_walk(name):
     """The interval pass's sequential walker (a direct call on a module that
@@ -2580,13 +2513,7 @@ class _Indexed(nn.Module):
 
 @pytest.mark.parametrize("index", [
     pytest.param([0, 1, 2], id="identity"),
-    pytest.param([2, 0, 1], id="permuted", marks=known_bug(
-        16, "registry REACH-18: "
-            "the interval pre-pass's graph walk copies the bounds and the "
-            "trust of a getitem's source whatever the index, so behind "
-            "x[:, [2, 0, 1]] of a tensor the ReLU is recorded with the "
-            "unpermuted bounds (and behind a slice with too many entries); "
-            "reach refuses such a graph, the direct call answers")),
+    pytest.param([2, 0, 1], id="permuted"),
 ])
 def test_a_getitem_on_a_tensor_records_no_wrong_bounds(index):
     """A direct interval pass on a traced module that indexes a tensor
@@ -2625,13 +2552,7 @@ def _graph_broadcast_const(shape):
 
 @pytest.mark.parametrize("shape", [
     pytest.param((1, 3), id="same-shape"),
-    pytest.param((3, 1), id="broadcast-larger", marks=known_bug(
-        16, "registry REACH-19: "
-            "the interval pre-pass applies an ONNX Add/Sub/Mul/Div "
-            "constant with as many entries as the operand entry by entry, "
-            "also when the broadcast makes the result larger ((1, 3) + "
-            "(3, 1) is (3, 3)), and records 3 intervals for a Relu of 9 "
-            "neurons; the reach handler has the same mechanism (GRAPH-9)")),
+    pytest.param((3, 1), id="broadcast-larger"),
 ])
 def test_onnx_constant_that_broadcasts_to_a_larger_tensor_records_no_wrong_bounds(
         shape, tmp_path):
@@ -2892,7 +2813,8 @@ def test_reach_with_the_pre_pass_holds_every_onnx_model_output(
                                         else 16)
     what = f"ONNX {graph}, {kind}, {method}, precompute_bounds={pre}"
     sets = reach_model(model, input_set, method, what, precompute_bounds=pre,
-                       input_shape=tuple(in_shape[1:]))
+                       input_shape=tuple(in_shape[1:]),
+                       **joins_as_approx(method))
     assert_covered(sets, replay_onnx(model_path, points, in_shape), what)
 
 
@@ -2935,13 +2857,15 @@ def _relaxed_params():
     for method, factor, kinds in (("range", 0.5, ("Star", "Star+row")),
                                   ("area", 0.5, ("Star", "Star+row")),
                                   ("bound", 0.5, ("Star", "Star+row")),
-                                  ("area", 1.0, ("Star",)),
-                                  ("standard", 0.0, ("Star",))):
+                                  ("area", 1.0, ("Star",))):
         for kind in kinds:
             for pre in ("ibp", "zono"):
                 out.append(pytest.param(
                     kind, {"relax_method": method, "relax_factor": factor},
                     pre, id=f"{kind}-{method}-{factor}-{pre}"))
+    for pre in ("ibp", "zono"):
+        out.append(pytest.param("Star", {"layer_methods": {"ReLU": "exact"}},
+                                pre, id=f"Star-exact-relu-{pre}"))
     return out
 
 
@@ -2949,15 +2873,15 @@ def _relaxed_params():
 def test_relaxed_relu_with_the_pre_pass_holds_every_output(kind, options,
                                                            pre):
     """Approx reach of the three-ReLU network with the relaxed ReLU kernels
-    (``relax_method`` range, area and bound, ``relax_factor`` 0.5 and 1, and
-    0, which is the exact kernel) and the pre-pass on holds every true
-    output (torch in float64, LP membership).
+    (``relax_method`` range, area and bound, ``relax_factor`` 0.5 and 1) or
+    with the exact ReLU rule named for the ReLU layers, and the pre-pass on,
+    holds every true output (torch in float64, LP membership).
 
     Catches a relaxed kernel that reads the recorded bounds of another
     neuron, and recorded bounds moved inward far enough to change a
     relaxation."""
     model = FLAT_MODELS["relu"]()
-    star, points = _flat_input(kind, 32 if options["relax_factor"] else 12)
+    star, points = _flat_input(kind, 32 if "relax_factor" in options else 12)
     what = f"relu net, {kind}, approx {options}, precompute_bounds={pre}"
     sets = reach_model(model, star, "approx", what, precompute_bounds=pre,
                        **options)
@@ -3186,3 +3110,29 @@ def test_reach_with_the_pre_pass_holds_functional_model_outputs(kind,
     what = f"functional net, {kind}, {method}, precompute_bounds={pre}"
     sets = reach_model(model, star, method, what, precompute_bounds=pre)
     assert_covered(sets, replay_torch(model, points, (1, 4)), what)
+
+
+def test_interval_pass_through_an_average_pool_with_a_negative_divisor():
+    """Soundness test. `AvgPool2d(2, divisor_override=-2)` then ReLU on a
+    one-channel ImageStar of dyadic pixels: the bounds the interval pass
+    records for the ReLU hold the pool's output at every sampled member
+    point, with no slack (dyadic data: the pool is exact in float64). A
+    negative divisor turns the order of the pooled ends round. Catches the
+    lower bound pooled from the lower ends, which left every output
+    outside."""
+    rng = np.random.default_rng(41)
+    lo = rng.integers(-8, 9, size=(4, 4, 1)) / 8.0
+    hi = lo + rng.integers(1, 9, size=(4, 4, 1)) / 8.0
+    pool = nn.AvgPool2d(2, divisor_override=-2).double()
+    model = nn.Sequential(pool, nn.ReLU()).double().eval()
+    bounds = compute_intermediate_bounds(
+        model, ImageStar.from_bounds(lo, hi, 4, 4, 1), method="ibp")
+    lb, ub = (np.asarray(b).ravel() for b in bounds[1])
+    points = [lo, hi] + [lo + (hi - lo) * rng.integers(0, 5, size=lo.shape) / 4.0
+                         for _ in range(62)]
+    for x in points:
+        y = pool(torch.tensor(x.transpose(2, 0, 1)[None])).numpy().ravel()
+        outside = int(np.sum((y < lb) | (y > ub)))
+        if outside:
+            pytest.fail(f"{outside} of {y.size} pooled entries lie outside the "
+                        f"recorded bounds")

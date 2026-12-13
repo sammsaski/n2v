@@ -37,7 +37,8 @@ from n2v.utils.model_loader import load_onnx  # noqa: E402
 from tests._oracles import rational as Q  # noqa: E402
 from tests.cell_support import (  # noqa: E402
     assert_covered, constrained_image_star, constrained_star, flat_set,
-    hwc_index, image_set, image_split_cover, reach_model, replay_onnx,
+    hwc_index, image_set, image_split_cover, joins_as_approx, reach_model,
+    replay_onnx,
     replay_torch, samples, save_onnx, split_cover)
 from tests.known_bugs import known_bug  # noqa: E402
 from onnx2torch.node_converters.concat import OnnxConcat  # noqa: E402
@@ -113,7 +114,8 @@ def _check_model(tmp_path, nodes, inits, in_shape, out_shape, kind, method,
     input_set, points = _input_set(kind, lo, hi, constrained)
     outputs = replay_onnx(path, points, in_shape)
     sets = reach_model(load_onnx(path), input_set, method, what,
-                       input_shape=tuple(in_shape[1:]))
+                       input_shape=tuple(in_shape[1:]),
+                       **joins_as_approx(method, "Concat"))
     out_chw = tuple(out_shape[1:]) if len(out_shape) == 4 else None
     assert_covered(sets, outputs, what, out_chw=out_chw)
     return sets
@@ -850,33 +852,12 @@ def test_concat_after_a_reshape_of_an_image_set_given_without_its_shape(
 # --------------------------------------------------------------------------- #
 # An image-set operand next to an operand the walk holds as a flat set         #
 # --------------------------------------------------------------------------- #
-_MIXED_LAYOUT = known_bug(
-    7, "GRAPH-22: ONNX Concat of an operand the walk holds flat (Flatten, "
-       "Gemm, Reshape back to the image shape) followed by an image-set "
-       "operand stacks the image operand's entries in their stored (H, W, C) "
-       "order where the row map reads the tensor's order: every true output "
-       "is outside the flat result")
-_MIXED_CRASH = {
-    "ImageStar": known_bug(
-        7, "GRAPH-22: ONNX Concat of an ImageStar operand, then an operand "
-           "the walk holds as a flat Star crashes with IndexError (the "
-           "ImageStar branch of _concat_sets reshapes the flat basis as an "
-           "image) instead of answering or refusing", raises=IndexError),
-    "ImageZono": known_bug(
-        7, "GRAPH-22: ONNX Concat of an ImageZono operand, then an operand "
-           "the walk holds as a flat Zono crashes with AttributeError (the "
-           "ImageZono branch of _concat_sets reads the flat Zono's height) "
-           "instead of answering or refusing", raises=AttributeError)}
-
-
 def _mixed_params():
     out = []
     for kind in ("ImageStar", "ImageZono"):
         out.append(pytest.param(kind, "gemm_reshape", "other_first",
-                                marks=_MIXED_LAYOUT,
                                 id=f"{kind}-gemm_reshape-other_first"))
         out.append(pytest.param(kind, "gemm_reshape", "image_first",
-                                marks=_MIXED_CRASH[kind],
                                 id=f"{kind}-gemm_reshape-image_first"))
         # the passing neighbour: the other operand is an image set too
         out.append(pytest.param(kind, "conv", "other_first",
@@ -926,10 +907,6 @@ def test_concat_of_an_image_operand_and_a_reshaped_operand_holds_every_output(
 # --------------------------------------------------------------------------- #
 # The exact method on operands with different predicate systems               #
 # --------------------------------------------------------------------------- #
-@known_bug(18, "REACH-4: method='exact' joins Concat operands with different "
-               "predicate systems block-diagonally (the input's variables "
-               "copied for the second operand): the result holds every true "
-               "output but is not the exact image, and is returned as exact")
 def test_exact_concat_of_two_predicate_systems_is_exact_or_refused(tmp_path):
     """Concat(Relu(X), X), method 'exact', on a (1, 2) input whose entry 0
     straddles zero: each ReLU piece adds a row to the input's predicate

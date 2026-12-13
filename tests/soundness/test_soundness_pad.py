@@ -44,7 +44,6 @@ from tests.cell_support import (
     assert_covered, constrained_image_star, flat_box, flat_set, hwc_index,
     image_set, pixel_box, reach_model, reach_one_layer, replay_onnx,
     replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
 from tests.soundness.test_soundness_conv2d import (
     _assert_exact_image, _chain, _distinct, _few_var_inputs, _inputs,
     _out_chw, _piece, _source, _two_straddlers)
@@ -713,11 +712,6 @@ def test_onnx_pad_holds_every_onnxruntime_output(tmp_path, opset, value, kind,
                    out_chw=out_chw)
 
 
-_PAD_VALUE_ATTRIBUTE_LOST = known_bug(
-    12, "an ONNX Pad of opset 2 to 10 keeps its constant in the attribute "
-        "'value', which the onnx2torch converter does not read (it reads "
-        "'constant_value'), so the loaded module pads with 0 and n2v reaches "
-        "zero padding: every output at a padded position lies outside")
 
 
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
@@ -727,8 +721,7 @@ _PAD_VALUE_ATTRIBUTE_LOST = known_bug(
     pytest.param(dict(opset=10, mode="edge"), id="opset10-edge"),
     pytest.param(dict(opset=10, mode="reflect"), id="opset10-reflect"),
     pytest.param(dict(opset=13, value=0.5), id="opset13-value-0.5"),
-    pytest.param(dict(opset=10, value=0.5), id="opset10-value-0.5",
-                 marks=_PAD_VALUE_ATTRIBUTE_LOST),
+    pytest.param(dict(opset=10, value=0.5), id="opset10-value-0.5"),
     pytest.param(dict(opset=13, value_from_input=True),
                  id="opset13-value-from-input"),
     pytest.param(dict(opset=13, pads=[0, 1, 0, 0, 0, 0, 0, 0]),
@@ -759,7 +752,10 @@ def test_onnx_pad_that_is_not_zero_padding_refuses_or_is_sound(tmp_path, case,
         value=case.get("value"),
         value_from_input=case.get("value_from_input", False))
     lo, hi = pixel_box(*chw, seed=9)
-    model = load_onnx(path)
+    try:
+        model = load_onnx(path)
+    except UnsupportedError:   # refused at load
+        return
     for visit in (1, 2):
         what = f"ONNX Pad {case} on {kind}, reach {visit} of one model"
         try:

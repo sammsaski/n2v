@@ -1,6 +1,6 @@
 """Soundness cells for ONNX Split: the walker's Split and getitem branches
 in ``n2v/nn/reach.py`` (``_handle_graphmodule``), ``_handle_onnx_split``,
-the kernel ``_split_set`` and the row selection ``_select_rows``.
+the split selection and the row selection ``_select_rows``.
 
 The rows. Through an ONNX file, Split answers on a Star and an ImageStar
 under ``approx`` and ``exact`` and on a Zono, an ImageZono and a Box under
@@ -57,16 +57,15 @@ from onnx import helper
 from onnx2torch.node_converters.split import OnnxSplit, OnnxSplit13
 from torch import nn
 
-from n2v.nn.reach import _split_set
+from tests.cell_support import split_of_set
 from n2v.sets import Box, Hexatope, Octatope, Zono
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational as Q
 from tests.cell_support import (
     assert_covered, constrained_image_star, constrained_star, coupled_star,
-    flat_set, hwc_index, image_set, reach_model, reach_one_layer, replay_onnx,
-    samples, save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+    flat_set, hwc_index, image_set, joins_as_approx, reach_model,
+    reach_one_layer, replay_onnx, samples, save_onnx)
 
 
 def _f32(a):
@@ -137,7 +136,8 @@ def _check_model(tmp_path, nodes, inits, in_shape, out_shape, kind, method,
     input_set, points = _input_set(kind, lo, hi, coupled)
     outputs = replay_onnx(path, points, in_shape)
     sets = reach_model(load_onnx(path), input_set, method, what,
-                       input_shape=tuple(in_shape[1:]))
+                       input_shape=tuple(in_shape[1:]),
+                       **joins_as_approx(method, "Concat"))
     assert method != "approx" or len(sets) == 1, (
         f"{what}: approx returned {len(sets)} sets for one input set")
     out_chw = tuple(out_shape[1:]) if len(out_shape) == 4 else None
@@ -530,7 +530,7 @@ def test_split_of_a_constant_added_to_the_set_holds_every_output(tmp_path,
 
 
 # --------------------------------------------------------------------------- #
-# The kernel _split_set                                                        #
+# The split selection                                                     #
 # --------------------------------------------------------------------------- #
 def _mixed_zono(n, k, seed):
     """A Zono with centre and generators that mix its entries (dyadic), and
@@ -556,7 +556,7 @@ def _mixed_zono(n, k, seed):
     if (k, s[0], len(s)) in {("Star", 1, 3), ("Star", 1, 4), ("Zono", 1, 3),
                              ("Zono", 2, 3), ("Box", 1, 3), ("Box", 2, 3)}])
 def test_split_kernel_on_a_flat_set_holds_every_chunk(kind, sizes):
-    """_split_set on a flat Star cut by a non-box row, a Zono whose generators
+    """The split selection on a flat Star cut by a non-box row, a Zono whose generators
     mix its entries and a Box, into three or four chunks of equal and
     unequal sizes: every member point's chunk is in the matching returned
     chunk, by the LP on the chunk's rows. Catches a running offset advanced
@@ -570,15 +570,15 @@ def test_split_kernel_on_a_flat_set_holds_every_chunk(kind, sizes):
         s, points = _mixed_zono(6, 4, seed=9)
     else:
         s, points = Box(lo, hi), samples(lo, hi)
-    chunks = _split_set(s, sizes, axis=0)
+    chunks = split_of_set(s, sizes, axis=0)
     if len(chunks) != len(sizes):
-        pytest.fail(f"_split_set returned {len(chunks)} chunks for sizes "
+        pytest.fail(f"split selection returned {len(chunks)} chunks for sizes "
                     f"{sizes}")
     cuts = np.cumsum(sizes)[:-1]
     for k, chunk in enumerate(chunks):
         assert_covered([chunk], [np.split(np.asarray(p), cuts)[k]
                                  for p in points],
-                       f"_split_set {kind} {sizes} chunk {k}")
+                       f"split selection {kind} {sizes} chunk {k}")
 
 
 @pytest.mark.parametrize("hwc_axis,sizes", [(0, [1, 2]), (1, [2, 1, 2]),
@@ -586,7 +586,7 @@ def test_split_kernel_on_a_flat_set_holds_every_chunk(kind, sizes):
 @pytest.mark.parametrize("kind", ["ImageStar", "ImageZono"])
 def test_split_kernel_on_an_image_set_holds_every_chunk(kind, hwc_axis,
                                                         sizes):
-    """_split_set on a (2, 3, 5) ImageStar cut by a non-box row and an
+    """The split selection on a (2, 3, 5) ImageStar cut by a non-box row and an
     ImageZono whose generators mix its pixels, along the stored height,
     width and channel axes: every member point's chunk (split along the
     matching tensor axis) is in the matching returned chunk, compared in the
@@ -606,15 +606,15 @@ def test_split_kernel_on_an_image_set_holds_every_chunk(kind, hwc_axis,
             chw[order] = p
             points.append(chw.reshape(2, 3, 5))
     chw_axis = {0: 1, 1: 2, 2: 0}[hwc_axis]
-    chunks = _split_set(s, sizes, axis=hwc_axis)
+    chunks = split_of_set(s, sizes, axis=hwc_axis)
     if len(chunks) != len(sizes):
-        pytest.fail(f"_split_set returned {len(chunks)} chunks for sizes "
+        pytest.fail(f"split selection returned {len(chunks)} chunks for sizes "
                     f"{sizes}")
     cuts = np.cumsum(sizes)[:-1]
     for k, chunk in enumerate(chunks):
         parts = [np.split(np.asarray(p), cuts, axis=chw_axis)[k]
                  for p in points]
-        assert_covered([chunk], parts, f"_split_set {kind} axis {hwc_axis} "
+        assert_covered([chunk], parts, f"split selection {kind} axis {hwc_axis} "
                        f"chunk {k}", out_chw=parts[0].shape)
 
 
@@ -655,11 +655,11 @@ def test_exact_split_model_on_a_set_with_no_exact_method_is_refused(tmp_path,
 
 @pytest.mark.parametrize("cls", [Hexatope, Octatope])
 def test_split_kernel_refuses_an_unsupported_set_type(cls):
-    """_split_set on a Hexatope or Octatope raises NotImplementedError instead
+    """The split selection on a Hexatope or Octatope raises NotImplementedError instead
     of returning chunks without their constraints."""
     lo, hi = _tensor_box((4,), crossing=())
     with pytest.raises(NotImplementedError):
-        _split_set(cls.from_bounds(lo, hi), [1, 3], axis=0)
+        split_of_set(cls.from_bounds(lo, hi), [1, 3], axis=0)
 
 
 # Two invalid Splits of a height of 3 (opsets 11 and 13): an even split into
@@ -667,27 +667,6 @@ def test_split_kernel_refuses_an_unsupported_set_type(cls):
 # which do not sum to 3. onnxruntime refuses to load both models and onnx's
 # full checker rejects them; the torch module raises on the second. The
 # library must refuse them too, as its flat path does for the first.
-_INDIVISIBLE = known_bug(
-    7, "an even ONNX Split of an image axis whose length is not a multiple "
-       "of the number of outputs (height 3 into 2) is answered by the image "
-       "path with chunks of length 1 that drop the last row, where "
-       "onnxruntime refuses the model and the flat path raises ValueError",
-    raises=DID_NOT_RAISE)
-_SIZES_MISMATCH = known_bug(
-    7, "an ONNX Split whose listed sizes do not sum to the axis length "
-       "(sizes 1, 1 on a height of 3) is answered by the image path, which "
-       "drops the rows the sizes do not cover, where onnxruntime and torch "
-       "refuse the model",
-    raises=DID_NOT_RAISE)
-_SIZES_MISMATCH_FLAT = known_bug(
-    7, "SHAPE-7: a Split whose listed "
-       "sizes do not sum to the axis length (1, 1 on a height of 3) is "
-       "answered on a flat set given with input_shape, where onnxruntime "
-       "refuses the model: the shape pass falls back to the batch-free "
-       "placeholder, on which the split axis is another axis whose length "
-       "the sizes match, or, where that forward fails too, to the path for a "
-       "set with no tracked shape, which checks no sum (SHAPE-8)",
-    raises=DID_NOT_RAISE)
 
 
 def _invalid_split_graph(variant, opset):
@@ -705,14 +684,13 @@ def _invalid_split_graph(variant, opset):
 
 @pytest.mark.parametrize("variant,kind,opset", [
     ("indivisible", "Star", 13), ("indivisible", "Box", 13),
-    pytest.param("indivisible", "ImageStar", 13, marks=_INDIVISIBLE),
-    pytest.param("indivisible", "ImageZono", 13, marks=_INDIVISIBLE),
-    pytest.param("sizes_mismatch", "ImageStar", 13, marks=_SIZES_MISMATCH),
-    pytest.param("sizes_mismatch", "ImageZono", 13, marks=_SIZES_MISMATCH),
-    pytest.param("sizes_mismatch", "ImageStar", 11, marks=_SIZES_MISMATCH),
-    pytest.param("sizes_mismatch", "Star", 13, marks=_SIZES_MISMATCH_FLAT),
-    pytest.param("sizes_mismatch_w4", "Box", 13,
-                 marks=_SIZES_MISMATCH_FLAT)])
+    pytest.param("indivisible", "ImageStar", 13),
+    pytest.param("indivisible", "ImageZono", 13),
+    pytest.param("sizes_mismatch", "ImageStar", 13),
+    pytest.param("sizes_mismatch", "ImageZono", 13),
+    pytest.param("sizes_mismatch", "ImageStar", 11),
+    pytest.param("sizes_mismatch", "Star", 13),
+    pytest.param("sizes_mismatch_w4", "Box", 13)])
 def test_an_invalid_split_is_refused(tmp_path, variant, kind, opset):
     """An even split of a height of 3 into two chunks, or sizes 1 and 1 of a
     height of 3: onnxruntime refuses the model, so the reach must raise
@@ -826,17 +804,8 @@ def test_an_opset_18_split_refuses_or_holds_every_output(tmp_path, variant,
     assert_covered(sets, outputs, what, out_chw=tuple(shape[1:]))
 
 
-_ONE_OUTPUT = known_bug(
-    23, "LOAD-6: an "
-        "ONNX Split with a single output is loaded by onnx2torch without a "
-        "getitem node, so the next node receives the module's one-element "
-        "tuple (the loaded torch model's own forward raises TypeError) and "
-        "the reach crashes with TypeError ('Unsupported set type: list') "
-        "where an answer or a refusal is due", raises=TypeError)
-
-
 @pytest.mark.parametrize("n_out", [
-    pytest.param(1, marks=_ONE_OUTPUT, id="one-output"),
+    pytest.param(1, id="one-output"),
     pytest.param(2, id="two-outputs")])
 def test_a_split_with_one_output_refuses_or_holds_every_output(tmp_path,
                                                                n_out):
@@ -865,21 +834,11 @@ def test_a_split_with_one_output_refuses_or_holds_every_output(tmp_path,
     assert_covered(sets, outputs, what)
 
 
-_NO_SHAPE = known_bug(
-    7, "registry SHAPE-8: an ONNX Flatten with axis 0 on a rank-4 "
-       "input raises in the torch forward of the shape pass, so no tensor "
-       "shape is recorded although input_shape is given, and "
-       "_handle_onnx_split cuts a flat set's rows as if the split axis were "
-       "the outermost one: an even split along an inner axis takes its "
-       "chunk length from the set's size and returns chunks of the right "
-       "size that hold none of the true outputs; listed sizes give chunks "
-       "of the wrong size")
-
 
 @pytest.mark.parametrize("flatten_axis,axis,sizes,kind", [
-    pytest.param(0, 2, None, "Star", marks=_NO_SHAPE,
+    pytest.param(0, 2, None, "Star",
                  id="no-shape-even-inner-axis-Star"),
-    pytest.param(0, 2, (2, 4), "Box", marks=_NO_SHAPE,
+    pytest.param(0, 2, (2, 4), "Box",
                  id="no-shape-sizes-inner-axis-Box"),
     pytest.param(0, 1, None, "Star", id="no-shape-even-outer-axis-Star"),
     pytest.param(1, 2, None, "Star", id="shape-even-inner-axis-Star")])

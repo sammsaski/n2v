@@ -2,15 +2,23 @@
 Model loading utilities for PyTorch and ONNX models.
 """
 
+import itertools
+import math
+from collections import OrderedDict
+from pathlib import Path
+from typing import Optional, Union
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+import onnxsim
 import torch
 import torch.nn as nn
-from typing import Optional, Union
-from pathlib import Path
-from collections import OrderedDict
-
-# ONNX support (required dependencies)
-import onnx
+from onnx import helper, numpy_helper, shape_inference, version_converter
 from onnx2torch import convert
+
+from n2v.errors import ModelError, UnsupportedError
+from n2v.utils.onnx_resize import COORDINATE_RULES, NEAREST_RULES, is_block_copy
 
 # Registers QuantizeLinear/DequantizeLinear converters with onnx2torch (it
 # ships none), letting QDQ-quantized models convert. Import for side effect.
@@ -23,6 +31,12 @@ _ONNX2TORCH_TARGET_OPSET = 13
 # Shape-computation ops the set-based reach cannot propagate; folded away
 # by onnx-simplifier under a fixed input shape when present.
 _SHAPE_SUBGRAPH_OPS = {"Shape", "ConstantOfShape"}
+# The largest relative difference from onnxruntime that load_onnx takes as
+# the rounding of two float32 runs of one function (check_onnxruntime).
+_ONNXRUNTIME_TOLERANCE = 1e-4
+
+# Operations whose result depends on the lengths of the input's axes.
+_SHAPE_READING_OPS = {"Shape", "Size"}
 
 # onnx2torch errors the opset-upgrade shim knows how to recover from:
 # a missing per-opset converter, or a node-name collision left behind by
@@ -40,14 +54,25 @@ def _is_upgradeable_conversion_error(exc) -> bool:
 
 
 def _simplify(onnx_model):
-    """Constant-fold/simplify via onnx-simplifier under a fixed input
-    shape (dynamic dims -> 1). Returns the original model unchanged on
-    any failure."""
+    """Constant-fold/simplify via onnx-simplifier with the batch axis of
+    the first input fixed to 1. Returns the original model unchanged on any
+    failure of the simplifier.
+
+    Raises:
+        UnsupportedError: The model reads the shape of its input and an
+            axis other than the batch axis is symbolic: a fold would fix
+            the length of that axis.
+    """
+    inp = onnx_model.graph.input[0]
+    dims = inp.type.tensor_type.shape.dim
+    reads_shape = {n.op_type for n in onnx_model.graph.node} & _SHAPE_READING_OPS
+    if reads_shape and any(d.dim_value <= 0 for d in list(dims)[1:]):
+        raise UnsupportedError(
+            f"the model computes with the shape of its input ({sorted(reads_shape)}) and input "
+            f"{inp.name!r} has a symbolic axis other than the batch axis; fix that axis in "
+            f"the file")
     try:
-        import onnxsim
-        inp = onnx_model.graph.input[0]
-        shape = [d.dim_value if d.dim_value > 0 else 1
-                 for d in inp.type.tensor_type.shape.dim]
+        shape = [d.dim_value if d.dim_value > 0 else 1 for d in dims]
         simplified, ok = onnxsim.simplify(
             onnx_model, overwrite_input_shapes={inp.name: shape})
         if ok:
@@ -71,78 +96,409 @@ def _fold_shape_subgraph(onnx_model):
     return onnx_model
 
 
+def _zeros_like_input(model: nn.Module, input_shape: tuple) -> torch.Tensor:
+    """One input of zeros with a batch axis, in the floating type and on the
+    device of the model's first floating parameter or buffer (float32 on the
+    CPU for a model without one)."""
+    first = next((t for t in itertools.chain(model.parameters(), model.buffers())
+                  if t.is_floating_point()), None)
+    if first is None:
+        return torch.zeros(1, *input_shape)
+    return torch.zeros(1, *input_shape, dtype=first.dtype, device=first.device)
+
+
+def _load_torchscript(path: Path) -> Optional[nn.Module]:
+    """The module of a file written by torch.jit.save, or None for any
+    other file."""
+    try:
+        return torch.jit.load(str(path), map_location='cpu')
+    except Exception:  # noqa: BLE001 - any other file
+        return None
+
+
 def load_pytorch(
     model_path: Optional[Union[str, Path]] = None,
     model: Optional[nn.Module] = None,
     input_shape: Optional[tuple] = None,
+    weights_only: bool = True,
 ) -> nn.Module:
     """
-    Load a PyTorch model.
+    Load a PyTorch model and return it in eval mode.
+
+    Three sources are read:
+
+    - `model` alone: the given module.
+    - `model` and `model_path`: the file holds a state dict, or a checkpoint
+      dict with the key 'state_dict', which is loaded into `model`.
+    - `model_path` alone: a TorchScript archive (torch.jit.save), or a
+      pickled module. Unpickling a module runs code from the file, so it
+      needs `weights_only=False`.
 
     Args:
-        model_path: Path to saved model (.pt or .pth file)
-        model: Pre-loaded PyTorch model
-        input_shape: Expected input shape for validation
+        model_path: Path to the saved file (.pt or .pth).
+        model: The module, or the architecture a state dict is loaded into.
+        input_shape: Shape of one input without the batch axis. When given,
+            the model is run once on zeros of that shape, in the model's own
+            floating type.
+        weights_only: Passed to torch.load. Set it to False only for a file
+            from a source you trust.
 
     Returns:
-        PyTorch model in eval mode
+        The model in eval mode. A given `model` is returned itself.
 
     Raises:
-        ValueError: If neither model_path nor model is provided
+        ValueError: Neither `model_path` nor `model` is given; the file
+            holds a state dict and no `model` is given; the file holds a
+            pickled module and `weights_only` is True; the model does not
+            take `input_shape`.
+        TypeError: `model`, or the object in the file, is not a module.
+        FileNotFoundError: `model_path` does not exist.
     """
-    if model is not None:
-        # Use provided model
-        loaded_model = model
-    elif model_path is not None:
-        # Load from file
+    if model is None and model_path is None:
+        raise ValueError("Either model_path or model must be provided")
+    if model is not None and not isinstance(model, nn.Module):
+        raise TypeError(f"model must be a torch.nn.Module, got {type(model).__name__}")
+    loaded_model = model
+    if model_path is not None:
         model_path = Path(model_path)
         if not model_path.exists():
             raise FileNotFoundError(f"Model file not found: {model_path}")
-
-        # Try loading as state dict or full model
-        try:
-            loaded_model = torch.load(model_path, map_location='cpu')
-            if isinstance(loaded_model, dict):
-                # It's a state dict, need model architecture
+        loaded_model = _load_torchscript(model_path) if model is None else model
+        if model is not None or loaded_model is None:
+            try:
+                content = torch.load(model_path, map_location='cpu', weights_only=weights_only)
+            except Exception as e:
+                if weights_only:
+                    raise ValueError(
+                        f"{model_path} does not load with weights_only=True ({e}). A pickled "
+                        f"module needs weights_only=False, which runs code from the file: use "
+                        f"it only for a file from a source you trust") from e
+                raise
+            if model is not None:
+                if isinstance(content, dict) and isinstance(content.get('state_dict'), dict):
+                    content = content['state_dict']
+                if not isinstance(content, dict):
+                    raise TypeError(
+                        f"{model_path} holds a {type(content).__name__}, not a state dict to "
+                        f"load into the given model")
+                model.load_state_dict(content)
+            elif isinstance(content, dict):
                 raise ValueError(
-                    "Loaded a state dict but no model architecture provided. "
-                    "Please provide the model object."
-                )
-        except Exception as e:
-            raise RuntimeError(f"Failed to load model: {e}")
-    else:
-        raise ValueError("Either model_path or model must be provided")
+                    f"{model_path} holds a state dict; give the architecture as model= to "
+                    f"load it into")
+            elif not isinstance(content, nn.Module):
+                raise TypeError(f"{model_path} holds a {type(content).__name__}, not a module")
+            else:
+                loaded_model = content
 
-    # Set to eval mode
     loaded_model.eval()
 
-    # Validate input shape if provided
     if input_shape is not None:
         try:
             with torch.no_grad():
-                dummy_input = torch.randn(1, *input_shape)
-                loaded_model(dummy_input)
+                loaded_model(_zeros_like_input(loaded_model, tuple(input_shape)))
         except Exception as e:
             raise ValueError(f"Model failed with provided input_shape {input_shape}: {e}")
 
     return loaded_model
 
 
-def load_onnx(
-    onnx_path: Union[str, Path],
-) -> nn.Module:
+def _attributes(node) -> dict:
+    """The attributes of an ONNX node by name."""
+    return {a.name: helper.get_attribute_value(a) for a in node.attribute}
+
+
+def _resize_misread(node, attrs: dict, shape, constants: dict):
     """
-    Load an ONNX model and convert to PyTorch.
+    Why the converter loads an opset 11 or later Resize node as another map
+    than the file states, as a text; None when it loads the node's own map.
+
+    The converter keeps the interpolation mode and drops the two attributes
+    that say which input entry an output entry reads. Its nearest mode reads
+    entry x // factor, the rule 'asymmetric' with 'floor'. Another pair of
+    rules is the same map only where its index map is that block copy on
+    every resized axis, which needs the input shape and constant scales or
+    sizes to check. 'tf_crop_and_resize' reads a region of interest, which
+    the converter does not build.
 
     Args:
-        onnx_path: Path to ONNX model file
+        node: The Resize node.
+        attrs: Its attributes by name.
+        shape: The inferred shape of its input, 0 for an open axis, or None.
+        constants: The initializers of the graph by name.
+    """
+    def text(name, default):
+        value = attrs.get(name, default)
+        return value.decode() if isinstance(value, bytes) else value
+
+    def constant(position):
+        name = node.input[position] if len(node.input) > position else ''
+        value = constants.get(name)
+        return None if value is None or value.size == 0 else value
+
+    ctm = text('coordinate_transformation_mode', 'half_pixel')
+    nearest = text('nearest_mode', 'round_prefer_floor')
+    if ctm == 'tf_crop_and_resize':
+        return ("coordinate_transformation_mode 'tf_crop_and_resize' reads a region of "
+                "interest, which the converter does not build")
+    if text('mode', 'nearest') != 'nearest' or (ctm, nearest) == ('asymmetric', 'floor'):
+        return None
+    rules = f"coordinate_transformation_mode '{ctm}' with nearest_mode '{nearest}'"
+    if ctm not in COORDINATE_RULES or nearest not in NEAREST_RULES:
+        return f"{rules} cannot be compared with the converter's nearest rule"
+    scales, sizes = constant(2), constant(3)
+    if shape is None or (scales is None and sizes is None):
+        return (f"{rules}: without the input shape and constant scales or sizes the index "
+                f"map cannot be compared with the converter's nearest rule")
+    for axis, n_in in enumerate(shape):
+        if axis < 2:
+            continue                     # the converter resizes no batch or channel axis
+        if sizes is None and float(scales[axis]) == 1.0:
+            continue
+        if n_in <= 0:
+            return f"{rules}: axis {axis} of the input has no known length"
+        n_out = int(sizes[axis]) if sizes is not None else math.floor(n_in * float(scales[axis]))
+        if n_out == n_in:
+            continue
+        if n_out % n_in or not is_block_copy(ctm, nearest, n_out // n_in, n_in):
+            return (f"{rules} from {n_in} to {n_out} entries along axis {axis} reads other "
+                    f"input entries than the converter's nearest rule")
+    return None
+
+
+def _is_exact_float32_product(factor: float, values: np.ndarray) -> bool:
+    """True when factor times every value is a float32 number, so that the
+    product formed in float32 is the product in real arithmetic."""
+    exact = np.float64(np.float32(factor)) * values.astype(np.float64)
+    with np.errstate(over='ignore'):
+        return bool(np.array_equal(exact.astype(np.float32).astype(np.float64), exact))
+
+
+def _output_shape_is_the_pads(node, attrs: dict, shape, constants: dict) -> bool:
+    """True when the output_shape of a ConvTranspose asks for the size that
+    the node's pads give, so that a module built from the pads alone is the
+    node. ONNX derives the pads from output_shape and ignores the attribute
+    pads; the converter does the opposite."""
+    weight = constants.get(node.input[1]) if len(node.input) > 1 else None
+    kernel = list(attrs.get('kernel_shape', [] if weight is None else weight.shape[2:]))
+    n = len(kernel)
+    if not shape or n == 0 or len(shape) != n + 2 or min(shape[2:]) <= 0:
+        return False
+    strides = attrs.get('strides', [1] * n)
+    dilations = attrs.get('dilations', [1] * n)
+    output_padding = attrs.get('output_padding', [0] * n)
+    pads = attrs.get('pads', [0] * (2 * n))
+    wanted = list(attrs['output_shape'])[-n:]
+    for i in range(n):
+        total = (strides[i] * (shape[2 + i] - 1) + output_padding[i]
+                 + (kernel[i] - 1) * dilations[i] + 1 - wanted[i])
+        begin = total // 2 if attrs.get('auto_pad') == b'SAME_UPPER' else total - total // 2
+        if total < 0 or (begin, total - begin) != (pads[i], pads[n + i]):
+            return False
+    return True
+
+
+def _refuse_misread_nodes(onnx_model) -> None:
+    """Refuse a file with a node that the converter reads as another
+    operation than the file states, or builds into a module that cannot run.
+
+    The converter does not read some attributes and misreads a few legal
+    forms. A file that holds one would be verified as another network, so it
+    is refused here with the node named.
+
+    Raises:
+        UnsupportedError: The first such node.
+    """
+    graph = onnx_model.graph
+    opset = next((o.version for o in onnx_model.opset_import if o.domain in ('', 'ai.onnx')), 0)
+    constants = {i.name: numpy_helper.to_array(i) for i in graph.initializer}
+    for node in graph.node:
+        if node.op_type == 'Constant':
+            constants.update((node.output[0], numpy_helper.to_array(a.t))
+                             for a in node.attribute if a.name == 'value')
+
+    inferred = {}
+
+    def refuse(node, why):
+        raise UnsupportedError(
+            f"ONNX node {node.name or node.output[0]!r} ({node.op_type}, opset {opset}): {why}")
+
+    def shape_of(name):
+        """The inferred shape of a value, 0 for an axis left open; None
+        where shape inference gives no shape."""
+        if not inferred:
+            inferred[''] = None
+            try:
+                model = shape_inference.infer_shapes(onnx_model)
+            except Exception:  # noqa: BLE001 - no shapes; the checks that need one say so
+                return None
+            for value in itertools.chain(model.graph.input, model.graph.value_info,
+                                         model.graph.output):
+                if value.type.tensor_type.HasField('shape'):
+                    inferred[value.name] = [d.dim_value for d in value.type.tensor_type.shape.dim]
+        return inferred.get(name)
+
+    for node in graph.node:
+        op, attrs = node.op_type, _attributes(node)
+        second = node.input[1] if len(node.input) > 1 else ''
+        if op.startswith('Reduce') and op != 'ReduceSum' and opset >= 18 and second:
+            refuse(node, "the axes are given as an input, which the converter reads "
+                         "only for ReduceSum")
+        if op == 'ReduceSum' and opset >= 13 and not attrs.get('keepdims', 1) \
+                and not attrs.get('noop_with_empty_axes', 0) \
+                and (not second or (second in constants and constants[second].size == 0)):
+            refuse(node, "a reduction over every axis with keepdims=0 has no converter")
+        if op in ('ReduceMax', 'ReduceMin', 'ReduceProd') and not attrs.get('keepdims', 1):
+            axes = list(attrs.get('axes', []))
+            if len(axes) > 1 and (min(axes) < 0 or axes != sorted(set(axes))):
+                refuse(node, f"axes {axes} with keepdims=0 are reduced in the wrong order "
+                             f"by the converter; list them non-negative and ascending")
+        if op == 'AveragePool' and any(d != 1 for d in attrs.get('dilations', [])):
+            refuse(node, "the converter does not read dilations")
+        if op == 'Dropout' and len(node.input) > 2 and node.input[2] \
+                and not (node.input[2] in constants and not constants[node.input[2]].any()):
+            refuse(node, "training_mode is not the constant false: the node drops entries "
+                         "at random, and the converter loads it as the identity")
+        if op == 'Resize' and opset >= 11:
+            why = _resize_misread(node, attrs, shape_of(node.input[0]), constants)
+            if why:
+                refuse(node, why)
+        if op == 'BatchNormalization' and attrs.get('training_mode', 0):
+            refuse(node, "training_mode=1 normalizes by the statistics of the batch, "
+                         "which is not a function of one input")
+        if op == 'ConvTranspose' and 'output_shape' in attrs \
+                and not _output_shape_is_the_pads(node, attrs, shape_of(node.input[0]), constants):
+            refuse(node, "the converter does not read output_shape, and the size it asks "
+                         "for is not the size the pads give; state the size by pads and "
+                         "output_padding")
+        if op == 'Split' and opset < 18 and 'split' not in attrs and not second:
+            shape, axis = shape_of(node.input[0]), attrs.get('axis', 0)
+            if shape and -len(shape) <= axis < len(shape) and shape[axis] % len(node.output):
+                refuse(node, f"an axis of length {shape[axis]} cannot be split into "
+                             f"{len(node.output)} equal outputs")
+        if op == 'Pad' and opset < 11 and attrs.get('value', 0.0) != 0.0:
+            refuse(node, "the converter does not read the constant 'value' of this opset")
+        if op == 'Gemm':
+            for name, position in (('alpha', 1), ('beta', 2)):
+                factor = attrs.get(name, 1.0)
+                operand = node.input[position] if len(node.input) > position else ''
+                if factor == 1.0 or not operand:
+                    continue
+                values = constants.get(operand)
+                if values is None or values.dtype != np.float32 \
+                        or not _is_exact_float32_product(factor, values):
+                    refuse(node, f"{name}={factor} times the stored "
+                                 f"{'weight' if position == 1 else 'bias'} is not a float32 "
+                                 f"number, and the converter rounds the product")
+
+    produced = {name: node for node in graph.node for name in node.output}
+    outputs = [o.name for o in graph.output]
+    for name in outputs:
+        node = produced.get(name)
+        if node is None:
+            raise UnsupportedError(
+                f"ONNX graph output {name!r} is a graph input or an initializer, which the "
+                f"converter cannot return")
+        if len(node.output) > 1 and outputs != list(node.output):
+            refuse(node, f"the graph outputs {outputs} are not this node's outputs "
+                         f"{list(node.output)} in its order, and the converter returns the "
+                         f"node's whole tuple")
+
+
+# The floating input types an ONNX model can declare, as numpy types.
+_ORT_INPUT_TYPES = {'tensor(float)': np.float32, 'tensor(double)': np.float64,
+                    'tensor(float16)': np.float16}
+
+
+def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
+                             n_points: int = 4, seed: int = 0) -> float:
+    """
+    The largest difference between a loaded module and onnxruntime on
+    random inputs of the file.
+
+    Each input is drawn uniformly from [-1, 1) in the shape and the type
+    the file declares, a symbolic axis taken as 1. The module and
+    onnxruntime (CPU, one thread) run on the same inputs.
+
+    Args:
+        onnx_path: The ONNX file the module was loaded from.
+        model: The module load_onnx returned for it.
+        n_points: Number of random inputs.
+        seed: Seed of the random inputs.
 
     Returns:
-        PyTorch model (if backend='pytorch')
+        The largest absolute difference of an output entry, divided by the
+        largest absolute onnxruntime output of that input or by 1 when that
+        is smaller. Infinity when the two return outputs of different
+        sizes or one returns a value that is not finite where the other
+        does not.
 
-    Note:
-        Requires onnx and onnx2torch packages.
-        Install with: pip install onnx onnx2torch
+    Raises:
+        UnsupportedError: An input of the file is not a floating tensor.
+    """
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    session = ort.InferenceSession(str(onnx_path), options, providers=['CPUExecutionProvider'])
+    inputs = session.get_inputs()
+    for declared in inputs:
+        if declared.type not in _ORT_INPUT_TYPES:
+            raise UnsupportedError(
+                f"input {declared.name!r} of {onnx_path} has type {declared.type}; the "
+                f"comparison draws floating inputs only")
+    rng = np.random.default_rng(seed)
+    worst = 0.0
+    for _ in range(n_points):
+        feeds = {declared.name: rng.uniform(-1.0, 1.0, [d if isinstance(d, int) and d > 0 else 1
+                                                        for d in declared.shape]
+                                            ).astype(_ORT_INPUT_TYPES[declared.type])
+                 for declared in inputs}
+        expected = np.concatenate([np.asarray(out, dtype=np.float64).ravel()
+                                   for out in session.run(None, feeds)])
+        with torch.no_grad():
+            returned = model(*[torch.from_numpy(feeds[declared.name]) for declared in inputs])
+        if isinstance(returned, torch.Tensor):
+            returned = (returned,)
+        got = np.concatenate([out.double().numpy().ravel() for out in returned])
+        if got.shape != expected.shape or not np.array_equal(np.isfinite(got), np.isfinite(expected)):
+            return float('inf')
+        finite = np.isfinite(expected)
+        if finite.any():
+            scale = max(1.0, float(np.max(np.abs(expected[finite]))))
+            worst = max(worst, float(np.max(np.abs(got[finite] - expected[finite]))) / scale)
+    return worst
+
+
+def load_onnx(
+    onnx_path: Union[str, Path],
+    check_onnxruntime: bool = False,
+) -> nn.Module:
+    """
+    Load an ONNX model and convert it to a PyTorch module in eval mode.
+
+    The file is checked by onnx, refused when it holds a node the converter
+    is known to misread, and converted. Two steps change the graph before
+    the conversion and leave its function as it is: a subgraph that
+    computes shapes is folded to constants with the batch axis fixed to 1,
+    and quantize and dequantize nodes over constants are folded into
+    initializers. A file of an opset the converter has no rule for is
+    converted to opset 13 first.
+
+    Args:
+        onnx_path: Path to the ONNX file.
+        check_onnxruntime: Compare the loaded module with onnxruntime on
+            random inputs (compare_with_onnxruntime) and refuse a module
+            that differs by more than float32 rounding. Off by default.
+
+    Returns:
+        The module, in eval mode. Its `meta['onnx_input_shape']` is the
+        input shape the file declares (None for an open axis), or None for
+        a file with several inputs.
+
+    Raises:
+        FileNotFoundError: The file does not exist.
+        UnsupportedError: A node the converter misreads or has no rule for.
+        ModelError: With check_onnxruntime, a module that differs from
+            onnxruntime.
     """
     onnx_path = Path(onnx_path)
     if not onnx_path.exists():
@@ -151,6 +507,10 @@ def load_onnx(
     # Load ONNX model
     onnx_model = onnx.load(str(onnx_path))
     onnx.checker.check_model(onnx_model)
+    _refuse_misread_nodes(onnx_model)
+    initializers = {init.name for init in onnx_model.graph.initializer}
+    declared = [tuple(d.dim_value if d.dim_value > 0 else None for d in value.type.tensor_type.shape.dim)
+                for value in onnx_model.graph.input if value.name not in initializers]
 
     # Transformer-style models (vit) compute reshape/transpose targets
     # with Shape / ConstantOfShape ops that the set-based reach cannot
@@ -178,7 +538,6 @@ def load_onnx(
         if not _is_upgradeable_conversion_error(exc):
             raise
         try:
-            from onnx import version_converter
             upgraded = version_converter.convert_version(
                 onnx_model, _ONNX2TORCH_TARGET_OPSET)
         except Exception as up_exc:  # noqa: BLE001
@@ -193,6 +552,17 @@ def load_onnx(
         # Constants, then retry the conversion.
         pytorch_model = convert(_simplify(upgraded))
     pytorch_model.eval()
+    # The input shape the file declares, None for an open axis. The reach
+    # reads it for the tensor an input set stands for.
+    pytorch_model.meta['onnx_input_shape'] = declared[0] if len(declared) == 1 else None
+
+    if check_onnxruntime:
+        difference = compare_with_onnxruntime(onnx_path, pytorch_model)
+        if not difference <= _ONNXRUNTIME_TOLERANCE:
+            raise ModelError(
+                f"the module loaded from {onnx_path} differs from onnxruntime by {difference:.3g} "
+                f"(relative, on random inputs), more than {_ONNXRUNTIME_TOLERANCE:g}: the "
+                f"conversion does not compute the file's function")
 
     return pytorch_model
 
@@ -206,10 +576,14 @@ def get_model_summary(model: nn.Module, input_shape: tuple) -> dict:
         input_shape: Input shape (excluding batch dimension)
 
     Returns:
-        Dictionary with model information
+        Dictionary with one entry per module that ran: its input and output
+        shapes, its parameter count and whether its weight is trainable.
+        The model is run once in eval mode on zeros of its own floating
+        type; its training flags are as before on return.
     """
     summary = OrderedDict()
     hooks = []
+    was_training = [module for module in model.modules() if module.training]
 
     def register_hook(module):
         """Register a forward hook on a module to capture shape info."""
@@ -234,16 +608,17 @@ def get_model_summary(model: nn.Module, input_shape: tuple) -> dict:
         if not isinstance(module, nn.Sequential) and not isinstance(module, nn.ModuleList):
             hooks.append(module.register_forward_hook(hook))
 
-    # Register hooks
+    # The forward runs in eval mode, so that it changes no running statistic;
+    # the hooks go and the modes come back also when it raises.
     model.apply(register_hook)
-
-    # Run forward pass
-    with torch.no_grad():
-        dummy_input = torch.randn(1, *input_shape)
-        model(dummy_input)
-
-    # Remove hooks
-    for h in hooks:
-        h.remove()
+    model.eval()
+    try:
+        with torch.no_grad():
+            model(_zeros_like_input(model, tuple(input_shape)))
+    finally:
+        for h in hooks:
+            h.remove()
+        for module in was_training:
+            module.training = True
 
     return dict(summary)

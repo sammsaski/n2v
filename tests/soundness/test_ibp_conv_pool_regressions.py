@@ -17,9 +17,8 @@ Each test is derived from a false-UNSAT repro:
   overhanging window differently, so such a layer is refused.
 - Conv / conv-transpose / avgpool reach rounded the float64 set to
   float32, which moved the set by more than the float64-level padding.
-- BatchNorm fusion, MaxPool and Pad: fusion changed the network (a shared
-  BN, a Sequential or conv subclass with its own forward) or crashed (no
-  gamma/beta, no running statistics); every reach that carried lp_solver
+- BatchNorm, MaxPool and Pad: a BatchNorm without gamma and beta or
+  without running statistics crashed; every reach that carried lp_solver
   raised at the first MaxPool; the approx MaxPool star started its new
   variable at the smallest lower bound; pad_star_exact / pad_zono_exact reached any
   pad (a -inf or non-zero constant, reflect, a channel pad) as zero
@@ -736,7 +735,7 @@ def test_ibp_keeps_exact_zero_bounds_exact():
 
 
 # ---------------------------------------------------------------------------
-# MaxPool padding and BatchNorm fusion
+# MaxPool padding and BatchNorm
 # ---------------------------------------------------------------------------
 
 def test_maxpool_padding_is_never_the_max():
@@ -784,137 +783,11 @@ def test_maxpool_star_refuses_windows_it_does_not_build(kw):
         assert (out[0].height, out[0].width) == (2, 2)
 
 
-class _ConvUsedTwice(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.conv = nn.Conv2d(1, 1, 1)
-        self.bn = nn.BatchNorm2d(1)
-
-    def forward(self, x):
-        c = self.conv(x)
-        return torch.flatten(self.bn(c) - c, 1)
-
-
-class _BnOnInput(nn.Module):
-    """conv and bn are registered next to each other, but bn normalizes x."""
-    def __init__(self):
-        super().__init__()
-        self.conv = nn.Conv2d(1, 1, 1)
-        self.bn = nn.BatchNorm2d(1)
-
-    def forward(self, x):
-        return torch.flatten(self.conv(x) + self.bn(x), 1)
-
-
-class _SharedBn(nn.Module):
-    """One BN module called after two different convs."""
-    def __init__(self):
-        super().__init__()
-        self.c1 = nn.Conv2d(1, 1, 1)
-        self.c2 = nn.Conv2d(1, 1, 1)
-        self.bn = nn.BatchNorm2d(1)
-
-    def forward(self, x):
-        return torch.flatten(self.bn(self.c2(torch.relu(self.bn(self.c1(x))))), 1)
-
-
-class _ReluBlock(nn.Sequential):
-    """A Sequential subclass with its own forward."""
-    def forward(self, x):
-        return torch.relu(super().forward(x))
-
-
-def _steep_conv():
-    """1x1 conv x -> 10 x: with the BN statistics drawn below, the BN output
-    changes sign over x in [-1, 1], so a dropped ReLU is detected."""
-    conv = nn.Conv2d(1, 1, 1)
-    with torch.no_grad():
-        conv.weight.fill_(10.0)
-        conv.bias.zero_()
-    return conv
-
-
-@pytest.mark.parametrize('make', [
-    _ConvUsedTwice, _BnOnInput, _SharedBn,
-    lambda: nn.Sequential(nn.Conv2d(1, 1, 1), nn.BatchNorm2d(1),
-                          nn.BatchNorm2d(1), nn.Flatten()),
-    lambda: _ReluBlock(_steep_conv(), nn.BatchNorm2d(1)),
-    lambda: nn.Sequential(_ReluBlock(_steep_conv(), nn.BatchNorm2d(1)),
-                          nn.Flatten())])
-def test_batchnorm_fusion_keeps_the_function(make):
-    """Fusion must not change the network: a conv whose output also feeds
-    another op, a BN registered after a conv it never follows, chained BNs
-    (the second must fuse into the already fused conv), a BN called after
-    two convs (fusing one pair turned the BN into an identity at the other
-    call), and a Sequential subclass that overrides forward (it was rebuilt
-    as a plain Sequential, at top level and nested)."""
-    from n2v.utils.model_preprocessing import fuse_batchnorm
-    torch.manual_seed(0)
-    model = make().eval()
-    with torch.no_grad():
-        for m in model.modules():
-            if isinstance(m, nn.BatchNorm2d):
-                m.running_mean.uniform_(-1, 1)
-                m.running_var.uniform_(0.5, 2)
-                m.weight.uniform_(0.5, 3)
-                m.bias.uniform_(-1, 1)
-    x = torch.linspace(-1, 1, 7).reshape(7, 1, 1, 1)
-    for m in (model, torch.fx.symbolic_trace(model)):
-        with torch.no_grad():
-            torch.testing.assert_close(fuse_batchnorm(m)(x), model(x))
-    if not isinstance(model, nn.Sequential):
-        return  # native torch add/sub have no reach rule
-    S = ImageStar.from_bounds(-np.ones((1, 1, 1)), np.ones((1, 1, 1)),
-                              height=1, width=1, num_channels=1)
-    out = NeuralNetwork(model).reach(S, method='approx')
-    lo = min(o.estimate_ranges()[0].min() for o in out)
-    hi = max(o.estimate_ranges()[1].max() for o in out)
-    with torch.no_grad():
-        y = model(x).numpy()
-    assert lo <= y.min() + 1e-6 and y.max() - 1e-6 <= hi
-
-
-class _DoubledConv(nn.Conv2d):
-    """A Conv2d subclass whose forward is not the stock one."""
-    def forward(self, x):
-        return 2.0 * super().forward(x)
-
-
-class _StandardizedConv(nn.Conv2d):
-    """Weight standardization through _conv_forward."""
-    def _conv_forward(self, x, weight, bias):
-        w = (weight - weight.mean()) / (weight.std() + 1e-5)
-        return super()._conv_forward(x, w, bias)
-
-
-class _ShiftedBn(nn.BatchNorm2d):
-    def forward(self, x):
-        return super().forward(x) + 1.0
-
-
-@pytest.mark.parametrize('conv_cls, bn_cls', [
-    (_DoubledConv, nn.BatchNorm2d), (_StandardizedConv, nn.BatchNorm2d),
-    (nn.Conv2d, _ShiftedBn)])
-def test_batchnorm_fusion_leaves_overriding_subclasses_alone(conv_cls, bn_cls):
-    """Fusion rebuilds the pair as a plain Conv2d from its parameters, which
-    dropped a subclass's own forward; such a pair must stay unfused."""
-    from n2v.utils.model_preprocessing import fuse_batchnorm
-    torch.manual_seed(0)
-    model = nn.Sequential(conv_cls(1, 2, 3), bn_cls(2), nn.Flatten()).eval()
-    with torch.no_grad():
-        model[1].running_mean.uniform_(-1, 1)
-        model[1].running_var.uniform_(0.5, 2)
-    x = torch.randn(4, 1, 5, 5)
-    with torch.no_grad():
-        torch.testing.assert_close(fuse_batchnorm(model)(x), model(x))
-
-
 def test_batchnorm_without_affine_or_running_stats():
-    """affine=False (no gamma/beta) fuses with gamma = 1, beta = 0; a BN
-    without running statistics normalizes by batch statistics even in eval
-    mode, so it is not fused and the reach refuses it. Both made fusion
-    raise a TypeError on None arithmetic."""
-    from n2v.utils.model_preprocessing import fuse_batchnorm, has_batchnorm
+    """Soundness test. A BatchNorm with affine=False (no gamma and beta) is
+    reached with gamma = 1 and beta = 0, and the result holds the model's
+    outputs. A BatchNorm without running statistics normalizes by batch
+    statistics even in eval mode, so the reach refuses it."""
     torch.manual_seed(0)
     model = nn.Sequential(nn.Conv2d(1, 2, 3), nn.BatchNorm2d(2, affine=False),
                           nn.ReLU(), nn.Flatten()).eval()
@@ -922,8 +795,6 @@ def test_batchnorm_without_affine_or_running_stats():
         model[1].running_mean.uniform_(-1, 1)
         model[1].running_var.uniform_(0.5, 2)
     x = torch.rand(20, 1, 4, 4)
-    with torch.no_grad():
-        torch.testing.assert_close(fuse_batchnorm(model)(x), model(x))
     S = ImageStar.from_bounds(np.zeros((4, 4, 1)), np.ones((4, 4, 1)),
                               height=4, width=4, num_channels=1)
     out = NeuralNetwork(model).reach(S, method='approx')
@@ -936,7 +807,6 @@ def test_batchnorm_without_affine_or_running_stats():
     batch_stats = nn.Sequential(
         nn.Conv2d(1, 2, 3), nn.BatchNorm2d(2, track_running_stats=False),
         nn.ReLU(), nn.Flatten()).eval()
-    assert has_batchnorm(fuse_batchnorm(batch_stats))
     with pytest.raises(NotImplementedError):
         NeuralNetwork(batch_stats).reach(S, method='approx')
 

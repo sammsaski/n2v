@@ -565,16 +565,6 @@ def test_torch_view_of_a_flat_set_into_a_convolution_box_is_refused():
         reach_model(model, flat_set("Box", lo, hi), "approx", "view/Conv Box")
 
 
-_KEYWORD_TARGET_DEFECT = (
-    "The torch view/reshape branch of the graph walker reads the target "
-    "shape from the positional arguments only: x.reshape(shape=(1, 5, 2, 3)) "
-    "or x.view(size=...) gives the target (), and _reshape_star raises "
-    "ValueError (Cannot reshape Star of dim 30 to shape ()) where torch "
-    "answers; on an ImageStar the target () flattens the set, and a following "
-    "Conv2d raises ValueError")
-
-
-@known_bug(7, _KEYWORD_TARGET_DEFECT, raises=ValueError)
 def test_torch_reshape_with_a_keyword_target_into_a_convolution():
     """``x.reshape(shape=(1, 5, 2, 3))``, the keyword spelling of the
     target, in the model of ``test_torch_view_of_a_flat_set_into_a_convolution``

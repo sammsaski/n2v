@@ -563,10 +563,6 @@ class ImageStar(ReachableSet):
         """
         return self.to_star().is_empty(lp_solver=lp_solver)
 
-    def is_empty_set(self, lp_solver: Optional[str] = None) -> bool:
-        """The older name of `is_empty`."""
-        return self.is_empty(lp_solver=lp_solver)
-
     def with_finite_predicate_box(self, *, lp_solver: Optional[str] = None) -> Tuple['ImageStar', bool]:
         """This set over a finite predicate box, or the proof that it is empty
         (Star.with_finite_predicate_box on the flat star).

@@ -824,14 +824,6 @@ def test_global_avgpool_on_a_flat_star_or_zono_is_refused(kind, entry):
 # --------------------------------------------------------------------------- #
 # A Reshape of a flat set in front of the pool                                  #
 # --------------------------------------------------------------------------- #
-_GP_RESHAPED = known_bug(
-    12, "an ONNX Reshape that feeds a GlobalAveragePool keeps a flat set "
-        "flat: the walker's list of spatial consumers (_SPATIAL_CONSUMERS) "
-        "names OnnxGlobalAveragePool, which load_onnx never builds, and not "
-        "OnnxGlobalAveragePoolWithKnownInputShape, which it always builds, "
-        "so the pool gets a flat Star, which reach_layer refuses with "
-        "NotImplementedError, where the torch network (view, then "
-        "AdaptiveAvgPool2d) is answered", raises=NotImplementedError)
 
 
 class _ViewThenPool(nn.Module):
@@ -847,7 +839,7 @@ class _ViewThenPool(nn.Module):
 
 
 @pytest.mark.parametrize("route", [
-    pytest.param("onnx-reshape", marks=_GP_RESHAPED), "torch-view"])
+    pytest.param("onnx-reshape"), "torch-view"])
 def test_global_avgpool_after_a_reshape_of_a_flat_set(tmp_path, route):
     """A flat Star of 30 entries given with ``input_shape`` (1, 30), reshaped
     to (1, 2, 3, 5) and pooled, as an ONNX Reshape then GlobalAveragePool

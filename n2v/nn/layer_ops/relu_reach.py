@@ -14,7 +14,8 @@ The rounding radius: ReLU has slope at most 1, so ReLU(x + e) lies within
 |e| of ReLU(x) in every entry. Every rule decides the phases on the stored
 set and returns sets that carry the rounding radius of their input, entry by
 entry, a zeroed entry included; the zonotope rule adds the rounding of its
-own arithmetic. A Box carries no radius.
+own arithmetic and keeps less in a zeroed entry (see `relu_zono_approx`). A
+Box carries no radius.
 """
 
 import logging
@@ -50,10 +51,6 @@ from n2v.sets._rounding import radius_after_scaling, widened
 from n2v.utils.ns_certificate import _add_dir, _mul_dir, outward_interval_slack
 
 logger = logging.getLogger(__name__)
-
-# The relaxations of the approximate star rule that solve LPs for some of the
-# crossing neurons, chosen by option relax_method.
-_RELAXED_METHODS = ('range', 'area', 'bound')
 
 # The values of option solver for the rule of a Hexatope or an Octatope.
 _PHASE_QUERIES = (None, 'lp')
@@ -327,33 +324,23 @@ def relu_star_approx(
             missing the star's enclosure drops them). Reads nothing else of
             `node`.
         options: Reads `lp_solver` (resolved first; LPs that decide a phase
-            use HiGHS, see `_bound_lp_solver`), `relax_factor` (in [0, 1]: 0
-            runs the exact rule, 1 solves no LP) and `relax_method` ('standard',
-            'range', 'area' or 'bound'; any other word gives 'standard').
-            Ignores the other fields, also when `relax_factor` is 0: the
-            exact rule then runs with the defaults of `verbose`, `parallel`
-            and `n_workers`.
+            use HiGHS, see `_bound_lp_solver`), `relax_method` ('standard',
+            'range', 'area' or 'bound') and, with the last three,
+            `relax_factor` (in (0, 1]; 1 solves no LP). Ignores the other
+            fields.
 
     Returns:
         One star per input star (an ImageStar for an ImageStar); a star of
-        dimension 0 unchanged. With `relax_factor` 0, the pieces of the
-        exact rule (`relu_star_exact`).
+        dimension 0 unchanged.
 
     Raises:
         ValueError: a crossing neuron has no finite end (a star whose
             predicate box is not finite; `with_finite_predicate_box` gives
-            it one), or `relax_factor` is outside [0, 1] for 'range', 'area'
-            or 'bound'.
+            it one).
     """
     lp_solver = resolve_lp_solver(options.lp_solver)
 
-    if options.relax_factor == 0.0:
-        # Only the solver and the bounds go on to the exact reach.
-        return relu_star_exact(layer, sets, node, RuleOptions(lp_solver=lp_solver))
-
     # Profiler: static neuron count, once per layer (no-op when disabled).
-    # (The relax_factor==0 branch above delegates to relu_star_exact, which
-    # records it; record here only for the genuinely-approximate path.)
     record_layer_neurons(sets)
 
     output_stars = []
@@ -362,7 +349,7 @@ def relu_star_approx(
         # Convert ImageStar to Star for 2D ReLU processing
         star_2d = star.to_star() if isinstance(star, ImageStar) else star
 
-        if options.relax_method in _RELAXED_METHODS:
+        if options.relax_method != 'standard':
             result = _relu_single_star_relaxed(star_2d, options.relax_factor, options.relax_method,
                                                lp_solver, node.bounds)
         else:
@@ -578,8 +565,12 @@ def _relu_single_zono(I: Zono) -> Zono:
     generator h for it. The rounding of s c + h and of s V is bounded and
     added to the rounding radius of the entry.
 
-    Every entry keeps the rounding radius of the input: ReLU moves no value
-    by more than it moves its argument.
+    A kept or a crossing entry keeps the rounding radius r of the input:
+    ReLU moves no value by more than it moves its argument. A zeroed entry
+    keeps max(u + r, 0), rounded up: the exact value is at most u + r, so
+    its ReLU lies that close to the stored 0. An entry that is inactive for
+    the exact values too thus hands no radius to the next layer, where the
+    weights would multiply it.
 
     Args:
         I: Input Zonotope
@@ -609,6 +600,7 @@ def _relu_single_zono(I: Zono) -> Zono:
     if inactive.any():
         new_c[inactive] = 0.0
         new_V[inactive, :] = 0.0
+        radius[inactive] = np.maximum(_add_dir(ubf[inactive], radius[inactive], 1.0), 0.0)
 
     ci = np.flatnonzero(crossing)
     if ci.size:

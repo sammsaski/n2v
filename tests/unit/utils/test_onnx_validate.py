@@ -19,12 +19,10 @@ import pytest
 import torch
 import torch.nn as nn
 from onnx import TensorProto, helper
-from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
 
 from n2v.sets import HalfSpace
 from n2v.utils.onnx_validate import (in_unsafe_region, make_onnx_forward,
                                      onnx_forward)
-from tests.known_bugs import known_bug
 
 
 @pytest.fixture(scope="module")
@@ -82,11 +80,13 @@ class TestInUnsafeRegion:
         assert not in_unsafe_region([0.5, 0.0], groups)
 
     def test_tolerance_boundary(self):
-        # y0 >= 0.5; a point 1e-5 short still counts unsafe at the default
-        # tol of 1e-4 (a permissive check; the VNN-COMP 2026 grader and the
-        # runner's sat gate use tol 0), but a point 1e-3 short does not.
+        # y0 >= 0.5. The default tolerance is 0, the grader's: a point 1e-5
+        # short is outside. A tolerance is a named argument: at 1e-4 that
+        # point counts as inside, and a point 1e-3 short does not.
         groups = [[HalfSpace(np.array([[-1.0]]), np.array([[-0.5]]))]]
-        assert in_unsafe_region([0.5 - 1e-5], groups)        # within 1e-4
+        assert in_unsafe_region([0.5], groups)
+        assert not in_unsafe_region([0.5 - 1e-5], groups)
+        assert in_unsafe_region([0.5 - 1e-5], groups, tol=1e-4)
         assert not in_unsafe_region([0.5 - 1e-3], groups, tol=1e-4)
 
 
@@ -251,30 +251,19 @@ class TestInUnsafeRegionRows:
 # The replay runs in the model's own precision
 # ---------------------------------------------------------------------------
 
-_FLOAT64_REPLAY = known_bug(
-    11, "onnx_forward and make_onnx_forward feed the witness to onnxruntime "
-        "as float32 whatever the model's input type, so a float64 (double) "
-        "ONNX model refuses it with InvalidArgument where its replay in "
-        "float64 is due; the runner loses the counterexample",
-    raises=InvalidArgument)
-
-
 @pytest.mark.parametrize("forward,elem", [
     pytest.param("onnx_forward", TensorProto.FLOAT, id="onnx_forward-float32"),
-    pytest.param("onnx_forward", TensorProto.DOUBLE, id="onnx_forward-float64",
-                 marks=_FLOAT64_REPLAY),
+    pytest.param("onnx_forward", TensorProto.DOUBLE, id="onnx_forward-float64"),
     pytest.param("make_onnx_forward", TensorProto.FLOAT,
                  id="make_onnx_forward-float32"),
     pytest.param("make_onnx_forward", TensorProto.DOUBLE,
-                 id="make_onnx_forward-float64", marks=_FLOAT64_REPLAY),
+                 id="make_onnx_forward-float64"),
 ])
 def test_the_replay_runs_in_the_models_own_precision(tmp_path, forward, elem):
     """Y = -X on a float32 and on a float64 (double) model, at x = (0.1,
     0.30000000000000004): the checker replays the file in its own precision,
     so the forward must return -float32(x) for the one and exactly -x for the
-    other. The float64 cases fail today with onnxruntime's InvalidArgument
-    (the witness is always fed as float32); the float32 cases are their
-    passing neighbours."""
+    other. Catches a witness fed as float32 whatever the file declares."""
     path = _save(tmp_path, f"neg{elem}", [helper.make_node("Neg", ["X"], ["Y"])],
                  [("X", [1, 2])], [("Y", [1, 2])], elem=elem)
     x = [0.1, 0.30000000000000004]

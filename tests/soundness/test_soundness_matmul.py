@@ -67,7 +67,6 @@ from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_star, flat_box,
                                 flat_set, image_set, pixel_box, reach_model,
                                 replay_onnx, replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
 
 # --------------------------------------------------------------------------- #
 # Constants and forms                                                           #
@@ -108,12 +107,6 @@ _FORMS = {
     "W(3,2)@x(2,2)": ((2, 2), _W32, "left", (3, 2)),
 }
 
-_LEFT_WITH_HEADS = known_bug(
-    7, "MatMul with a constant on the left and data with a leading axis longer "
-       "than one (W @ x, x of shape (1, heads, K, N), heads > 1) is mapped as "
-       "kron(W, I_{heads*N}) on the flat set instead of one copy of "
-       "kron(W, I_N) per head, which mixes the heads: model outputs escape "
-       "the result")
 
 _KINDS = ("Box", "Zono", "Star", "Star-row", "Hexatope", "Octatope")
 _ONE_MATMUL = [name for name in _FORMS
@@ -130,24 +123,19 @@ _BRANCH_FORMS = ("x(1,3)@W(3,3)", "x(2,3)@W(3,2)", "W(3,3)@x(3,1)",
 def _form_params(names):
     out = []
     for name in names:
-        marks = (_LEFT_WITH_HEADS,) if name == "W(2,3)@x(1,2,3,1)" else ()
-        out.append(pytest.param(name, marks=marks, id=name))
+        out.append(pytest.param(name, id=name))
     return out
 
 
 def _holds_params():
     """(form, kind) of the approx cells: every form on the constrained Star,
-    the branch forms on every other flat kind. The head-axis defect is
-    marked once, on the constrained Star (the same matrix reaches every
-    set-type branch)."""
+    the branch forms on every other flat kind."""
     out = []
     for name in _ONE_MATMUL:
         kinds = (("Box", "Zono", "Star-row", "Hexatope", "Octatope")
                  if name in _BRANCH_FORMS else ("Star-row",))
         for kind in kinds:
-            marks = ((_LEFT_WITH_HEADS,) if name == "W(2,3)@x(1,2,3,1)"
-                     else ())
-            out.append(pytest.param(name, kind, marks=marks,
+            out.append(pytest.param(name, kind,
                                     id=f"{name}-{kind}"))
     return out
 

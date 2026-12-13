@@ -50,6 +50,7 @@ import torch
 import torch.nn as nn
 from onnx import helper
 
+from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.conv_transpose2d_reach import (
     conv_transpose2d_star_exact, conv_transpose2d_zono_exact)
 from n2v.nn.layer_ops.dispatcher import reach_layer
@@ -878,11 +879,6 @@ def _onnx_convt_with(tmp_path, name, out_hw, **attrs):
     return path, out_chw
 
 
-_OUTPUT_SHAPE_IGNORED = known_bug(
-    23, "the vendored onnx2torch converter never reads the output_shape "
-        "attribute of an ONNX ConvTranspose, so load_onnx builds the layer "
-        "of the default output size and the reach answers for it: the "
-        "result stores 6 x 11 where onnxruntime outputs 7 x 12 (LOAD-10)")
 
 
 @pytest.mark.parametrize("attrs,out_hw", [
@@ -890,7 +886,6 @@ _OUTPUT_SHAPE_IGNORED = known_bug(
     pytest.param(dict(strides=[2, 2], output_shape=[6, 11]), (6, 11),
                  id="output-shape-of-the-default-size"),
     pytest.param(dict(strides=[2, 2], output_shape=[7, 12]), (7, 12),
-                 marks=_OUTPUT_SHAPE_IGNORED,
                  id="output-shape-one-larger")])
 def test_onnx_conv_transpose_attributes_hold_every_onnxruntime_output(
         tmp_path, attrs, out_hw):
@@ -908,8 +903,13 @@ def test_onnx_conv_transpose_attributes_hold_every_onnxruntime_output(
     path, out_chw = _onnx_convt_with(tmp_path, "convt_attrs", out_hw, **attrs)
     lo, hi = pixel_box(2, 3, 5, seed=8)
     what = f"ONNX ConvTranspose with {attrs or 'no attributes'}"
-    result = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
-                         "exact", what)
+    try:
+        model = load_onnx(path)
+    except UnsupportedError:   # refused at load
+        if out_hw != (7, 12):
+            pytest.fail(f"{what}: refused, although the pads give the size asked for")
+        return
+    result = reach_model(model, image_set("ImageStar", lo, hi), "exact", what)
     assert_covered(result, replay_onnx(path, samples(lo, hi), [1, 2, 3, 5]),
                    what, out_chw=out_chw)
 

@@ -90,7 +90,7 @@ def verify_refine_input_crown(
     mode is deep-copied and switched to eval mode first, and the caller's
     model is never modified. A non-finite predicate box is finitized first,
     as in ``verify_refine``; an input set reported empty returns UNSAT only
-    when ``Star.is_empty_set`` confirms the emptiness, and UNKNOWN otherwise.
+    when ``Star.is_empty`` confirms the emptiness, and UNKNOWN otherwise.
     If the predicate box cannot be finitized at all (the finitizer raises
     ``ValueError``, e.g. an unconfirmed-infeasible polytope), the result is
     UNKNOWN.

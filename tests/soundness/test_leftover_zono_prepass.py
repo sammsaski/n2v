@@ -19,9 +19,6 @@ Flatten (torch module, function, ONNX), on the sequential walker, the
 traced graph walker and ONNX files. A recorded bound moves one ulp
 outward for any positive allowance, so a share only shows where the row
 cancels to about 0 (or is a point whose allowance would be exactly 0).
-Known defect marked here: ROUND-11 on routes its registry row does not
-list (a traced ``x.flatten(1)`` or ``x.view``, and the ``nn.Sequential``
-that ``load_onnx`` builds for a Conv with unequal pads).
 """
 
 import itertools
@@ -33,11 +30,11 @@ import torch
 import torch.fx as fx
 import torch.nn as nn
 
+from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.sets import Box, ImageStar, Star, Zono
 from n2v.utils.bounds_precomputation import (
-    _convert_to_zono, _zono_sequential, compute_intermediate_bounds,
+    _convert_to_zono, compute_intermediate_bounds,
 )
-from tests.known_bugs import known_bug
 
 
 def _q(v):
@@ -262,7 +259,11 @@ def test_deep_net_margin_stays_small():
     x0 = np.linspace(0, 1, 20).reshape(-1, 1)
     S = Star.from_bounds(x0 - 1e-3, x0 + 1e-3)
     pre = compute_intermediate_bounds(net, S, method='zono')
-    raw = _zono_sequential(net, _convert_to_zono(S)[0], None)
+    raw, sets = {}, [_convert_to_zono(S)]
+    for i, layer in enumerate(net):
+        if isinstance(layer, nn.ReLU):
+            raw[i] = tuple(end.reshape(-1, 1) for end in sets[0]._stored_bounds())
+        sets = reach_layer(layer, sets, method='approx')
     assert pre.keys() == raw.keys()
     for k in pre:
         assert np.all(pre[k][0] <= raw[k][0]) and np.all(pre[k][1] >= raw[k][1])
@@ -506,20 +507,10 @@ def test_conv_and_flatten_allowances_follow_the_rows(flatten, walker,
                               f"Flatten {flatten}, {walker}, {kind}")
 
 
-def _round11(route):
-    return known_bug(
-        7, f"ROUND-11: the zonotope pre-pass carries no rounding allowance "
-           f"through {route}, which the graph walk runs without reporting "
-           f"it as a layer, and records the ReLU behind it unwidened: the "
-           f"real input -2^-60 lies below the recorded [0, 0]")
-
-
 @pytest.mark.parametrize('flatten', [
     pytest.param('function', id='torch.flatten'),
-    pytest.param('method', id='x.flatten', marks=_round11(
-        "a traced tensor method x.flatten(1)")),
-    pytest.param('view', id='x.view', marks=_round11(
-        "a traced x.view(x.size(0), -1)")),
+    pytest.param('method', id='x.flatten'),
+    pytest.param('view', id='x.view'),
 ])
 def test_traced_flatten_spellings_carry_the_allowance(flatten):
     """:func:`_cancel_net` traced, its Flatten spelled as ``torch.flatten``
@@ -542,10 +533,7 @@ def test_traced_flatten_spellings_carry_the_allowance(flatten):
 
 @pytest.mark.parametrize('pads', [
     pytest.param((0, 0, 0, 0), id='equal-pads-conv'),
-    pytest.param((0, 0, 0, 1), id='unequal-pads-sequential',
-                 marks=_round11("the nn.Sequential (pad, Conv2d) that "
-                                "load_onnx builds for a Conv with unequal "
-                                "pads")),
+    pytest.param((0, 0, 0, 1), id='unequal-pads-sequential'),
 ])
 def test_onnx_conv_with_padding_carries_the_allowance(pads, tmp_path):
     """The convolution of :func:`_cancel_net` as an ONNX file, then Relu:

@@ -34,6 +34,10 @@ class NodeInputs:
             name.
         arguments: The arguments of the call that are not tensors, by name.
         bounds: Bounds of the node's input from the bounds pass, or None.
+        dtype: The floating type of the network, 'float32' or 'float64',
+            when all its parameters and buffers share one; None when they
+            do not or the caller does not know it. A rule reads it where
+            the network writes a constant of its own into the tensor.
     """
 
     operands: Tuple = ()
@@ -41,6 +45,41 @@ class NodeInputs:
     constants: Mapping[str, Any] = field(default_factory=dict)
     arguments: Mapping[str, Any] = field(default_factory=dict)
     bounds: Any = None
+    dtype: Optional[str] = None
+
+
+# The relaxations of the approximate ReLU rule of a star.
+RELAX_METHODS = ('standard', 'range', 'area', 'bound')
+
+
+def check_relaxation(relax_method: str, relax_factor: Optional[float]) -> None:
+    """
+    Refuse relaxation options that the approximate ReLU rule cannot read.
+
+    Args:
+        relax_method: One of RELAX_METHODS.
+        relax_factor: None with 'standard'; a number in (0, 1] with 'range',
+            'area' or 'bound'.
+
+    Raises:
+        ValueError: An unknown relax_method; a factor given with 'standard',
+            which never reads it; no factor, or one that is no number in
+            (0, 1], with 'range', 'area' or 'bound'.
+    """
+    if relax_method not in RELAX_METHODS:
+        raise ValueError(f"relax_method must be one of {RELAX_METHODS}, got {relax_method!r}")
+    if relax_method == 'standard':
+        if relax_factor is not None:
+            raise ValueError(
+                f"relax_factor={relax_factor!r} has no meaning with relax_method='standard', "
+                f"which solves no LP; give it with 'range', 'area' or 'bound'")
+        return
+    if isinstance(relax_factor, bool) or not isinstance(relax_factor, (int, float)) \
+            or not 0.0 < relax_factor <= 1.0:
+        raise ValueError(
+            f"relax_method={relax_method!r} needs relax_factor in (0, 1], the share of the "
+            f"crossing neurons relaxed without an LP; got {relax_factor!r}. For the exact rule "
+            f"at a layer, give that layer the method 'exact'")
 
 
 @dataclass(frozen=True)
@@ -54,9 +93,13 @@ class RuleOptions:
             choice to the settings.
         n_workers: Number of worker processes; None leaves the choice to the
             settings.
-        relax_factor: Share of the crossing neurons that the approximate
-            ReLU rule of a star relaxes without an LP, between 0 and 1.
-        relax_method: Which crossing neurons that rule relaxes first.
+        relax_method: How the approximate ReLU rule of a star bounds the
+            crossing neurons: 'standard' from the interval estimate alone,
+            'range', 'area' or 'bound' with LP bounds for a share of them,
+            ranked by that measure.
+        relax_factor: With 'range', 'area' or 'bound', the share of the
+            crossing neurons relaxed without an LP, in (0, 1]. None with
+            'standard', which solves no LP.
         solver: The range query that the ReLU rule of a Hexatope or an
             Octatope uses to decide the side of a neuron; None for the
             interval estimate.
@@ -70,8 +113,11 @@ class RuleOptions:
     lp_solver: Optional[str] = None
     parallel: Optional[bool] = None
     n_workers: Optional[int] = None
-    relax_factor: float = 0.5
+    relax_factor: Optional[float] = None
     relax_method: str = 'standard'
     solver: Optional[str] = None
     ranges: str = 'estimate'
     verbose: bool = False
+
+    def __post_init__(self):
+        check_relaxation(self.relax_method, self.relax_factor)

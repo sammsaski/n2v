@@ -143,7 +143,7 @@ def _finite_input_star(input_star, lp_solver, who):
     # the vacuous UNSAT needs the confirmed emptiness check
     # (check_feasibility -> confirm_infeasible).
     try:
-        confirmed = input_star.is_empty_set(lp_solver=lp_solver)
+        confirmed = input_star.is_empty(lp_solver=lp_solver)
     except LPFailure:
         confirmed = False
     if confirmed:
@@ -201,7 +201,7 @@ def verify_refine(
         input_star: input set (a Star over the flattened input). A non-finite
             predicate box is finitized first (exact-LP bounds over the
             predicate polytope). An input set reported empty returns UNSAT
-            only when ``Star.is_empty_set`` confirms the emptiness, and
+            only when ``Star.is_empty`` confirms the emptiness, and
             UNKNOWN otherwise; with highspy installed that includes every
             genuinely empty star with an infinite box entry, because the
             confirmation never certifies such a system (see

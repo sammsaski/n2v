@@ -208,10 +208,6 @@ def test_adaptive_average_pooling_without_an_output_size_is_refused(kind):
 # --------------------------------------------------------------------------- #
 # "exact" on an operation that has no exact rule                                #
 # --------------------------------------------------------------------------- #
-_EXACT_IS_A_RELAXATION = known_bug(
-    18, "method='exact' runs the over-approximating rule of an operation "
-        "that has no exact one and returns it as the exact result",
-    raises=DID_NOT_RAISE)
 
 # op: (nodes, initializers, input tensor shape, reach keywords)
 _NO_EXACT_RULE = {
@@ -235,7 +231,6 @@ _NO_EXACT_RULE = {
 
 
 @pytest.mark.parametrize("op", sorted(_NO_EXACT_RULE))
-@_EXACT_IS_A_RELAXATION
 def test_exact_refuses_an_operation_with_no_exact_rule(tmp_path, op):
     """Each graph returns one Star under "exact" today, the same enclosure
     "approx" returns. The name "exact" states a guarantee the result does not
@@ -250,7 +245,6 @@ def test_exact_refuses_an_operation_with_no_exact_rule(tmp_path, op):
 
 @pytest.mark.parametrize("layer", [nn.Sigmoid(), nn.Tanh(), nn.Softmax(dim=-1)],
                          ids=["Sigmoid", "Tanh", "Softmax"])
-@_EXACT_IS_A_RELAXATION
 def test_exact_refuses_a_layer_with_no_exact_rule(layer):
     """Replaces ``test_exact_warns_and_uses_approx`` (unit Sigmoid and Tanh)
     and ``test_exact_falls_back_to_approx`` (soundness Sigmoid and Tanh),
@@ -348,14 +342,7 @@ def test_cast_refuses_or_is_sound(tmp_path, to, kind):
 # --------------------------------------------------------------------------- #
 # "exact" on a set type that has no exact rules                                 #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("kind", [
-    pytest.param(kind, marks=known_bug(
-        16, "reach_pytorch_model refuses method='exact' on a set type with no "
-            "exact rules with ValueError ('... only supports approx'); the "
-            "settled refusal of an unsupported combination is "
-            "NotImplementedError (UnsupportedError naming 'approx', DESIGN "
-            "section 7)", raises=ValueError))
-    for kind in ("Zono", "Box", "Hexatope")])
+@pytest.mark.parametrize("kind", ["Zono", "Box", "Hexatope"])
 def test_exact_on_a_set_type_without_exact_rules_is_refused(tmp_path, kind):
     """The model entry checks the method against the set type before the
     graph walk, in one branch for Zono (an ImageZono is a Zono), one for Box

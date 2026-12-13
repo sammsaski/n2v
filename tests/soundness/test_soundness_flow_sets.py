@@ -396,8 +396,9 @@ def test_flow_reach_calibrates_on_a_held_out_sample_of_the_input_box(route, ell)
         model = _RecordingModule()
         pset = flow_reach(model, box, cfg)
     else:
-        model = _RecordingModule()
-        pset = NeuralNetwork(model).reach(box, method="flow_matching", config=cfg)
+        net = NeuralNetwork(_RecordingModule())
+        pset = net.reach(box, method="flow_matching", config=cfg)
+        model = net.model   # the module the wrapper analyzes records the calls
 
     x_tr, y_tr = _batch(model.calls, cfg.n_train, "training")
     x_ca, y_ca = _batch(model.calls, cfg.m, "calibration")

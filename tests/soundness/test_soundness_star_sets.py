@@ -14,7 +14,7 @@ every LP; the CVXPY solvers stop inside the range and are marked in
 setting, stored state bounds that are stale, a star unbounded in one
 direction, an empty point star, constant entries, and the approx and exact
 ReLU that read them through ``reach_layer`` and the model entry;
-``is_empty_set``, ``contains``, ``sample``, star_vertices of n2v.sets.plot,
+``is_empty``, ``contains``, ``sample``, star_vertices of n2v.sets.plot,
 ``to_image_star`` (alone and consumed by ReLU then a pooling layer) and
 ``__repr__``; and ``Star.with_finite_predicate_box``. The input stars cover a
 box star with a zero-width coordinate, a star with binding rows that are not
@@ -671,7 +671,7 @@ def test_intersect_half_space_is_the_exact_cut(name):
 
 @pytest.mark.parametrize("offset, empty", [(0.0, False), (-0.25, True)],
                          ids=["touching", "beyond"])
-def test_intersect_half_space_of_a_point_star_then_is_empty_set(offset,
+def test_intersect_half_space_of_a_point_star_then_is_empty(offset,
                                                                  empty):
     """A point star cut by a half-space through the point (margin 0) is the
     point, not empty; cut by one a quarter beyond it, it is empty. This is
@@ -683,7 +683,7 @@ def test_intersect_half_space_of_a_point_star_then_is_empty_set(offset,
     H[0, 2], H[0, 5] = 1.0, -0.5
     g = np.array([float(Q.dot(Q.vector(H[0]), exact.q[0])) + offset])
     result = star.intersect_half_space(H, g)
-    assert result.is_empty_set() is empty
+    assert result.is_empty() is empty
     if not empty:
         assert_holds_exact(result, exact.vertices(), "touching cut")
 
@@ -1293,7 +1293,7 @@ def test_estimate_query_without_a_box_solves_on_highs_under_a_global_cvxpy_solve
 
 
 # --------------------------------------------------------------------------- #
-# is_empty_set                                                                  #
+# is_empty                                                                  #
 # --------------------------------------------------------------------------- #
 _EIGHTH = 2.0 ** -19
 
@@ -1326,8 +1326,8 @@ EMPTINESS = {
 
 
 @pytest.mark.parametrize("case", list(EMPTINESS))
-def test_is_empty_set_answers_as_the_exact_feasibility(case):
-    """``Star.is_empty_set`` is True exactly when the predicate polytope has
+def test_is_empty_answers_as_the_exact_feasibility(case):
+    """``Star.is_empty`` is True exactly when the predicate polytope has
     no point, decided here in rationals. A wrong True is a false UNSAT: a
     sliver of width about 2e-6 (with generators of 2^20) and a thin band
     away from the origin are not empty, a point on the boundary of its row
@@ -1354,7 +1354,7 @@ def test_is_empty_set_answers_as_the_exact_feasibility(case):
         truth = any(v < 0 for v in b)
     if truth is not expected:
         pytest.fail(f"test data: case {case} is labelled empty={expected}")
-    assert star.is_empty_set() is expected, case
+    assert star.is_empty() is expected, case
 
 
 # --------------------------------------------------------------------------- #

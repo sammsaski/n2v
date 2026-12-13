@@ -328,12 +328,6 @@ def test_tanh_on_a_hexatope_or_octatope_is_refused(kind, method):
                     method)
 
 
-@known_bug(
-    18, "reach_layer with method='exact' on a Zono (or an ImageZono) runs "
-        "the Tanh interval rule and returns it with no warning, although a "
-        "zonotope is not the image of a zonotope under Tanh (registry "
-        "REACH-8, the Zono lane of REACH-4)",
-    raises=DID_NOT_RAISE)
 def test_tanh_exact_on_a_zono_is_refused():
     """``method="exact"`` on the coupled Zono through ``reach_layer``: Tanh
     has no exact rule, so the call must raise ``NotImplementedError``. The

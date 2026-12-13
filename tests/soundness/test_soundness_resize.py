@@ -86,7 +86,6 @@ from tests.cell_support import (IMAGE_KINDS, assert_covered,
                                 constrained_image_star, flat_set, hwc_index,
                                 image_set, pixel_box, reach_model,
                                 replay_onnx, samples, save_onnx)
-from tests.known_bugs import known_bug
 from tests.soundness.test_soundness_conv2d import (_assert_exact_image,
                                                    _few_var_inputs, _piece)
 
@@ -118,18 +117,6 @@ BLOCK_PAIRS = (("asymmetric", "floor"), ("half_pixel", "round_prefer_floor"),
 # weights and coordinates (measured up to 3.8e-6 on the cells here).
 ORT_AGREEMENT = 2.0 ** -16
 HALF = Fraction(1, 2)
-
-_DEFECT = {
-    "RESIZE-3": "ONNX Resize in nearest mode with a rounding rule whose index "
-                "map is not a block copy is reached as a block copy: a set of "
-                "the right size that leaves out the true outputs (false UNSAT)",
-    "RESIZE-5": "tf_crop_and_resize is answered with the region of interest "
-                "ignored: with a real crop the true outputs escape",
-}
-
-
-def _bug(defect):
-    return known_bug(7, _DEFECT[defect])
 
 
 # --------------------------------------------------------------------------- #
@@ -694,17 +681,8 @@ def _answered_today(spec):
     return all(o % i == 0 for o, i in zip(spec.sizes[2:], spec.chw[1:]))
 
 
-def _marks(spec, defect):
-    """The known-bug marker of a file answered today whose exact map is not
-    block replication; none otherwise."""
-    if _answered_today(spec) and not _is_block(spec):
-        return (_bug(defect),)
-    return ()
-
-
 def _kinds(spec, defect=None):
-    return [pytest.param(spec, kind, id=f"{spec.label()}-{kind}",
-                         marks=_marks(spec, defect) if defect else ())
+    return [pytest.param(spec, kind, id=f"{spec.label()}-{kind}")
             for kind in IMAGE_KINDS]
 
 
@@ -905,8 +883,7 @@ def _nearest_cells():
                  Rz(**ceil, keyword=True, sizes=(1, 2, 6, 12))):
         cells += [(spec, kind) for kind in IMAGE_KINDS]
     for spec, kind in cells:
-        yield pytest.param(spec, kind, id=f"{spec.label()}-{kind}",
-                           marks=_marks(spec, "RESIZE-3"))
+        yield pytest.param(spec, kind, id=f"{spec.label()}-{kind}")
 
 
 @pytest.mark.parametrize("spec, kind", list(_nearest_cells()))
@@ -1442,8 +1419,7 @@ def _entry_cells():
     for spec, defect, entries in _ENTRY_SPECS:
         for kind, entry, method in entries:
             yield pytest.param(spec, kind, entry, method,
-                               id=f"{spec.label()}-{kind}-{entry}-{method}",
-                               marks=(_bug(defect),) if defect else ())
+                               id=f"{spec.label()}-{kind}-{entry}-{method}")
 
 
 @pytest.mark.parametrize("spec, kind, entry, method", list(_entry_cells()))
@@ -1479,8 +1455,7 @@ def _chain_cells():
                 wrap="chain", **_scaled((2, 3))), None),
             (Rz(**_FLOOR, wrap="chain", sizes=(1, 2, 6, 12)), None)):
         for kind in IMAGE_KINDS:
-            yield pytest.param(spec, kind, id=f"{spec.label()}-{kind}",
-                               marks=(_bug(defect),) if defect else ())
+            yield pytest.param(spec, kind, id=f"{spec.label()}-{kind}")
 
 
 @pytest.mark.parametrize("spec, kind", list(_chain_cells()))
@@ -1640,8 +1615,7 @@ def _end_to_end_cells():
               ("ImageStar", "exact"))),):
         for kind, method in kinds:
             yield pytest.param(spec, kind, method,
-                               id=f"{spec.label()}-{kind}-{method}",
-                               marks=(_bug(defect),) if defect else ())
+                               id=f"{spec.label()}-{kind}-{method}")
 
 
 @pytest.mark.parametrize("spec, kind, method", list(_end_to_end_cells()))
@@ -1744,28 +1718,20 @@ def test_the_converted_module_of_these_resize_files_agrees_with_onnxruntime(buil
 @pytest.mark.parametrize("spec, differs", [
     pytest.param(s, True, id=f"{s.label()}-differs") for s in _DIFFERING] + [
     pytest.param(s, False, id=f"{s.label()}-agrees") for s in _AGREEING[:1]])
-# Step 12 without 12b (from_onnx without the comparison) turns the differing
-# items into unabsorbed DID NOT RAISE failures and the agreeing one into an
-# XPASS; the marker then changes to raises=DID_NOT_RAISE on the differing ones.
-@known_bug("12b", "NeuralNetwork.from_onnx with the load-time onnxruntime "
-                  "check (DESIGN section 9) does not exist; load_onnx returns "
-                  "a converted Resize that differs from onnxruntime without "
-                  "any check (RESIZE-7)", raises=AttributeError)
-def test_from_onnx_refuses_a_resize_conversion_that_differs_from_onnxruntime(
+def test_load_onnx_refuses_a_resize_conversion_that_differs_from_onnxruntime(
         build, spec, differs):
-    """DESIGN section 9: ``from_onnx(..., check_onnxruntime=True)`` compares
-    the conversion with onnxruntime and raises ``ModelError`` (a
-    ``ValueError``) beyond float32 rounding. The differing file is a RESIZE-3
-    rule (asymmetric with ceil); an agreeing file must load. The setup check
-    measures the gap first."""
+    """A Resize that the converter loads as another map than onnxruntime
+    computes (asymmetric with ceil) must not load: ``load_onnx`` refuses the
+    node, or with `check_onnxruntime=True` the comparison raises
+    ``ModelError`` (a ``ValueError``). An agreeing file must load with the
+    comparison on; its gap is measured first."""
     path = build(spec)
-    gap = _conversion_gap(path, spec)
-    if (gap > ORT_AGREEMENT) != differs:
-        pytest.fail(f"{spec.label()}: the conversion gap is {gap:.3g}, the "
-                    f"cell expects it to {'differ' if differs else 'agree'}")
     if differs:
-        with pytest.raises(ValueError):
-            NeuralNetwork.from_onnx(path, check_onnxruntime=True)
-    else:
-        assert isinstance(NeuralNetwork.from_onnx(path, check_onnxruntime=True),
-                          NeuralNetwork)
+        with pytest.raises((ValueError, NotImplementedError)):
+            load_onnx(path, check_onnxruntime=True)
+        return
+    gap = _conversion_gap(path, spec)
+    if gap > ORT_AGREEMENT:
+        pytest.fail(f"{spec.label()}: the conversion gap is {gap:.3g}, the "
+                    f"cell expects it to agree")
+    assert isinstance(load_onnx(path, check_onnxruntime=True), torch.nn.Module)

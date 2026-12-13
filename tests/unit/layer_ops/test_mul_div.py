@@ -149,10 +149,13 @@ class TestMulImageStar:
         ub = np.ones((2, 3, 2))
         istar = ImageStar.from_bounds(lb, ub, height=2, width=3, num_channels=2)
 
-        # Scale per channel: [2.0, -0.5]
+        # Scale per channel: [2.0, -0.5]. The walk broadcasts a constant by
+        # its shape before the helper, so a (C, 1, 1) constant arrives with
+        # one value per entry, in (C, H, W) order.
         scale = np.array([2.0, -0.5])
+        full = np.broadcast_to(scale.reshape(2, 1, 1), (2, 2, 3)).reshape(-1)
 
-        result = _mul_sets_by_constant([istar], scale)
+        result = _mul_sets_by_constant([istar], full)
         out = result[0]
 
         assert isinstance(out, ImageStar)
@@ -289,10 +292,12 @@ class TestMulImageZono:
         V = np.array([[0.1, 0.0], [0.2, 0.0], [0.0, 0.1], [0.0, 0.2]])
         iz = ImageZono(c, V, height=2, width=1, num_channels=2)
 
-        # Scale per channel
+        # Scale per channel, one value per entry in (C, H, W) order, as the
+        # walk hands a (C, 1, 1) constant over.
         scale = np.array([3.0, -1.0])
+        full = np.broadcast_to(scale.reshape(2, 1, 1), (2, 2, 1)).reshape(-1)
 
-        result = _mul_sets_by_constant([iz], scale)
+        result = _mul_sets_by_constant([iz], full)
         out = result[0]
 
         assert isinstance(out, ImageZono)

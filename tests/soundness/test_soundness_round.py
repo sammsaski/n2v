@@ -678,22 +678,11 @@ def test_rounding_between_two_convolutions_covers_onnxruntime(tmp_path, op):
 # --------------------------------------------------------------------------- #
 # The exact method through reach_layer                                          #
 # --------------------------------------------------------------------------- #
-_EXACT_ZONO_IS_THE_RELAXATION = known_bug(
-    18, "reach_layer with method='exact' on a Zono or an ImageZono runs the "
-        "rounding relaxation (one error generator per entry) and returns it "
-        "under the name exact: the Zono lane of the dispatcher does not read "
-        "the method (REACH-8); "
-        "the model entry refuses 'exact' on a Zono")
-_EXACT_BOX_IS_ITS_BOUNDING_BOX = known_bug(
-    18, "reach_layer with method='exact' on a Box does not read the method "
-        "and returns the box of the rounded ends, which holds the points "
-        "between the integers that no input reaches (REACH-8, as for Linear "
-        "and Softmax); the model entry refuses 'exact' on a Box")
 
 
 @pytest.mark.parametrize("kind", [
-    pytest.param("Zono", marks=_EXACT_ZONO_IS_THE_RELAXATION),
-    pytest.param("Box", marks=_EXACT_BOX_IS_ITS_BOUNDING_BOX),
+    pytest.param("Zono"),
+    pytest.param("Box"),
     "Box of one value per coordinate"])
 def test_exact_rounding_through_reach_layer_refuses_or_is_the_image(kind):
     """DESIGN: 'exact' is exact up to float64 rounding or raises.

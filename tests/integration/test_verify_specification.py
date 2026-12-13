@@ -208,7 +208,7 @@ class TestVerifySpecificationEdgeCases:
 
         This is a critical edge case: intersect_half_space may return a Star object,
         but that Star represents an empty/infeasible set. The verification should
-        check is_empty_set() and treat it as UNSAT (verified).
+        check is_empty() and treat it as UNSAT (verified).
 
         This test addresses the bug found in ACAS Xu verification where all
         intersections were infeasible but verification returned UNKNOWN instead of UNSAT.

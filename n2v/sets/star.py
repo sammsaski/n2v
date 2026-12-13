@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 from n2v.sets._membership import independent_generators, points_as_rows, proven_outside
 from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows,
                                      finite_predicate_box)
-from n2v.sets._rounding import (AffineMapRounding, abs_times, radius_after_sum,
-                                sum_rounding_error, widened)
+from n2v.sets._rounding import (AffineMapRounding, abs_times, abs_times_stacked,
+                                radius_after_sum, sum_rounding_error, widened)
 from n2v.sets.base import ReachableSet, affine_operands, float64_copy, next_token
 from n2v.sets.volume import VolumeEstimate, star_volume
 
@@ -37,7 +37,8 @@ from n2v.utils import lpsolver
 from n2v.utils.lpsolver import (LPBound, LPFailure, solve_lp, check_feasibility, solve_lp_batch,
                                  _bound_lp_solver, _outward_lp_ranges)
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
-from n2v.utils.ns_certificate import _add_dir, outward_spec_rows, rounded_sum_error
+from n2v.utils.ns_certificate import (_add_dir, _add_dir_scalar, outward_spec_rows,
+                                      rounded_sum_error)
 
 from n2v.config import get_n_workers, resolve_lp_solver, should_use_parallel
 
@@ -356,7 +357,7 @@ class Star(ReachableSet):
             return []
         W, b = affine_operands(W, b, stars[0].dim, finite=True)
         rounding = AffineMapRounding(W, b)
-        images = []
+        new_Vs = []
         for position, star in enumerate(stars):
             if star.dim != W.shape[1]:
                 raise ValueError(
@@ -372,11 +373,42 @@ class Star(ReachableSet):
                     new_V[:, 0] += b
             if not np.all(np.isfinite(new_V)):
                 raise ValueError("The image of the star under this map has an entry that overflows")
-            magnitude, weight = star._term_magnitude()
-            radius = rounding.radius(magnitude, weight, star.rounding_radius)
-            images.append(Star._trusted(new_V, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                                        rounding_radius=radius, token=star.token))
-        return images
+            new_Vs.append(new_V)
+        # The radii of all images in one pass: a layer maps many small stars.
+        magnitudes, weights = Star._term_magnitudes(stars)
+        radii = rounding.radius_each(magnitudes, weights,
+                                     np.column_stack([star.rounding_radius for star in stars]))
+        return [Star._trusted(new_V, star.C, star.d, star.predicate_lb, star.predicate_ub,
+                              rounding_radius=radii[:, j].copy(), token=star.token)
+                for j, (star, new_V) in enumerate(zip(stars, new_Vs))]
+
+    @staticmethod
+    def _term_magnitudes(stars: List['Star']) -> Tuple[np.ndarray, np.ndarray]:
+        """_term_magnitude() of every star of a list of one dimension, as
+        (T, weights): column j of T and weights[j] belong to star j. Stars
+        with the same number of predicate variables and a finite reach of
+        each share one pass."""
+        T = np.empty((stars[0].dim, len(stars)))
+        weights = np.ones(len(stars))
+        solver = resolve_lp_solver(None)
+        reaches, groups = {}, {}
+        for j, star in enumerate(stars):
+            if star.nVar == 0:
+                T[:, j] = np.abs(star.V[:, 0])
+                continue
+            lb, ub, _, _ = star._box_for_bounds(solver)
+            reach = np.maximum(np.abs(lb), np.abs(ub))
+            if not np.all(np.isfinite(reach)):
+                T[:, j], weights[j] = star._term_magnitude()
+                continue
+            reaches[j] = reach
+            weights[j] = 1.0 + float(np.sum(reach))
+            groups.setdefault(star.nVar, []).append(j)
+        for members in groups.values():
+            V = np.stack([stars[j].V for j in members])
+            reach = np.stack([reaches[j] for j in members])
+            T[:, members] = abs_times_stacked(V[:, :, 1:], reach, np.abs(V[:, :, 0])).T
+        return T, weights
 
     def _term_magnitude(self) -> Tuple[np.ndarray, float]:
         """What the rounding of an operation on this star scales with, as
@@ -818,8 +850,8 @@ class Star(ReachableSet):
 
         # SOUNDNESS: the sum with the center is rounded outward. Rounded to
         # nearest it can land inside the exact range.
-        return (np.float64(_add_dir(xmin_val, self.V[index, 0], -1.0)),
-                np.float64(_add_dir(xmax_val, self.V[index, 0], 1.0)))
+        return (np.float64(_add_dir_scalar(xmin_val, self.V[index, 0], -1.0)),
+                np.float64(_add_dir_scalar(xmax_val, self.V[index, 0], 1.0)))
 
     def get_min(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
@@ -848,7 +880,7 @@ class Star(ReachableSet):
             return None
 
         # Add the center, rounded outward (see get_range)
-        return np.float64(_add_dir(xmin, self.V[index, 0], -1.0))
+        return np.float64(_add_dir_scalar(xmin, self.V[index, 0], -1.0))
 
     def get_max(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
@@ -877,7 +909,7 @@ class Star(ReachableSet):
             return None
 
         # Add the center, rounded outward (see get_range)
-        return np.float64(_add_dir(xmax, self.V[index, 0], 1.0))
+        return np.float64(_add_dir_scalar(xmax, self.V[index, 0], 1.0))
 
     def get_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
                    n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
@@ -1010,8 +1042,8 @@ class Star(ReachableSet):
                 failed.append(i)
             else:
                 # The center is added with outward rounding (see get_range)
-                lb[i] = _add_dir(xmin_val, self.V[i, 0], -1.0)
-                ub[i] = _add_dir(xmax_val, self.V[i, 0], 1.0)
+                lb[i] = _add_dir_scalar(xmin_val, self.V[i, 0], -1.0)
+                ub[i] = _add_dir_scalar(xmax_val, self.V[i, 0], 1.0)
 
         if failed:
             # LP failed for these dimensions, use estimates
@@ -1261,10 +1293,6 @@ class Star(ReachableSet):
                 return True
         return not check_feasibility(A=A, b=b, lb=star.predicate_lb, ub=star.predicate_ub,
                                      lp_solver=solver)
-
-    def is_empty_set(self, lp_solver: Optional[str] = None) -> bool:
-        """The older name of `is_empty`."""
-        return self.is_empty(lp_solver=lp_solver)
 
     def _is_cut_off_point(self) -> bool:
         """Whether a star with no predicate variable is empty.

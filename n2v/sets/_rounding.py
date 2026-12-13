@@ -116,6 +116,23 @@ def abs_times(W: np.ndarray, x: np.ndarray, plus: Optional[np.ndarray] = None) -
     return _upper(_row_sums(np.abs(W), x, plus), n, n if plus is None else n + 1)
 
 
+def abs_times_stacked(W: np.ndarray, x: np.ndarray, plus: np.ndarray) -> np.ndarray:
+    """abs_times for g matrices in one pass.
+
+    Args:
+        W: The matrices, (g, m, n), every entry finite
+        x: (g, n) numbers that are finite and not negative
+        plus: (g, m) finite numbers that are not negative
+
+    Returns:
+        An upper bound of |W_i| x_i + plus_i for each i, (g, m).
+    """
+    with np.errstate(over='ignore', invalid='ignore'):
+        value = (np.abs(W) @ x[:, :, None])[:, :, 0] + plus
+    n = W.shape[2]
+    return _upper(value, n, n + 1)
+
+
 def sum_rounding_error(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """|(a + b) - fl(a + b)| per entry: the rounding error of the float64
     sum, 0 where the sum is exact. The sum must be finite; an entry where it
@@ -245,6 +262,40 @@ class AffineMapRounding:
         spread = _row_sums(self._abs_W, radius) if np.any(radius) else None
         return radius_after_linear_map(scale, spread, self._terms, self._products, weight,
                                        self._biased)
+
+    def radius_each(self, magnitudes: np.ndarray, weights: np.ndarray,
+                    radii: np.ndarray) -> np.ndarray:
+        """radius() for several sets in one pass. A layer that maps many
+        small sets pays the array operations once, not once per set.
+
+        Args:
+            magnitudes: The term magnitudes, (n, k): one column per set
+            weights: The k weights
+            radii: The rounding radii, (n, k)
+
+        Returns:
+            The radii of the images, (m, k). Column j bounds what radius()
+            bounds for set j. Its sums are float64 sums of the same terms,
+            which the bound of a rounded sum covers in any order, so the two
+            can differ in the last place.
+        """
+        if not (np.all(np.isfinite(magnitudes)) and np.all(np.isfinite(radii))):
+            return np.column_stack([self.radius(magnitudes[:, j], float(weights[j]), radii[:, j])
+                                    for j in range(magnitudes.shape[1])])
+        terms, products = self._terms[:, None], self._products[:, None]
+        biased = None if self._biased is None else self._biased[:, None]
+        with np.errstate(over='ignore', invalid='ignore'):
+            scale = self._abs_W @ magnitudes
+            if self._abs_b is not None:
+                scale = scale + self._abs_b[:, None]
+        own = _own_rounding(scale, products, terms, biased, weights[None, :])
+        carried = radii.any(axis=0)
+        if not carried.any():
+            return own
+        with np.errstate(over='ignore', invalid='ignore'):
+            spread = self._abs_W @ radii
+        total = _add_dir(_upper(spread, products, terms), own, 1.0)
+        return np.where(carried[None, :], total, own)
 
 
 def radius_after_affine_map(W: np.ndarray, b: Optional[np.ndarray], magnitude: np.ndarray,

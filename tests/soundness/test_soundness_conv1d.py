@@ -647,12 +647,6 @@ def test_conv1d_on_boxes_holds_the_exact_hull_of_non_dyadic_data():
     assert_covered(result, replay_torch(layer, points, (1,) + cl), what)
 
 
-_EXACT_BOX_IS_ITS_BOUNDING_BOX = known_bug(
-    18, "reach_layer with method='exact' on a Box does not read the method "
-        "and returns the outward bounding box of the image, which is larger "
-        "than the image of a Conv1d whose outputs share input entries; the "
-        "model entry refuses 'exact' on a Box before any layer (REACH-8, as "
-        "for Linear and Softmax)")
 
 # Boxes of a (2, 2) tensor whose ends are -1, 0 and 1: with dyadic weights
 # every product is exact, and so is every bound of the Box rule on an output
@@ -663,7 +657,7 @@ _UNIT_BOXES = ((np.array([0.0, -1.0, -1.0, 0.0]), np.array([1.0, 0.0, 0.0, 1.0])
 
 @pytest.mark.parametrize("weights", [
     "per-entry",
-    pytest.param("mixing", marks=_EXACT_BOX_IS_ITS_BOUNDING_BOX)])
+    pytest.param("mixing")])
 def test_exact_conv1d_on_a_box_refuses_or_is_the_image(weights):
     """DESIGN section 2, rule 4: 'exact' is exact up to float64 rounding or
     raises. ``reach_layer(nn.Conv1d, boxes, 'exact')``: a refusal
@@ -979,18 +973,10 @@ class _ConvOnAReshapedBatch(nn.Module):
         return self.conv(x.view(*self.shape)).view(1, -1)
 
 
-_BATCH_READ_AS_ONE_SIGNAL = known_bug(
-    7, "a view or Reshape to (2, -1, L) in front of a Conv1d makes a batch of "
-       "two; the reshape rule takes the 2 as the batch axis of one sample and "
-       "the -1 absorbs it, so the Conv1d kernel reads both batch items as one "
-       "signal of length dim / in_channels and convolves across them: every "
-       "torch output lies outside, on Star, Zono and Box and through an ONNX "
-       "Reshape alike (GRAPH-23; a target without -1 raises "
-       "ValueError instead)")
 
 
 @pytest.mark.parametrize("shape", [
-    pytest.param((2, -1, 3), marks=_BATCH_READ_AS_ONE_SIGNAL,
+    pytest.param((2, -1, 3),
                  id="batch-of-two"),
     pytest.param((1, -1, 6), id="batch-of-one")])
 def test_conv1d_on_a_batch_made_by_a_view_refuses_or_holds_every_torch_output(

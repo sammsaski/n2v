@@ -3,7 +3,7 @@
 import numpy as np
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
-from n2v.nn.reach import _split_set
+from tests.cell_support import split_of_set
 
 
 class TestSplitStarEven:
@@ -22,7 +22,7 @@ class TestSplitStarEven:
 
         star = Star(V, C, d, pred_lb, pred_ub)
 
-        chunks = _split_set(star, [2, 2], axis=0)
+        chunks = split_of_set(star, [2, 2], axis=0)
 
         assert len(chunks) == 2
 
@@ -52,7 +52,7 @@ class TestSplitStarUneven:
         ub = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
         star = Star.from_bounds(lb, ub)
 
-        chunks = _split_set(star, [2, 3], axis=0)
+        chunks = split_of_set(star, [2, 3], axis=0)
 
         assert len(chunks) == 2
         assert chunks[0].dim == 2
@@ -72,7 +72,7 @@ class TestSplitStarThreeChunks:
         ub = lb + 1.0
         star = Star.from_bounds(lb, ub)
 
-        chunks = _split_set(star, [2, 2, 2], axis=0)
+        chunks = split_of_set(star, [2, 2, 2], axis=0)
 
         assert len(chunks) == 3
         for i, chunk in enumerate(chunks):
@@ -93,7 +93,7 @@ class TestSplitZono:
                       [0.0, 0.2]])
         zono = Zono(c, V)
 
-        chunks = _split_set(zono, [2, 2], axis=0)
+        chunks = split_of_set(zono, [2, 2], axis=0)
 
         assert len(chunks) == 2
 
@@ -117,7 +117,7 @@ class TestSplitBox:
         ub = np.array([[1.0], [2.0], [3.0], [4.0]])
         box = Box(lb, ub)
 
-        chunks = _split_set(box, [1, 3], axis=0)
+        chunks = split_of_set(box, [1, 3], axis=0)
 
         assert len(chunks) == 2
 
@@ -142,7 +142,7 @@ class TestSplitImageStarChannel:
         istar = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=4)
 
         # Split along channel axis (axis=2 in HWC)
-        chunks = _split_set(istar, [2, 2], axis=2)
+        chunks = split_of_set(istar, [2, 2], axis=2)
 
         assert len(chunks) == 2
 

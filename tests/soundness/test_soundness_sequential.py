@@ -201,21 +201,33 @@ def test_nested_sequential_through_the_model_entry(kind, method):
 # --------------------------------------------------------------------------- #
 # Options handed to the children                                                #
 # --------------------------------------------------------------------------- #
-def test_relax_factor_zero_reaches_the_relu_inside_a_sequential():
+def test_the_relaxation_options_reach_the_relu_inside_a_sequential():
     """``reach_layer(nn.Sequential(Linear, ReLU, Linear), sets, 'approx',
-    relax_factor=0)`` on four flat Stars (one with a binding row, three of a
-    split). At relaxation factor 0 the approx ReLU is the exact reach (its
-    docstring), so the result must be the exact image of the composition in
-    both directions. Catches a walk that does not hand its options to the
-    children, or that replaces the factor 0 by its default: the ReLU then
-    relaxes, and the returned sets hold points that no input reaches."""
+    relax_method='range', relax_factor=0.25)`` on four flat Stars (one with
+    a binding row, three of a split): the result must be, array for array,
+    what the three children give one after the other with the same options,
+    it must differ from the result with the default options, and it must
+    hold every output. Catches a walk that does not hand its options to the
+    children, or that replaces them by the defaults: the ReLU then relaxes
+    from the interval estimate alone."""
     model = _sequential("narrowing", relu=True).eval()
     sets, pieces, points = _flat_inputs("Star")
-    what = f"Sequential 'narrowing' on {len(sets)} x Star (approx, " \
-           f"relax_factor=0)"
-    result = reach_one_layer(model, sets, "approx", what, relax_factor=0.0)
-    exact, _ = _exact(model, pieces, (1, _N_IN))
-    _assert_holds_exact_image(result, exact, what, exact=True)
+    options = {"relax_method": "range", "relax_factor": 0.25}
+    what = f"Sequential 'narrowing' on {len(sets)} x Star (approx, {options})"
+    result = reach_one_layer(model, sets, "approx", what, **options)
+    by_hand = sets
+    for child in model:
+        by_hand = reach_one_layer(child, by_hand, "approx", what, **options)
+    default = reach_one_layer(model, sets, "approx", what)
+
+    def same(a, b):
+        return len(a) == len(b) and all(
+            np.array_equal(x.V, y.V) and np.array_equal(x.C, y.C)
+            and np.array_equal(x.d, y.d) for x, y in zip(a, b))
+    assert same(result, by_hand), f"{what}: not the children's result"
+    assert not same(result, default), (
+        f"{what}: the options change nothing here, so the cell cannot tell "
+        f"whether they reached the ReLU")
     assert_covered(result, replay_torch(model, points, (1, _N_IN)), what)
 
 

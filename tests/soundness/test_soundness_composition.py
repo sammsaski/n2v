@@ -55,9 +55,9 @@ from n2v.sets.image_star import ImageStar
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_image_star,
-                                flat_box, flat_set, image_set, pixel_box,
-                                reach_model, replay_onnx, samples, save_onnx)
-from tests.known_bugs import known_bug
+                                flat_box, flat_set, image_set,
+                                joins_as_approx, pixel_box, reach_model,
+                                replay_onnx, samples, save_onnx)
 
 
 def _i64(*values):
@@ -175,11 +175,10 @@ def test_exact_product_or_quotient_of_two_split_branches_holds_every_output(
     quotient. 128 onnxruntime outputs must be members of a returned set by
     LP. Catches a product or quotient that zips the two lists, keeps only
     the pairs of one reference piece, or drops the pieces of the second
-    operand. The result is not the exact image under method='exact'
-    (REACH-4, marked in ``test_soundness_set_arith_cells.py``); only
-    enclosure is checked. When PLAN step 18 makes method='exact' refuse a
-    product or quotient, this cell must move to the approximate method with
-    ``split_piecewise_linear=True``."""
+    operand. A product or quotient of two sets has no exact rule and a
+    plain method='exact' refuses it, so the cell names it as approx in
+    `layer_methods`, which keeps the pairing of the exact pieces; only
+    enclosure is checked."""
     shift = 4.0 if op == "Div" else 0.0
     nodes = [helper.make_node("MatMul", ["X", "WA"], ["a0"]),
              helper.make_node("Add", ["a0", "BA"], ["a1"]),
@@ -200,7 +199,7 @@ def test_exact_product_or_quotient_of_two_split_branches_holds_every_output(
                      out_type="DOUBLE")
     what = f"exact {op} ({order}) of two split branches"
     sets = reach_model(load_onnx(path), flat_set("Star", _LO3, _HI3), "exact",
-                       what)
+                       what, **joins_as_approx("exact", op))
     if len(sets) < 8:
         pytest.fail(f"{what}: {len(sets)} sets came back; the cell needs "
                     f"two operands split into several pieces each")
@@ -266,25 +265,6 @@ _ROUTES = {
     "flatten-axis1": ("Star", True, 1),
 }
 
-_SHAPE_3_SPLIT = known_bug(
-    12, "SHAPE-3: an ImageZono given without input_shape gets no tracked "
-        "tensor shape, so behind a Conv, a Flatten and a Reshape the Split "
-        "along an inner axis of the flat set takes the fallback that cuts "
-        "the rows as if the axis were the outermost one: 2 entries where "
-        "the output has 16")
-_SHAPE_3_SLICE = known_bug(
-    12, "SHAPE-3: an ImageZono given without input_shape gets no tracked "
-        "tensor shape, so behind a Conv, a Flatten and a Reshape the Slice "
-        "along an inner axis of the flat set takes the fallback that slices "
-        "only axis 0 of a flat set and returns it whole: 24 entries where "
-        "the output has 16")
-_SHAPE_8_SLICE = known_bug(
-    12, "SHAPE-8: an ONNX Flatten with axis 0 on the rank-4 input makes the "
-        "torch forward of the shape pass raise, so no tensor shape is "
-        "recorded although input_shape is given, and the Slice along an "
-        "inner axis of the flat set takes the fallback that slices only axis "
-        "0 of a flat set and returns it whole: 24 entries where the output "
-        "has 16 (a consumer the registry row does not list)")
 
 # (handler, route, marks). Left out, because a marked case exists elsewhere
 # for exactly that handler and route: split on no-input-shape
@@ -297,10 +277,10 @@ _ROUTE_CELLS = (
                           "softmax", "gather", "concat",
                           "constant-mul-over-width", "matmul-constant")
      for r in ("no-input-shape", "image-zono", "lost-record")]
-    + [("split", "input-shape", ()), ("split", "image-zono", _SHAPE_3_SPLIT),
+    + [("split", "input-shape", ()), ("split", "image-zono", ()),
        ("split", "image-star", ()),
-       ("slice", "image-zono", _SHAPE_3_SLICE), ("slice", "image-star", ()),
-       ("slice", "lost-record", _SHAPE_8_SLICE),
+       ("slice", "image-zono", ()), ("slice", "image-star", ()),
+       ("slice", "lost-record", ()),
        ("slice", "flatten-axis1", ()),
        ("constant-add-over-height", "input-shape", ()),
        ("constant-add-over-height", "image-zono", ()),
@@ -572,23 +552,10 @@ _IMAGE_JOINS = {
     "Div": lambda a, b: _div_sets([a], [b]),
     "Concat": lambda a, b: _concat_sets([[a], [b]], 2),
 }
-_CONCAT_STAR_ZONO = known_bug(
-    23, "_concat_sets of an ImageStar and an ImageZono hands the ImageZono to "
-        "_join_star_systems, which reads its nVar: AttributeError where a "
-        "refusal is due (latent: the graph walk never builds the pair)",
-    raises=AttributeError)
-_CONCAT_ZONO_STAR = known_bug(
-    23, "_concat_sets of an ImageZono and an ImageStar takes the ImageZono "
-        "branch and reshapes the ImageStar's four-dimensional basis as a "
-        "centre: numpy ValueError where a refusal is due (latent: the graph "
-        "walk never builds the pair)", raises=ValueError)
 
 
 @pytest.mark.parametrize("op,order", [
-    pytest.param(op, order, id=f"{op}-{order}",
-                 marks=([_CONCAT_STAR_ZONO] if (op, order) == (
-                     "Concat", "ImageStar-first") else
-                     [_CONCAT_ZONO_STAR] if op == "Concat" else []))
+    pytest.param(op, order, id=f"{op}-{order}")
     for op in _IMAGE_JOINS for order in ("ImageStar-first",
                                          "ImageZono-first")])
 def test_join_of_an_image_star_and_an_image_zono_is_refused(op, order):

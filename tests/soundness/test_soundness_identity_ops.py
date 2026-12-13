@@ -643,12 +643,7 @@ def test_dropout_with_training_mode_false_is_the_identity(tmp_path, kind):
 
 
 @pytest.mark.parametrize("kind", [
-    pytest.param(kind, marks=known_bug(
-        7, "an ONNX Dropout whose training_mode input is the constant True "
-           "drops entries at random and scales the rest by 1/(1-ratio), but "
-           "it loads as OnnxDropoutDynamic and the dispatcher passes it "
-           "through as the identity, so the outputs onnxruntime gives lie "
-           "outside the result"))
+    pytest.param(kind)
     for kind in ("Star", "Zono", "Box")])
 def test_dropout_with_training_mode_true_refuses_or_holds_every_mask(
         tmp_path, kind):

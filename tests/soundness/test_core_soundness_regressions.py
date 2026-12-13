@@ -284,13 +284,13 @@ def test_check_feasibility_confirms_a_default_infeasible(route, monkeypatch):
     # x0 + x1 <= -3 with x0, x1 >= -1: empty by a margin of 1
     assert lpmod.check_feasibility(A=A, b=np.array([-3.0, 1.0, 1.0]),
                                    **options) is False
-    # the public route: Star.is_empty_set on the same rows and box
+    # the public route: Star.is_empty on the same rows and box
     solver = options.get("lp_solver")
     for b, empty in ((np.array([[1.0], [1.0], [1.0]]), False),
                      (np.array([[-3.0], [1.0], [1.0]]), True)):
         S = Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), A, b,
                  options["lb"], options["ub"])
-        assert S.is_empty_set(lp_solver=solver) is empty, (route, empty)
+        assert S.is_empty(lp_solver=solver) is empty, (route, empty)
 
 
 def test_confirm_infeasible_checks_the_solver_certificate(monkeypatch):

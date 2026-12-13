@@ -59,9 +59,9 @@ from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_image_star,
                                 constrained_star, flat_box, flat_set,
-                                image_set, pixel_box, reach_model,
+                                image_set, joins_as_approx, pixel_box,
+                                reach_model,
                                 replay_onnx, replay_torch, samples, save_onnx)
-from tests.known_bugs import known_bug
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
 _KERNEL = {"Box": matmul_box_approx, "Zono": matmul_zono_approx,
@@ -848,7 +848,7 @@ def test_set_matmul_in_a_graph_holds_every_model_output(tmp_path, variant,
     what = (f"set @ set MatMul, {variant}, {'(2,3)@(3,4)' if wide else '(2,3)@(3,2)'}"
             f", {kind}, {method}")
     sets = reach_model(load_onnx(path), input_set, method, what,
-                       input_shape=(2, 3))
+                       input_shape=(2, 3), **joins_as_approx(method))
     assert_covered(sets, replay_onnx(path, points, (2, 3)), what)
 
 
@@ -893,7 +893,7 @@ def test_set_matmul_of_two_separately_split_operands_holds_every_model_output(
         input_set, points = flat_set(kind, lo, hi), samples(lo, hi)
     what = f"outer product of two separately split operands, {kind}, exact"
     sets = reach_model(load_onnx(path), input_set, "exact", what,
-                       input_shape=(1, 2))
+                       input_shape=(1, 2), **joins_as_approx("exact"))
     assert_covered(sets, replay_onnx(path, points, (1, 2)), what)
 
 
@@ -945,7 +945,7 @@ def test_set_matmul_with_its_input_subtracted_after_it_holds_every_model_output(
     lo, hi = 4 * lo, 4 * hi
     what = f"MatMul(X, X) - X on {kind}, {method}"
     sets = reach_model(load_onnx(path), flat_set(kind, lo, hi), method, what,
-                       input_shape=(2, 2))
+                       input_shape=(2, 2), **joins_as_approx(method))
     assert_covered(sets, replay_onnx(path, samples(lo, hi), (2, 2)), what)
 
 
@@ -1041,11 +1041,7 @@ def test_set_matmul_in_a_graph_refuses_a_set_type_it_has_no_kernel_for(
 # Routes without a tracked tensor shape, and a torch model                       #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("input_shape", [
-    pytest.param(None, id="no-input-shape", marks=known_bug(
-        12, "SHAPE-2: a flat set on a model whose input is (2, 3), with no "
-            "input_shape, is analysed as a (1, 6) tensor; Transpose then "
-            "gives (6, 1), and X @ Transpose(X) is answered with one entry "
-            "where the output has four")),
+    pytest.param(None, id="no-input-shape"),
     pytest.param((2, 3), id="input-shape"),
 ])
 def test_set_matmul_of_a_flat_set_without_a_tensor_shape_holds_every_output(

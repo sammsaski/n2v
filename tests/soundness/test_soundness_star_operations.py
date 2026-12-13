@@ -16,7 +16,7 @@ Covered, each with the promise checked:
   set; a cut row may be padded outward by the documented rounding term).
 - ``Star.convex_hull``: an outer hull, so every convex combination of member
   points of the two operands is in the result.
-- ``Star.is_empty_set``: True exactly when the predicate polytope is empty
+- ``Star.is_empty``: True exactly when the predicate polytope is empty
   (decided here in rationals), with the default and a named LP solver, and
   through ``verify_specification`` where a wrong True is a false UNSAT.
 - `Star.contains`: True for every member point and False for every point
@@ -530,7 +530,7 @@ def _point_star():
 @pytest.mark.parametrize("case", [
     "misses", "holds-all", "zero-row-holds", "zero-row-empties",
     "point-touching", "point-beyond"])
-def test_intersect_half_space_regimes_then_is_empty_set(case):
+def test_intersect_half_space_regimes_then_is_empty(case):
     """The cut-then-emptiness check that ``verify_specification`` makes, on
     the regimes of a cut: a half-space that misses the star (empty), one
     that holds all of it (the star itself, both directions), a row of zeros
@@ -555,7 +555,7 @@ def test_intersect_half_space_regimes_then_is_empty_set(case):
         g = np.array(g)
     result = star.intersect_half_space(H, g)
     cut = exact.cut(H, g)
-    assert result.is_empty_set() is cut.is_empty(), case
+    assert result.is_empty() is cut.is_empty(), case
     if not cut.is_empty():
         assert_holds(result, cut.vertices(), case)
         if case == "holds-all":
@@ -630,7 +630,7 @@ def test_convex_hull_refuses_what_it_cannot_build():
 
 
 # --------------------------------------------------------------------------- #
-# is_empty_set                                                                  #
+# is_empty                                                                  #
 # --------------------------------------------------------------------------- #
 _EIGHTH = 0.125
 
@@ -660,8 +660,8 @@ _EMPTINESS = {
 
 @pytest.mark.parametrize("solver", [None, "highs"])
 @pytest.mark.parametrize("case", list(_EMPTINESS))
-def test_is_empty_set_answers_as_the_exact_feasibility(case, solver):
-    """``Star.is_empty_set`` is True exactly when the predicate polytope has
+def test_is_empty_answers_as_the_exact_feasibility(case, solver):
+    """``Star.is_empty`` is True exactly when the predicate polytope has
     no point, decided here in rationals, with the default solver (the
     certified path) and a named one (a default solve confirmed by
     ``confirm_infeasible``). A wrong True is a false UNSAT: a sliver of
@@ -673,7 +673,7 @@ def test_is_empty_set_answers_as_the_exact_feasibility(case, solver):
     exact = Exact.of(*_EMPTINESS[case])
     star = exact.star()
     truth = exact.is_empty()
-    assert star.is_empty_set(lp_solver=solver) is truth, (case, truth)
+    assert star.is_empty(lp_solver=solver) is truth, (case, truth)
 
 
 def _linear_reach_and_touching_spec(margin):
@@ -697,7 +697,7 @@ def _linear_reach_and_touching_spec(margin):
 def test_verify_specification_decides_the_cut_of_a_reach_set(margin, verdict):
     """``verify_specification`` cuts each reach star by the unsafe
     half-space (``intersect_half_space``) and calls the cut empty
-    (``is_empty_set``). An unsafe region that touches the exact image of a
+    (``is_empty``). An unsafe region that touches the exact image of a
     Linear layer at one vertex is not disjoint from it (UNSAT would be
     false); one a quarter beyond it is (the cut and the emptiness check are
     exact). The input star's row removes its lower predicate corner.

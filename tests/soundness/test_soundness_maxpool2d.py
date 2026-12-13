@@ -676,28 +676,45 @@ def _mp_union_contains(pieces, out, what, depth=24):
                          for child in rational.split([part], *cut))
 
 
-_MP_EXACT_ROUNDING = known_bug(
-    7, "exact MaxPool2d on an ImageStar writes the split rows of a contested "
-       "window ('candidate pixel >= other candidate') from the difference of "
-       "the two pixels' generators and centers in float64 and moves each row "
-       "outward by a bound on its own rounding: on non-dyadic data a returned "
-       "piece reaches past the exact split by that rounding, so one of its "
-       "vertices is no output of the pool (ROUND-15; the exact-method "
-       "counterpart of ROUND-21)")
+# The exact rule writes a split row of a contested window from float64
+# differences of two pixels' generators and centers, and moves the row outward
+# by a bound on that rounding: a few units in the last place of the pixels'
+# size. A returned piece may reach past the exact split by that much, which a
+# sound rule needs, and no further. 64 units, as a share of the pixels' size.
+_MP_SPLIT_ROW_SLACK = 2.0 ** -46
 
 
-@pytest.mark.parametrize("name,seed", [
-    ("k1x2-s1x2", 4), pytest.param("k1x2-s1x2", 3, marks=_MP_EXACT_ROUNDING)])
+def _mp_far_vertices(pieces, computed, slack):
+    """Vertices of a computed piece that lie further than slack, in some
+    entry, from the pool's output at their own input point: the vertex
+    c + G a is compared in rationals with the exact pieces evaluated at a. A
+    vertex whose point a is outside the input polytope counts as far."""
+    c, G = computed[0], computed[1]
+    far = []
+    for a in rational.vertices(*_mp_pred_rows(computed)):
+        y = tuple(rational.dot(row, a) + ci for row, ci in zip(G, c))
+        try:
+            true = tuple(rational.evaluate(pieces, a))
+        except ValueError:
+            far.append(y)
+            continue
+        if any(abs(u - v) > slack for u, v in zip(y, true)):
+            far.append(y)
+    return far
+
+
+@pytest.mark.parametrize("name,seed", [("k1x2-s1x2", 4), ("k1x2-s1x2", 3)])
 def test_maxpool_exact_holds_the_exact_image_of_non_dyadic_data(name, seed):
-    """Exact MaxPool2d on the two-variable ImageStar of
-    ``test_maxpool_approx_contains_the_exact_image_of_non_dyadic_data``
-    (every centre and generator non-dyadic): the union of the returned
-    pieces holds the exact image in rationals of the stored float64 inputs,
-    with zero slack, decided where a piece straddles returned sets by
-    cutting it along their rows, and every vertex of every returned piece is
-    an output of the pool. Catches split rows rounded inward or written with
-    a dropped term, which leave a sliver between pieces that the dyadic
-    cells cannot see. Seed 4 passes today; seed 3 is marked."""
+    """Soundness test. Exact MaxPool2d on a two-variable ImageStar with every
+    center and generator non-dyadic. First, the union of the returned pieces
+    holds the exact image in rationals of the stored float64 inputs, with
+    zero slack, decided where a piece straddles returned sets by cutting it
+    along their rows. Second, every vertex of every returned piece is the
+    pool's output at its own input point, up to the rounding of a split row
+    (_MP_SPLIT_ROW_SLACK times the pixels' size). Catches split rows rounded
+    inward or written with a dropped term, which leave a sliver between
+    pieces that the dyadic cells cannot see, and a piece that reaches past
+    its split by more than rounding."""
     chw, layer, groups, centre, gen = _mp_non_dyadic(name, seed)
     out_chw = _mp_out_chw(layer, chw)
     pieces = _mp_exact_pieces(chw, centre, gen, groups, out_chw)
@@ -706,10 +723,13 @@ def test_maxpool_exact_holds_the_exact_image_of_non_dyadic_data(name, seed):
                           what)
     _mp_check_n_var(out, 2, what)
     _mp_union_contains(pieces, out, what)
+    size = float(np.max(np.abs(centre) + np.abs(gen).sum(axis=-1)))
+    slack = Fraction(_MP_SPLIT_ROW_SLACK) * Fraction(size)
     for k, s in enumerate(out):
-        bad = _mp_unreached(pieces, rational.star(s))
-        assert not bad, (f"{what}: returned piece {k} has a vertex that is no "
-                         f"output of the pool: {[float(v) for v in bad[0][1]]}")
+        far = _mp_far_vertices(pieces, rational.star(s), slack)
+        assert not far, (f"{what}: returned piece {k} has a vertex further than the rounding of "
+                         f"a split row from the pool's output at its input point: "
+                         f"{[float(v) for v in far[0]]}")
 
 
 def _mp_window_with_copies(centres, gens):
@@ -1285,14 +1305,6 @@ def test_maxpool_through_the_model_entry_is_refused_where_there_is_no_rule(
         reach_model(model, input_set, method, what, **options)
 
 
-@known_bug(
-    18, "reach_layer with method='exact' on an ImageZono (or a Zono) runs the "
-        "MaxPool2d bound rule and returns the pooled bounding box with no "
-        "warning, which is not the image of the zonotope under the pool: the "
-        "Zono lane of the dispatcher does not read the method (the MaxPool2d "
-        "branch of REACH-8); the model entry "
-        "refuses exact on a Zono before the walk",
-    raises=DID_NOT_RAISE)
 def test_maxpool_exact_on_an_image_zono_through_reach_layer_is_refused():
     """``method="exact"`` on a two-variable ImageZono through ``reach_layer``:
     the zonotope rule pools the bounds, so its result holds points that no

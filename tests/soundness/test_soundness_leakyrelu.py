@@ -1523,16 +1523,10 @@ def test_leakyrelu_on_a_box_with_an_infinite_bound_holds_its_image(slope):
         f"returned interval, (index, image, returned): {bad}")
 
 
-_EXACT_ZONO_IS_THE_RELAXATION = known_bug(
-    18, "reach_layer with method='exact' on a Zono or an ImageZono runs the "
-        "LeakyReLU relaxation and returns it under the name exact, with no "
-        "warning: the Zono lane of the dispatcher does not read the method "
-        "(REACH-8, as for Sigmoid and Tanh); the model entry refuses "
-        "'exact' on a Zono")
 
 
 @pytest.mark.parametrize("kind", [
-    pytest.param("Zono", marks=_EXACT_ZONO_IS_THE_RELAXATION), "Box"])
+    pytest.param("Zono"), "Box"])
 def test_exact_leakyrelu_on_a_zono_or_a_box_refuses_or_is_the_image(kind):
     """DESIGN: 'exact' is exact up to float64 rounding or raises.
     ``reach_layer(LeakyReLU, sets, 'exact')``: a refusal

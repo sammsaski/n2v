@@ -78,10 +78,10 @@ from n2v.utils.model_loader import load_onnx
 from tests._oracles import interval_proof as proof
 from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_star,
-                                coupled_star, flat_set, image_set, pixel_box,
+                                coupled_star, flat_set, image_set,
+                                joins_as_approx, pixel_box,
                                 reach_model, reach_one_layer, replay_onnx,
                                 samples, save_onnx)
-from tests.known_bugs import known_bug
 
 # --------------------------------------------------------------------------- #
 # Inputs                                                                        #
@@ -539,10 +539,10 @@ def test_pow_after_an_exact_relu_split_holds_every_piece(tmp_path, p):
     """Gemm, ReLU, Pow, Gemm under ``method='exact'``: the ReLU splits the
     input star into pieces and Pow must be applied to every piece in the
     list. Pow 1 is the identity, which is exact, so it must answer. Pow 2 and
-    3 have no exact rule, so the call may refuse (``NotImplementedError``,
-    registry REACH-4; the pieces then reach Pow under approx through the
-    split option REACH-4 names); an answer must hold the outputs of every
-    piece. The same graph with Pow 1 must answer with several pieces, so a
+    3 have no exact rule and a plain exact run refuses them, so the Pow is
+    named approx in `layer_methods` and the pieces reach it; the answer
+    must hold the outputs of every piece. The same graph with Pow 1 must
+    answer with several pieces, so a
     refusal by the ReLU, or a split that no longer happens, fails the cell
     instead of passing it unchecked. Catches a handler or kernel that passes
     on only the first set of the list, the identity branch of exponent 1
@@ -555,14 +555,9 @@ def test_pow_after_an_exact_relu_split_holds_every_piece(tmp_path, p):
                     f"patterns; the cell needs points in several pieces")
     star = flat_set("Star", _SPLIT_LO, _SPLIT_HI)
     what = f"Gemm, ReLU, Pow {p}, Gemm under exact"
-    try:
-        sets = reach_model(load_onnx(path), star, "exact", what)
-    except NotImplementedError:
-        if p == 1:
-            raise
-        sets = None
-    if sets is not None:
-        assert_covered(sets, replay_onnx(path, points, [1, 4]), what)
+    sets = reach_model(load_onnx(path), star, "exact", what,
+                       **(joins_as_approx("exact", "Pow") if p != 1 else {}))
+    assert_covered(sets, replay_onnx(path, points, [1, 4]), what)
     pieces = sets if p == 1 else reach_model(
         load_onnx(_split_model(tmp_path, 1)), star, "exact",
         "Gemm, ReLU, Pow 1, Gemm under exact")
@@ -575,9 +570,9 @@ def test_pow_after_an_exact_relu_split_holds_every_piece(tmp_path, p):
 def test_pow_after_an_exact_relu_split_of_an_image_holds_every_piece(
         tmp_path, p):
     """Relu then Pow on a (2, 1, 3) ImageStar (one pixel crosses zero) under
-    ``method='exact'``: two ImageStar pieces reach the handler, which today
-    relaxes them as under approx (registry REACH-4; Pow 1 is exact). Refusing
-    Pow 2 is allowed, an answer must hold every output. Catches the image
+    ``method='exact'``: two ImageStar pieces reach the handler. Pow 1 is
+    exact; Pow 2 has no exact rule and is named approx in `layer_methods`.
+    The answer must hold every output. Catches the image
     path of ``pow_star_approx`` (flatten, relax, rebuild) applied to only the first
     piece, or a piece rebuilt in the wrong shape."""
     channels, height, width = 2, 1, 3
@@ -588,13 +583,9 @@ def test_pow_after_an_exact_relu_split_of_an_image_holds_every_piece(
     path = save_onnx(tmp_path, nodes, shape, shape, {"e": np.array(float(p))},
                      name="image_split", in_type="DOUBLE", out_type="DOUBLE")
     what = f"Relu, Pow {p} on an ImageStar under exact"
-    try:
-        sets = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
-                           "exact", what)
-    except NotImplementedError:
-        if p == 1:
-            raise
-        return
+    sets = reach_model(load_onnx(path), image_set("ImageStar", lo, hi),
+                       "exact", what,
+                       **(joins_as_approx("exact", "Pow") if p != 1 else {}))
     assert_covered(sets, replay_onnx(path, samples(lo, hi), shape), what,
                    out_chw=(channels, height, width))
     if p == 1 and len(sets) < 2:
@@ -664,10 +655,6 @@ def test_pow_with_exponent_zero_refuses_a_zono_or_box(tmp_path, kind):
         reach_model(model, input_set, "approx", f"Pow 0 on {kind}")
 
 
-_BROADCAST_EXPONENT = known_bug(
-    7, "Pow with a uniform constant exponent whose shape broadcasts the base "
-       "to a larger tensor returns a set of the base's size: the model's "
-       "output has three times as many entries as the result")
 
 
 # Each form of the exponent once, on a rotating set type: the handler reads
@@ -680,7 +667,7 @@ _BROADCAST_EXPONENT = known_bug(
     ("Star", "int64 scalar"),
     ("Zono", "Constant node"),
     ("Box", "Cast of an int64 initializer"),
-    pytest.param("Star", "float64 of shape (3, 8)", marks=_BROADCAST_EXPONENT),
+    ("Star", "float64 of shape (3, 8)"),
 ])
 def test_pow_reads_its_exponent_tensor(tmp_path, kind, form):
     """The exponent 3 stored as a vector, a row, a tensor of higher rank, an

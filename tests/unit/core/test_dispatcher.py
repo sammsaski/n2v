@@ -112,7 +112,7 @@ class TestDispatcherZono:
         """Test dispatching ReLU layer with Zono."""
         layer = nn.ReLU()
 
-        result = reach_layer(layer, [simple_zono])
+        result = reach_layer(layer, [simple_zono], method='approx')
 
         assert len(result) == 1
         pytest.assert_zono_valid(result[0])
@@ -133,7 +133,7 @@ class TestDispatcherZono:
         """Test dispatching MaxPool2D layer with ImageZono."""
         layer = nn.MaxPool2d(2, 2)
 
-        result = reach_layer(layer, [simple_image_zono])
+        result = reach_layer(layer, [simple_image_zono], method='approx')
 
         assert len(result) == 1
         assert result[0].height == 2
@@ -165,7 +165,7 @@ class TestDispatcherBox:
         layer = nn.Linear(3, 2)
         layer.eval()
 
-        result = reach_layer(layer, [simple_box])
+        result = reach_layer(layer, [simple_box], method='approx')
 
         assert len(result) == 1
         assert result[0].dim == 2

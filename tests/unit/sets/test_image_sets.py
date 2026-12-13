@@ -413,7 +413,7 @@ class TestImageStarSharedMethods:
 
     def test_is_empty_answers_as_the_flat_star(self):
         _, image = self._image()
-        assert image.is_empty() is False and image.is_empty_set() is False
+        assert image.is_empty() is False and image.is_empty() is False
         point = ImageStar.from_bounds(np.ones(12), np.ones(12), 2, 2, 3)
         assert point.is_empty() is False
         # every pixel is at least 0, so their sum cannot be -100

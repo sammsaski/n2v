@@ -1,8 +1,8 @@
 """
 Integration test: ResNet-style block end-to-end reachability.
 
-Tests that NeuralNetwork.reach() handles auto-fusion, dispatching,
-and layer-by-layer processing correctly for models with BatchNorm and Pad.
+Tests that NeuralNetwork.reach() handles dispatching and layer-by-layer
+processing correctly for models with BatchNorm and Pad.
 Note: True residual connections (skip connections) require ONNX graph module
 tracing, which is tested separately. These tests focus on the sequential
 Conv→BN→ReLU pipeline and Pad+Conv pipeline.
@@ -10,7 +10,7 @@ Conv→BN→ReLU pipeline and Pad+Conv pipeline.
 Oracle: the models take a (2, 3, 5) image with its own
 interval per pixel (``pixel_box``), so a result that mixes up channels,
 height and width misses outputs; 128 member points of the input box, corners
-included, are replayed on the original torch model (BatchNorm unfused) in
+included, are replayed on the torch model in
 float64, and each true output must be a member of a returned set by an LP on
 that set's own rows (``assert_covered``). The reach goes through the public
 entry ``NeuralNetwork.reach``. The input boxes are narrow (widths of 1/16 to
@@ -18,12 +18,9 @@ entry ``NeuralNetwork.reach``. The input boxes are narrow (widths of 1/16 to
 argument would run, ends in a few pieces instead of hanging.
 """
 
-import copy
 
-import numpy as np
 import torch
 import torch.nn as nn
-from n2v.sets import Star, ImageStar, ImageZono
 from n2v.nn import NeuralNetwork
 from tests.cell_support import (assert_covered, image_set, pixel_box,
                                 replay_torch, samples)
@@ -66,47 +63,22 @@ class TestResNetBlockReachability:
         return model
 
     def test_sequential_model_approx_star(self):
-        """BatchNorm fusion of a float32 Conv+BN+ReLU model, then an approx
-        Star reach of it. The fused model must compute the original model's
-        function (float64, 128 points, within 1e-12 relative) and keep the
-        network's dtype (a float32 input gives a float32 output); the reach
-        must give one set that holds every replayed output of the original
-        model. Catches a fold that uses the wrong statistic, drops or flips
-        the mean of a layer without bias, scales the wrong weight axis, keeps
-        the BatchNorm after folding it (normalised twice), or returns the
-        fused layer's output in float64."""
+        """Soundness test. Approx Star reach of a float32 Conv+BN+ReLU
+        model: one set that holds every replayed output of the model.
+        Catches a BatchNorm rule that uses the wrong statistic, drops or
+        flips the mean, or scales the wrong axis."""
         model = self._make_conv_bn_model()
-
-        from n2v.utils.model_preprocessing import fuse_batchnorm
-        fused = fuse_batchnorm(model)
-        fused.eval()
-        x = torch.randn(1, 2, 3, 5)
-        with torch.no_grad():
-            y32 = fused(x)
-        assert y32.dtype == torch.float32, (
-            f"the fused float32 model returns {y32.dtype}")
-
         lo, hi = _narrow_box(1)
-        model64 = copy.deepcopy(model).double().eval()
-        fused64 = fuse_batchnorm(model64).eval()
-        with torch.no_grad():
-            for p in samples(lo, hi):
-                t = torch.as_tensor(p.reshape(1, 2, 3, 5))
-                want, got = model64(t), fused64(t)
-                assert torch.allclose(got, want, rtol=1e-12, atol=1e-12), (
-                    f"the fused model computes {got} where the model "
-                    f"computes {want}")
-
         result = NeuralNetwork(model).reach(
             image_set("ImageStar", lo, hi), method='approx')
         _assert_one_set_holding_every_output(
             result, model, lo, hi, "approx Conv/BatchNorm/ReLU on an ImageStar")
 
     def test_soundness_with_sampling(self):
-        """Fused Conv+BN model, approx reach of an ImageStar whose input box
-        has a binding row that is not a box row: every replayed output of the
-        unfused model is in the result. Catches a fused bias shifted by the
-        wrong statistic or sign and a result laid out in the wrong order."""
+        """Conv+BN model, approx reach of an ImageStar whose input box has a
+        binding row that is not a box row: every replayed output of the model
+        is in the result. Catches a BatchNorm shift by the wrong statistic or
+        sign and a result laid out in the wrong order."""
         from tests.cell_support import constrained_image_star
         model = self._make_conv_bn_model()
         lo, hi = _narrow_box(2)
@@ -145,10 +117,9 @@ class TestResNetBlockReachability:
 
     def test_pad_conv_bn_pipeline(self):
         """ZeroPad2d + Conv2d (no bias) + BatchNorm2d through
-        NeuralNetwork.reach(): the BatchNorm is folded into a convolution
-        without bias that follows a pad. Catches a fold of a layer without
-        bias that adds the mean instead of subtracting it, and a fold that
-        uses the variance as the mean."""
+        NeuralNetwork.reach(): the BatchNorm follows a convolution without
+        bias that follows a pad. Catches a BatchNorm rule that adds the mean
+        instead of subtracting it, or uses the variance as the mean."""
         model = self._make_pad_conv_model(bn=True)
         lo, hi = _narrow_box(4)
         result = NeuralNetwork(model).reach(image_set("ImageStar", lo, hi),

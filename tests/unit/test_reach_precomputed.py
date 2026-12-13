@@ -123,8 +123,9 @@ def _spy_prepass(monkeypatch):
     calls = []
     real = reach_module.compute_intermediate_bounds
 
-    def spy(model, input_set, method='ibp', input_shape=None):
-        bounds = real(model, input_set, method=method, input_shape=input_shape)
+    def spy(model, input_set, method='ibp', input_shape=None, node_shapes=None):
+        bounds = real(model, input_set, method=method, input_shape=input_shape,
+                      node_shapes=node_shapes)
         calls.append({'input_set': input_set, 'method': method,
                       'input_shape': input_shape, 'bounds': bounds})
         return bounds

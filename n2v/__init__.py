@@ -11,6 +11,8 @@ __version__ = "0.1.0"
 
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, HalfSpace, ProbabilisticBox
 from n2v.nn import NeuralNetwork, ReachConfig
+from n2v.nn.reach import reach
+from n2v.results import ReachResult
 from n2v.probabilistic import (
     ConformalReachConfig,
     FlowReachConfig,
@@ -37,6 +39,8 @@ __all__ = [
     # OO reach
     "NeuralNetwork",
     "ReachConfig",
+    "reach",
+    "ReachResult",
     # Probabilistic reach (model-agnostic free functions + configs)
     "flow_reach",
     "FlowReachConfig",

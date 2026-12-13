@@ -5,7 +5,7 @@
     nor return a box that cuts off feasible points, on tiny-coefficient rows
     (the default presolve-on status and optima are wrong there).
   * Without a finite predicate box no Farkas/NS certificate can be formed;
-    emptiness must still be decidable (membership, ``is_empty_set``, UNSAT).
+    emptiness must still be decidable (membership, ``is_empty``, UNSAT).
   * ``check_feasibility`` decides a certifiable system with one careful solve.
   * The certificate's row slack is a rounding bound, not a flat 1e-7 that
     compounds through the rows and the output weights.
@@ -151,9 +151,9 @@ def test_boxless_star_disjoint_from_the_unsafe_region_is_unsat():
     C = np.vstack([np.eye(2), -np.eye(2)])
     S = _identity_star(C, np.array([1.0, 1.0, 0.0, 0.0]))
     G, g = np.array([[-1.0, 0.0]]), np.array([[-10.0]])       # y0 >= 10
-    assert S.intersect_half_space(G, g).is_empty_set()
+    assert S.intersect_half_space(G, g).is_empty()
     hull = S.convex_hull(S)
-    assert hull.intersect_half_space(G, g).is_empty_set()
+    assert hull.intersect_half_space(G, g).is_empty()
     assert verify_specification([S], HalfSpace(G, g)).verdict == "UNSAT"
 
 

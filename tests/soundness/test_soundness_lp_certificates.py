@@ -14,7 +14,7 @@ another n2v path:
   zero slack, on data whose optimum is not a float64 sum, so that a solver
   value rounded to nearest lands inside about half the time.
 * **A system is called empty only when it is empty.** ``check_feasibility``,
-  ``confirm_infeasible`` and the public ``Star.is_empty_set`` and
+  ``confirm_infeasible`` and the public ``Star.is_empty`` and
   ``Star.contains`` (``_can_certify``, ``_stacked_rows``,
   ``_careful_emptiness``, ``_feasibility_robust``,
   ``_farkas_certified_empty``) must never call a feasible system empty, on
@@ -287,8 +287,8 @@ def test_a_feasible_system_is_never_shown_empty(name, monkeypatch):
     star, point = _star_of(s)
     for solver in (None, "highs-ds"):
         if point is None:
-            if star.is_empty_set(lp_solver=solver):
-                wrong.append(f"Star.is_empty_set[{solver}]")
+            if star.is_empty(lp_solver=solver):
+                wrong.append(f"Star.is_empty[{solver}]")
         elif not star.contains(point, lp_solver=solver):
             wrong.append(f"Star.contains[{solver}]")
     with monkeypatch.context() as m:
@@ -332,8 +332,8 @@ def test_a_clearly_empty_system_is_shown_empty(name, monkeypatch):
     star, point = _star_of(s)
     for solver in (None, "highs-ds"):
         if point is None:
-            if not star.is_empty_set(lp_solver=solver):
-                missed.append(f"Star.is_empty_set[{solver}]")
+            if not star.is_empty(lp_solver=solver):
+                missed.append(f"Star.is_empty[{solver}]")
         elif star.contains(point, lp_solver=solver):
             missed.append(f"Star.contains[{solver}]")
     with monkeypatch.context() as m:
@@ -369,7 +369,7 @@ def test_an_infeasible_report_whose_multipliers_prove_nothing_is_not_believed(
         name, monkeypatch):
     """The careful solve is made to report 'infeasible' with multipliers that
     prove nothing, on a feasible star. The Farkas check must reject them
-    (``_farkas_certified_empty`` directly and through ``Star.is_empty_set``).
+    (``_farkas_certified_empty`` directly and through ``Star.is_empty``).
     Catches a check that accepts a bound that is not strictly negative (a
     tolerance for rounding) and one that hands the box ends to the bound in
     the wrong order."""
@@ -383,7 +383,7 @@ def test_an_infeasible_report_whose_multipliers_prove_nothing_is_not_believed(
                         lambda A_, b_, lb_, ub_: ("infeasible", ray))
     S = Star(np.array([[0.0, 1.0]]), A, b.reshape(-1, 1),
              np.array([lb]), np.array([ub]))
-    assert not S.is_empty_set()
+    assert not S.is_empty()
 
 
 def test_a_correct_farkas_vector_certifies_with_either_sign():
@@ -432,7 +432,7 @@ def test_a_default_infeasible_report_is_confirmed_before_emptiness(
     S = Star(np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), A, b.reshape(-1, 1),
              None if lb is None else lb.reshape(-1, 1),
              None if ub is None else ub.reshape(-1, 1))
-    assert not S.is_empty_set(lp_solver=solver)
+    assert not S.is_empty(lp_solver=solver)
 
 
 @pytest.mark.parametrize("status", ["failed: kUnknown", "unbounded",
@@ -454,7 +454,7 @@ def test_an_undecided_default_solve_raises_and_is_never_emptiness(
                           lp_solver="highs-ds")
     with pytest.raises(LPFailure):
         Star(np.array([[0.0, 1.0]]), A, b.reshape(-1, 1), None,
-             None).is_empty_set()
+             None).is_empty()
 
 
 def test_without_highspy_a_failed_careful_solve_is_not_emptiness(monkeypatch):
@@ -479,7 +479,7 @@ def test_without_highspy_a_failed_careful_solve_is_not_emptiness(monkeypatch):
     assert not confirm_infeasible(A, b, np.zeros(1), np.ones(1))
     assert check_feasibility(A=A, b=b) is True
     assert not Star(np.array([[0.0, 1.0]]), A, b.reshape(-1, 1), None,
-                    None).is_empty_set()
+                    None).is_empty()
 
 
 # The SET-7 system: a0 - 2**-41 a1 <= 0, a0 >= 0, |a1| <= 2**30 (all as rows)
@@ -512,7 +512,7 @@ def test_a_coefficient_below_the_highs_threshold_does_not_empty_a_system(box):
         "check_feasibility": check_feasibility(A=_TINY_A, b=_TINY_B, lb=lb,
                                                ub=ub) is False,
         "confirm_infeasible": confirm_infeasible(_TINY_A, _TINY_B, lb, ub),
-        "Star.is_empty_set": S.is_empty_set(),
+        "Star.is_empty": S.is_empty(),
     }
     assert not any(shown_empty.values()), shown_empty
 
@@ -562,7 +562,7 @@ def test_an_empty_system_that_loses_an_entry_is_shown_empty_by_its_ray():
     S = _lost_entry_star(A, b, lb, ub)
     assert check_feasibility(A=A, b=b, lb=lb, ub=ub) is False
     assert confirm_infeasible(A, b, lb, ub)
-    assert S.is_empty_set()
+    assert S.is_empty()
 
 
 @pytest.mark.parametrize("highspy", [
@@ -595,7 +595,7 @@ def test_a_system_that_needs_its_lost_entry_is_never_shown_empty(
             ("check_feasibility",
              lambda: check_feasibility(A=A, b=b, lb=lb, ub=ub) is False),
             ("confirm_infeasible", lambda: confirm_infeasible(A, b, lb, ub)),
-            ("Star.is_empty_set", S.is_empty_set)):
+            ("Star.is_empty", S.is_empty)):
         try:
             shown_empty[name] = ask()
         except LPFailure:

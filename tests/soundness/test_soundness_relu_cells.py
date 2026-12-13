@@ -717,7 +717,7 @@ def emptiness_check_fails(monkeypatch, lp_fails):
     """As ``lp_fails``, and the emptiness check raises ``LPFailure``."""
     def raise_failure(self, *args, **kwargs):
         raise LPFailure("injected: the emptiness check is undecided")
-    monkeypatch.setattr(Star, "is_empty_set", raise_failure)
+    monkeypatch.setattr(Star, "is_empty", raise_failure)
 
 
 # The standard approx rule calls neither a range LP nor the emptiness check,
@@ -1441,16 +1441,11 @@ def test_relu_flatten_gemm_on_an_image_set(tmp_path, kind, method, opts):
 # --------------------------------------------------------------------------- #
 # Refusals and defects of the unmodified library                                #
 # --------------------------------------------------------------------------- #
-_EXACT_ON_AN_ENCLOSURE = known_bug(
-    18, "reach_layer with method='exact' on a Zono or ImageZono runs the "
-        "over-approximating ReLU relaxation and returns it as the exact "
-        "result; the name 'exact' states a guarantee the result does not have",
-    raises=DID_NOT_RAISE)
 
 
 @pytest.mark.parametrize("kind", [
-    pytest.param("Zono", marks=_EXACT_ON_AN_ENCLOSURE),
-    pytest.param("ImageZono", marks=_EXACT_ON_AN_ENCLOSURE)])
+    pytest.param("Zono"),
+    pytest.param("ImageZono")])
 def test_exact_relu_on_a_zonotope_refuses(kind):
     """A zonotope cannot hold the union the exact ReLU image is (the result
     holds -1/2 for the input [-1, 1], whose image is [0, 1]), so

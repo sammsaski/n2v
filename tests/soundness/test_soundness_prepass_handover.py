@@ -60,7 +60,6 @@ from tests.cell_support import (
     assert_covered, constrained_image_star, constrained_star, flat_set,
     image_set, reach_model, replay_onnx, replay_torch, samples, save_onnx,
 )
-from tests.known_bugs import known_bug
 
 F = Fraction
 _NONLINEAR = (nn.ReLU, nn.LeakyReLU, nn.Sigmoid, nn.Tanh)
@@ -380,13 +379,7 @@ def test_recorded_bounds_hold_every_layer_input(model_kind, walker, method):
 @pytest.mark.parametrize("method", ["ibp", "zono"])
 @pytest.mark.parametrize("shared", [
     pytest.param(False, id="distinct-relus"),
-    pytest.param(True, id="one-relu-object-twice", marks=known_bug(
-        16, "the sequential walkers of the bound pre-pass (_ibp_sequential, "
-            "_zono_sequential) walk model.children(), which yields a module "
-            "object once: an nn.Sequential that uses one ReLU object at two "
-            "places is walked without its second use, the ReLU there gets no "
-            "bounds and a later key names the wrong child with the bounds of "
-            "another function")),
+    pytest.param(True, id="one-relu-object-twice"),
 ])
 def test_a_sequential_that_reuses_a_module_records_every_nonlinear_layer(
         shared, method):

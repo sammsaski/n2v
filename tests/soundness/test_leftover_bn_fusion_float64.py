@@ -1,37 +1,24 @@
-"""Regressions for BatchNorm fusion before sound reach
-(n2v/utils/model_preprocessing.py).
-
-reach_pytorch_model fuses every Conv2d/Linear + BatchNorm pair before a sound
-reach. The folded weight and bias were rounded to the layer's float32, which
-moved the fused network about 6e-8 relative from the original: a Box reach of
-Linear -> BatchNorm1d from a point missed the real-number output in every
-coordinate, by up to 1.5e-6, and the Star, Zono and ImageStar reaches missed
-it by the same amount. The fold is now computed and kept in float64.
+"""Soundness tests for the reach of a Linear or Conv2d layer followed by
+BatchNorm, from a point input.
 
 The checks compare the reach bounds of a point input with the exact output of
 the original float32 network (Decimal at 60 digits; the only inexact step is
-the square root). Box reach is rounded outward for the parameters it is
-given, not for the rounding of a fold, so reach_pytorch_model keeps BatchNorm
-unfused for a Box input (batchnorm_box_exact bounds its own fold rounding; see the
-pruned-neuron test). The Star and Zono
-affine maps round to nearest in float64 by design, so for them the check
-allows float64-level error, far below the old miss.
+the square root). A Box result must hold that output. A Star, Zono or
+ImageStar result must be within float64-level error of it.
 
-Convention: SAT = unsafe (the unsafe region is ``G y <= g``), UNSAT = safe.
+Convention: SAT = unsafe (the unsafe region is G y <= g), UNSAT = safe.
 """
 
 from decimal import Decimal, localcontext
 from fractions import Fraction
 
 import numpy as np
-import pytest
 import torch
 import torch.nn as nn
 
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets import Box, Star, Zono
 from n2v.sets.image_star import ImageStar
-from n2v.utils.model_preprocessing import fuse_batchnorm
 
 
 def _randomize(bn, rng):
@@ -65,12 +52,12 @@ def _worst_miss(lb, ub, y):
                for i, yi in enumerate(y))
 
 
-def test_fused_linear_bn_box_contains_the_real_output():
+def test_linear_bn_box_contains_the_real_output():
     """A Box from a point through Linear > BatchNorm1d with random
     non-dyadic parameters holds the real-number output (60-digit reference),
-    no slack. Catches a Box sent through a fold rounded to float32 (every
-    coordinate missed, by up to 1.5e-6) and a Box
-    rule whose rounding margin does not cover its own fold."""
+    no slack. Catches BatchNorm parameters rounded to float32 on the way
+    (every coordinate missed, by up to 1.5e-6) and a Box rule whose rounding
+    margin does not cover its own arithmetic."""
     rng = np.random.default_rng(0)
     for _ in range(40):
         lin, bn = nn.Linear(3, 2), _randomize(nn.BatchNorm1d(2), rng)
@@ -85,12 +72,11 @@ def test_fused_linear_bn_box_contains_the_real_output():
         assert _worst_miss(out.lb, out.ub, y) == 0
 
 
-def test_fused_star_zono_imagestar_are_float64_close():
-    """Star and Zono from a point through a fused Linear > BatchNorm1d, and
-    an ImageStar through a fused Conv2d > BatchNorm2d, miss the real-number
-    output by less than 1e-12 (their affine maps round to nearest, PLAN step
-    7b). Catches a fold computed or kept in float32 again (a miss of about
-    1e-6)."""
+def test_star_zono_imagestar_are_float64_close():
+    """Star and Zono from a point through Linear > BatchNorm1d, and an
+    ImageStar through Conv2d > BatchNorm2d, miss the real-number output by
+    less than 1e-12. Catches BatchNorm parameters computed or kept in float32
+    (a miss of about 1e-6)."""
     rng = np.random.default_rng(1)
     for _ in range(10):
         lin, bn1 = nn.Linear(3, 2), _randomize(nn.BatchNorm1d(2), rng)
@@ -114,33 +100,11 @@ def test_fused_star_zono_imagestar_are_float64_close():
         assert _worst_miss(*out.estimate_ranges(), y) < 1e-12
 
 
-def test_fused_model_keeps_the_callers_dtype_and_model():
-    """The float64 fused layers still take and return the network's float32,
-    compute the original function, and fusing leaves the caller's model and
-    its hooks untouched. Catches a fusion that edits the caller's model in
-    place, or whose cast hooks are missing or registered on the caller's
-    modules."""
-    rng = np.random.default_rng(2)
-    model = nn.Sequential(nn.Conv2d(1, 2, 3), _randomize(nn.BatchNorm2d(2), rng),
-                          nn.ReLU(), nn.Flatten(), nn.Linear(18, 3),
-                          _randomize(nn.BatchNorm1d(3), rng)).eval()
-    state = {k: v.clone() for k, v in model.state_dict().items()}
-    fused = fuse_batchnorm(model)
-    assert fused[0].weight.dtype == torch.float64
-    x = torch.randn(4, 1, 5, 5)
-    with torch.no_grad():
-        assert fused(x).dtype == torch.float32
-        torch.testing.assert_close(fused(x), model(x))
-    assert all(torch.equal(v, model.state_dict()[k]) for k, v in state.items())
-    assert not any(m._forward_hooks or m._forward_pre_hooks for m in model.modules())
-
-
-def test_fused_box_contains_a_pruned_neurons_real_output():
-    """An all-zero weight row (a pruned neuron) before a BatchNorm: a fused
-    layer would map any Box to its rounded bias as a single point, which
-    cannot contain the irrational real value. Catches a model entry that
-    fuses for a Box input (reach_pytorch_model keeps BatchNorm unfused for a
-    Box, and batchnorm_box_exact bounds its own fold rounding)."""
+def test_box_contains_a_pruned_neurons_real_output():
+    """An all-zero weight row (a pruned neuron) before a BatchNorm: the
+    output is one irrational real value, which a single rounded point cannot
+    contain. Catches a BatchNorm rule for a Box that does not bound the
+    rounding of its own scale and shift."""
     rng = np.random.default_rng(3)
     lin, bn = nn.Linear(4, 3), _randomize(nn.BatchNorm1d(3), rng)
     with torch.no_grad():
@@ -151,19 +115,3 @@ def test_fused_box_contains_a_pruned_neurons_real_output():
     y = _exact_affine_bn(lin.weight, lin.bias, bn, c.reshape(-1))
     assert _worst_miss(out.lb[:1], out.ub[:1], y[:1]) == 0
 
-
-def test_fused_model_scripts_and_float_drops_the_casts():
-    """fuse_batchnorm is public: its result must pass torch.jit.script and
-    compute the original function, and after .float() a trace records no
-    casts, so a torch or ONNX use of the model runs in float32. Catches cast
-    hooks without type annotations and casts that stay after .float()."""
-    rng = np.random.default_rng(4)
-    model = nn.Sequential(nn.Conv2d(1, 2, 3), _randomize(nn.BatchNorm2d(2), rng),
-                          nn.ReLU()).eval()
-    x = torch.randn(2, 1, 5, 5)
-    fused = fuse_batchnorm(model)
-    with torch.no_grad():
-        torch.testing.assert_close(torch.jit.script(fused)(x), model(x))
-        traced = torch.jit.trace(fused.float(), x)
-    assert fused[0].weight.dtype == torch.float32
-    assert not any(n.kind() == 'aten::to' for n in traced.graph.nodes())

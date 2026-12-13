@@ -53,9 +53,9 @@ from onnx import TensorProto, helper, numpy_helper
 from n2v.nn import NeuralNetwork
 from n2v.sets import Box, Star, Zono
 from n2v.utils import load_onnx, load_pytorch
-from n2v.utils.model_loader import get_model_summary
+from n2v.utils.model_loader import compare_with_onnxruntime, get_model_summary
 from tests.cell_support import assert_covered, flat_box, samples
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.known_bugs import known_bug
 
 # A load refuses with one of these; anything else raised at load is a crash.
 _REFUSALS = (NotImplementedError, ValueError)
@@ -364,11 +364,7 @@ def test_a_shape_subgraph_is_folded_away_and_the_model_is_reached(
 
 @pytest.mark.parametrize("length", [
     pytest.param(4, id="fixed-length-4"),
-    pytest.param("L", id="symbolic-length-fed-4", marks=known_bug(
-        12, "the shape fold of load_onnx sets every symbolic input axis to 1, "
-            "not only the batch axis, so a model that reads the length of a "
-            "symbolic axis is converted for length 1 and answers x + 1 on an "
-            "input of length 4 where onnxruntime answers x + 4")),
+    pytest.param("L", id="symbolic-length-fed-4"),
 ])
 def test_a_symbolic_axis_that_is_not_the_batch_axis_keeps_its_length(
         tmp_path, length):
@@ -495,22 +491,8 @@ def test_a_file_with_more_than_one_input_or_output_is_loaded(tmp_path, case):
 
 @pytest.mark.parametrize("case", [
     "outputs-of-two-nodes-in-reverse-order",
-    pytest.param("outputs-of-one-split-node-in-reverse-order",
-                 marks=known_bug(
-                     23, "the vendored converter returns the whole tuple of a "
-                         "multi-output node, in the node's order, for graph "
-                         "outputs that are outputs of that node: outputs "
-                         "listed as (S1, S0) of a Split come back as (S0, S1), "
-                         "and one Split output beside another output comes "
-                         "back as the tuple of every chunk")),
-    pytest.param("a-graph-input-as-an-output",
-                 marks=known_bug(
-                     23, "the vendored converter looks up the producing node "
-                         "of every graph output, so a graph output that is a "
-                         "graph input (or an initializer), which the ONNX "
-                         "checker accepts and onnxruntime answers, makes "
-                         "load_onnx crash with KeyError",
-                     raises=KeyError)),
+    pytest.param("outputs-of-one-split-node-in-reverse-order"),
+    pytest.param("a-graph-input-as-an-output"),
 ])
 def test_graph_outputs_come_back_in_the_files_order(tmp_path, case):
     """The module's outputs are the file's graph outputs in the file's order.
@@ -571,16 +553,8 @@ def test_load_onnx_refuses_a_file_it_cannot_read(tmp_path):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("opset,height", [
     pytest.param(13, 4, id="opset13-height-4-divisible"),
-    pytest.param(13, 3, id="opset13-height-3", marks=known_bug(
-        "12b", "LOAD-5: the vendored Split module of opset 13 splits an even "
-               "Split of a length that is not divisible by axis_len // "
-               "num_splits, so load_onnx answers a file onnxruntime refuses",
-        raises=DID_NOT_RAISE)),
-    pytest.param(11, 3, id="opset11-height-3", marks=known_bug(
-        "12b", "LOAD-5: the vendored Split module of opsets 2 and 11 splits "
-               "an even Split of a length that is not divisible by axis_len "
-               "// num_splits, so load_onnx answers a file onnxruntime "
-               "refuses", raises=DID_NOT_RAISE)),
+    pytest.param(13, 3, id="opset13-height-3"),
+    pytest.param(11, 3, id="opset11-height-3"),
 ])
 def test_a_split_onnxruntime_refuses_is_refused(tmp_path, opset, height):
     """An even Split of a height of 3 into two outputs is not a legal model:
@@ -659,25 +633,13 @@ _TABLE = [
                  [1, 2, 3, 2], {}, 13, 0.0, id="ReduceMax-axes-1-2-keepdims-0"),
     pytest.param("ReduceMax", ["X"], {"axes": [-2, -1], "keepdims": 0},
                  [1, 2, 3, 2], {}, 13, 0.0,
-                 id="ReduceMax-axes--2--1-keepdims-0", marks=known_bug(
-                     23, "the vendored OnnxReduceStaticAxes.forward reduces "
-                         "ReduceMax, ReduceMin and ReduceProd one axis at a "
-                         "time and, with keepdims 0, shifts each later axis "
-                         "down by the number already removed, also when the "
-                         "axes are negative, so axes [-2, -1] of a rank-4 "
-                         "input reduce axes 2 and 1 and [-1, 1] reduce axes "
-                         "3 and 0")),
+                 id="ReduceMax-axes--2--1-keepdims-0"),
     pytest.param("ReduceSum", ["X", "a"], {"noop_with_empty_axes": 1},
                  [1, 2, 3], {"a": np.zeros(0, np.int64)}, 13, 0.0,
                  id="ReduceSum-empty-axes-noop-1"),
     pytest.param("ReduceSum", ["X", "a"], {"keepdims": 0}, [1, 2, 3],
                  {"a": np.zeros(0, np.int64)}, 13, 0.0,
-                 id="ReduceSum-empty-axes-keepdims-0", marks=known_bug(
-                     23, "LOAD-12: the vendored OnnxReduceSumStaticAxes with an "
-                         "empty axes constant and keepdims 0 calls "
-                         "math_op_function, which only its sibling class "
-                         "sets, and raises AttributeError",
-                     raises=AttributeError)),
+                 id="ReduceSum-empty-axes-keepdims-0"),
     pytest.param("ReduceSum", ["X"], {"axes": [0, -1], "keepdims": 0},
                  [1, 2, 3], {}, 11, 0.0, id="ReduceSum-opset11-axes-0--1"),
     pytest.param("Pad", ["X", "p"], {"mode": "reflect"}, _X4,
@@ -984,46 +946,21 @@ _QDQ = {
     "runtime-opset21-output_dtype-uint8-with-zero-point": _qdq(
         "runtime", _WIDE, _F32(1), _U8(7), "uint8", opset=21,
         q_attrs={"output_dtype": TensorProto.UINT8}),
-}
-_QDQ_MARKED = {
-    "runtime-opset21-output_dtype-int8-zero-point-left-out": (
-        _qdq("runtime", _WIDE, _F32(1), None, "int8", opset=21,
+    # the types of opset 21: output_dtype without a zero point, 4-bit
+    "runtime-opset21-output_dtype-int8-zero-point-left-out": _qdq("runtime", _WIDE, _F32(1), None, "int8", opset=21,
              q_attrs={"output_dtype": TensorProto.INT8}),
-        known_bug(23, "the runtime QuantizeLinear converter does not read the "
-                      "opset-21 output_dtype attribute: with output_dtype int8 "
-                      "and no zero point it saturates to the uint8 range "
-                      "0..255 where the output type is int8")),
-    "fold-opset21-output_dtype-int8-zero-point-left-out": (
-        _qdq("fold", _WIDE, _F32(1), None, "int8", opset=21,
+    "fold-opset21-output_dtype-int8-zero-point-left-out": _qdq("fold", _WIDE, _F32(1), None, "int8", opset=21,
              q_attrs={"output_dtype": TensorProto.INT8}, infer=False),
-        known_bug(23, "fold_constant_qdq does not read the opset-21 "
-                      "output_dtype attribute: a constant QuantizeLinear with "
-                      "output_dtype int8 and no zero point is folded into a "
-                      "uint8 initializer saturated to 0..255, so the loaded "
-                      "weights are 0 where -128 is due (a file that records "
-                      "the int8 value type crashes instead, with onnx's "
-                      "InferenceError inside the conversion)")),
-    "runtime-opset21-int4-zero-point": (
-        _qdq("runtime", _INT4, _F32(0.25),
+    "runtime-opset21-int4-zero-point": _qdq("runtime", _INT4, _F32(0.25),
              helper.make_tensor("zero", TensorProto.INT4, [], [-3]), "int4",
              opset=21),
-        known_bug(23, "the runtime Q/DQ converters cannot read a 4-bit zero "
-                      "point: onnx2torch's to_torch raises TypeError on the "
-                      "ml_dtypes int4 array where an answer or a refusal is "
-                      "due", raises=TypeError)),
-    "fold-opset21-int4-zero-point": (
-        _qdq("fold", _INT4, _F32(0.25),
+    "fold-opset21-int4-zero-point": _qdq("fold", _INT4, _F32(0.25),
              helper.make_tensor("zero", TensorProto.INT4, [], [-3]), "int4",
              opset=21),
-        known_bug(23, "fold_constant_qdq has no range for 4-bit types: it "
-                      "saturates an int4 QuantizeLinear to 0..255 and the "
-                      "cast to int4 wraps, so the folded weights differ from "
-                      "onnxruntime's (0.75 where -1.25 is due)")),
 }
 
 
-@pytest.mark.parametrize("case", sorted(_QDQ) + [
-    pytest.param(k, marks=m) for k, (_, m) in sorted(_QDQ_MARKED.items())])
+@pytest.mark.parametrize("case", sorted(_QDQ))
 def test_a_loaded_qdq_model_computes_the_operator_definition(tmp_path, case):
     """A QuantizeLinear followed by a DequantizeLinear, converted to the
     runtime modules (``runtime-``) or folded into a constant before
@@ -1036,7 +973,7 @@ def test_a_loaded_qdq_model_computes_the_operator_definition(tmp_path, case):
     rounding or subtracted after scaling, a saturation range of the wrong
     type, a wrong default zero point, axis or saturation, an unsigned
     subtraction that wraps, a missing registration of a version."""
-    spec = _QDQ[case] if case in _QDQ else _QDQ_MARKED[case][0]
+    spec = _QDQ[case]
     path, feed, want = _qdq_file(tmp_path, spec)
     reference = _ort(path, [feed])[0]
     if not np.array_equal(reference, want):
@@ -1195,10 +1132,6 @@ def test_load_pytorch_checks_the_input_shape():
         load_pytorch(model=net, input_shape=(4,))
 
 
-@known_bug(5, "load_pytorch builds the dummy input of its input_shape check "
-              "in float32, so a float64 model that takes the shape is refused "
-              "with ValueError ('mat1 and mat2 must have the same dtype')",
-           raises=ValueError)
 def test_load_pytorch_checks_the_input_shape_in_the_models_dtype():
     """A float64 model that takes ``input_shape`` must be returned: the check
     runs the model on an input of its own dtype. The float32 model of
@@ -1222,8 +1155,6 @@ def test_load_pytorch_refuses_what_it_cannot_load(tmp_path):
         load_pytorch(path)
 
 
-@known_bug(5, "LOAD-3: load_pytorch called with model= and a path ignores the "
-              "path, so the state dict in the file is never loaded")
 def test_load_pytorch_loads_a_state_dict_into_the_given_model(tmp_path):
     """``load_pytorch(path, model=net)`` with a file that holds a state dict
     must return ``net`` with the file's weights: its outputs equal those of
@@ -1251,10 +1182,6 @@ def test_load_pytorch_refuses_a_pickled_module_by_default(tmp_path):
         load_pytorch(path)
 
 
-@known_bug(5, "LOAD-2: load_pytorch has no way to load a pickled full "
-              "nn.Module on torch 2.6 and later: torch.load defaults to "
-              "weights_only=True and load_pytorch takes no weights_only "
-              "argument", raises=TypeError)
 def test_load_pytorch_loads_a_pickled_module_when_weights_only_is_off(
         tmp_path):
     """With ``weights_only=False`` (DESIGN section 11) a pickled full module
@@ -1271,10 +1198,6 @@ def test_load_pytorch_loads_a_pickled_module_when_weights_only_is_off(
     assert np.array_equal(got, _eval_reference(saved, x))
 
 
-@known_bug(5, "LOAD-2: load_pytorch reads every file with torch.load, which "
-              "does not load a TorchScript archive under weights_only=True "
-              "(re-raised as RuntimeError); DESIGN section 11 loads such an "
-              "archive with torch.jit.load", raises=RuntimeError)
 def test_load_pytorch_loads_a_torchscript_archive(tmp_path):
     """A TorchScript archive (``torch.jit.save`` of a scripted module in
     training mode) loads without ``model=`` and is returned in eval mode:
@@ -1341,10 +1264,6 @@ def test_model_summary_reports_shapes_parameters_and_trainable_flags():
     assert not left, f"forward hooks left on {left}"
 
 
-@known_bug(5, "LOAD-4: get_model_summary builds its dummy input in float32, "
-              "so a float64 model raises RuntimeError in its first layer "
-              "('Input type (float) and bias type (double) should be the "
-              "same')", raises=RuntimeError)
 def test_model_summary_of_a_float64_model():
     """The summary of a float64 model is the summary of its float32 twin:
     the dummy input follows the model's dtype."""
@@ -1352,9 +1271,6 @@ def test_model_summary_of_a_float64_model():
     assert {k: dict(v) for k, v in summary.items()} == _SUMMARY
 
 
-@known_bug(5, "LOAD-4: get_model_summary removes its forward hooks only after "
-              "a forward that succeeds, not in finally, so a failing forward "
-              "leaves them on the model")
 def test_model_summary_removes_its_hooks_when_the_forward_fails():
     """An ``input_shape`` the model cannot take raises, and the model must
     carry no forward hook afterwards. A summary that succeeds, in
@@ -1365,3 +1281,22 @@ def test_model_summary_removes_its_hooks_when_the_forward_fails():
         get_model_summary(net, (3, 3, 5))
     left = [type(m).__name__ for m in net.modules() if m._forward_hooks]
     assert not left, f"forward hooks left on {left}"
+
+
+def test_compare_with_onnxruntime_tells_a_changed_module_from_the_loaded_one(tmp_path):
+    """Unit test of the API. Y = X W + b with float32 constants: the loaded
+    module differs from onnxruntime by float32 rounding at most (below
+    1e-5), and the same module with one weight raised by 0.5 differs by
+    more than 0.01 (the inputs are drawn from [-1, 1), so the changed
+    output moves by up to 0.5). Catches a comparison that runs one side
+    twice or that drops outputs."""
+    weight = np.float32([[0.5, -1.25], [2.0, 0.75], [-0.5, 1.5]])
+    nodes = [helper.make_node("Gemm", ["X", "W", "b"], ["Y"], transB=1)]
+    path = _save(tmp_path, nodes, [("X", [1, 2])], [("Y", [1, 3])],
+                 {"W": weight, "b": np.float32([0.25, -1.0, 0.5])})
+    module = load_onnx(path)
+    assert compare_with_onnxruntime(path, module) < 1e-5
+    linear = next(m for m in module.modules() if isinstance(m, torch.nn.Linear))
+    with torch.no_grad():
+        linear.weight[0, 0] += 0.5
+    assert compare_with_onnxruntime(path, module) > 0.01

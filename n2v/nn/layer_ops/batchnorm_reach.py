@@ -21,12 +21,11 @@ from typing import List, Tuple, Union
 
 from n2v.errors import ModelError
 from n2v.sets import Star, Zono, Box, Hexatope, Octatope
-from n2v.sets._rounding import radius_after_scaling
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.utils.ns_certificate import (_ETA, _add_dir, _div_dir, _mul_dir, _widen_sum,
-                                      rounded_sum_error)
+from n2v.utils.ns_certificate import (_ETA, _add_dir, _div_dir, _mul_dir, _widen_sum)
 from n2v.reachability.layers._parameters import float64_params
+from n2v.reachability.layers._scale_shift import scaled_box, scaled_star, scaled_zono
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
@@ -203,93 +202,6 @@ def _per_entry(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d], s, node: NodeInputs
     return tuple(values[channel] for values in fold)
 
 
-def _refuse_overflow(factor: np.ndarray, offset: np.ndarray) -> None:
-    """Raise ValueError where the float64 scale or shift is not finite: the
-    fold overflows, and a set cannot hold such a map."""
-    if not (np.all(np.isfinite(factor)) and np.all(np.isfinite(offset))):
-        raise ValueError("The scale or the shift of a channel overflows in float64")
-
-
-def _radius(factor: np.ndarray, offset: np.ndarray, magnitude: np.ndarray, weight: float,
-            radius: np.ndarray, es: np.ndarray, et: np.ndarray) -> np.ndarray:
-    """
-    The rounding radius of the layer's image of a set with this term
-    magnitude, weight and radius, entry by entry: that of the map
-    x -> factor x + offset computed in float64 (radius_after_scaling), plus
-    es (magnitude + radius) + et, rounded upward. An entry x of the exact
-    input set has |x| <= magnitude + radius, and then
-    |(s x + t) - (factor x + offset)| <= es |x| + et.
-    """
-    mapped = radius_after_scaling(factor, offset, magnitude, weight, radius)
-    fold = _add_dir(_mul_dir(es, _add_dir(magnitude, radius, 1.0), 1.0), et, 1.0)
-    return _add_dir(mapped, fold, 1.0)
-
-
-def _scaled_star(star: Star, factor: np.ndarray, offset: np.ndarray, es: np.ndarray,
-                 et: np.ndarray) -> Star:
-    """The layer's image of a flat star: each row of V times its factor, the
-    offset added to the center; the same predicate system and token."""
-    _refuse_overflow(factor, offset)
-    with np.errstate(over='ignore', invalid='ignore'):
-        V = star.V * factor[:, np.newaxis]
-        V[:, 0] += offset
-    if not np.all(np.isfinite(V)):
-        raise ValueError("The image of the star under the BatchNorm has an entry that overflows")
-    magnitude, weight = star._term_magnitude()
-    radius = _radius(factor, offset, magnitude, weight, star.rounding_radius, es, et)
-    return Star._trusted(V, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                         rounding_radius=radius, token=star.token)
-
-
-def _scaled_zono(zono: Zono, factor: np.ndarray, offset: np.ndarray, es: np.ndarray,
-                 et: np.ndarray) -> Zono:
-    """The layer's image of a flat zonotope: the center and each row of the
-    generators times its factor, the offset added to the center."""
-    _refuse_overflow(factor, offset)
-    with np.errstate(over='ignore', invalid='ignore'):
-        c = zono.c * factor[:, np.newaxis]
-        c[:, 0] += offset
-        V = zono.V * factor[:, np.newaxis]
-    if not (np.all(np.isfinite(c)) and np.all(np.isfinite(V))):
-        raise ValueError("The image of the zonotope under the BatchNorm has an entry that overflows")
-    radius = _radius(factor, offset, zono._term_magnitude(), 1.0 + zono.V.shape[1],
-                     zono.rounding_radius, es, et)
-    return Zono._trusted(c, V, rounding_radius=radius)
-
-
-def _box_end(x: np.ndarray, factor: np.ndarray, offset: np.ndarray, es: np.ndarray,
-             et: np.ndarray, d: float) -> np.ndarray:
-    """
-    One end of the Box, rounded toward d * inf: fl(fl(factor x) + offset) for
-    the input end x that gives it, moved by the rounding of those two
-    operations (rounded_sum_error; a product with a zero factor is exact,
-    and 0 times an infinite end is 0) and by es |x| + et. An end that cannot
-    be computed (an overflow, an infinite scale or shift) is d * inf, never
-    NaN.
-    """
-    with np.errstate(over='ignore', invalid='ignore'):
-        product = factor * x
-        product = np.where(np.isnan(product), 0.0, product)
-        value = product + offset
-        magnitude = np.abs(product) + np.abs(offset)
-    products = ((factor != 0.0) & (x != 0.0)).astype(np.int64)
-    error = rounded_sum_error(magnitude, products, products + 1)
-    error = _add_dir(error, _add_dir(_mul_dir(es, np.abs(x), 1.0), et, 1.0), 1.0)
-    return _add_dir(value, d * error, d)
-
-
-def _scaled_box(box: Box, factor: np.ndarray, offset: np.ndarray, es: np.ndarray,
-                et: np.ndarray) -> Box:
-    """The layer's image of a Box. The real scale has the sign of gamma,
-    which is the sign of the float64 scale (a zero included), so a scale
-    with the sign bit set takes its lower end from the upper input end."""
-    lb, ub = box.lb.reshape(-1), box.ub.reshape(-1)
-    negative = np.signbit(factor)
-    lo = _box_end(np.where(negative, ub, lb), factor, offset, es, et, -1.0)
-    hi = _box_end(np.where(negative, lb, ub), factor, offset, es, et, 1.0)
-    return Box._trusted(lo.reshape(-1, 1), hi.reshape(-1, 1))
-
-
 def _with_fold_error(mapped: Union[Hexatope, Octatope], source: Union[Hexatope, Octatope],
                      es: np.ndarray, et: np.ndarray) -> Union[Hexatope, Octatope]:
     """
@@ -379,10 +291,10 @@ def batchnorm_star_exact(
     output_stars = []
     for star in sets:
         if isinstance(star, ImageStar):
-            flat = _scaled_star(star.to_star(), *_per_entry(layer, star, node, fold))
+            flat = scaled_star(star.to_star(), *_per_entry(layer, star, node, fold))
             output_stars.append(flat.to_image_star(star.height, star.width, star.num_channels))
         elif isinstance(star, Star):
-            output_stars.append(_scaled_star(star, *_per_entry(layer, star, node, fold)))
+            output_stars.append(scaled_star(star, *_per_entry(layer, star, node, fold)))
         else:
             raise TypeError(f"batchnorm_star_exact expects Star or ImageStar, got {type(star)}")
     return output_stars
@@ -427,10 +339,10 @@ def batchnorm_zono_exact(
     output_zonos = []
     for zono in sets:
         if isinstance(zono, ImageZono):
-            flat = _scaled_zono(zono.to_zono(), *_per_entry(layer, zono, node, fold))
+            flat = scaled_zono(zono.to_zono(), *_per_entry(layer, zono, node, fold))
             output_zonos.append(flat.to_image_zono(zono.height, zono.width, zono.num_channels))
         elif isinstance(zono, Zono):
-            output_zonos.append(_scaled_zono(zono, *_per_entry(layer, zono, node, fold)))
+            output_zonos.append(scaled_zono(zono, *_per_entry(layer, zono, node, fold)))
         else:
             raise TypeError(f"batchnorm_zono_exact expects Zono or ImageZono, got {type(zono)}")
     return output_zonos
@@ -471,7 +383,7 @@ def batchnorm_box_exact(
         ModelError: As batchnorm_star_exact.
     """
     fold = _fold_with_bounds(layer)
-    return [_scaled_box(box, *_per_entry(layer, box, node, fold)) for box in sets]
+    return [scaled_box(box, *_per_entry(layer, box, node, fold)) for box in sets]
 
 
 def _batchnorm_single_box(

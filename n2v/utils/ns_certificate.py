@@ -86,6 +86,7 @@ Values that are not finite
     end.
 """
 
+import math
 from typing import Optional, Sequence, Tuple
 
 import numpy as np
@@ -881,6 +882,25 @@ def _add_dir(a: np.ndarray, b: np.ndarray, d: float) -> np.ndarray:
     # has no value, so those bounds become infinite.
     return np.where((finite_in & np.isfinite(s) & ~np.isfinite(err))
                     | np.isnan(s), d * np.inf, out)
+
+
+def _add_dir_scalar(a: float, b: float, d: float) -> float:
+    """_add_dir for two numbers, returned as a float: the same result to
+    the bit, without the cost of array operations on one entry. For a sum
+    that runs once per LP bound."""
+    a, b = float(a), float(b)
+    s = a + b
+    if math.isnan(s):
+        return d * math.inf
+    if math.isinf(s):
+        # An infinite operand gives an exact infinite sum; a finite sum that
+        # overflowed steps back toward the side it is rounded to.
+        return s if math.isinf(a) or math.isinf(b) else math.nextafter(s, d * math.inf)
+    bb = s - a
+    err = (a - (s - bb)) + (b - bb)    # exact: (a + b) - s
+    if not math.isfinite(err):
+        return d * math.inf
+    return math.nextafter(s, d * math.inf) if d * err > 0.0 else s
 
 
 def _mul_dir(a: np.ndarray, b: np.ndarray, d: float) -> np.ndarray:

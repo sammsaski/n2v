@@ -1200,15 +1200,14 @@ def test_relu_bab_hands_its_falsifier_options_to_the_falsifier():
 
 
 def test_relu_bab_hands_its_options_to_the_node_bound(monkeypatch):
-    """relax_factor and lp_solver given to verify_bab_relu reach the relaxed
-    ReLU of every node and the emptiness check of the split nodes. Catches
-    either option dropped on the way to the node bound."""
+    """lp_solver given to verify_bab_relu reaches the relaxed ReLU of every
+    node and the emptiness check of the split nodes. Catches the option
+    dropped on the way to the node bound."""
     import n2v.nn.layer_ops.relu_reach as relu_reach
-    seen = {"relax_factor": set(), "lp_solver": set(), "emptiness": set()}
-    real_relu, real_empty = relu_reach.relu_star_approx, Star.is_empty_set
+    seen = {"lp_solver": set(), "emptiness": set()}
+    real_relu, real_empty = relu_reach.relu_star_approx, Star.is_empty
 
     def relu(layer, sets, node, options):
-        seen["relax_factor"].add(options.relax_factor)
         seen["lp_solver"].add(options.lp_solver)
         return real_relu(layer, sets, node, options)
 
@@ -1216,12 +1215,10 @@ def test_relu_bab_hands_its_options_to_the_node_bound(monkeypatch):
         seen["emptiness"].add(args[0] if args else kwargs.get("lp_solver"))
         return real_empty(self, *args, **kwargs)
     monkeypatch.setattr(relu_reach, "relu_star_approx", relu)
-    monkeypatch.setattr(Star, "is_empty_set", empty)
+    monkeypatch.setattr(Star, "is_empty", empty)
     result = verify_bab_relu(_V.torch(), _LB, _UB, _geq(F(2) + F(1, 64)),
-                             falsify_method=None, relax_factor=0.75,
-                             lp_solver="highs-ds")
+                             falsify_method=None, lp_solver="highs-ds")
     assert result.verdict == "VERIFIED", result
-    assert seen["relax_factor"] == {0.75}
     assert seen["lp_solver"] == {"highs-ds"}
     assert "highs-ds" in seen["emptiness"]     # other callers use the default
 
@@ -1295,7 +1292,7 @@ def test_relu_bab_does_not_read_a_failed_emptiness_check_as_empty(monkeypatch):
     solver failure read as an infeasible phase pattern."""
     def failing(self, *args, **kwargs):
         raise LPFailure("injected: the emptiness LP did not decide")
-    monkeypatch.setattr(Star, "is_empty_set", failing)
+    monkeypatch.setattr(Star, "is_empty", failing)
     result = verify_bab_relu(_CORNER.torch(), _LB, _UB, _geq(F(2) - F(1, 64)),
                              falsify_method=None)
     assert result.verdict == "UNKNOWN", result

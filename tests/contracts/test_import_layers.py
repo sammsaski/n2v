@@ -58,6 +58,7 @@ MOVES = {
     "n2v.config": "config",
     "n2v.errors": "errors",
     "n2v.profiling": "_profiling",
+    "n2v.results": "results",
     "n2v.utils": "top",                       # the legacy facade; lazy forwards after step 24
     "n2v.utils.lpsolver": "_numerics",
     "n2v.utils.lpsolver_gpu": "_numerics",
@@ -67,6 +68,7 @@ MOVES = {
     "n2v.utils.vnnlib2": "specs",
     "n2v.utils.model_loader": "models",
     "n2v.utils.model_preprocessing": "models",
+    "n2v.utils.onnx_resize": "models",
     "n2v.utils.quant_converters": "models",
     "n2v.utils.bounds_precomputation": "reachability",
     "n2v.utils.falsify": "verification",

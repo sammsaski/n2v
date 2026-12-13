@@ -588,7 +588,9 @@ def test_the_reach_gets_each_methods_options_the_shape_and_the_prepass(
     'area', exact]: the relaxed approx reach leaves it open and exact proves
     it. Each method's reach is called with that method's configured options,
     the ONNX input shape without its batch dimension and the interval bound
-    pre-pass the runner sets for every sound method, and nothing else.
+    pre-pass the runner sets for every sound method, and nothing else; the
+    exact reach also with the layer types whose only rule is an
+    over-approximation, named as approx.
     Catches a method's options dropped or handed to another method, the
     input shape left out, and the pre-pass left out."""
     from n2v.nn import NeuralNetwork
@@ -614,7 +616,8 @@ def test_the_reach_gets_each_methods_options_the_shape_and_the_prepass(
     assert calls == [
         ("approx", {"relax_factor": 0.5, "relax_method": "area",
                     "input_shape": (2,), "precompute_bounds": "ibp"}),
-        ("exact", {"input_shape": (2,), "precompute_bounds": "ibp"})]
+        ("exact", {"input_shape": (2,), "precompute_bounds": "ibp",
+                   "layer_methods": dict.fromkeys(R._APPROX_ONLY_LAYERS, "approx")})]
 
 
 def test_an_input_set_too_large_for_the_host_proves_nothing(

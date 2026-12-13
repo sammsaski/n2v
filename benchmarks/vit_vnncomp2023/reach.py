@@ -207,7 +207,7 @@ class ViTReacher:
 
     def _relu(self, s):
         if self.set_type is Star:
-            out = relu_star_approx(None, [s], NodeInputs(), RuleOptions(relax_factor=self.relax_factor))
+            out = relu_star_approx(None, [s], NodeInputs(), RuleOptions())
             if len(out) != 1:
                 raise RuntimeError(f"ReLU produced {len(out)} stars, expected 1")
             return out[0]

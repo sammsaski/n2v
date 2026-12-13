@@ -10,7 +10,7 @@ the state bounds it passes on); the range queries ``estimate_range``,
 predicate bounds only, and the state bounds they store), ``get_range``,
 ``get_range_flat`` and ``get_ranges`` on the batch and the parallel path,
 with their fallbacks when an LP gives no optimum, the indices they refuse and
-the ranges ``get_ranges`` caches for a later MaxPool2d; ``is_empty_set``; the
+the ranges ``get_ranges`` caches for a later MaxPool2d; ``is_empty``; the
 set operations ``affine_map`` (diagonal and full, a bias flat or as an image,
 and a bias in channel-first layout, which must be refused), ``minkowski_sum``
 (also of operands with and without a predicate box), ``convex_hull`` and
@@ -266,7 +266,7 @@ def test_constructor_refuses_right_hand_sides_without_rows():
     refused with ValueError, as a mismatch of C's and d's row counts is when
     C has rows (the passing neighbour in
     :func:`test_constructor_refuses_a_basis_that_contradicts_its_shape`).
-    Today the d is stored and ignored, and is_empty_set answers False."""
+    Today the d is stored and ignored, and is_empty answers False."""
     C, H, W = SHAPES["tall"]
     c, G = _basis(SHAPES["tall"], 0)
     V = np.hstack([c[:, None], G])
@@ -639,7 +639,7 @@ def test_get_ranges_caches_the_range_of_each_pixel_for_a_later_maxpool(
 
 
 # --------------------------------------------------------------------------- #
-# is_empty_set                                                                  #
+# is_empty                                                                  #
 # --------------------------------------------------------------------------- #
 def _image_of(rows, d, lb, ub, scale=1.0):
     V = np.zeros((6, 3))
@@ -669,8 +669,8 @@ IMAGE_EMPTINESS = {
 
 
 @pytest.mark.parametrize("case", list(IMAGE_EMPTINESS))
-def test_image_star_is_empty_set_answers_as_the_exact_feasibility(case):
-    """``ImageStar.is_empty_set`` is True exactly when the predicate polytope
+def test_image_star_is_empty_answers_as_the_exact_feasibility(case):
+    """``ImageStar.is_empty`` is True exactly when the predicate polytope
     is empty: a sliver of width about 2e-6, a row that only removes the
     lower corner and a box written as four rows (no point makes the four
     tight together) are not empty, contradictory rows and crossed predicate
@@ -683,7 +683,7 @@ def test_image_star_is_empty_set_answers_as_the_exact_feasibility(case):
         image = image_set("ImageStar", lo, lo)
     else:
         image = _image_of(*spec, scale=2.0 ** 20)
-    assert image.is_empty_set() is expected, case
+    assert image.is_empty() is expected, case
 
 
 # --------------------------------------------------------------------------- #

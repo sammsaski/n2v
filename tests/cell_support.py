@@ -51,7 +51,8 @@ import torch
 from onnx import TensorProto, helper, numpy_helper
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.nn.reach import reach_pytorch_model
+from n2v.nn.reach import (_image_from_index_tensor, _image_index_tensor, _select_rows,
+                          reach_pytorch_model)
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
@@ -582,6 +583,29 @@ def _as_list(input_sets):
     return sets
 
 
+# The layer types with no exact rule on a star: the joins and products of the
+# walk, and the layers whose only rule is a relaxation.
+NO_EXACT_RULE = ("Add", "Sub", "Mul", "Div", "Concat", "MatMul", "Pow",
+                 "Softmax", "Sigmoid", "Tanh", "Sin", "Cos", "Round", "Floor",
+                 "Ceil")
+
+
+def joins_as_approx(method, *layer_types):
+    """The reach options that run the layers of the types `layer_types`
+    (`"Concat"`, `"Add"`, `"Mul"`, `"Softmax"`; none named means
+    every type of `NO_EXACT_RULE`) under approx when `method` is exact;
+    no option for approx. A join of sets on different predicate systems, a
+    product or quotient of two sets and a layer whose only rule is a
+    relaxation have no exact rule, so a reach under exact refuses them until
+    the layer is named. With the layer named, the walk computes what it
+    computed before the refusal existed: exact layers, and at the named
+    layers an answer that holds every output."""
+    if method != "exact":
+        return {}
+    return {"layer_methods": {layer_type: "approx"
+                              for layer_type in layer_types or NO_EXACT_RULE}}
+
+
 def reach_model(model, input_sets, method, what, **options):
     """Reach sets of a model through ``n2v.nn.reach.reach_pytorch_model``.
 
@@ -757,3 +781,33 @@ def hwc_index(channels, height, width):
     order."""
     return np.arange(channels * height * width).reshape(
         channels, height, width).transpose(1, 2, 0).reshape(-1)
+
+
+# --------------------------------------------------------------------------- #
+# The selections of the Slice and Split handlers, called directly              #
+# --------------------------------------------------------------------------- #
+_STORED_TO_TENSOR_AXIS = {0: 2, 1: 3, 2: 1}      # stored (H, W, C) -> (1, C, H, W)
+
+
+def slice_of_set(s, slices_by_axis):
+    """The set the Slice handler builds for these slices, without a model.
+    A flat set takes `{0: slice}` over its entries (`_select_rows`); an
+    image set takes slices by stored axis, 0 the height, 1 the width and 2
+    the channels (`_image_from_index_tensor`)."""
+    if isinstance(s, (ImageStar, ImageZono)):
+        index = [slice(None)] * 4
+        for stored_axis, sl in slices_by_axis.items():
+            index[_STORED_TO_TENSOR_AXIS[stored_axis]] = sl
+        return _image_from_index_tensor(s, _image_index_tensor(s)[tuple(index)], "slice")
+    return _select_rows([s], np.arange(s.dim)[slices_by_axis[0]], s.dim)[0]
+
+
+def split_of_set(s, sizes, axis):
+    """The chunks the Split handler builds for these sizes, without a model:
+    along the entries of a flat set (`axis` 0), or along a stored axis of
+    an image set (0 the height, 1 the width, 2 the channels)."""
+    cuts = np.cumsum(sizes)[:-1]
+    if isinstance(s, (ImageStar, ImageZono)):
+        chunks = np.split(_image_index_tensor(s), cuts, axis=_STORED_TO_TENSOR_AXIS[axis])
+        return [_image_from_index_tensor(s, chunk, "split") for chunk in chunks]
+    return [_select_rows([s], rows, s.dim)[0] for rows in np.split(np.arange(s.dim), cuts)]

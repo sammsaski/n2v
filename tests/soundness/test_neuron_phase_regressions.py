@@ -236,7 +236,7 @@ def _empty_star():
 def test_exact_relu_drops_a_certified_empty_star():
     """An empty Star (a0 + a1 >= 1.5 and <= 1) is certified empty and dropped
     by exact ReLU, by the kernel and through the model entry. Catches an
-    emptiness check (``Star.is_empty_set``, its Farkas certificate, the row
+    emptiness check (``Star.is_empty``, its Farkas certificate, the row
     scaling) that calls a certified infeasible system non-empty: the star is
     kept and its sets hold points no input reaches."""
     S = _empty_star()

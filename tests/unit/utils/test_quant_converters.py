@@ -72,7 +72,8 @@ def test_quantize_matches_onnxruntime(name, xf, scale, zp, axis):
     ax = axis if axis is not None else 1
     ref = _ort_single("QuantizeLinear", xf, scale, zp, axis).astype(np.float32)
 
-    yp = _np_quantize(xf, np.asarray(scale), np.asarray(zp), ax)
+    zp = np.asarray(zp)
+    yp = _np_quantize(xf, np.asarray(scale), zp, ax, helper.np_dtype_to_tensor_dtype(zp.dtype))
     np.testing.assert_allclose(yp.astype(np.float32), ref, atol=0)
 
     mod = OnnxQuantizeLinear(ax, *_QRANGE[np.dtype(zp.dtype)])
