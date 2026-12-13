@@ -11,7 +11,7 @@ per-neuron relaxation infidelity ``epsilon_j`` against a witness.
 Soundness: an unfixed neuron is classified by an outward enclosure of its
 pre-activation range, computed by the ``bound_mode``:
 
-  * ``"box"``: ``Star.estimate_ranges`` (the predicate-box interval, which
+  * ``"box"``: ``Star._stored_estimate`` (the predicate-box interval, which
     over-approximates the true range, ignoring C/d);
   * ``"lp_cpu"``: exact LP bounds over the predicate polytope (C/d rows and
     box), padded outward by the solver tolerance (``n2v.refine.tighten``);
@@ -370,7 +370,7 @@ def _relu_layer_relaxed(
         # whole OBBT batch of the split layer skipped).
         lb, ub = precomputed_bounds
     elif bound_mode == "box":
-        lb, ub = S.estimate_ranges()
+        lb, ub = S._stored_estimate()
     else:
         # lp_cpu / dual_gpu: LP bounds over P. Under dual_gpu, neuron_bounds
         # solves only the box-unstable dims (result-identical per its

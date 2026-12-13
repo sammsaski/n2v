@@ -111,7 +111,7 @@ class TestCreateInputSet:
         lb = np.array([-1.0, 0.0, 0.5])
         ub = np.array([1.0, 2.0, 1.5])
         star = create_input_set(lb, ub, (3,))
-        lb_out, ub_out = star.get_ranges()
+        lb_out, ub_out = star.bounds()
         np.testing.assert_allclose(lb_out.flatten(), lb, atol=1e-6)
         np.testing.assert_allclose(ub_out.flatten(), ub, atol=1e-6)
 
@@ -124,7 +124,7 @@ class TestCreateInputSet:
         lb = np.array([0.1, 0.2, 0.3, 0.4])
         ub = np.array([0.5, 0.6, 0.7, 0.8])
         imgstar = create_input_set(lb, ub, shape)
-        lb_out, ub_out = imgstar.estimate_ranges()
+        lb_out, ub_out = imgstar.estimate_bounds()
         # ImageStar flattened bounds in HWC order
         assert lb_out.size == n
         assert ub_out.size == n
@@ -237,7 +237,7 @@ class TestCreateInputSetChannelOrder:
         vec = np.arange(48, dtype=np.float64) / 10.0
         out = reach_layer(conv, [create_input_set(vec, vec, shape)],
                           'approx')[0]
-        lo, hi = out.get_ranges()
+        lo, hi = out.bounds()
         center = (np.asarray(lo).flatten() + np.asarray(hi).flatten()) / 2
         with torch.no_grad():
             y = conv(torch.tensor(vec, dtype=torch.float32)

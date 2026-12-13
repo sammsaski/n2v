@@ -9,7 +9,7 @@ class TestSetConversions:
 
     def test_star_to_box(self, simple_star):
         """Test Star to Box conversion - basic functionality."""
-        box = simple_star.get_box()
+        box = Box(*simple_star.bounds())
 
         assert box.dim == simple_star.dim
         assert np.all(box.lb <= box.ub)
@@ -18,20 +18,20 @@ class TestSetConversions:
         assert box.lb.shape == (simple_star.dim, 1)
         assert box.ub.shape == (simple_star.dim, 1)
 
-    def test_star_get_box_from_bounds(self):
-        """Test that get_box() preserves bounds for box Stars."""
+    def test_star_bounds_from_bounds(self):
+        """Test that bounds() preserves bounds for box Stars."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
 
-        box = star.get_box()
+        box = Box(*star.bounds())
 
         # Should recover original bounds exactly
         np.testing.assert_allclose(box.lb, lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, ub, atol=1e-6)
 
-    def test_star_get_box_after_translation(self):
-        """Test get_box() after translation."""
+    def test_star_bounds_after_translation(self):
+        """Test bounds() after translation."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -41,7 +41,7 @@ class TestSetConversions:
         b = np.array([[2.0], [3.0]])
         star_translated = star.affine_map(W, b)
 
-        box = star_translated.get_box()
+        box = Box(*star_translated.bounds())
 
         # Bounds should be shifted
         expected_lb = np.array([[2.0], [3.0]])
@@ -49,8 +49,8 @@ class TestSetConversions:
         np.testing.assert_allclose(box.lb, expected_lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, expected_ub, atol=1e-6)
 
-    def test_star_get_box_after_scaling(self):
-        """Test get_box() after scaling."""
+    def test_star_bounds_after_scaling(self):
+        """Test bounds() after scaling."""
         lb = np.array([[0.0], [1.0]])
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
@@ -59,7 +59,7 @@ class TestSetConversions:
         W = np.eye(2) * 2
         star_scaled = star.affine_map(W)
 
-        box = star_scaled.get_box()
+        box = Box(*star_scaled.bounds())
 
         # Bounds should be scaled
         expected_lb = np.array([[0.0], [2.0]])
@@ -67,8 +67,8 @@ class TestSetConversions:
         np.testing.assert_allclose(box.lb, expected_lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, expected_ub, atol=1e-6)
 
-    def test_star_get_box_after_half_space_intersection(self):
-        """Test get_box() after half-space intersection."""
+    def test_star_bounds_after_half_space_intersection(self):
+        """Test bounds() after half-space intersection."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -78,7 +78,7 @@ class TestSetConversions:
         g = np.array([[0.5]])
         star_intersected = star.intersect_half_space(H, g)
 
-        box = star_intersected.get_box()
+        box = Box(*star_intersected.bounds())
 
         # Should get [0, 0.5] × [0, 1]
         expected_lb = np.array([[0.0], [0.0]])
@@ -86,43 +86,43 @@ class TestSetConversions:
         np.testing.assert_allclose(box.lb, expected_lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, expected_ub, atol=1e-6)
 
-    def test_star_get_box_1d(self):
-        """Test get_box() for 1D Star."""
+    def test_star_bounds_1d(self):
+        """Test bounds() for 1D Star."""
         lb = np.array([[2.0]])
         ub = np.array([[5.0]])
         star = Star.from_bounds(lb, ub)
 
-        box = star.get_box()
+        box = Box(*star.bounds())
 
         assert box.dim == 1
         np.testing.assert_allclose(box.lb, lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, ub, atol=1e-6)
 
-    def test_star_get_box_3d(self):
-        """Test get_box() for 3D Star."""
+    def test_star_bounds_3d(self):
+        """Test bounds() for 3D Star."""
         lb = np.array([[0.0], [1.0], [2.0]])
         ub = np.array([[1.0], [3.0], [5.0]])
         star = Star.from_bounds(lb, ub)
 
-        box = star.get_box()
+        box = Box(*star.bounds())
 
         assert box.dim == 3
         np.testing.assert_allclose(box.lb, lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, ub, atol=1e-6)
 
-    def test_star_get_box_negative_bounds(self):
-        """Test get_box() with negative bounds."""
+    def test_star_bounds_negative_bounds(self):
+        """Test bounds() with negative bounds."""
         lb = np.array([[-5.0], [-3.0]])
         ub = np.array([[-1.0], [0.0]])
         star = Star.from_bounds(lb, ub)
 
-        box = star.get_box()
+        box = Box(*star.bounds())
 
         np.testing.assert_allclose(box.lb, lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, ub, atol=1e-6)
 
-    def test_star_get_box_dimension_reduction(self):
-        """Test get_box() after dimension reduction."""
+    def test_star_bounds_dimension_reduction(self):
+        """Test bounds() after dimension reduction."""
         lb = np.array([[0.0], [0.0], [0.0]])
         ub = np.array([[1.0], [1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -132,7 +132,7 @@ class TestSetConversions:
                       [0.0, 1.0, 1.0]])
         star_projected = star.affine_map(W)
 
-        box = star_projected.get_box()
+        box = Box(*star_projected.bounds())
 
         assert box.dim == 2
         # First dimension: [0, 1]
@@ -142,8 +142,8 @@ class TestSetConversions:
         np.testing.assert_allclose(box.lb, expected_lb, atol=1e-6)
         np.testing.assert_allclose(box.ub, expected_ub, atol=1e-6)
 
-    def test_star_get_box_diagonal_constraint(self):
-        """Test get_box() with diagonal constraint."""
+    def test_star_bounds_diagonal_constraint(self):
+        """Test bounds() with diagonal constraint."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -153,7 +153,7 @@ class TestSetConversions:
         g = np.array([[1.0]])
         star_constrained = star.intersect_half_space(H, g)
 
-        box = star_constrained.get_box()
+        box = Box(*star_constrained.bounds())
 
         # Box should still be [0,1] × [0,1] (over-approximation of triangle)
         # The exact bounds depend on LP solver, but should be at most [0,1]×[0,1]
@@ -162,17 +162,6 @@ class TestSetConversions:
         assert box.ub[0] >= 1.0 - 1e-6  # Could be exact 1.0
         assert box.ub[1] >= 1.0 - 1e-6  # Could be exact 1.0
 
-    def test_zono_to_box(self, simple_zono):
-        """Test Zono to Box conversion."""
-        box = simple_zono.get_box()
-
-        assert box.dim == simple_zono.dim
-
-        # Box should contain zonotope
-        zono_lb, zono_ub = simple_zono.get_bounds()
-        np.testing.assert_allclose(box.lb, zono_lb, atol=1e-6)
-        np.testing.assert_allclose(box.ub, zono_ub, atol=1e-6)
-
     def test_box_to_zono(self, simple_box):
         """Test Box to Zono conversion."""
         zono = simple_box.to_zono()
@@ -180,9 +169,9 @@ class TestSetConversions:
         assert zono.dim == simple_box.dim
 
         # Zono should represent same box
-        zono_lb, zono_ub = zono.get_bounds()
-        np.testing.assert_allclose(zono_lb, simple_box.lb, atol=1e-6)
-        np.testing.assert_allclose(zono_ub, simple_box.ub, atol=1e-6)
+        zono_lb, zono_ub = zono.bounds()
+        np.testing.assert_allclose(zono_lb, simple_box.lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(zono_ub, simple_box.ub.reshape(-1), atol=1e-6)
 
 
 
@@ -233,8 +222,8 @@ class TestToStarConversion:
         star = hexatope.to_star()
 
         # Compute bounds on both
-        hex_lb, hex_ub = hexatope.get_bounds(solver='lp')
-        star_lb, star_ub = star.get_ranges()
+        hex_lb, hex_ub = hexatope.bounds()
+        star_lb, star_ub = star.bounds()
 
         # Star bounds should match Hexatope bounds (within tolerance)
         np.testing.assert_allclose(star_lb, hex_lb, atol=1e-5)
@@ -249,8 +238,8 @@ class TestToStarConversion:
         star = octatope.to_star()
 
         # Compute bounds on both
-        oct_lb, oct_ub = octatope.get_bounds(solver='lp')
-        star_lb, star_ub = star.get_ranges()
+        oct_lb, oct_ub = octatope.bounds()
+        star_lb, star_ub = star.bounds()
 
         # Star bounds should match Octatope bounds (within tolerance)
         np.testing.assert_allclose(star_lb, oct_lb, atol=1e-5)
@@ -311,8 +300,8 @@ class TestToStarConversion:
         # The row count of the star is not part of the contract; the set is:
         # see tests/contracts/
         # test_set_protocol.py::test_to_star_after_a_cut_is_the_same_set.
-        hex_lb, hex_ub = hexatope.get_bounds(solver='lp')
-        star_lb, star_ub = star.get_ranges()
+        hex_lb, hex_ub = hexatope.bounds()
+        star_lb, star_ub = star.bounds()
         np.testing.assert_allclose(star_lb, hex_lb, atol=1e-5)
         np.testing.assert_allclose(star_ub, hex_ub, atol=1e-5)
 
@@ -331,8 +320,8 @@ class TestToStarConversion:
         assert star.C.shape[0] == n_utvpi_constraints
 
         # Verify the bounds are correct (most important check)
-        oct_lb, oct_ub = octatope.get_bounds(solver='lp')
-        star_lb, star_ub = star.get_ranges()
+        oct_lb, oct_ub = octatope.bounds()
+        star_lb, star_ub = star.bounds()
         np.testing.assert_allclose(star_lb, oct_lb, atol=1e-5)
         np.testing.assert_allclose(star_ub, oct_ub, atol=1e-5)
 
@@ -350,8 +339,8 @@ class TestToStarConversion:
         star = hexatope_transformed.to_star()
 
         # Check that bounds are preserved
-        hex_lb, hex_ub = hexatope_transformed.get_bounds(solver='lp')
-        star_lb, star_ub = star.get_ranges()
+        hex_lb, hex_ub = hexatope_transformed.bounds()
+        star_lb, star_ub = star.bounds()
 
         np.testing.assert_allclose(star_lb, hex_lb, atol=1e-5)
         np.testing.assert_allclose(star_ub, hex_ub, atol=1e-5)
@@ -370,8 +359,8 @@ class TestToStarConversion:
         star = octatope_transformed.to_star()
 
         # Check that bounds are preserved
-        oct_lb, oct_ub = octatope_transformed.get_bounds(solver='lp')
-        star_lb, star_ub = star.get_ranges()
+        oct_lb, oct_ub = octatope_transformed.bounds()
+        star_lb, star_ub = star.bounds()
 
         np.testing.assert_allclose(star_lb, oct_lb, atol=1e-5)
         np.testing.assert_allclose(star_ub, oct_ub, atol=1e-5)
@@ -416,8 +405,8 @@ class TestToStarConversion:
         pytest.assert_star_valid(star)
 
         # Verify the bounds are correct (most important check)
-        hex_lb, hex_ub = hexatope_constrained.get_bounds(solver='lp')
-        star_lb, star_ub = star.get_ranges()
+        hex_lb, hex_ub = hexatope_constrained.bounds()
+        star_lb, star_ub = star.bounds()
         np.testing.assert_allclose(star_lb, hex_lb, atol=1e-5)
         np.testing.assert_allclose(star_ub, hex_ub, atol=1e-5)
 
@@ -436,8 +425,8 @@ class TestToStarConversion:
         assert star_from_hex.dim == star_from_oct.dim
 
         # Both should give same bounds
-        hex_star_lb, hex_star_ub = star_from_hex.get_ranges()
-        oct_star_lb, oct_star_ub = star_from_oct.get_ranges()
+        hex_star_lb, hex_star_ub = star_from_hex.bounds()
+        oct_star_lb, oct_star_ub = star_from_oct.bounds()
 
         np.testing.assert_allclose(hex_star_lb, oct_star_lb, atol=1e-5)
         np.testing.assert_allclose(hex_star_ub, oct_star_ub, atol=1e-5)

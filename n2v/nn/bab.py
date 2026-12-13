@@ -237,17 +237,17 @@ def _seq_reach_relu(layers, input_star, splits, relax_factor, lp_solver):
             # outward before they decide a neuron's phase (_lp_pad). The pad is
             # sized for HiGHS, so these LPs use HiGHS whatever lp_solver is
             # (_bound_lp_solver; SCS/OSQP stop up to ~4e-5 short of the optimum).
-            lb, ub = s.get_ranges(lp_solver=_bound_lp_solver(lp_solver))
-            lb = (lb - _lp_pad(lb)).reshape(-1)
-            ub = (ub + _lp_pad(ub)).reshape(-1)
+            lb, ub = s._stored_ranges(lp_solver=_bound_lp_solver(lp_solver))
+            lb = lb - _lp_pad(lb)
+            ub = ub + _lp_pad(ub)
             # The interval enclosure is what relu_star_approx intersects these
             # with before classifying; apply it here too so the unstable list
             # below matches the neurons it relaxes (a zero row stays [0, 0]
             # instead of padding into a spurious crossing). fmax/fmin let the
             # enclosure govern if an LP bound came back NaN.
-            elb, eub = s.estimate_ranges()
-            lb = np.fmax(lb, np.asarray(elb, dtype=np.float64).reshape(-1))
-            ub = np.fmin(ub, np.asarray(eub, dtype=np.float64).reshape(-1))
+            elb, eub = s._stored_estimate()
+            lb = np.fmax(lb, elb)
+            ub = np.fmin(ub, eub)
             # Pin forced neurons to their sign; the padding would otherwise
             # straddle 0 and relax them. Sound because the two children of a
             # split each contain their exact half ({s_n >= 0} / {s_n <= 0}),

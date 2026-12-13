@@ -24,9 +24,9 @@ class TestLeakyReLUStarExact:
 
         assert len(result) == 1
         pytest.assert_star_valid(result[0])
-        out_lb, out_ub = result[0].estimate_ranges()
-        np.testing.assert_allclose(out_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(out_ub, ub, atol=1e-6)
+        out_lb, out_ub = result[0].estimate_bounds()
+        np.testing.assert_allclose(out_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(out_ub, ub.reshape(-1), atol=1e-6)
 
     def test_always_inactive(self):
         """All-negative bounds: scale by gamma."""
@@ -38,9 +38,9 @@ class TestLeakyReLUStarExact:
         result = leakyrelu_reach.leakyrelu_star_exact(nn.LeakyReLU(gamma), [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
-        out_lb, out_ub = result[0].estimate_ranges()
-        np.testing.assert_allclose(out_lb, gamma * lb, atol=1e-6)
-        np.testing.assert_allclose(out_ub, gamma * ub, atol=1e-6)
+        out_lb, out_ub = result[0].estimate_bounds()
+        np.testing.assert_allclose(out_lb, (gamma * lb).reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(out_ub, (gamma * ub).reshape(-1), atol=1e-6)
 
     def test_crossing_splits(self):
         """Crossing neuron: should split into 2."""

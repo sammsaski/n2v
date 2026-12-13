@@ -223,7 +223,7 @@ class TestStar:
         assert star.d.shape[0] == star.C.shape[0]  # Matching constraint rows
 
         # CRITICAL: Check bounds are preserved
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
         # Check predicate bounds are set correctly (Box.to_star uses [-1, 1])
@@ -242,7 +242,7 @@ class TestStar:
         assert star.nVar == 1
 
         # Verify bounds
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
     def test_from_bounds_2d(self):
@@ -255,7 +255,7 @@ class TestStar:
         assert star.nVar == 2
 
         # Verify bounds
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
     def test_from_bounds_negative(self):
@@ -267,7 +267,7 @@ class TestStar:
         assert star.dim == 2
 
         # Verify bounds
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
     def test_from_bounds_different_ranges(self):
@@ -279,7 +279,7 @@ class TestStar:
         assert star.dim == 3
 
         # Verify bounds
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
     def test_from_bounds_point_containment(self):
@@ -335,7 +335,7 @@ class TestStar:
         result = star.affine_map(W, b)
 
         # Bounds should be preserved
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         _assert_exact_range(result_lb, result_ub, lb, ub)
 
     def test_affine_map_translation(self):
@@ -350,7 +350,7 @@ class TestStar:
         result = star.affine_map(W, b)
 
         # Bounds should be shifted
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[2.0], [3.0]])
         expected_ub = np.array([[3.0], [4.0]])
 
@@ -367,7 +367,7 @@ class TestStar:
         result = star.affine_map(W)
 
         # Bounds should be scaled
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[2.0], [2.0]])
 
@@ -384,7 +384,7 @@ class TestStar:
         result = star.affine_map(W)
 
         # Bounds should be reflected (and swapped)
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[-1.0], [-1.0]])
         expected_ub = np.array([[0.0], [0.0]])
 
@@ -402,7 +402,7 @@ class TestStar:
         result = star.affine_map(W)
 
         assert result.dim == 2
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
 
         # First dimension: [0, 1]
         # Second dimension: [0, 2] (sum of two [0,1] ranges)
@@ -418,7 +418,7 @@ class TestStar:
         W = np.eye(2) * 2
         result = star.affine_map(W)  # No b parameter
 
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[2.0], [4.0]])
         expected_ub = np.array([[6.0], [8.0]])
 
@@ -435,7 +435,7 @@ class TestStar:
         b = np.array([[1.0], [-1.0]])
         result = star.affine_map(W, b)
 
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[1.0], [-1.0]])
         expected_ub = np.array([[3.0], [1.0]])
 
@@ -461,7 +461,7 @@ class TestStar:
         star = Star.from_bounds(np.array([[1.0], [2.0]]), np.array([[3.0], [4.0]]))
         result = star.affine_map(W)
         assert result.dim == 1
-        lb, ub = result.get_ranges()
+        lb, ub = result._stored_ranges()
         _assert_exact_range(lb, ub, [-3.5], [-0.5])
 
     def test_minkowski_sum(self):
@@ -483,7 +483,7 @@ class TestStar:
         pytest.assert_star_valid(result)
 
         # Test bounds: Minkowski sum of [0,1]×[0,1] and [0,0.5]×[0,0.5] is [0,1.5]×[0,1.5]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[1.5], [1.5]])
         _assert_exact_range(result_lb, result_ub, expected_lb, expected_ub)
@@ -503,7 +503,7 @@ class TestStar:
         result = star1.minkowski_sum(star2)
 
         # Minkowski sum should be [2,4] × [2,4]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[2.0], [2.0]])
         expected_ub = np.array([[4.0], [4.0]])
         _assert_exact_range(result_lb, result_ub, expected_lb, expected_ub)
@@ -523,7 +523,7 @@ class TestStar:
         result = star1.minkowski_sum(star2)
 
         # Minkowski sum should be [0,2.1] × [0,2.1]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[2.1], [2.1]])
         _assert_exact_range(result_lb, result_ub, expected_lb, expected_ub)
@@ -543,7 +543,7 @@ class TestStar:
         result = star1.minkowski_sum(star2)
 
         # Minkowski sum should be [-1,1] × [-1,1]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[-1.0], [-1.0]])
         expected_ub = np.array([[1.0], [1.0]])
         _assert_exact_range(result_lb, result_ub, expected_lb, expected_ub)
@@ -563,7 +563,7 @@ class TestStar:
         result = star1.minkowski_sum(star2)
 
         # Minkowski sum should be [2,4]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[2.0]])
         expected_ub = np.array([[4.0]])
         _assert_exact_range(result_lb, result_ub, expected_lb, expected_ub)
@@ -583,7 +583,7 @@ class TestStar:
         result = star1.minkowski_sum(star2)
 
         # Minkowski sum should be [0,1.5]³
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[0.0], [0.0], [0.0]])
         expected_ub = np.array([[1.5], [1.5], [1.5]])
         _assert_exact_range(result_lb, result_ub, expected_lb, expected_ub)
@@ -687,7 +687,7 @@ class TestStar:
         result = star.intersect_half_space(H, g)
 
         # Should get [0, 0.5] × [0, 1]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[0.5], [1.0]])
 
@@ -711,7 +711,7 @@ class TestStar:
         result = star.intersect_half_space(H2, g2)
 
         # Should get [0, 0.7] × [0, 0.6]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[0.7], [0.6]])
 
@@ -752,7 +752,7 @@ class TestStar:
         result = star.intersect_half_space(H, g)
 
         # Should get [0.3, 1] × [0, 1]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         expected_lb = np.array([[0.3], [0.0]])
         expected_ub = np.array([[1.0], [1.0]])
 
@@ -793,7 +793,7 @@ class TestStar:
         # Result should be empty (or at least have no valid points)
         # The Star structure exists but represents empty set
         # We can check this by verifying bounds are inconsistent
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
 
         # When empty, typically lb > ub or bounds are at limits
         # Just verify the structure is created (actual emptiness checking
@@ -873,7 +873,7 @@ class TestStar:
         pytest.assert_star_valid(result)
 
         # Convex hull should contain both original Stars
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
 
         # Should contain the entire range from min of both to max of both
         # (This is an over-approximation)
@@ -881,8 +881,8 @@ class TestStar:
         expected_ub = np.array([[3.0], [3.0]])
 
         # Result should at least contain the bounding box of both Stars
-        assert np.all(result_lb <= expected_lb)
-        assert np.all(result_ub >= expected_ub)
+        assert np.all(result_lb <= expected_lb.reshape(-1))
+        assert np.all(result_ub >= expected_ub.reshape(-1))
 
     def test_convex_hull_overlapping(self):
         """Test convex hull of overlapping Stars."""
@@ -899,7 +899,7 @@ class TestStar:
         result = star1.convex_hull(star2)
 
         # Should contain both Stars
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
 
         # The union would be at least [0, 1.5] × [0, 1.5]
         assert result_lb[0] <= 0.0
@@ -917,7 +917,7 @@ class TestStar:
         result = star1.convex_hull(star2)
 
         # Convex hull of identical sets should contain the original
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
 
         # Should at least cover the original bounds
         assert result_lb[0] <= 0.0
@@ -942,7 +942,7 @@ class TestStar:
         assert result.dim == 1
 
         # Convex hull of [0,1] and [3,4] should contain [0,4]
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result._stored_ranges()
         assert result_lb[0] <= 0.0
         assert result_ub[0] >= 4.0
 
@@ -963,9 +963,9 @@ class TestStar:
         assert result.dim == 3
 
         # Should contain the range [0,3]³
-        result_lb, result_ub = result.get_ranges()
-        assert np.all(result_lb <= np.array([[0.0], [0.0], [0.0]]))
-        assert np.all(result_ub >= np.array([[3.0], [3.0], [3.0]]))
+        result_lb, result_ub = result._stored_ranges()
+        assert np.all(result_lb <= np.array([0.0, 0.0, 0.0]))
+        assert np.all(result_ub >= np.array([3.0, 3.0, 3.0]))
 
     def test_convex_hull_point_containment(self):
         """Test that convex hull contains points from both original Stars."""
@@ -1041,27 +1041,27 @@ class TestStar:
         with pytest.raises(ValueError, match="Dimension mismatch: 2 vs 3"):
             star1.convex_hull(star2)
 
-    def test_get_ranges(self, simple_star):
-        """Test get_ranges() - basic functionality."""
-        lb, ub = simple_star.get_ranges()
+    def test_stored_ranges(self, simple_star):
+        """Test _stored_ranges() - basic functionality."""
+        lb, ub = simple_star._stored_ranges()
 
-        assert lb.shape == (simple_star.dim, 1)
-        assert ub.shape == (simple_star.dim, 1)
+        assert lb.shape == (simple_star.dim,)
+        assert ub.shape == (simple_star.dim,)
         assert np.all(lb <= ub)
 
-    def test_get_ranges_from_bounds(self):
-        """Test that get_ranges() preserves bounds for box Stars."""
+    def test_stored_ranges_from_bounds(self):
+        """Test that _stored_ranges() preserves bounds for box Stars."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
 
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
 
         # Should recover original bounds exactly
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
-    def test_get_ranges_after_translation(self):
-        """Test get_ranges() after translation."""
+    def test_stored_ranges_after_translation(self):
+        """Test _stored_ranges() after translation."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -1071,15 +1071,15 @@ class TestStar:
         b = np.array([[2.0], [3.0]])
         star_translated = star.affine_map(W, b)
 
-        computed_lb, computed_ub = star_translated.get_ranges()
+        computed_lb, computed_ub = star_translated._stored_ranges()
 
         # Bounds should be shifted
         expected_lb = np.array([[2.0], [3.0]])
         expected_ub = np.array([[3.0], [4.0]])
         _assert_exact_range(computed_lb, computed_ub, expected_lb, expected_ub)
 
-    def test_get_ranges_after_scaling(self):
-        """Test get_ranges() after scaling."""
+    def test_stored_ranges_after_scaling(self):
+        """Test _stored_ranges() after scaling."""
         lb = np.array([[0.0], [1.0]])
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
@@ -1088,15 +1088,15 @@ class TestStar:
         W = np.eye(2) * 2
         star_scaled = star.affine_map(W)
 
-        computed_lb, computed_ub = star_scaled.get_ranges()
+        computed_lb, computed_ub = star_scaled._stored_ranges()
 
         # Bounds should be scaled
         expected_lb = np.array([[0.0], [2.0]])
         expected_ub = np.array([[2.0], [4.0]])
         _assert_exact_range(computed_lb, computed_ub, expected_lb, expected_ub)
 
-    def test_get_ranges_after_half_space_intersection(self):
-        """Test get_ranges() after half-space intersection."""
+    def test_stored_ranges_after_half_space_intersection(self):
+        """Test _stored_ranges() after half-space intersection."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -1106,70 +1106,70 @@ class TestStar:
         g = np.array([[0.5]])
         star_intersected = star.intersect_half_space(H, g)
 
-        computed_lb, computed_ub = star_intersected.get_ranges()
+        computed_lb, computed_ub = star_intersected._stored_ranges()
 
         # Should get [0, 0.5] × [0, 1]
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[0.5], [1.0]])
         _assert_exact_range(computed_lb, computed_ub, expected_lb, expected_ub)
 
-    def test_get_ranges_1d(self):
-        """Test get_ranges() for 1D Star."""
+    def test_stored_ranges_1d(self):
+        """Test _stored_ranges() for 1D Star."""
         lb = np.array([[2.0]])
         ub = np.array([[5.0]])
         star = Star.from_bounds(lb, ub)
 
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
 
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
-    def test_get_ranges_3d(self):
-        """Test get_ranges() for 3D Star."""
+    def test_stored_ranges_3d(self):
+        """Test _stored_ranges() for 3D Star."""
         lb = np.array([[0.0], [1.0], [2.0]])
         ub = np.array([[1.0], [3.0], [5.0]])
         star = Star.from_bounds(lb, ub)
 
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
 
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
-    def test_get_ranges_negative(self):
-        """Test get_ranges() with negative bounds."""
+    def test_stored_ranges_negative(self):
+        """Test _stored_ranges() with negative bounds."""
         lb = np.array([[-5.0], [-3.0]])
         ub = np.array([[-1.0], [0.0]])
         star = Star.from_bounds(lb, ub)
 
-        computed_lb, computed_ub = star.get_ranges()
+        computed_lb, computed_ub = star._stored_ranges()
 
         _assert_exact_range(computed_lb, computed_ub, lb, ub)
 
-    def test_get_range_single_dimension(self):
-        """Test get_range() for a single dimension."""
+    def test_stored_range_single_dimension(self):
+        """Test _stored_range() for a single dimension."""
         lb = np.array([[0.0], [1.0], [2.0]])
         ub = np.array([[1.0], [3.0], [5.0]])
         star = Star.from_bounds(lb, ub)
 
         # Test each dimension
         for i in range(3):
-            min_val, max_val = star.get_range(i)
+            min_val, max_val = star._stored_range(i)
             _assert_exact_range(min_val, max_val, lb[i, 0], ub[i, 0])
 
-    def test_get_range_invalid_index(self):
-        """Test that get_range() raises error for invalid index."""
+    def test_stored_range_invalid_index(self):
+        """Test that _stored_range() raises error for invalid index."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
 
         # Negative index
         with pytest.raises(ValueError, match="Invalid index -1"):
-            star.get_range(-1)
+            star._stored_range(-1)
 
         # Index >= dim
         with pytest.raises(ValueError, match="Invalid index 2"):
-            star.get_range(2)
+            star._stored_range(2)
 
-    def test_get_ranges_parallel(self):
-        """Test that parallel get_ranges() gives same results as sequential."""
+    def test_stored_ranges_parallel(self):
+        """Test that parallel _stored_ranges() gives same results as sequential."""
         lb = np.array([[0.0], [1.0], [2.0]])
         ub = np.array([[1.0], [3.0], [5.0]])
         star = Star.from_bounds(lb, ub)
@@ -1182,10 +1182,10 @@ class TestStar:
         star_transformed = star.affine_map(W, b)
 
         # Get ranges sequentially
-        lb_seq, ub_seq = star_transformed.get_ranges(parallel=False)
+        lb_seq, ub_seq = star_transformed._stored_ranges(parallel=False)
 
         # Get ranges in parallel
-        lb_par, ub_par = star_transformed.get_ranges(parallel=True, n_workers=2)
+        lb_par, ub_par = star_transformed._stored_ranges(parallel=True, n_workers=2)
 
         # Results should be identical
         np.testing.assert_allclose(lb_par, lb_seq, atol=1e-6)
@@ -1195,8 +1195,8 @@ class TestStar:
         # W @ lb + b to W @ ub + b).
         _assert_exact_range(lb_par, ub_par, W @ lb + b, W @ ub + b)
 
-    def test_get_ranges_batch_matches_sequential(self):
-        """Batch get_ranges matches per-dimension get_range."""
+    def test_stored_ranges_batch_matches_sequential(self):
+        """Batch _stored_ranges matches per-dimension _stored_range."""
         lb = np.array([[0.0], [1.0], [2.0]])
         ub = np.array([[1.0], [3.0], [5.0]])
         star = Star.from_bounds(lb, ub)
@@ -1207,69 +1207,60 @@ class TestStar:
         b = np.array([[1.0], [2.0], [3.0]])
         star_t = star.affine_map(W, b)
 
-        # Per-dimension sequential via get_range
+        # Per-dimension sequential via _stored_range
         lb_seq = np.zeros((star_t.dim, 1))
         ub_seq = np.zeros((star_t.dim, 1))
         for i in range(star_t.dim):
-            lb_seq[i], ub_seq[i] = star_t.get_range(i)
+            lb_seq[i], ub_seq[i] = star_t._stored_range(i)
 
-        # Batch via get_ranges (uses _get_ranges_batch)
-        lb_batch, ub_batch = star_t.get_ranges(parallel=False)
+        # Batch via _stored_ranges (uses _stored_ranges_batch)
+        lb_batch, ub_batch = star_t._stored_ranges(parallel=False)
 
-        np.testing.assert_allclose(lb_batch, lb_seq, atol=1e-6)
-        np.testing.assert_allclose(ub_batch, ub_seq, atol=1e-6)
+        np.testing.assert_allclose(lb_batch, lb_seq.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(ub_batch, ub_seq.reshape(-1), atol=1e-6)
         # Independent reference (W >= 0): W @ lb + b to W @ ub + b.
         _assert_exact_range(lb_batch, ub_batch, W @ lb + b, W @ ub + b)
         _assert_exact_range(lb_seq, ub_seq, W @ lb + b, W @ ub + b)
 
-    def test_get_ranges_consistency_with_get_box(self):
-        """Test that get_ranges() and get_box() give consistent results."""
+    def test_stored_ranges_consistency_with_bounds(self):
+        """Test that _stored_ranges() and bounds() give consistent results."""
         lb = np.array([[0.0], [1.0]])
         ub = np.array([[2.0], [3.0]])
         star = Star.from_bounds(lb, ub)
 
-        # Get ranges
-        ranges_lb, ranges_ub = star.get_ranges()
-
-        # Get box
-        box = star.get_box()
+        ranges_lb, ranges_ub = star._stored_ranges()
+        bounds_lb, bounds_ub = star.bounds()
 
         # Should match
-        np.testing.assert_allclose(ranges_lb, box.lb, atol=1e-6)
-        np.testing.assert_allclose(ranges_ub, box.ub, atol=1e-6)
+        np.testing.assert_allclose(ranges_lb, bounds_lb, atol=1e-6)
+        np.testing.assert_allclose(ranges_ub, bounds_ub, atol=1e-6)
         # Independent reference: the box the star was built from.
         _assert_exact_range(ranges_lb, ranges_ub, lb, ub)
-        _assert_exact_range(box.lb, box.ub, lb, ub)
+        _assert_exact_range(bounds_lb, bounds_ub, lb, ub)
 
-    def test_estimate_ranges(self, simple_star):
-        """Test estimate_ranges() - basic functionality."""
-        lb, ub = simple_star.estimate_ranges()
+    def test_stored_estimate(self, simple_star):
+        """Test _stored_estimate() - basic functionality."""
+        lb, ub = simple_star._stored_estimate()
 
         # Check returned values
-        assert lb.shape == (simple_star.dim, 1)
-        assert ub.shape == (simple_star.dim, 1)
+        assert lb.shape == (simple_star.dim,)
+        assert ub.shape == (simple_star.dim,)
         assert np.all(lb <= ub)
 
-        # Check state attributes are set
-        assert simple_star.state_lb is not None
-        assert simple_star.state_ub is not None
-        np.testing.assert_array_equal(simple_star.state_lb, lb)
-        np.testing.assert_array_equal(simple_star.state_ub, ub)
-
-    def test_estimate_ranges_from_bounds(self):
-        """Test that estimate_ranges() gives reasonable bounds for box Stars."""
+    def test_stored_estimate_from_bounds(self):
+        """Test that _stored_estimate() gives reasonable bounds for box Stars."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
 
-        est_lb, est_ub = star.estimate_ranges()
+        est_lb, est_ub = star._stored_estimate()
 
         # Estimates should contain the true bounds (over-approximation)
-        assert np.all(est_lb <= lb)
-        assert np.all(est_ub >= ub)
+        assert np.all(est_lb <= lb.reshape(-1))
+        assert np.all(est_ub >= ub.reshape(-1))
 
-    def test_estimate_ranges_over_approximation(self):
-        """Test that estimate_ranges() over-approximates get_ranges()."""
+    def test_stored_estimate_over_approximation(self):
+        """Test that _stored_estimate() over-approximates _stored_ranges()."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -1280,10 +1271,10 @@ class TestStar:
         star_constrained = star.intersect_half_space(H, g)
 
         # Get exact bounds (LP)
-        exact_lb, exact_ub = star_constrained.get_ranges()
+        exact_lb, exact_ub = star_constrained._stored_ranges()
 
         # Get estimated bounds (interval arithmetic)
-        est_lb, est_ub = star_constrained.estimate_ranges()
+        est_lb, est_ub = star_constrained._stored_estimate()
 
         # Estimates should over-approximate (contain) exact bounds
         assert np.all(est_lb <= exact_lb + 1e-6)
@@ -1294,8 +1285,8 @@ class TestStar:
         assert np.all(est_lb <= 0.0) and np.all(est_ub >= 1.0)
         _assert_exact_range(exact_lb, exact_ub, [0.0, 0.0], [1.0, 1.0])
 
-    def test_estimate_ranges_after_translation(self):
-        """Test estimate_ranges() after translation."""
+    def test_stored_estimate_after_translation(self):
+        """Test _stored_estimate() after translation."""
         lb = np.array([[0.0], [0.0]])
         ub = np.array([[1.0], [1.0]])
         star = Star.from_bounds(lb, ub)
@@ -1305,18 +1296,18 @@ class TestStar:
         b = np.array([[2.0], [3.0]])
         star_translated = star.affine_map(W, b)
 
-        est_lb, est_ub = star_translated.estimate_ranges()
+        est_lb, est_ub = star_translated._stored_estimate()
 
         # Estimates should be close to expected shifted bounds
         expected_lb = np.array([[2.0], [3.0]])
         expected_ub = np.array([[3.0], [4.0]])
 
         # Should over-approximate
-        assert np.all(est_lb <= expected_lb)
-        assert np.all(est_ub >= expected_ub)
+        assert np.all(est_lb <= expected_lb.reshape(-1))
+        assert np.all(est_ub >= expected_ub.reshape(-1))
 
-    def test_estimate_ranges_after_scaling(self):
-        """Test estimate_ranges() after scaling."""
+    def test_stored_estimate_after_scaling(self):
+        """Test _stored_estimate() after scaling."""
         lb = np.array([[0.0], [1.0]])
         ub = np.array([[1.0], [2.0]])
         star = Star.from_bounds(lb, ub)
@@ -1325,71 +1316,71 @@ class TestStar:
         W = np.eye(2) * 2
         star_scaled = star.affine_map(W)
 
-        est_lb, est_ub = star_scaled.estimate_ranges()
+        est_lb, est_ub = star_scaled._stored_estimate()
 
         # Estimates should be close to scaled bounds
         expected_lb = np.array([[0.0], [2.0]])
         expected_ub = np.array([[2.0], [4.0]])
 
-        assert np.all(est_lb <= expected_lb)
-        assert np.all(est_ub >= expected_ub)
+        assert np.all(est_lb <= expected_lb.reshape(-1))
+        assert np.all(est_ub >= expected_ub.reshape(-1))
 
-    def test_estimate_ranges_1d(self):
-        """Test estimate_ranges() for 1D Star."""
+    def test_stored_estimate_1d(self):
+        """Test _stored_estimate() for 1D Star."""
         lb = np.array([[2.0]])
         ub = np.array([[5.0]])
         star = Star.from_bounds(lb, ub)
 
-        est_lb, est_ub = star.estimate_ranges()
+        est_lb, est_ub = star._stored_estimate()
 
-        assert est_lb.shape == (1, 1)
-        assert est_ub.shape == (1, 1)
-        assert est_lb[0, 0] <= 2.0
-        assert est_ub[0, 0] >= 5.0
+        assert est_lb.shape == (1,)
+        assert est_ub.shape == (1,)
+        assert est_lb[0] <= 2.0
+        assert est_ub[0] >= 5.0
 
-    def test_estimate_ranges_3d(self):
-        """Test estimate_ranges() for 3D Star."""
+    def test_stored_estimate_3d(self):
+        """Test _stored_estimate() for 3D Star."""
         lb = np.array([[0.0], [1.0], [2.0]])
         ub = np.array([[1.0], [3.0], [5.0]])
         star = Star.from_bounds(lb, ub)
 
-        est_lb, est_ub = star.estimate_ranges()
+        est_lb, est_ub = star._stored_estimate()
 
-        assert est_lb.shape == (3, 1)
-        assert est_ub.shape == (3, 1)
+        assert est_lb.shape == (3,)
+        assert est_ub.shape == (3,)
 
         # Should over-approximate
         for i in range(3):
-            assert est_lb[i, 0] <= lb[i, 0]
-            assert est_ub[i, 0] >= ub[i, 0]
+            assert est_lb[i] <= lb[i, 0]
+            assert est_ub[i] >= ub[i, 0]
 
-    def test_estimate_ranges_negative(self):
-        """Test estimate_ranges() with negative bounds."""
+    def test_stored_estimate_negative(self):
+        """Test _stored_estimate() with negative bounds."""
         lb = np.array([[-5.0], [-3.0]])
         ub = np.array([[-1.0], [0.0]])
         star = Star.from_bounds(lb, ub)
 
-        est_lb, est_ub = star.estimate_ranges()
+        est_lb, est_ub = star._stored_estimate()
 
-        assert np.all(est_lb <= lb)
-        assert np.all(est_ub >= ub)
+        assert np.all(est_lb <= lb.reshape(-1))
+        assert np.all(est_ub >= ub.reshape(-1))
 
-    def test_estimate_range_single_dimension(self):
-        """Test estimate_range() for a single dimension."""
+    def test_stored_estimate_single_dimension(self):
+        """Test _stored_estimate() for a single dimension."""
         lb = np.array([[0.0], [1.0], [2.0]])
         ub = np.array([[1.0], [3.0], [5.0]])
         star = Star.from_bounds(lb, ub)
 
         # Test each dimension
         for i in range(3):
-            min_est, max_est = star.estimate_range(i)
+            min_est, max_est = tuple(float(b[0]) for b in star._stored_estimate([i]))
 
             # Should over-approximate the true bounds
             assert min_est <= lb[i, 0]
             assert max_est >= ub[i, 0]
 
-    def test_estimate_ranges_fallback_no_predicate_bounds(self):
-        """Test that estimate_range falls back to LP when no predicate bounds."""
+    def test_stored_estimate_fallback_no_predicate_bounds(self):
+        """Test that _stored_estimate falls back to LP when no predicate bounds."""
         # Create a Star without predicate bounds but with valid constraints
         V = np.array([[1.0, 0.1, 0.0],
                       [0.0, 0.0, 0.2],
@@ -1408,8 +1399,8 @@ class TestStar:
 
         # Should fall back to LP (exact computation)
         for i in range(star.dim):
-            est_min, est_max = star.estimate_range(i)
-            exact_min, exact_max = star.get_range(i)
+            est_min, est_max = tuple(float(b[0]) for b in star._stored_estimate([i]))
+            exact_min, exact_max = star._stored_range(i)
 
             # Since it falls back to LP, should be exact (both non-None)
             assert est_min is not None
@@ -1421,8 +1412,8 @@ class TestStar:
             assert est_min <= true_lb[i] and est_max >= true_ub[i]
             _assert_exact_range(exact_min, exact_max, true_lb[i], true_ub[i])
 
-    def test_estimate_ranges_faster_than_exact(self):
-        """Test that estimate_ranges() is faster than get_ranges() for complex Stars."""
+    def test_stored_estimate_faster_than_exact(self):
+        """Test that _stored_estimate() is faster than _stored_ranges() for complex Stars."""
         import time
 
         # Create a more complex Star with many variables
@@ -1437,14 +1428,14 @@ class TestStar:
             H[0, i+1] = 1.0
             star = star.intersect_half_space(H, np.array([[1.5]]))
 
-        # Time estimate_ranges (should be fast - interval arithmetic)
+        # Time _stored_estimate (should be fast - interval arithmetic)
         start = time.time()
-        est_lb, est_ub = star.estimate_ranges()
+        est_lb, est_ub = star._stored_estimate()
         estimate_time = time.time() - start
 
-        # Time get_ranges (slower - LP solving)
+        # Time _stored_ranges (slower - LP solving)
         start = time.time()
-        exact_lb, exact_ub = star.get_ranges()
+        exact_lb, exact_ub = star._stored_ranges()
         exact_time = time.time() - start
 
         # Estimate should be faster (though this is not guaranteed on all systems)
@@ -1664,13 +1655,13 @@ class TestStar:
         assert result is not None
         np.testing.assert_allclose(result, 2.0, atol=1e-6)
 
-    def test_solve_lp_consistency_with_get_range(self):
-        """Test that _solve_lp is consistent with get_range.
+    def test_solve_lp_consistency_with_stored_range(self):
+        """Test that _solve_lp is consistent with _stored_range.
 
-        get_range(i) computes: [V[i,0] + min(V[i,1:]@α), V[i,0] + max(V[i,1:]@α)]
+        _stored_range(i) computes: [V[i,0] + min(V[i,1:]@α), V[i,0] + max(V[i,1:]@α)]
         _solve_lp(V[i,1:]) computes: min/max(V[i,1:]@α)
 
-        So: get_range(i) should equal [V[i,0] + _solve_lp(V[i,1:], min),
+        So: _stored_range(i) should equal [V[i,0] + _solve_lp(V[i,1:], min),
                                         V[i,0] + _solve_lp(V[i,1:], max)]
         """
         lb = np.array([[0.0], [0.0], [0.0]])
@@ -1679,8 +1670,8 @@ class TestStar:
 
         # Test for each dimension
         for dim in range(3):
-            # Get range using get_range method
-            exact_lb, exact_ub = star.get_range(dim)
+            # Get range using _stored_range method
+            exact_lb, exact_ub = star._stored_range(dim)
 
             # Get the same range using _solve_lp directly
             # The objective for dimension i is V[i, 1:] (generators for that dimension)
@@ -1693,7 +1684,7 @@ class TestStar:
             computed_lb = star.V[dim, 0] + result_min
             computed_ub = star.V[dim, 0] + result_max
 
-            # Should match get_range results
+            # Should match _stored_range results
             np.testing.assert_allclose(computed_lb, exact_lb, atol=1e-6)
             np.testing.assert_allclose(computed_ub, exact_ub, atol=1e-6)
             # Independent reference: the box the star was built from.

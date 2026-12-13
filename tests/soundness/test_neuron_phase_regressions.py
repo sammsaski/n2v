@@ -192,34 +192,34 @@ def _query_holds_each(sets, points, what):
 def lp_error(monkeypatch):
     """Every Star LP errs by LP_ERR in the unsafe direction: maxima reported
     low, minima reported high."""
-    orig_range, orig_max, orig_min = Star.get_range, Star.get_max, Star.get_min
+    orig_range, orig_max, orig_min = Star._stored_range, Star._stored_max, Star._stored_min
 
-    def get_range(self, index, lp_solver=None):
+    def _stored_range(self, index, lp_solver=None):
         lo, hi = orig_range(self, index, lp_solver)
         if lo is None or hi is None:
             return lo, hi
         return lo + LP_ERR, hi - LP_ERR
 
-    def get_max(self, index, lp_solver=None):
+    def _stored_max(self, index, lp_solver=None):
         v = orig_max(self, index, lp_solver)
         return None if v is None else v - LP_ERR
 
-    def get_min(self, index, lp_solver=None):
+    def _stored_min(self, index, lp_solver=None):
         v = orig_min(self, index, lp_solver)
         return None if v is None else v + LP_ERR
 
-    monkeypatch.setattr(Star, "get_range", get_range)
-    monkeypatch.setattr(Star, "get_max", get_max)
-    monkeypatch.setattr(Star, "get_min", get_min)
+    monkeypatch.setattr(Star, "_stored_range", _stored_range)
+    monkeypatch.setattr(Star, "_stored_max", _stored_max)
+    monkeypatch.setattr(Star, "_stored_min", _stored_min)
 
 
 @pytest.fixture
 def lp_fails(monkeypatch):
     """Every Star range LP returns no optimum (a solver failure or a false
     'infeasible'); the certified emptiness check itself still works."""
-    monkeypatch.setattr(Star, "get_range", lambda self, i, s=None: (None, None))
-    monkeypatch.setattr(Star, "get_max", lambda self, i, s=None: None)
-    monkeypatch.setattr(Star, "get_min", lambda self, i, s=None: None)
+    monkeypatch.setattr(Star, "_stored_range", lambda self, i, s=None: (None, None))
+    monkeypatch.setattr(Star, "_stored_max", lambda self, i, s=None: None)
+    monkeypatch.setattr(Star, "_stored_min", lambda self, i, s=None: None)
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +240,7 @@ def test_exact_relu_drops_a_certified_empty_star():
     scaling) that calls a certified infeasible system non-empty: the star is
     kept and its sets hold points no input reaches."""
     S = _empty_star()
-    assert S.get_range(0) == (None, None)
+    assert S._stored_range(0) == (None, None)
     assert relu_star_exact(None, [S], NodeInputs(), RuleOptions(parallel=False)) == []
     net = nn.Sequential(nn.Linear(2, 2), nn.ReLU()).double()
     with torch.no_grad():
@@ -657,9 +657,9 @@ def test_sign_keeps_a_star_whose_lp_fails(lp_fails):
 def test_phase_lps_use_highs_whatever_the_requested_solver(monkeypatch):
     """Every phase LP of exact and relaxed ReLU, exact and approx LeakyReLU and
     exact Sign runs on a HiGHS backend when the caller names SCS (a spy on
-    ``Star.get_range``, ``get_max``, ``get_min``). Catches a phase LP routed
+    ``Star._stored_range``, ``_stored_max``, ``_stored_min``). Catches a phase LP routed
     to the caller's solver, whose optima stop up to 3.6e-5 inside the range."""
-    seen = {"get_range": [], "get_max": [], "get_min": []}
+    seen = {"_stored_range": [], "_stored_max": [], "_stored_min": []}
     for name in seen:
         orig = getattr(Star, name)
 
@@ -701,13 +701,13 @@ def test_exact_relu_keeps_a_neuron_whose_max_is_inside_the_solver_shortfall(inex
     Xc = Star(X.V, np.vstack([X.C, Cx]), np.vstack([X.d, dx]),
               X.predicate_lb, X.predicate_ub)
     S = Xc.affine_map(W, b)
-    M = S.get_max(0, "highs")
+    M = S._stored_max(0, "highs")
     b2 = b.copy()
     b2[0, 0] -= M - inexact_scs / 2        # true max of neuron 0: delta / 2 > 0
     T = Xc.affine_map(W, b2)
-    true_max = T.get_max(0, "highs")
+    true_max = T._stored_max(0, "highs")
     assert true_max == pytest.approx(inexact_scs / 2, abs=1e-8)
-    assert T.get_max(0, "SCS") < 0         # the inexact solver calls it inactive
+    assert T._stored_max(0, "SCS") < 0         # the inexact solver calls it inactive
     outs = relu_star_exact(None, [T], NodeInputs(), RuleOptions(lp_solver="SCS", parallel=False))
     # The reference: the input point where neuron 0 is largest, found by
     # scipy's HiGHS on the input's own rows (no n2v call), and the true
@@ -792,7 +792,7 @@ def test_relu_triangle_upper_bound_reaches_relu_of_u():
     out = relu_star_approx(None, [S], NodeInputs(), RuleOptions(relax_method="standard"))[0]
     z = out.affine_map(np.array([[1e6]]))
     top = F(1e6) * _exact_max(S)
-    assert F(float(z.get_box().ub[0, 0])) >= top * (1 - F(1e-12))
+    assert F(float(Box(*z.bounds()).ub[0, 0])) >= top * (1 - F(1e-12))
 
 
 # ---------------------------------------------------------------------------
@@ -822,7 +822,7 @@ def test_sign_of_a_box_touching_zero_includes_zero():
     """Sign on x in [0, 1] exactly: the exact method returns exactly the values
     0 and 1 (no -1, which no input has: exactness is claimed), the approx
     method holds both pieces of the exact image, in fractions, and the range
-    a user reads from it (``estimate_ranges``, over the new variable's
+    a user reads from it (``_stored_estimate``, over the new variable's
     predicate box [0, 1]) holds [0, 1], one-sided. Catches sign(0) = 0
     dropped when a bound is exactly 0 (taken as positive), a neuron with one
     bound of exactly 0 taken as the constant 0 (+1 lost), and an interval
@@ -831,10 +831,10 @@ def test_sign_of_a_box_touching_zero_includes_zero():
     assert _sign_values(sign_star_exact(None, [S], NodeInputs(), RuleOptions())) == {0.0, 1.0}
     out = sign_star_approx(None, [S], NodeInputs(), RuleOptions())
     _assert_holds_image(R.sign(_pieces(S)), out, "approx Sign on [0, 1]")
-    lo, hi = out[0].estimate_ranges()
-    assert lo[0, 0] <= 0.0 and hi[0, 0] >= 1.0, (
-        f"the range query of approx Sign on [0, 1] gives [{lo[0, 0]}, "
-        f"{hi[0, 0]}], which leaves out a value of the result")
+    lo, hi = out[0]._stored_estimate()
+    assert lo[0] <= 0.0 and hi[0] >= 1.0, (
+        f"the range query of approx Sign on [0, 1] gives [{lo[0]}, "
+        f"{hi[0]}], which leaves out a value of the result")
 
 
 def test_sign_of_a_crossing_neuron_includes_zero():
@@ -889,7 +889,7 @@ def test_relu_on_imagezono_keeps_hwc_order_for_flatten():
     Z = ImageZono.from_bounds(hwc, hwc, 1, 2, 2)
     assert isinstance(relu_zono_approx(None, [Z], NodeInputs(), RuleOptions())[0], ImageZono)
     out = NeuralNetwork(m).reach(Z, method="approx")
-    # one LP on the returned zonotope's own generators, not its get_bounds
+    # one LP on the returned zonotope's own generators, not its bounds
     assert_covered(out, [[y]], "ReLU, Flatten, Linear on an ImageZono")
 
 
@@ -1025,7 +1025,7 @@ def test_precomputed_bounds_disjoint_from_the_star_are_dropped(consumer):
                         f"{consumer} given bounds of other neurons")
     # and the range query of the result reaches y0 = 2 (a pad of 1e-12 for
     # the centre added to the LP optimum to nearest, SET-5)
-    assert max(o.get_ranges()[1][0, 0] for o in out) >= 2.0 - 2e-12
+    assert max(o._stored_ranges()[1][0] for o in out) >= 2.0 - 2e-12
 
 
 @pytest.mark.parametrize("consumer", sorted(_PRE_CONSUMERS))
@@ -1072,7 +1072,7 @@ def test_nan_precomputed_bound_is_ignored(consumer):
 # - "rounding": entry 0 = +-0.7999999999999999 + 0.1 a0 + 0.7 a1, whose end
 #   is -2.8e-17 ("min") or +2.8e-17 ("max") in exact arithmetic and exactly 0
 #   when the three terms are summed to nearest. It tests the bound source
-#   (``Star.estimate_ranges``, ``Zono.get_bounds``), which every kernel of a
+#   (``Star._stored_estimate``, ``Zono.bounds``), which every kernel of a
 #   lane reads the same way, so it runs on one consumer per lane and method.
 #   ReLU and LeakyReLU on a Zono are left out here: their relaxations round
 #   to nearest (ROUND-10, ROUND-16, marked in the ReLU and LeakyReLU cells)

@@ -71,8 +71,8 @@ def _oracle(model, S_in, spec):
 def _tau_arm_spec(model, S_in, arm):
     """The tau-arm spec on output 0 and its ground truth."""
     out0 = reach_pytorch_model(model, S_in, method="exact")
-    mn = min(float(S.get_range(0)[0]) for S in out0)
-    mx = max(float(S.get_range(0)[1]) for S in out0)
+    mn = min(float(S.bounds()[0][0]) for S in out0)
+    mx = max(float(S.bounds()[1][0]) for S in out0)
     frac, truth = _TAU_ARMS[arm]
     spec = LinearSpec(G=np.array([[1.0, 0.0]]),
                       g=np.array([mn + frac * (mx - mn)]))
@@ -98,8 +98,8 @@ def test_lp_reach_is_sound_and_tighter_than_box(seed):
     assert np.all(S_lp.contains(Y)), "LP-tightened reach is unsound"
 
     # tighter: the LP reach's output bounding box is within the box reach's
-    lo_box, hi_box = S_box.get_ranges()
-    lo_lp, hi_lp = S_lp.get_ranges()
+    lo_box, hi_box = S_box.bounds()
+    lo_lp, hi_lp = S_lp.bounds()
     assert np.all(lo_lp >= lo_box - 1e-6)
     assert np.all(hi_lp <= hi_box + 1e-6)
 
@@ -110,8 +110,8 @@ def test_verdict_invariant_across_bound_modes(seed):
     net = _rand_net(seed)
     S_in = Star.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mn = min(float(S.get_range(0)[0]) for S in out0)
-    mx = max(float(S.get_range(0)[1]) for S in out0)
+    mn = min(float(S.bounds()[0][0]) for S in out0)
+    mx = max(float(S.bounds()[1][0]) for S in out0)
     tau = mn + (mx - mn) * (0.2 + 0.6 * rng.random())
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([tau]))
 
@@ -145,7 +145,7 @@ def test_certified_prune_implies_exact_unsat(seed, engine_device):
     net = _rand_net(seed, dims=(2, 6, 6, 2))
     S_in = Star.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     root, _ = relaxed_reach(S_in, extract_layers(net), {}, bound_mode="box")
-    lo, hi = root.get_ranges()
+    lo, hi = root.bounds()
     # sweep thresholds across (and beyond) the reachable range of output 0 to
     # exercise both prunable and non-prunable specs
     for frac in (-0.2, 0.1, 0.5, 0.9, 1.2):
@@ -164,8 +164,8 @@ def test_verdict_invariant_with_gpu_prune(seed, engine_device):
     net = _rand_net(seed)
     S_in = Star.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mn = min(float(S.get_range(0)[0]) for S in out0)
-    mx = max(float(S.get_range(0)[1]) for S in out0)
+    mn = min(float(S.bounds()[0][0]) for S in out0)
+    mx = max(float(S.bounds()[1][0]) for S in out0)
     tau = mn + (mx - mn) * (0.2 + 0.6 * rng.random())
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([tau]))
 
@@ -189,8 +189,8 @@ def test_verdict_invariant_with_gpu_witness_and_prune(seed, engine_device):
     net = _rand_net(seed)
     S_in = Star.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mn = min(float(S.get_range(0)[0]) for S in out0)
-    mx = max(float(S.get_range(0)[1]) for S in out0)
+    mn = min(float(S.bounds()[0][0]) for S in out0)
+    mx = max(float(S.bounds()[1][0]) for S in out0)
     tau = mn + (mx - mn) * (0.2 + 0.6 * rng.random())
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([tau]))
 
@@ -306,8 +306,8 @@ def test_layer_order_selector_verdict(seed):
     net = _rand_net(seed)
     S_in = Star.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mn = min(float(S.get_range(0)[0]) for S in out0)
-    mx = max(float(S.get_range(0)[1]) for S in out0)
+    mn = min(float(S.bounds()[0][0]) for S in out0)
+    mx = max(float(S.bounds()[1][0]) for S in out0)
     tau = mn + (mx - mn) * (0.2 + 0.6 * rng.random())
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([tau]))
 
@@ -393,8 +393,8 @@ def test_verdict_invariant_contract_split_config(seed, engine_device):
     net = _rand_net(seed)
     S_in = Star.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mn = min(float(S.get_range(0)[0]) for S in out0)
-    mx = max(float(S.get_range(0)[1]) for S in out0)
+    mn = min(float(S.bounds()[0][0]) for S in out0)
+    mx = max(float(S.bounds()[1][0]) for S in out0)
     tau = mn + (mx - mn) * (0.2 + 0.6 * rng.random())
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([tau]))
 
@@ -609,7 +609,7 @@ def test_population_bounds_hold_the_exact_range(warm, engine_device):
             continue
         _assert_bounds_hold(lb, ub, S, f"population star {j} ({warm})")
         if S.predicate_lb is not None:
-            blb, bub = S.estimate_ranges()
+            blb, bub = S.estimate_bounds()
             unstable = set(np.flatnonzero((blb.reshape(-1) < 0)
                                           & (bub.reshape(-1) > 0)).tolist())
             assert set(duals) == unstable, \
@@ -693,7 +693,7 @@ def test_contract_input_boxes_hold_every_feasible_point(engine_device):
 _BOXLESS_BOUND_BUG = (
     "on a Star with no predicate box the lp_cpu bound LP (also the dual_gpu "
     "fallback) takes HiGHS's optimum without a certificate (Star._solve_lp_batch, "
-    "as Star.get_range does), and HiGHS reports "
+    "as Star.bounds does), and HiGHS reports "
     "a finite optimum for an unbounded direction whose slope is below its "
     "tolerance: the upper bound 1.0000002 leaves out members up to 1001, and "
     "a relaxed reach built on it leaves out true outputs")

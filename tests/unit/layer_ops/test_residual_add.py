@@ -112,7 +112,7 @@ class TestAddSetsImageStar:
         assert isinstance(out, ImageStar)
         assert out.height == 2
         assert out.width == 2
-        lb_out, ub_out = out.estimate_ranges()
+        lb_out, ub_out = out.estimate_bounds()
         assert np.all(lb_out >= -1e-6)
         assert np.all(ub_out <= 2.0 + 1e-6)
 

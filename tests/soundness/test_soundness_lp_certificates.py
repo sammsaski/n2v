@@ -710,9 +710,9 @@ def _optima_by_route(A, b, lb, ub, f):
     d = b.reshape(-1, 1) if b is not None else np.zeros((0, 1))
     S = Star(np.hstack([np.zeros((1, 1)), f.reshape(1, -1)]), C, d,
              lb.reshape(-1, 1), ub.reshape(-1, 1))
-    out["Star.get_min/get_max"] = (S.get_min(0), S.get_max(0))
-    lo, hi = S.get_ranges()
-    out["Star.get_ranges"] = (lo[0, 0], hi[0, 0])
+    out["Star._stored_min/_stored_max"] = (S._stored_min(0), S._stored_max(0))
+    lo, hi = S._stored_ranges()
+    out["Star._stored_ranges"] = (lo[0], hi[0])
     return out
 
 
@@ -752,10 +752,10 @@ def test_a_batch_of_more_than_256_optima_holds_every_exact_range():
     G = rng.normal(size=(dim, 3)) / 7.0
     S = Star(np.hstack([np.zeros((dim, 1)), G]), C, d.reshape(-1, 1),
              lb.reshape(-1, 1), ub.reshape(-1, 1))
-    lo, hi = S.get_ranges(parallel=False)
+    lo, hi = S._stored_ranges(parallel=False)
     exact = _exact_ranges_of_rows(C, d, lb, ub, G)
     inside = [i for i, (lo_ex, hi_ex) in enumerate(exact)
-              if frac(lo[i, 0]) > lo_ex or frac(hi[i, 0]) < hi_ex]
+              if frac(lo[i]) > lo_ex or frac(hi[i]) < hi_ex]
     assert not inside, inside
 
 

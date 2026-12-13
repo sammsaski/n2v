@@ -224,7 +224,7 @@ def test_reduce_model_reach_matches_torch(tmp_path, op, axes, keepdims):
         assert len(out) == 1
         _assert_matches(out[0], S, f)
         if isinstance(out[0], Star) and kw['precompute_bounds'] is False:
-            lo, hi = (np.ravel(v) for v in out[0].get_ranges())
+            lo, hi = (np.ravel(v) for v in out[0].bounds())
             assert np.all(ys >= lo - 1e-9) and np.all(ys <= hi + 1e-9)
 
     B = net.reach(Box(LB.reshape(-1, 1), UB.reshape(-1, 1)), method='approx',

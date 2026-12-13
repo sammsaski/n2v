@@ -76,7 +76,7 @@ def test_maxpool_approx_is_sound_over_samples():
 
     layer = nn.MaxPool2d(2, 2)
     out = maxpool2d_reach.maxpool2d_star_approx(layer, [istar], NodeInputs(), RuleOptions())[0]
-    rl, ru = out.estimate_ranges()
+    rl, ru = out.estimate_bounds()
     rl = np.asarray(rl).flatten()
     ru = np.asarray(ru).flatten()
 

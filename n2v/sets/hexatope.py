@@ -16,13 +16,12 @@ from typing import Optional, Tuple, Union
 import numpy as np
 
 from n2v.sets._constraints import (DifferenceConstraint, DifferenceConstraintSystem,
-                                   affine_image, asks_for_flow, box_parts, checked_index,
-                                   checked_parts, cut_system, flow_ranges, flow_value,
-                                   interval_bounds, kernel_rows, kernel_star)
+                                   affine_image, asks_for_flow, box_parts, checked_parts,
+                                   cut_system, flow_ranges, flow_value, interval_bounds,
+                                   kernel_rows, kernel_star)
 from n2v.sets._membership import points_as_rows
 from n2v.sets._rounding import widened
 from n2v.sets.base import ReachableSet
-from n2v.sets.box import Box
 from n2v.sets.star import Star
 
 __all__ = ['Hexatope', 'DifferenceConstraintSystem', 'DifferenceConstraint']
@@ -240,21 +239,6 @@ class Hexatope(ReachableSet):
         return kernel_star(self._center, self._generators, self.dcs, self._variable_box,
                            np.zeros(self.dim))
 
-    def get_box(self, *, lp_solver: Optional[str] = None) -> Box:
-        """
-        The bounding box of the Hexatope, as a Box. It is bounds(), so it
-        holds the rounding radius: a box carries none.
-
-        Args:
-            lp_solver: The LP solver (None is the one set with
-                n2v.set_lp_solver)
-
-        Returns:
-            Box object
-        """
-        lb, ub = self.bounds(lp_solver=lp_solver)
-        return Box(lb.reshape(-1, 1), ub.reshape(-1, 1))
-
     # ======================== Bounds and Range Methods ========================
 
     def bounds(self, *, lp_solver: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
@@ -366,7 +350,7 @@ class Hexatope(ReachableSet):
 
     # ======================== Range queries with a choice of solver ========================
     #
-    # These three answer for the stored arrays, without the rounding radius.
+    # These two answer for the stored arrays, without the rounding radius.
     # With solver='lp' the answer comes from the certified LP layer, as in
     # bounds(). With solver='mcf' it comes from the minimum-cost flow on the
     # graph of the rows (n2v.sets._constraints.flow_optimum), which is
@@ -404,38 +388,9 @@ class Hexatope(ReachableSet):
         low, high = self._stored_star().affine_map(objective).bounds()
         return float(high[0] if maximize else low[0])
 
-    def get_range(self, index: int, solver: str) -> Tuple[Optional[float], Optional[float]]:
+    def _stored_ranges(self, solver: str) -> Tuple[np.ndarray, np.ndarray]:
         """
-        The range of one entry of the stored set.
-
-        Args:
-            index: Dimension index (0-based)
-            solver: 'lp' or 'mcf' (see the note above)
-
-        Returns:
-            (min, max). With 'mcf' both are None where the flow problem has
-            no answer for one of them.
-
-        Raises:
-            ValueError: `solver` is neither 'lp' nor 'mcf', or the index is
-                out of range.
-        """
-        use_flow = asks_for_flow(solver)
-        index = checked_index(index, self.dim)
-        entry = np.zeros(self.dim)
-        entry[index] = 1.0
-        if not use_flow:
-            low, high = self._stored_star().affine_map(entry).bounds()
-            return float(low[0]), float(high[0])
-        low = self.optimize_linear(entry, maximize=False, solver=solver)
-        high = self.optimize_linear(entry, maximize=True, solver=solver)
-        if low is None or high is None:
-            return None, None
-        return low, high
-
-    def get_ranges(self, solver: str) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        The range of every entry of the stored set.
+        The range of every entry of the stored set, for the layer rules.
 
         With 'mcf', an entry for which the flow has no answer, an infinite
         one, or a lower end above the upper end is answered by 'lp'.
@@ -444,7 +399,7 @@ class Hexatope(ReachableSet):
             solver: 'lp' or 'mcf' (see the note above)
 
         Returns:
-            (lb, ub): two columns (n, 1).
+            (lb, ub): two new vectors of n entries.
 
         Raises:
             ValueError: `solver` is neither 'lp' nor 'mcf'.
@@ -453,30 +408,11 @@ class Hexatope(ReachableSet):
         lb, ub = self._stored_star().bounds()
         if use_flow:
             lb, ub = flow_ranges(self._center, self._generators, self.dcs, (lb, ub))
-        return lb.reshape(-1, 1), ub.reshape(-1, 1)
+        return lb.reshape(-1), ub.reshape(-1)
 
-    # ======================== Older names ========================
-
-    def get_bounds(self, solver: str) -> Tuple[np.ndarray, np.ndarray]:
-        """The same as get_ranges(solver). An older name."""
-        return self.get_ranges(solver)
-
-    def estimate_range(self, index: int) -> Tuple[float, float]:
-        """
-        The interval estimate of one entry of the stored arrays:
-        estimate_bounds() without the rounding radius. An older name.
-
-        Raises:
-            ValueError: the index is out of range.
-        """
-        index = checked_index(index, self.dim)
-        lb, ub = interval_bounds(self._center[index:index + 1], self._generators[index:index + 1],
-                                 self._variable_box)
-        return float(lb[0]), float(ub[0])
-
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The interval estimate of the stored arrays as two columns (n, 1):
-        estimate_bounds() without the rounding radius. An older name, which
-        the layer kernels read."""
+    def _stored_estimate(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The interval estimate of the stored arrays, for the layer rules:
+        estimate_bounds() without the rounding radius, as two new vectors of
+        n entries."""
         lb, ub = interval_bounds(self._center, self._generators, self._variable_box)
-        return lb.reshape(-1, 1), ub.reshape(-1, 1)
+        return lb.reshape(-1), ub.reshape(-1)

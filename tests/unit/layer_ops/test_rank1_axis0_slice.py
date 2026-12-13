@@ -97,7 +97,7 @@ def test_rank1_axis0_slice_matches_concrete(tmp_path):
     ub = np.ones((n_total, 1))
     out = NeuralNetwork(model).reach(
         Star.from_bounds(lb, ub), method="approx", input_shape=(n_total,))
-    rl, ru = out[0].get_ranges()
+    rl, ru = out[0].bounds()
     rl = np.asarray(rl).flatten()
     ru = np.asarray(ru).flatten()
 

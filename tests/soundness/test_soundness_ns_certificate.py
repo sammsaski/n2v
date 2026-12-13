@@ -31,7 +31,7 @@ of the floats as given.
 
 Each helper is also reached through a public entry: ``Box`` arithmetic and
 ``to_zono``, a model reach of constant Mul, Div, ReduceSum, Sigmoid, Tanh
-and LeakyReLU, ``Star.estimate_ranges``, ``Zono.get_bounds``,
+and LeakyReLU, ``Star._stored_estimate``, ``Zono.bounds``,
 ``Star.intersect_half_space``, ``verify_specification`` and the refinement
 engine's ``neuron_bounds``, ``contract_input_boxes`` and
 ``certified_prune_wave`` on CPU torch.
@@ -1234,7 +1234,7 @@ def test_outward_interval_bounds_without_generators_is_the_centre():
     """With no predicate variable (a point set) the enclosure is the centre
     itself, exactly, in the centre's own shape (a multi-axis image centre
     included), and with no row the result is empty; through the public
-    route a point Star's ``estimate_ranges`` is its centre."""
+    route a point Star's ``_stored_estimate`` is its centre."""
     from n2v.sets import Star
     c = np.array([[0.1, -2.7, 3.3], [1e300, -0.0, 5e-324]])
     lo, hi = outward_interval_bounds(c, np.zeros((2, 3, 0)), np.zeros(0), np.zeros(0))
@@ -1243,7 +1243,7 @@ def test_outward_interval_bounds_without_generators_is_the_centre():
     lo, hi = outward_interval_bounds(np.zeros(0), np.zeros((0, 3)), -np.ones(3), np.ones(3))
     assert lo.shape == (0,) and hi.shape == (0,)
     S = Star(np.array([[0.1], [-2.7]]), np.zeros((0, 0)), np.zeros((0, 1)))
-    lo, hi = S.estimate_ranges()
+    lo, hi = S._stored_estimate()
     assert np.ravel(lo).tolist() == [0.1, -2.7] and np.ravel(hi).tolist() == [0.1, -2.7]
 
 
@@ -1300,9 +1300,9 @@ def test_outward_interval_bounds_on_a_basis_that_does_not_merge_and_on_several_r
         assert _encloses(lo[i], hi[i], *exact_row_range(c[i], G[i, nz], lbw[nz], ubw[nz])), i
 
 
-def test_star_estimate_ranges_and_zono_get_bounds_hold_the_exact_range():
-    """Public route of ``outward_interval_bounds``: ``Star.estimate_ranges``
-    and ``Zono.get_bounds`` hold the exact range of every entry in rationals
+def test_star_stored_estimate_and_zono_bounds_hold_the_exact_range():
+    """Public route of ``outward_interval_bounds``: ``Star._stored_estimate``
+    and ``Zono.bounds`` hold the exact range of every entry in rationals
     (two generators that round, a single generator on +-1, a subnormal
     product, an infinite predicate bound with a nonzero and with a zero
     generator), and keep the exact bound of an all-zero-product direction."""
@@ -1318,21 +1318,21 @@ def test_star_estimate_ranges_and_zono_get_bounds_hold_the_exact_range():
     ub = np.array([0.3, 0.6, 1.0, 1.0])
     S = Star(V, np.array([[0.0, 0.0, 0.0, 1.0]]), np.array([[1.0]]),
              lb.reshape(-1, 1), ub.reshape(-1, 1))
-    lo, hi = S.estimate_ranges()
+    lo, hi = S._stored_estimate()
     for i in range(V.shape[0]):
-        assert _encloses(lo[i, 0], hi[i, 0], *exact_row_range(V[i, 0], V[i, 1:], lb, ub)), i
-    assert lo[1, 0] == 0.3 and lo[2, 0] == -np.inf and math.isfinite(lo[4, 0])
+        assert _encloses(lo[i], hi[i], *exact_row_range(V[i, 0], V[i, 1:], lb, ub)), i
+    assert lo[1] == 0.3 and lo[2] == -np.inf and math.isfinite(lo[4])
     S2 = Star(np.array([[0.0, 1.5e-160]]), np.zeros((0, 1)), np.zeros((0, 1)),
               np.array([[1.3e-160]]), np.array([[1.0]]))
-    lo, hi = S2.estimate_ranges()
-    assert _encloses(lo[0, 0], hi[0, 0], *exact_row_range(0.0, [1.5e-160], [1.3e-160], [1.0]))
+    lo, hi = S2._stored_estimate()
+    assert _encloses(lo[0], hi[0], *exact_row_range(0.0, [1.5e-160], [1.3e-160], [1.0]))
     Z = Zono(np.array([[0.7], [0.1], [-2.3]]),
              np.array([[0.1, 0.0], [0.2, 0.3], [0.0, 0.0]]))
-    lo, hi = Z.get_bounds()
+    lo, hi = Z.bounds()
     for i in range(3):
-        assert _encloses(lo[i, 0], hi[i, 0],
+        assert _encloses(lo[i], hi[i],
                          *exact_row_range(Z.c[i, 0], Z.V[i], [-1.0, -1.0], [1.0, 1.0])), i
-    assert lo[2, 0] == -2.3 and hi[2, 0] == -2.3
+    assert lo[2] == -2.3 and hi[2] == -2.3
 
 
 def _rn_interval(c, g, lb, ub):

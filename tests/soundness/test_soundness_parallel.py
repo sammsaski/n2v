@@ -16,7 +16,7 @@ import pytest
 import numpy as np
 
 import n2v
-from n2v.sets import Star, Box, Hexatope, Octatope
+from n2v.sets import Star, Hexatope, Octatope
 from n2v.config import config_context, set_parallel
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -95,10 +95,10 @@ class TestParallelLPSoundness:
             f"[{float(bad[0][3])!r}, {float(bad[0][4])!r}]")
 
     def test_simple_bounds_soundness(self):
-        """``set_parallel(True, n_workers=4)`` sends ``get_ranges()`` down the
+        """``set_parallel(True, n_workers=4)`` sends ``_stored_ranges()`` down the
         parallel path whatever the dimension (the setting parallel_lp), with
         at most two workers below ten entries: a star of one entry and one of
-        three entries given as float32 arrays. ``get_ranges(parallel=True)``
+        three entries given as float32 arrays. ``_stored_ranges(parallel=True)``
         of a star of one entry takes the batch path instead. Each result is
         the exact range. Catches a parallel path that drops an entry or
         writes a result at another entry, and a path the global switch
@@ -106,50 +106,35 @@ class TestParallelLPSoundness:
         set_parallel(True, n_workers=4)
         for dim, dtype in ((1, np.float64), (3, np.float32)):
             star, e_lo, e_hi = self.tall_star(dim, dtype)
-            lo, hi = star.get_ranges()
+            lo, hi = star._stored_ranges()
             self.assert_exact(lo, hi, e_lo, e_hi,
-                              f"set_parallel(True): get_ranges(), {dim} "
+                              f"set_parallel(True): _stored_ranges(), {dim} "
                               f"entries ({np.dtype(dtype).name})")
         set_parallel("auto")
         star, e_lo, e_hi = self.tall_star(1)
-        lo, hi = star.get_ranges(parallel=True)
+        lo, hi = star._stored_ranges(parallel=True)
         self.assert_exact(lo, hi, e_lo, e_hi,
-                          "get_ranges(parallel=True), one entry")
-
-    def test_box_overapproximation_soundness(self):
-        """``get_box()`` reads the global setting: after
-        ``set_parallel(True, n_workers=4)`` it takes the parallel path (four
-        workers at twelve entries), and the box is the exact range of every
-        entry. Catches ``get_box`` building its box from the lower bounds
-        alone and the parallel path losing its last entry."""
-        set_parallel(True, n_workers=4)
-        star, e_lo, e_hi = self.tall_star(12)
-        box = star.get_box()
-        self.assert_exact(box.lb, box.ub, e_lo, e_hi,
-                          "set_parallel(True): get_box(), 12 entries")
+                          "_stored_ranges(parallel=True), one entry")
 
     def test_high_dimensional_soundness(self):
         """From twenty entries the number of workers is the global
         ``n_workers`` itself: after ``set_parallel(True, n_workers=3)`` a
-        star of 24 entries is ranged by ``get_ranges()`` and ``get_box()`` on
-        the parallel path, and by ``get_ranges(parallel=False)`` on the batch
+        star of 24 entries is ranged by ``_stored_ranges()`` on
+        the parallel path, and by ``_stored_ranges(parallel=False)`` on the batch
         path; every result is the exact range. Catches a maximum read from
         the LP result of another entry on the batch path, a centre left out
         of the upper bounds, and the parallel path dropping an entry."""
         set_parallel(True, n_workers=3)
         star, e_lo, e_hi = self.tall_star(24)
-        lo, hi = star.get_ranges()
+        lo, hi = star._stored_ranges()
         self.assert_exact(lo, hi, e_lo, e_hi, "set_parallel(True, 3 workers): "
-                          "get_ranges(), 24 entries")
-        box = star.get_box()
-        self.assert_exact(box.lb, box.ub, e_lo, e_hi,
-                          "set_parallel(True, 3 workers): get_box()")
-        lo, hi = star.get_ranges(parallel=False)
-        self.assert_exact(lo, hi, e_lo, e_hi, "get_ranges(parallel=False), "
+                          "_stored_ranges(), 24 entries")
+        lo, hi = star._stored_ranges(parallel=False)
+        self.assert_exact(lo, hi, e_lo, e_hi, "_stored_ranges(parallel=False), "
                           "24 entries")
 
     def test_auto_parallel_soundness(self):
-        """``set_parallel('auto', threshold=10)``: ``get_ranges()`` of a star
+        """``set_parallel('auto', threshold=10)``: ``_stored_ranges()`` of a star
         of 5 entries takes the batch path and one of 15 entries the parallel
         path; with the threshold lowered to 4 the star of 5 entries takes the
         parallel path. Every result is the exact range. Catches either path,
@@ -157,42 +142,39 @@ class TestParallelLPSoundness:
         set_parallel('auto', threshold=10)
         small, s_lo, s_hi = self.tall_star(5)
         large, l_lo, l_hi = self.tall_star(15)
-        lo, hi = small.get_ranges()
+        lo, hi = small._stored_ranges()
         self.assert_exact(lo, hi, s_lo, s_hi, "auto, threshold 10, 5 entries")
-        lo, hi = large.get_ranges()
+        lo, hi = large._stored_ranges()
         self.assert_exact(lo, hi, l_lo, l_hi, "auto, threshold 10, 15 entries")
         set_parallel('auto', threshold=4)
-        lo, hi = small.get_ranges()
+        lo, hi = small._stored_ranges()
         self.assert_exact(lo, hi, s_lo, s_hi, "auto, threshold 4, 5 entries")
 
     def test_repeated_calls_soundness(self):
         """One star queried again and again, in the order a reach does it:
-        ``get_ranges`` on the parallel path twice, ``estimate_ranges`` (which
-        stores state bounds on the star), then ``get_ranges`` on the batch
-        path, ``get_box`` and ``get_ranges()`` under the global switch. Each
+        ``_stored_ranges`` on the parallel path twice, ``_stored_estimate``,
+        then ``_stored_ranges`` on the batch
+        path and ``_stored_ranges()`` under the global switch. Each
         LP query is the exact range and the estimate holds it. Catches a
         query that reads what an earlier query left on the star."""
         star, e_lo, e_hi = self.tall_star(12)
         for k in range(2):
-            lo, hi = star.get_ranges(parallel=True, n_workers=4)
+            lo, hi = star._stored_ranges(parallel=True, n_workers=4)
             self.assert_exact(lo, hi, e_lo, e_hi,
-                              f"get_ranges(parallel=True), call {k + 1}")
-        lo, hi = star.estimate_ranges()
-        self.assert_exact(lo, hi, e_lo, e_hi, "estimate_ranges", tight=False)
-        lo, hi = star.get_ranges(parallel=False)
-        self.assert_exact(lo, hi, e_lo, e_hi, "get_ranges(parallel=False) "
-                          "after estimate_ranges")
-        box = star.get_box()
-        self.assert_exact(box.lb, box.ub, e_lo, e_hi, "get_box after "
-                          "estimate_ranges")
+                              f"_stored_ranges(parallel=True), call {k + 1}")
+        lo, hi = star._stored_estimate()
+        self.assert_exact(lo, hi, e_lo, e_hi, "_stored_estimate", tight=False)
+        lo, hi = star._stored_ranges(parallel=False)
+        self.assert_exact(lo, hi, e_lo, e_hi, "_stored_ranges(parallel=False) "
+                          "after _stored_estimate")
         set_parallel(True, n_workers=2)
-        lo, hi = star.get_ranges()
-        self.assert_exact(lo, hi, e_lo, e_hi, "get_ranges() under "
+        lo, hi = star._stored_ranges()
+        self.assert_exact(lo, hi, e_lo, e_hi, "_stored_ranges() under "
                           "set_parallel(True) after the other queries")
 
     def test_different_worker_counts_soundness(self):
         """The parallel path with 1, 2, 4 and 8 workers, given to
-        ``get_ranges(parallel=True, n_workers=...)`` and through
+        ``_stored_ranges(parallel=True, n_workers=...)`` and through
         ``set_parallel(True, n_workers=...)`` (at sixteen entries at most
         four of them are used), on a star of 16 entries: every result is the
         exact range. Catches a thread pool that cannot run with one worker
@@ -200,19 +182,19 @@ class TestParallelLPSoundness:
         finish."""
         star, e_lo, e_hi = self.tall_star(16)
         for n_workers in (1, 2, 4, 8):
-            lo, hi = star.get_ranges(parallel=True, n_workers=n_workers)
+            lo, hi = star._stored_ranges(parallel=True, n_workers=n_workers)
             self.assert_exact(lo, hi, e_lo, e_hi,
-                              f"get_ranges(parallel=True, n_workers="
+                              f"_stored_ranges(parallel=True, n_workers="
                               f"{n_workers})")
             set_parallel(True, n_workers=n_workers)
-            lo, hi = star.get_ranges()
+            lo, hi = star._stored_ranges()
             self.assert_exact(lo, hi, e_lo, e_hi,
                               f"set_parallel(True, n_workers={n_workers})")
 
 
 class TestHexatopeSoundness:
     """``Hexatope.from_bounds``, ``Hexatope.affine_map`` and
-    ``Hexatope.estimate_ranges`` against exact references in rationals.
+    ``Hexatope._stored_estimate`` against exact references in rationals.
 
     The box is dyadic (``from_bounds`` then computes its centre and
     half-widths exactly) and has an entry
@@ -254,10 +236,10 @@ class TestHexatopeSoundness:
 
     @staticmethod
     def check_estimate(s, points, what):
-        """``estimate_ranges`` of ``s`` holds the range of the rational
+        """``_stored_estimate`` of ``s`` holds the range of the rational
         points (no slack)."""
         from fractions import Fraction
-        lo, hi = s.estimate_ranges()
+        lo, hi = s._stored_estimate()
         l = np.asarray(lo, dtype=np.float64).reshape(-1)
         h = np.asarray(hi, dtype=np.float64).reshape(-1)
         if l.size != len(points[0]):
@@ -269,7 +251,7 @@ class TestHexatopeSoundness:
             assert (np.isfinite(l[i]) and np.isfinite(h[i])
                     and Fraction(l[i]) <= e_lo
                     and Fraction(h[i]) >= e_hi), (
-                f"{what}: estimate_ranges of entry {i} is "
+                f"{what}: _stored_estimate of entry {i} is "
                 f"[{l[i]!r}, {h[i]!r}], exact range "
                 f"[{float(e_lo)!r}, {float(e_hi)!r}]")
 
@@ -301,7 +283,7 @@ class TestHexatopeSoundness:
     @classmethod
     def check_from_bounds(cls, set_type, what):
         """``set_type.from_bounds`` of the box holds every corner, and its
-        ``estimate_ranges`` holds the box."""
+        ``_stored_estimate`` holds the box."""
         s = set_type.from_bounds(cls.LB.reshape(-1, 1), cls.UB.reshape(-1, 1))
         corners = cls.corner_images(np.eye(cls.LB.size),
                                     np.zeros(cls.LB.size), cls.LB, cls.UB)
@@ -313,7 +295,7 @@ class TestHexatopeSoundness:
         """``affine_map`` of the box set, with the bias as a column and with
         no bias, is the image exactly: every corner image is a member, every
         vertex of the result is the image of a point of the box, and
-        ``estimate_ranges`` of the result holds the image's range."""
+        ``_stored_estimate`` of the result holds the image's range."""
         from tests._oracles import rational as Q
         s = set_type.from_bounds(cls.LB.reshape(-1, 1), cls.UB.reshape(-1, 1))
         for b in (cls.B, None):
@@ -338,7 +320,7 @@ class TestHexatopeSoundness:
     def test_hexatope_bounds_computation(self):
         """``Hexatope.from_bounds`` of the dyadic box holds every corner of
         the box (exact membership by its stored rows), and
-        ``estimate_ranges`` holds the box with no
+        ``_stored_estimate`` holds the box with no
         slack. Catches a centre computed from the wrong combination of the
         bounds, a half-width that loses its factor, and an estimate that
         reads the wrong generators or returns one bound for both."""
@@ -348,7 +330,7 @@ class TestHexatopeSoundness:
         """``Hexatope.affine_map`` of the box set by a 5 x 4 dyadic W, with
         a bias column and with no bias, is the image exactly: the image of
         every corner is a member of the result, every vertex of the result
-        is the image of a point of the box, and ``estimate_ranges`` of the
+        is the image of a point of the box, and ``_stored_estimate`` of the
         result holds the image's range. Catches a bias that overwrites the
         mapped centre or is not added to it, a transposed W, and a result of
         the wrong dimension."""
@@ -357,13 +339,13 @@ class TestHexatopeSoundness:
 
 class TestOctatopeSoundness:
     """``Octatope.from_bounds``, ``Octatope.affine_map`` and
-    ``Octatope.estimate_ranges``: the same box, map and exact references as
+    ``Octatope._stored_estimate``: the same box, map and exact references as
     ``TestHexatopeSoundness`` (whose helpers these tests call); the set is
     read from its stored UTVPI rows."""
 
     def test_octatope_bounds_computation(self):
         """``Octatope.from_bounds`` of the dyadic box holds every corner of
-        the box, and ``estimate_ranges`` holds the box
+        the box, and ``_stored_estimate`` holds the box
         with no slack. Catches a centre computed as (ub - lb) / 2 (the box
         shifted wherever lb is not 0), a half-width that loses its factor,
         and an estimate that reads the wrong generators."""
@@ -372,7 +354,7 @@ class TestOctatopeSoundness:
     def test_octatope_affine_transformation(self):
         """``Octatope.affine_map`` of the box set by a 5 x 4 dyadic W, with a
         bias column and with no bias, is the image exactly, and
-        ``estimate_ranges`` of the result holds the image's range. Catches a
+        ``_stored_estimate`` of the result holds the image's range. Catches a
         bias that is computed but not added to the mapped centre, a
         transposed W, and a result of the wrong dimension."""
         TestHexatopeSoundness.check_affine_map(Octatope, "Octatope")
@@ -527,7 +509,7 @@ class _FailingStar(Star):
     """A Star whose range estimate raises: an injected failure inside the
     exact ReLU of one star (a worker exception, as a crashed worker gives)."""
 
-    def estimate_ranges(self, *args, **kwargs):
+    def _stored_estimate(self, *args, **kwargs):
         raise RuntimeError("injected: this star's ReLU fails")
 
 

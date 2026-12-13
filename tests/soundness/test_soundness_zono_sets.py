@@ -3,10 +3,10 @@
 What the file covers: the constructor and ``from_bounds``;
 ``minkowski_sum``; ``convex_hull``; ``order_reduction_box`` and
 ``reduce_order``; ``contains``; the bound
-queries (``get_bounds``, ``get_ranges``, ``estimate_ranges``, ``get_range``,
-``get_box``, ``get_interval_hull``); ``to_star``; ``to_image_zono`` and ``to_image_star``
+queries (``bounds``, ``estimate_bounds``, ``_stored_bounds``,
+``get_interval_hull``); ``to_star``; ``to_image_zono`` and ``to_image_star``
 followed by spatial layers; ``ImageZono.from_bounds``, ``to_zono``,
-``get_bounds``; and the public route, a Zono and an ImageZono through
+``bounds``; and the public route, a Zono and an ImageZono through
 ``reach_pytorch_model`` and ``verify_specification``. On a general (sheared)
 zonotope ``Zono.contains`` tests the bounding box: that is the marked case of
 ``contracts/test_set_protocol.py`` (registry SET-1).
@@ -453,8 +453,8 @@ def test_get_vertices_lists_every_vertex():
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("data", ["dyadic", "float64"])
 def test_bound_queries_hold_the_exact_range(data):
-    """``get_bounds``, ``get_ranges``, ``estimate_ranges``, ``get_box``,
-    ``get_range(i)`` and ``ImageZono.get_bounds`` of zonotopes with a full,
+    """``bounds``, ``estimate_bounds``, ``_stored_bounds``
+    and ``ImageZono.bounds`` of zonotopes with a full,
     mixed-sign generator matrix hold the exact range ``c +- sum |V|`` with
     zero slack, also on float64 data, where the sums are rounded outward;
     ``get_interval_hull`` holds every vertex, exactly. Catches the sum of a
@@ -468,29 +468,15 @@ def test_bound_queries_hold_the_exact_range(data):
             z = Zono(rng.uniform(-2, 2, (6, 1)), rng.uniform(-1, 1, (6, 5)))
         exact_lo, exact_hi = _exact_bounds(z)
         what = f"Zono case {k} ({data})"
-        for name in ("get_bounds", "get_ranges", "estimate_ranges"):
+        for name in ("bounds", "estimate_bounds", "_stored_bounds"):
             lo, hi = getattr(z, name)()
             _assert_outward(lo, hi, exact_lo, exact_hi, f"{what}: {name}")
-        box = z.get_box()
-        _assert_outward(box.lb, box.ub, exact_lo, exact_hi, f"{what}: get_box")
-        for i in range(z.dim):
-            lo, hi = z.get_range(i)
-            _assert_outward([lo], [hi], exact_lo[i:i + 1], exact_hi[i:i + 1],
-                            f"{what}: get_range({i})")
         _assert_holds(z.get_interval_hull(), _vertices(z),
                       f"{what}: get_interval_hull")
         image = ImageZono(z.c, z.V, 1, 3, 2)
-        lo, hi = image.get_bounds()
+        lo, hi = image.bounds()
         _assert_outward(lo, hi, exact_lo, exact_hi,
-                        f"{what}: ImageZono.get_bounds")
-
-
-def test_get_range_refuses_an_index_out_of_range():
-    """An index below 0 or at the dimension: ``ValueError``."""
-    z = Zono(np.zeros((2, 1)), np.eye(2))
-    for index in (-1, 2):
-        with pytest.raises(ValueError):
-            z.get_range(index)
+                        f"{what}: ImageZono.bounds")
 
 
 # --------------------------------------------------------------------------- #
@@ -619,7 +605,7 @@ def test_reach_and_verify_of_a_zono_hold_every_output(input_set):
     rows, and ``verify_specification``, which reads the result through
     ``to_star``, does not answer UNSAT for an unsafe half-space that holds a
     true output. The Linear kernel calls ``affine_map`` and the ReLU kernel
-    decides each neuron's phase from ``get_bounds``, so this catches, at the
+    decides each neuron's phase from ``_stored_bounds``, so this catches, at the
     level of a verification answer, a wrong affine map, bounds that stop
     short (a crossing neuron taken as inactive), a box from ``from_bounds``
     that is too small and a ``to_star`` that loses part of the set."""
@@ -650,7 +636,7 @@ def test_reach_and_verify_of_an_image_zono_hold_every_output():
     ``to_star``, does not answer UNSAT for an unsafe half-space over the
     (channel, height, width) output that holds a true output. Catches height
     and width exchanged in the constructor or in ``from_bounds``, bounds read
-    in another order, and ``get_bounds`` of an image set returned in another
+    in another order, and ``_stored_bounds`` of an image set returned in another
     order than the one it stores (the ReLU kernel then reads another pixel's
     range)."""
     lo, hi = pixel_box(C_, H_, W_, seed=3)

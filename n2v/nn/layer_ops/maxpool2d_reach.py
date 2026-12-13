@@ -560,14 +560,10 @@ def _window_bounds_4d(pad_star: ImageStar, valid: np.ndarray):
     """Per-entry bounds ``(lb_4d, ub_4d)`` of a padded ImageStar, shaped
     ``(H, W, C)``, with -inf at padding positions. The bounds are the
     outward interval bounds over the predicate box, or the LP enclosure of a
-    star without one, as estimate_ranges returns them (ranges kept on the
-    set are never read), widened by the rounding radius, so they bound the
+    star without one, widened by the rounding radius, so they bound the
     exact set."""
     h_in, w_in, c_in = pad_star.V.shape[:3]
-    lb, ub = pad_star.estimate_ranges()
-    lb, ub = widened(np.asarray(lb, dtype=np.float64).reshape(-1),
-                     np.asarray(ub, dtype=np.float64).reshape(-1),
-                     pad_star.rounding_radius.reshape(-1))
+    lb, ub = widened(*pad_star._stored_estimate(), pad_star.rounding_radius.reshape(-1))
     lb_4d = np.array(lb, dtype=np.float64).reshape(h_in, w_in, c_in)
     ub_4d = np.array(ub, dtype=np.float64).reshape(h_in, w_in, c_in)
     lb_4d[~valid] = -np.inf

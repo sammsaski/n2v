@@ -85,7 +85,7 @@ class TestBatchNorm2dStar:
             out_ub_pt = bn(ub_torch).squeeze(0).permute(1, 2, 0).numpy()
 
         # Get estimated ranges from the output ImageStar
-        est_lb, est_ub = out.estimate_ranges()
+        est_lb, est_ub = out.estimate_bounds()
         est_lb = est_lb.reshape(height, width, num_channels)
         est_ub = est_ub.reshape(height, width, num_channels)
 

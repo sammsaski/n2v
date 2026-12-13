@@ -23,7 +23,7 @@ class TestTanhStarApprox:
 
         assert len(result) == 1
         pytest.assert_star_valid(result[0])
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         assert np.all(out_lb > 0.0)
         assert np.all(out_ub < 1.0)
 
@@ -36,7 +36,7 @@ class TestTanhStarApprox:
         result = tanh_reach.tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         assert np.all(out_lb > -1.0)
         assert np.all(out_ub < 0.0 + 1e-6)
 
@@ -49,10 +49,10 @@ class TestTanhStarApprox:
         result = tanh_reach.tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         # tanh(-2) ~ -0.964, tanh(2) ~ 0.964
-        assert out_lb[0, 0] < -0.96 + 0.05
-        assert out_ub[0, 0] > 0.96 - 0.05
+        assert out_lb[0] < -0.96 + 0.05
+        assert out_ub[0] > 0.96 - 0.05
 
     def test_constant_input(self):
         """Constant input: output is tanh(value)."""
@@ -64,10 +64,10 @@ class TestTanhStarApprox:
         result = tanh_reach.tanh_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         expected = np.tanh(val)
-        np.testing.assert_allclose(out_lb[0, 0], expected, atol=1e-5)
-        np.testing.assert_allclose(out_ub[0, 0], expected, atol=1e-5)
+        np.testing.assert_allclose(out_lb[0], expected, atol=1e-5)
+        np.testing.assert_allclose(out_ub[0], expected, atol=1e-5)
 
     def test_dispatch(self):
         """Tanh routed through dispatcher."""
@@ -107,9 +107,9 @@ class TestTanhZono:
 
         assert len(result) == 1
         pytest.assert_zono_valid(result[0])
-        out_lb, out_ub = result[0].get_bounds()
-        assert np.all(out_lb <= np.tanh(lb) + 1e-5)
-        assert np.all(out_ub >= np.tanh(ub) - 1e-5)
+        out_lb, out_ub = result[0].bounds()
+        assert np.all(out_lb <= np.tanh(lb).reshape(-1) + 1e-5)
+        assert np.all(out_ub >= np.tanh(ub).reshape(-1) - 1e-5)
 
     def test_dispatch_zono(self):
         """Zono routed through dispatcher."""

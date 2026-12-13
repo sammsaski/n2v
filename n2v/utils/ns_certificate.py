@@ -9,7 +9,7 @@ its rounded image.
 Functions
     - ``outward_interval_bounds``: the range of ``c + V alpha`` over a box,
       each end moved only by the rounding of the terms it sums (the range
-      estimates of ``Star`` and ``ImageStar``, ``Zono.get_bounds``).
+      estimates of ``Star`` and ``ImageStar``, the bounds of ``Zono``).
     - ``outward_interval_slack``: one symmetric slack for a caller that
       computes the round-to-nearest range itself (the row slack of the
       emptiness proof in ``lpsolver``).

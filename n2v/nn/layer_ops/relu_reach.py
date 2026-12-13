@@ -152,7 +152,7 @@ def _relu_single_star_exact(
     if I.dim == 0:
         return [I]
 
-    lb, ub = I.estimate_ranges()
+    lb, ub = I._stored_estimate()
 
     if precomputed_bounds is not None:
         # SOUNDNESS: bounds of a pre-pass rounded to nearest can lie a few
@@ -161,9 +161,9 @@ def _relu_single_star_exact(
         lb, ub = intersect_precomputed(lb, ub, precomputed_bounds, pad=True)
 
     # Neurons whose estimate is at most 0 are zeroed; those that cross 0 are split.
-    reset_map = np.where(ub.flatten() <= 0)[0]
+    reset_map = np.where(ub <= 0)[0]
     current_stars = [_reset_star_rows(I, reset_map)]
-    split_map = np.where((lb.flatten() < 0) & (ub.flatten() > 0))[0]
+    split_map = np.where((lb < 0) & (ub > 0))[0]
 
     # Profiler: neuron stability classification, summed across the per-star
     # population. reset_map = always inactive (ub<=0); split_map = unstable
@@ -374,13 +374,13 @@ def _approx_prologue(I: Star, precomputed_bounds):
         flat arrays, the same as the first where the radius is 0; and the
         indices of the crossing neurons in increasing order.
     """
-    est_lb, est_ub = I.estimate_ranges()
-    lb, ub = est_lb.flatten(), est_ub.flatten()
+    est_lb, est_ub = I._stored_estimate()
+    lb, ub = est_lb, est_ub
     ends = (lb, ub)
     if precomputed_bounds is not None:
         lb, ub = intersect_precomputed(lb, ub, precomputed_bounds)
         wide_lb, wide_ub = widened(lb, ub, I.rounding_radius)
-        ends = (np.fmax(est_lb.flatten(), wide_lb), np.fmin(est_ub.flatten(), wide_ub))
+        ends = (np.fmax(est_lb, wide_lb), np.fmin(est_ub, wide_ub))
     inactive = np.where(ub <= 0)[0]
     crossing = np.where((lb < 0) & (ub > 0))[0]
     # Profiler: per-star classification (no-op when disabled)
@@ -578,8 +578,7 @@ def _relu_single_zono(I: Zono) -> Zono:
         ValueError: a crossing neuron has an infinite bound, or the result
             is not finite.
     """
-    lb, ub = I.get_bounds()
-    lbf, ubf = lb.flatten(), ub.flatten()
+    lbf, ubf = I._stored_bounds()
     inactive = ubf <= 0
     crossing = (~inactive) & (lbf < 0)
 
@@ -869,16 +868,16 @@ def _relu_single_hexoct(I, solver: Optional[str]) -> list:
     radius of `I`.
     """
     if solver == 'lp':
-        lb, ub = I.get_ranges('lp')
+        lb, ub = I._stored_ranges('lp')
     else:
-        lb, ub = I.estimate_ranges()
+        lb, ub = I._stored_estimate()
     n = I.dim
 
-    inactive = np.where(ub.flatten() <= 0)[0]
+    inactive = np.where(ub <= 0)[0]
     if len(inactive) > 0:
         I = _zero_entries(I, inactive)
 
-    crossing = np.where((lb.flatten() < 0) & (ub.flatten() > 0))[0]
+    crossing = np.where((lb < 0) & (ub > 0))[0]
 
     # Profiler: per-set neuron classification (no-op when disabled)
     record_classification(n, len(inactive), len(crossing))

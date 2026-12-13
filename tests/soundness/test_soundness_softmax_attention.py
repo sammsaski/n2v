@@ -278,7 +278,7 @@ def _attention_inputs(kind, family, shape, axis):
         star, pts = constrained_star(lo, hi, n=48, seed=6)
         if family == "no-predicate-box":
             # the same set, bounded by its rows alone (they hold +-I): its
-            # logit ranges come from the LP enclosure of estimate_ranges
+            # logit ranges come from the LP enclosure of estimate_bounds
             star = Star(star.V, star.C, star.d, None, None)
         return [star], {}, [[p.reshape(-1) for p in pts]]
     if family == "lp-default":
@@ -406,7 +406,7 @@ def test_attention_softmax_star_lp_ranges_hold_the_extreme_members(lp_solver):
     alone, the caller's solver used for
     the range LPs (SCS stops short by up to 1e-4 here) and a range of the
     centre only, with no slack at all. An LP range left
-    unpadded is not shown unsound here: the HiGHS ranges ``get_ranges``
+    unpadded is not shown unsound here: the HiGHS ranges ``bounds``
     returns already lie 1e-14 to 1e-12 outside the exact ones."""
     C = np.array(_LP_C, dtype=np.float64)
     d = np.array([float(v) for v in _LP_D]).reshape(-1, 1)

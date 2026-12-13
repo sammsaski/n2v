@@ -22,9 +22,9 @@ class TestZono:
         pytest.assert_zono_valid(zono)
 
         # Check bounds are preserved
-        computed_lb, computed_ub = zono.get_bounds()
-        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = zono.bounds()
+        np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub.reshape(-1), atol=1e-6)
 
     def test_affine_map(self, simple_zono):
         """Test affine transformation."""
@@ -49,12 +49,12 @@ class TestZono:
         assert result.dim == simple_zono.dim
         pytest.assert_zono_valid(result)
 
-    def test_get_bounds(self, simple_zono):
+    def test_bounds(self, simple_zono):
         """Test bounds computation."""
-        lb, ub = simple_zono.get_bounds()
+        lb, ub = simple_zono.bounds()
 
-        assert lb.shape == (simple_zono.dim, 1)
-        assert ub.shape == (simple_zono.dim, 1)
+        assert lb.shape == (simple_zono.dim,)
+        assert ub.shape == (simple_zono.dim,)
         assert np.all(lb <= ub)
 
     def test_order_reduction(self):
@@ -169,9 +169,9 @@ class TestZono:
         zono = Zono.from_bounds(lb, ub)
 
         assert zono.dim == 2
-        computed_lb, computed_ub = zono.get_bounds()
-        np.testing.assert_allclose(computed_lb, [[0.0], [0.0]], atol=1e-6)
-        np.testing.assert_allclose(computed_ub, [[1.0], [1.0]], atol=1e-6)
+        computed_lb, computed_ub = zono.bounds()
+        np.testing.assert_allclose(computed_lb, [0.0, 0.0], atol=1e-6)
+        np.testing.assert_allclose(computed_ub, [1.0, 1.0], atol=1e-6)
 
     def test_from_bounds_invalid_shape_mismatch(self):
         """Test that shape mismatch raises error."""
@@ -324,8 +324,8 @@ class TestZono:
         # At most 10 generators, the hull counted
         assert result.V.shape[1] <= 10
         # Bounds should contain original
-        orig_lb, orig_ub = zono.get_bounds()
-        red_lb, red_ub = result.get_bounds()
+        orig_lb, orig_ub = zono.bounds()
+        red_lb, red_ub = result.bounds()
         assert np.all(red_lb <= orig_lb + 1e-6)
         assert np.all(red_ub >= orig_ub - 1e-6)
 
@@ -349,8 +349,8 @@ class TestZono:
         star = zono.to_star()
 
         # Star should represent same region (within tolerance)
-        star_lb, star_ub = star.get_ranges()
-        zono_lb, zono_ub = zono.get_bounds()
+        star_lb, star_ub = star.bounds()
+        zono_lb, zono_ub = zono.bounds()
         np.testing.assert_allclose(star_lb, zono_lb, atol=1e-5)
         np.testing.assert_allclose(star_ub, zono_ub, atol=1e-5)
 
@@ -391,69 +391,35 @@ class TestZono:
     # Bounds and Range Tests
     # ========================================================================
 
-    def test_get_box(self):
-        """Test bounding box computation."""
-        c = np.array([[1.0], [2.0]])
-        V = np.array([[0.5, 0.0], [0.0, 1.0]])
-        zono = Zono(c, V)
-
-        box = zono.get_box()
-
-        # Box bounds should match zonotope bounds
-        zono_lb, zono_ub = zono.get_bounds()
-        np.testing.assert_allclose(box.lb, zono_lb, atol=1e-12)
-        np.testing.assert_allclose(box.ub, zono_ub, atol=1e-12)
-
-    def test_get_bounds_basic(self):
+    def test_bounds_basic(self):
         """Test bounds computation with known result."""
         c = np.array([[0.0], [0.0]])
         V = np.array([[1.0, 0.5], [0.5, 1.0]])
         zono = Zono(c, V)
 
-        lb, ub = zono.get_bounds()
+        lb, ub = zono.bounds()
 
         # lb[0] = 0 - |1.0| - |0.5| = -1.5
         # ub[0] = 0 + |1.0| + |0.5| = 1.5
         # lb[1] = 0 - |0.5| - |1.0| = -1.5
         # ub[1] = 0 + |0.5| + |1.0| = 1.5
         # outward-rounded enclosure: equal up to a few ulps
-        np.testing.assert_allclose(lb, [[-1.5], [-1.5]], atol=1e-12)
-        np.testing.assert_allclose(ub, [[1.5], [1.5]], atol=1e-12)
+        np.testing.assert_allclose(lb, [-1.5, -1.5], atol=1e-12)
+        np.testing.assert_allclose(ub, [1.5, 1.5], atol=1e-12)
 
-    def test_get_ranges(self):
-        """Test get_ranges (should match get_box bounds)."""
-        zono = Zono(np.array([[1.0], [2.0]]), np.eye(2))
-
-        lb1, ub1 = zono.get_ranges()
-        box = zono.get_box()
-        lb2, ub2 = box.lb, box.ub
-
-        np.testing.assert_array_equal(lb1, lb2)
-        np.testing.assert_array_equal(ub1, ub2)
-
-    def test_get_range_single_dimension(self):
-        """Test getting range for single dimension."""
+    def test_bounds_of_one_entry(self):
+        """Test the bounds of a single dimension."""
         c = np.array([[1.0], [2.0], [3.0]])
         V = np.array([[0.5, 0.0, 0.0],
                       [0.0, 1.0, 0.0],
                       [0.0, 0.0, 0.2]])
         zono = Zono(c, V)
 
-        lb, ub = zono.get_range(1)  # Second dimension
+        lb, ub = zono.bounds()
 
         # Dimension 1: center=2.0, radius=1.0
-        assert lb == 1.0
-        assert ub == 3.0
-
-    def test_get_range_invalid_index(self):
-        """Test that invalid index raises error."""
-        zono = Zono(np.array([[0.0], [0.0]]), np.eye(2))
-
-        with pytest.raises(ValueError, match="Invalid index"):
-            zono.get_range(5)
-
-        with pytest.raises(ValueError, match="Invalid index"):
-            zono.get_range(-1)
+        assert lb[1] == 1.0
+        assert ub[1] == 3.0
 
     def test_contains_point_inside(self):
         """Test point containment for point inside."""
@@ -504,8 +470,8 @@ class TestZono:
         # Result should be axis-aligned (dim generators)
         assert result.V.shape[1] == zono.dim
         # Should be over-approximation
-        orig_lb, orig_ub = zono.get_bounds()
-        hull_lb, hull_ub = result.get_bounds()
+        orig_lb, orig_ub = zono.bounds()
+        hull_lb, hull_ub = result.bounds()
         np.testing.assert_allclose(hull_lb, orig_lb, atol=1e-6)
         np.testing.assert_allclose(hull_ub, orig_ub, atol=1e-6)
 
@@ -563,17 +529,13 @@ class TestZonoSharedMethods:
     def _zono():
         return Zono(np.array([1.0, -2.0]), np.array([[1.0, 0.5], [0.0, 2.0]]))
 
-    def test_bounds_are_two_vectors_and_the_older_names_give_columns(self):
+    def test_bounds_are_two_vectors(self):
         z = self._zono()
         lb, ub = z.bounds()
         assert z.shape == lb.shape == ub.shape == (2,)
         np.testing.assert_allclose(lb, [-0.5, -4.0], rtol=1e-12)
         np.testing.assert_allclose(ub, [2.5, 0.0], atol=1e-12)
         assert np.all(lb <= [-0.5, -4.0]) and np.all(ub >= [2.5, 0.0])
-        for older in (z.get_bounds, z.get_ranges, z.estimate_ranges):
-            lb_col, ub_col = older()
-            np.testing.assert_array_equal(lb_col, lb.reshape(2, 1))
-            np.testing.assert_array_equal(ub_col, ub.reshape(2, 1))
         np.testing.assert_array_equal(z.estimate_bounds()[0], lb)
         np.testing.assert_array_equal(z.bounds(lp_solver="highs")[1], ub)
 

@@ -157,7 +157,7 @@ ALLOWED_CYCLES = [
 # and frozen: a new one must be a conscious decision recorded here.
 LAZY_CYCLE_CLOSERS = {
     "reachability": 3,   # bounds_precomputation -> nn.reach x3 (closes nn.reach -> bounds_precomputation)
-    "sets": 5,           # star -> box (2) and image_star; zono -> box and image_zono
+    "sets": 4,           # star -> box and image_star; zono -> box and image_zono
 }
 
 # Edges that must be found for the scanner to be trusted on the real tree.

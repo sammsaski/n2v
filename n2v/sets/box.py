@@ -354,18 +354,6 @@ class Box(ReachableSet):
         """The same as bounds(): the bounds of a box need no estimate."""
         return self.bounds()
 
-    def get_range(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds as two new columns (n, 1). An older name of bounds()."""
-        return self.lb.copy(), self.ub.copy()
-
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds as two new columns (n, 1). An older name of estimate_bounds()."""
-        return self.lb.copy(), self.ub.copy()
-
-    def get_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds as two new columns (n, 1). An older name of bounds()."""
-        return self.lb.copy(), self.ub.copy()
-
     def is_empty(self, *, lp_solver: Optional[str] = None) -> bool:
         """False: a box always holds a point (see the class docstring).
 

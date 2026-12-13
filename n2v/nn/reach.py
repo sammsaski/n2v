@@ -3309,8 +3309,8 @@ def _mccormick_operand_ranges(star: 'Star', solver,
     """Per-dimension ranges of one operand of a McCormick Mul/Div, before
     the outward pad the callers apply.
 
-    The ranges come from ``Star.get_ranges``: the LP range, or the rigorous
-    interval estimate ``Star.estimate_range`` on a dimension whose LP
+    The ranges are those of the stored arrays: the LP range, or the rigorous
+    interval estimate on a dimension whose LP
     returns no optimum (a solver failure, or a presolve 'infeasible' that is
     not a certificate). The envelopes need a bounded box, so a range that is
     still not finite raises.
@@ -3323,12 +3323,12 @@ def _mccormick_operand_ranges(star: 'Star', solver,
     Returns:
         ``(lo, hi)``, 1-D float64 arrays of length ``star.dim``.
     """
-    lo, hi = star.get_ranges(lp_solver=solver)
+    lo, hi = star._stored_ranges(lp_solver=solver)
     # The operand the star stands for lies within its rounding radius of the
     # stored star, so the box is moved outward by that radius.
     radius = star.rounding_radius.reshape(-1)
-    lo = _add_dir(np.asarray(lo, dtype=np.float64).reshape(-1), -radius, -1.0)
-    hi = _add_dir(np.asarray(hi, dtype=np.float64).reshape(-1), radius, 1.0)
+    lo = _add_dir(lo, -radius, -1.0)
+    hi = _add_dir(hi, radius, 1.0)
     bad = ~(np.isfinite(lo) & np.isfinite(hi))
     if np.any(bad):
         i = int(np.argmax(bad))

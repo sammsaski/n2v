@@ -1,7 +1,7 @@
 """
 Unit tests for parallel LP solving functionality.
 
-Tests the parallel LP solving implementation in Star.get_ranges() and the
+Tests the parallel LP solving implementation in Star._stored_ranges() and the
 global configuration system for managing parallel settings.
 """
 
@@ -18,7 +18,7 @@ from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 class TestParallelLPSolving:
-    """Test parallel LP solving in Star.get_ranges()."""
+    """Test parallel LP solving in Star._stored_ranges()."""
 
     def test_sequential_vs_parallel_equivalence(self):
         """Test that parallel and sequential methods produce identical results."""
@@ -29,10 +29,10 @@ class TestParallelLPSolving:
         star = Star.from_bounds(lb, ub)
 
         # Get ranges using sequential method
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
 
         # Get ranges using parallel method
-        lb_par, ub_par = star.get_ranges(parallel=True, n_workers=4)
+        lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=4)
 
         # Results should be identical (within numerical tolerance)
         np.testing.assert_allclose(lb_seq, lb_par, rtol=1e-5, atol=1e-6,
@@ -50,8 +50,8 @@ class TestParallelLPSolving:
         )
 
         # Compare sequential and parallel
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
-        lb_par, ub_par = star.get_ranges(parallel=True, n_workers=4)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
+        lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=4)
 
         np.testing.assert_allclose(lb_seq, lb_par, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(ub_seq, ub_par, rtol=1e-5, atol=1e-6)
@@ -66,12 +66,12 @@ class TestParallelLPSolving:
 
         # Time sequential execution
         t_start = time.time()
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
         time_seq = time.time() - t_start
 
         # Time parallel execution
         t_start = time.time()
-        lb_par, ub_par = star.get_ranges(parallel=True, n_workers=4)
+        lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=4)
         time_par = time.time() - t_start
 
         # Verify correctness first
@@ -91,11 +91,11 @@ class TestParallelLPSolving:
         star = Star.from_bounds(lb, ub)
 
         # Get reference result
-        lb_ref, ub_ref = star.get_ranges(parallel=False)
+        lb_ref, ub_ref = star._stored_ranges(parallel=False)
 
         # Test with different worker counts
         for n_workers in [2, 4, 8]:
-            lb_par, ub_par = star.get_ranges(parallel=True, n_workers=n_workers)
+            lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=n_workers)
             np.testing.assert_allclose(lb_par, lb_ref, rtol=1e-5, atol=1e-6,
                                        err_msg=f"Failed with {n_workers} workers")
             np.testing.assert_allclose(ub_par, ub_ref, rtol=1e-5, atol=1e-6,
@@ -108,8 +108,8 @@ class TestParallelLPSolving:
         ub = np.ones((dim, 1), dtype=np.float32)
         star = Star.from_bounds(lb, ub)
 
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
-        lb_par, ub_par = star.get_ranges(parallel=True, n_workers=2)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
+        lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=2)
 
         np.testing.assert_allclose(lb_seq, lb_par, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(ub_seq, ub_par, rtol=1e-5, atol=1e-6)
@@ -223,20 +223,20 @@ class TestParallelIntegration:
             yield
 
     def test_star_respects_global_config(self):
-        """Test that Star.get_ranges() respects global configuration."""
+        """Test that Star._stored_ranges() respects global configuration."""
         dim = 15
         lb = np.zeros((dim, 1), dtype=np.float32)
         ub = np.ones((dim, 1), dtype=np.float32)
         star = Star.from_bounds(lb, ub)
 
         # Get reference with explicit parallel=False
-        lb_ref, ub_ref = star.get_ranges(parallel=False)
+        lb_ref, ub_ref = star._stored_ranges(parallel=False)
 
         # Enable global parallel
         set_parallel(True, n_workers=4)
 
         # Call without explicit parallel argument (should use global config)
-        lb_global, ub_global = star.get_ranges()
+        lb_global, ub_global = star._stored_ranges()
 
         # Results should match
         np.testing.assert_allclose(lb_global, lb_ref, rtol=1e-5, atol=1e-6)
@@ -253,10 +253,10 @@ class TestParallelIntegration:
         set_parallel(True, n_workers=4)
 
         # Explicitly request sequential (should override global)
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
 
         # Should still work correctly
-        lb_ref, ub_ref = star.get_ranges(parallel=True, n_workers=4)
+        lb_ref, ub_ref = star._stored_ranges(parallel=True, n_workers=4)
         np.testing.assert_allclose(lb_seq, lb_ref, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(ub_seq, ub_ref, rtol=1e-5, atol=1e-6)
 
@@ -278,14 +278,14 @@ class TestParallelIntegration:
         )
 
         # Both should complete successfully
-        lb_small, ub_small = star_small.get_ranges()
-        lb_large, ub_large = star_large.get_ranges()
+        lb_small, ub_small = star_small._stored_ranges()
+        lb_large, ub_large = star_large._stored_ranges()
 
         # Verify correctness
-        assert lb_small.shape == (5, 1)
-        assert ub_small.shape == (5, 1)
-        assert lb_large.shape == (15, 1)
-        assert ub_large.shape == (15, 1)
+        assert lb_small.shape == (5,)
+        assert ub_small.shape == (5,)
+        assert lb_large.shape == (15,)
+        assert ub_large.shape == (15,)
 
 
 class TestParallelEdgeCases:
@@ -302,8 +302,8 @@ class TestParallelEdgeCases:
         )
 
         # Should handle gracefully with parallel
-        lb_par, ub_par = star.get_ranges(parallel=True, n_workers=2)
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
+        lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=2)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
 
         np.testing.assert_allclose(lb_seq, lb_par, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(ub_seq, ub_par, rtol=1e-5, atol=1e-6)
@@ -316,8 +316,8 @@ class TestParallelEdgeCases:
             np.ones((dim, 1), dtype=np.float32)
         )
 
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
-        lb_par, ub_par = star.get_ranges(parallel=True, n_workers=1)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
+        lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=1)
 
         np.testing.assert_allclose(lb_seq, lb_par, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(ub_seq, ub_par, rtol=1e-5, atol=1e-6)
@@ -331,10 +331,10 @@ class TestParallelEdgeCases:
         )
 
         # Request more workers than dimensions
-        lb_par, ub_par = star.get_ranges(parallel=True, n_workers=16)
+        lb_par, ub_par = star._stored_ranges(parallel=True, n_workers=16)
 
         # Should still work correctly
-        lb_seq, ub_seq = star.get_ranges(parallel=False)
+        lb_seq, ub_seq = star._stored_ranges(parallel=False)
         np.testing.assert_allclose(lb_seq, lb_par, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(ub_seq, ub_par, rtol=1e-5, atol=1e-6)
 

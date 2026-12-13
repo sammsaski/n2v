@@ -108,8 +108,8 @@ def test_verdict_matches_exact_oracle_all_selectors(seed):
     # Pick a spec that lands near the output range so we get a mix of SAT/UNSAT:
     # unsafe = { y_0 <= tau }. Use the exact-reach midpoint as a tunable threshold.
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mins = min(float(S.get_range(0)[0]) for S in out0)
-    maxs = max(float(S.get_range(0)[1]) for S in out0)
+    mins = min(float(S.bounds()[0][0]) for S in out0)
+    maxs = max(float(S.bounds()[1][0]) for S in out0)
     tau = mins + (maxs - mins) * (0.25 + 0.5 * rng.random())
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([tau]))
 
@@ -179,8 +179,8 @@ def test_incremental_reach_matches_from_scratch(seed, bound_mode):
     ub = rng.uniform(0.2, 1.0, size=2)
     S_in = Star.from_bounds(lb, ub)
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mins = min(float(S.get_range(0)[0]) for S in out0)
-    maxs = max(float(S.get_range(0)[1]) for S in out0)
+    mins = min(float(S.bounds()[0][0]) for S in out0)
+    maxs = max(float(S.bounds()[1][0]) for S in out0)
     tau = mins + (maxs - mins) * (0.25 + 0.5 * rng.random())
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([tau]))
 
@@ -238,7 +238,7 @@ def test_theorem1_zero_epsilon_leaf_is_real_ce():
     assert meta == []  # exact star: nothing relaxed
 
     # A spec guaranteed to intersect this exact star: y_0 <= its own max.
-    ymax = float(S_out.get_range(0)[1])
+    ymax = float(S_out.bounds()[1][0])
     spec = LinearSpec(G=np.array([[1.0, 0.0]]), g=np.array([ymax]))
     res = violation_lp(S_out, spec, include_Cd=True)
     assert res is not None

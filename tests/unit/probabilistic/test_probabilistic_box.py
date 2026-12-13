@@ -180,13 +180,13 @@ class TestQueries:
         lb_out[0] = -100.0
         np.testing.assert_array_equal(pbox.bounds()[0], lb)
 
-    def test_get_range_method(self):
-        """Test the get_range() method."""
+    def test_bounds_method(self):
+        """Test the bounds() method."""
         lb = np.array([1.0, 2.0])
         ub = np.array([3.0, 4.0])
         pbox = ProbabilisticBox(lb, ub, m=100, ell=99, epsilon=0.01)
 
-        lb_out, ub_out = pbox.get_range()
+        lb_out, ub_out = pbox.bounds()
         np.testing.assert_array_equal(lb_out.flatten(), lb)
         np.testing.assert_array_equal(ub_out.flatten(), ub)
 

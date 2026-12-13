@@ -38,7 +38,7 @@ def _true_max(m):
 
 def _star_max(m):
     out = NeuralNetwork(m).reach(Star.from_bounds(LB, UB), method="approx")
-    return max(float(np.asarray(s.get_ranges()[1]).reshape(-1)[0]) for s in out)
+    return max(float(np.asarray(s.bounds()[1]).reshape(-1)[0]) for s in out)
 
 
 def _spec_leq(thresh):  # unsafe {Y >= thresh} == {-Y <= -thresh}

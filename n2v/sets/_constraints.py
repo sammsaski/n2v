@@ -779,17 +779,6 @@ def interval_bounds(center: np.ndarray, generators: np.ndarray,
             np.asarray(high, dtype=np.float64).reshape(-1))
 
 
-def checked_index(index, dim: int) -> int:
-    """`index` as an entry of a set of dimension `dim`.
-
-    Raises:
-        ValueError: it is no whole number from 0 to dim - 1.
-    """
-    if isinstance(index, bool) or int(index) != index or not 0 <= index < dim:
-        raise ValueError(f"Invalid index {index}, dimension is {dim}")
-    return int(index)
-
-
 def asks_for_flow(solver: str) -> bool:
     """Whether a range query asks for the minimum-cost flow.
 

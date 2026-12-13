@@ -730,9 +730,9 @@ def _install_undershooting_lp(monkeypatch):
     """Every LP the Star solves stops 5e-10 inside its true optimum.
 
     Installed on ``Star._solve_lp`` and ``Star._solve_lp_batch``, the two
-    entry points every range query goes through (``get_range``, ``get_max``,
-    ``get_ranges`` on either the batch or the parallel path). An earlier
-    version stubbed ``Star.get_range`` only, which the McCormick operand
+    entry points every range query goes through (``bounds``, ``bounds``,
+    ``bounds`` on either the batch or the parallel path). An earlier
+    version stubbed ``Star.bounds`` only, which the McCormick operand
     ranges never call on the default configuration: the stub was dead and the
     test passed with or without the pad. Returns the list of calls made.
     """
@@ -794,7 +794,7 @@ def test_mccormick_constant_operand_rows_stay_exact():
         y = Star(np.array([[k, 0.0]]), C, d, lb, ub)
         Z = _mul_sets([x], [y])[0]
         assert rational.member(rational.star(Z), [2 * k]), k
-        lo, hi = Z.get_range(0)
+        lo, hi = tuple(b[0] for b in Z.bounds())
         assert lo <= 2 * k <= hi, (k, lo, hi)
 
 
@@ -893,7 +893,7 @@ def test_fresh_from_bounds_systems_are_distinct():
     from n2v.nn.reach import _same_predicate_system
     assert not _same_predicate_system(a, b)
     assert not _same_predicate_system(a, plain)
-    lo, hi = a.estimate_ranges()
+    lo, hi = a.estimate_bounds()
     np.testing.assert_array_equal(lo.ravel(), [-1.0, -1.0])
     np.testing.assert_array_equal(hi.ravel(), [1.0, 1.0])
 
@@ -1168,7 +1168,7 @@ def test_zono_prepass_bounds_match_the_reach_layout(tmp_path, op):
             s = sets[0]
             image = (s.num_channels, s.height, s.width) if isinstance(
                 s, (ImageStar, ImageZono)) else None
-            seen[name] = (s.estimate_ranges(), image)
+            seen[name] = (s.estimate_bounds(), image)
 
     _handle_graphmodule(model, [S], 'approx', input_shape=(C, H, W),
                         _on_layer_input=record)

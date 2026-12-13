@@ -22,7 +22,7 @@ class TestReLUStarExactWithPrecomputedBounds:
 
         # With matching precomputed bounds (same as Zono estimate)
         zono = Zono.from_bounds(lb, ub)
-        pre_lb, pre_ub = zono.estimate_ranges()
+        pre_lb, pre_ub = zono.bounds()
         result_with = relu_star_exact(None, [star], NodeInputs(bounds=(pre_lb, pre_ub)), RuleOptions())
 
         # Should produce same number of output stars
@@ -33,8 +33,8 @@ class TestReLUStarExactWithPrecomputedBounds:
             sorted(result_with, key=lambda s: s.V[0, 0]),
             sorted(result_without, key=lambda s: s.V[0, 0]),
         ):
-            lb_w, ub_w = s_with.get_ranges()
-            lb_wo, ub_wo = s_without.get_ranges()
+            lb_w, ub_w = s_with.bounds()
+            lb_wo, ub_wo = s_without.bounds()
             np.testing.assert_allclose(lb_w, lb_wo, atol=1e-6)
             np.testing.assert_allclose(ub_w, ub_wo, atol=1e-6)
 
@@ -100,9 +100,9 @@ class TestReLUStarApproxWithPrecomputedBounds:
         result_exact = relu_star_exact(None, [star], NodeInputs(), RuleOptions())
 
         # Approx output should contain all exact output ranges
-        approx_lb, approx_ub = result_approx[0].estimate_ranges()
+        approx_lb, approx_ub = result_approx[0].estimate_bounds()
         for exact_star in result_exact:
-            exact_lb, exact_ub = exact_star.get_ranges()
+            exact_lb, exact_ub = exact_star.bounds()
             assert np.all(approx_lb <= exact_lb + 1e-6), \
                 "Approx lower bound should be <= exact lower bound"
             assert np.all(approx_ub >= exact_ub - 1e-6), \
@@ -118,7 +118,7 @@ class TestReLUStarApproxWithPrecomputedBounds:
         result_none = relu_star_approx(None, [star], NodeInputs(bounds=None), RuleOptions())
 
         assert len(result_default) == len(result_none)
-        lb_d, ub_d = result_default[0].estimate_ranges()
-        lb_n, ub_n = result_none[0].estimate_ranges()
+        lb_d, ub_d = result_default[0].estimate_bounds()
+        lb_n, ub_n = result_none[0].estimate_bounds()
         np.testing.assert_allclose(lb_d, lb_n, atol=1e-10)
         np.testing.assert_allclose(ub_d, ub_n, atol=1e-10)

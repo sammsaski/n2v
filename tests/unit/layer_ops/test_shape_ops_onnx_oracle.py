@@ -55,7 +55,7 @@ def _point_star(values):
 def _reach_point(tmodel, values, in_shape):
     out = reach_pytorch_model(tmodel, _point_star(values), method="approx",
                               input_shape=tuple(in_shape[1:]))
-    lo, hi = out[0].estimate_ranges()
+    lo, hi = out[0].estimate_bounds()
     lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
     assert float(np.max(hi - lo)) < 1e-9, "degenerate set must be a point"
     return (lo + hi) / 2
@@ -102,7 +102,7 @@ class TestGatherOracle:
         out = reach_pytorch_model(tmodel, Star.from_bounds(lb, ub),
                                   method="approx",
                                   input_shape=tuple(IN_SHAPE[1:]))
-        lo, hi = out[0].estimate_ranges()
+        lo, hi = out[0].estimate_bounds()
         lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
         rng = np.random.default_rng(0)
         for _ in range(100):
@@ -223,7 +223,7 @@ def _reach_point_relaxed(tmodel, values, in_shape, width_tol=1e-6):
     (McCormick on a point input is exact up to solver tolerance)."""
     out = reach_pytorch_model(tmodel, _point_star(values), method="approx",
                               input_shape=tuple(in_shape[1:]))
-    lo, hi = out[0].estimate_ranges()
+    lo, hi = out[0].estimate_bounds()
     lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
     assert float(np.max(hi - lo)) < width_tol, \
         "degenerate set must collapse to a point (up to LP tolerance)"
@@ -236,7 +236,7 @@ def _containment(tmodel, sess, lb, ub, in_shape, n=80, seed=11):
     out = reach_pytorch_model(
         tmodel, Star.from_bounds(lb.flatten(), ub.flatten()),
         method="approx", input_shape=tuple(in_shape[1:]))
-    lo, hi = out[0].estimate_ranges()
+    lo, hi = out[0].estimate_bounds()
     lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
     rng = np.random.default_rng(seed)
     for _ in range(n):

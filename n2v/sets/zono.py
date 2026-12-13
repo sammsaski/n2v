@@ -15,10 +15,9 @@ from n2v.sets.star import Star
 from n2v.utils.ns_certificate import outward_center_radius, outward_interval_bounds
 
 # n2v.sets.box and n2v.sets.image_zono import this module, so it cannot
-# import them at the top. They are imported here for the type hints only,
-# and inside the two methods that build a Box or an ImageZono.
+# import them at the top. ImageZono is imported here for the type hints
+# only, and both inside the two methods that build a Box or an ImageZono.
 if TYPE_CHECKING:
-    from n2v.sets.box import Box
     from n2v.sets.image_zono import ImageZono
 
 
@@ -394,20 +393,6 @@ class Zono(ReachableSet):
 
     # ======================== Bounds and Range Methods ========================
 
-    def get_box(self) -> 'Box':
-        """
-        The bounding box of the zonotope, as a Box. It is bounds(), so it
-        holds the rounding radius: a box carries none.
-
-        Returns:
-            Box object
-        """
-        # Inside the method: n2v.sets.box imports this module.
-        from n2v.sets.box import Box
-
-        lb, ub = self.bounds()
-        return Box(lb.reshape(-1, 1), ub.reshape(-1, 1))
-
     def bounds(self, *, lp_solver: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
         """
         The lower and the upper bound of every entry.
@@ -430,7 +415,7 @@ class Zono(ReachableSet):
         new vectors of n entries."""
         # SOUNDNESS: the sums are round-to-nearest; move each bound outward by
         # a rigorous bound on its own rounding so the interval is an enclosure
-        # (same computation as Star.estimate_ranges -- zonotope bounds feed
+        # (same computation as Star._stored_estimate -- zonotope bounds feed
         # neuron classification).
         n_gens = self.V.shape[1]
         return outward_interval_bounds(self.c.reshape(-1), self.V,
@@ -439,41 +424,6 @@ class Zono(ReachableSet):
     def estimate_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
         """The same as bounds(): the bounds of a zonotope need no LP."""
         return self.bounds()
-
-    def get_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds of the stored arrays as two columns (n, 1): bounds()
-        without the rounding radius. An older name, which the layer kernels
-        read."""
-        lb, ub = self._stored_bounds()
-        return lb.reshape(-1, 1), ub.reshape(-1, 1)
-
-    def get_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The same as get_bounds(). An older name."""
-        return self.get_bounds()
-
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The same as get_bounds(). An older name."""
-        return self.get_bounds()
-
-    def get_range(self, index: int) -> Tuple[float, float]:
-        """
-        The bounds of one entry of the stored arrays, without the rounding
-        radius. An older name.
-
-        Args:
-            index: Dimension index (0-based)
-
-        Returns:
-            Tuple of (lb, ub) for that dimension
-        """
-        if index < 0 or index >= self.dim:
-            raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
-
-        # Outward-rounded, see bounds.
-        n_gens = self.V.shape[1]
-        lb, ub = outward_interval_bounds(self.c[index, 0], self.V[index, :],
-                                         -np.ones(n_gens), np.ones(n_gens))
-        return float(lb), float(ub)
 
     def is_empty(self, *, lp_solver: Optional[str] = None) -> bool:
         """False: a zonotope always holds its center.
@@ -545,8 +495,10 @@ class Zono(ReachableSet):
         Returns:
             Zono with dim generators (axis-aligned)
         """
-        box = self.get_box()
-        return box.to_zono()
+        # Inside the method: n2v.sets.box imports this module.
+        from n2v.sets.box import Box
+        lb, ub = self.bounds()
+        return Box(lb.reshape(-1, 1), ub.reshape(-1, 1)).to_zono()
 
     def get_vertices(self) -> np.ndarray:
         """

@@ -70,7 +70,7 @@ output_stars = net.reach(input_star, method='exact')
 
 # Extract bounds
 for star in output_stars:
-    lb, ub = star.get_ranges()
+    lb, ub = star.bounds()
     print(f"Output bounds: [{lb.flatten()}, {ub.flatten()}]")
 ```
 

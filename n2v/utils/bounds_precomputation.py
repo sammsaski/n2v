@@ -168,8 +168,8 @@ def _hwc_flat_to_chw_flat(v: np.ndarray, height: int, width: int,
     """Reorder a spatial vector from the ImageStar/ImageZono HWC ravel to the
     NCHW (channel-major) ravel the IBP forward pass assumes.
 
-    ImageStar/ImageZono store their data (H, W, C) and ``estimate_ranges`` /
-    ``get_bounds`` ravel it in that HWC order. The IBP conv/pool/batchnorm
+    ImageStar/ImageZono store their data (H, W, C) and their bounds are
+    flat in that HWC order. The IBP conv/pool/batchnorm
     helpers, however, ``reshape`` their flat input to ``(C, H, W)`` (torch's
     NCHW layout). Feeding an HWC-flat vector into a ``(C, H, W)`` reshape
     silently scrambles the image (channels read as rows), so multi-channel

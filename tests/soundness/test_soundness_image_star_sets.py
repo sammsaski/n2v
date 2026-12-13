@@ -5,12 +5,11 @@ Covered: the constructor (a 2-D basis in height, width, channel order, a 4-D
 basis, a 1-D right-hand side, and the inputs it refuses) and ``from_bounds``
 (with an infinite end too); the conversions ``to_star`` (height, width,
 channel order) and ``flatten_to_star`` (channel, height, width order, with
-the state bounds it passes on); the range queries ``estimate_range``,
-``estimate_ranges`` (with a predicate box, without one, and with lower
-predicate bounds only, and the state bounds they store), ``get_range``,
-``get_range_flat`` and ``get_ranges`` on the batch and the parallel path,
-with their fallbacks when an LP gives no optimum, the indices they refuse and
-the ranges ``get_ranges`` caches for a later MaxPool2d; ``is_empty``; the
+the state bounds it passes on); the range queries ``_stored_estimate``
+of all rows and of one row (with a predicate box, without one, and with lower
+predicate bounds only), ``_stored_range`` of the flat star
+and ``_stored_ranges`` on the batch and the parallel path,
+with their fallbacks when an LP gives no optimum; ``is_empty``; the
 set operations ``affine_map`` (diagonal and full, a bias flat or as an image,
 and a bias in channel-first layout, which must be refused), ``minkowski_sum``
 (also of operands with and without a predicate box), ``convex_hull`` and
@@ -18,7 +17,7 @@ and a bias in channel-first layout, which must be refused), ``minkowski_sum``
 bounds on; ``evaluate``, ``contains`` (rows that the predicate box alone
 does not enforce, no predicate box, a channel-first array) and ``sample``
 (no rows, no predicate box, a sliver, N = 0); and the compositions in which
-MaxPool2d consumes ``estimate_ranges`` or cached bounds and Flatten then
+MaxPool2d consumes ``_stored_estimate`` or cached bounds and Flatten then
 Linear consume ``flatten_to_star``. Every image has two channels and a
 height different from its width: (C, H, W) = (2, 3, 5) or (2, 5, 3), and
 (2, 2, 3) or (2, 3, 2) for the exact MaxPool2d cells and the inexact box.
@@ -45,7 +44,7 @@ and ``reach_pytorch_model``) are compared with ``assert_covered``, with
 ``out_chw`` for an image output.
 
 Slack: as in the Star cells: none for set-returning methods and
-``estimate_range(s)``; ``1e-12`` relative outward and ``1e-9`` relative
+``_stored_estimate(s)``; ``1e-12`` relative outward and ``1e-9`` relative
 tightness for the LP range queries.
 """
 
@@ -363,17 +362,16 @@ def test_to_star_and_flatten_to_star_are_the_set_in_their_orders(
     "flatten_to_star",
 ])
 def test_conversion_passes_state_bounds_in_its_own_order(method):
-    """After ``estimate_ranges`` an ImageStar of (2, 3, 5) with its own
-    interval per pixel stores state bounds; a cached bound that the flat star
+    """An ImageStar of (2, 3, 5) with its own interval per pixel carries
+    state bounds (set here from ``_stored_estimate``); a cached bound that the flat star
     of ``to_star`` (height, width, channel) or of ``flatten_to_star``
     (channel, height, width) carries must contain the true range of its own
     entry. Handing no cached bound on keeps that promise, and
     ``flatten_to_star`` hands none on. Catches cached bounds handed on in
     another order or swapped."""
     lo, hi, image = box_image("wide", zero_pixel=False)
-    image.estimate_ranges()
-    if image.state_lb is None or image.state_ub is None:
-        pytest.fail("test setup: estimate_ranges stored no state bounds")
+    image.state_lb, image.state_ub = (
+        v.reshape(-1, 1) for v in image._stored_estimate())
     star = getattr(image, method)()
     if method == "to_star":
         e_lo, e_hi = stored(lo, (2, 3, 5)), stored(hi, (2, 3, 5))
@@ -388,45 +386,33 @@ def test_conversion_passes_state_bounds_in_its_own_order(method):
 # --------------------------------------------------------------------------- #
 # Range queries                                                                 #
 # --------------------------------------------------------------------------- #
-def _flat_to_hwc(index, image):
-    h = index // (image.width * image.num_channels)
-    rest = index % (image.width * image.num_channels)
-    return h, rest // image.num_channels, rest % image.num_channels
-
-
 def _lp_query(image, query):
     n = image.dim
-    if query == "get_ranges(parallel=False)":
-        return image.get_ranges(parallel=False)
-    if query == "get_ranges(parallel=True)":
-        return image.get_ranges(parallel=True, n_workers=2)
-    if query == "get_ranges()":
-        return image.get_ranges()
-    if query == "get_range":
-        pairs = [image.get_range(*_flat_to_hwc(i, image)) for i in range(n)]
-    elif query == "get_range_flat":
-        pairs = [image.get_range_flat(i) for i in range(n)]
-    else:
+    if query == "_stored_ranges(parallel=False)":
+        return image._stored_ranges(parallel=False)
+    if query == "_stored_ranges(parallel=True)":
+        return image._stored_ranges(parallel=True, n_workers=2)
+    if query == "_stored_ranges()":
+        return image._stored_ranges()
+    if query != "to_star()._stored_range":
         raise ValueError(query)
+    pairs = [image.to_star()._stored_range(i) for i in range(n)]
     return [p[0] for p in pairs], [p[1] for p in pairs]
 
 
-# The explicit batch path, the explicit parallel path and get_range_flat
-# (which calls get_range) run on every range case. The default call
-# get_ranges(), which takes the parallel path on these 30-pixel images by
-# config.parallel_threshold, and get_range with the index split by the test
-# run on a few regimes only: on the others they repeated the parallel=True
-# and get_range_flat cells line for line.
+# The explicit batch path, the explicit parallel path and _stored_range of the
+# flat star run on every range case. The default call _stored_ranges(), which
+# takes the parallel path on these 30-pixel images by
+# config.parallel_threshold, runs on one regime only: on the others it
+# repeated the parallel=True cells line for line.
 _LP_DEFAULT_CASES = ("rows-tall",)
-_LP_GET_RANGE_CASES = ("rows-tall", "no-box-wide", "point-wide")
 
 
 @pytest.mark.parametrize("name, query", [
     (name, query) for name in RANGE_CASES
-    for query in ("get_ranges(parallel=False)", "get_ranges(parallel=True)",
-                  "get_ranges()", "get_range", "get_range_flat")
-    if (query != "get_ranges()" or name in _LP_DEFAULT_CASES)
-    and (query != "get_range" or name in _LP_GET_RANGE_CASES)])
+    for query in ("_stored_ranges(parallel=False)", "_stored_ranges(parallel=True)",
+                  "_stored_ranges()", "to_star()._stored_range")
+    if query != "_stored_ranges()" or name in _LP_DEFAULT_CASES])
 def test_lp_range_query_is_the_exact_range_of_each_pixel(name, query):
     """The LP range queries of an ImageStar return the exact range of every
     pixel, at the stored flat index (pixel (h, w, c) at (h W + w) C + c):
@@ -460,18 +446,14 @@ def test_bounds_hold_the_exact_range_of_each_pixel_within_the_margin(name):
 
 @pytest.mark.parametrize("name, query", [
     (name, query) for name in ESTIMATE_CASES
-    for query in ("estimate_ranges", "estimate_range", "stored state bounds")
-    # without a full predicate box the enclosure is returned, not stored
-    # (POOL-4)
-    if not (query == "stored state bounds"
-            and name.startswith(("no-box", "lower-only")))])
+    for query in ("_stored_estimate()", "_stored_estimate([i])")])
 def test_estimate_query_encloses_the_exact_range_of_each_pixel(name, query):
-    """``estimate_range(index)`` and ``estimate_ranges()`` contain the exact
+    """``_stored_estimate(index)`` and ``_stored_estimate()`` contain the exact
     range of the pixel at each stored flat index with no slack, with and
     without a predicate box (the LP enclosure), and with lower predicate
     bounds only (bounded above by the rows, which also takes the LP
-    enclosure), on two-channel images with height above and below width; so
-    do the state bounds ``estimate_ranges`` stores. The non-dyadic image star
+    enclosure), on two-channel images with height above and below width.
+    The non-dyadic image star
     without rows has the interval estimate as its exact range, so a sum
     rounded to nearest lands inside it. Catches the LP enclosure computed on
     the channel-first flattening, the flat index split with the height
@@ -479,16 +461,11 @@ def test_estimate_query_encloses_the_exact_range_of_each_pixel(name, query):
     flattened channel-first, interval sums without outward rounding, and a
     one-sided predicate box taken for a box."""
     e_lo, e_hi, image = range_case(name)
-    if query == "estimate_ranges":
-        lo, hi = image.estimate_ranges()
-    elif query == "estimate_range":
-        pairs = [image.estimate_range(i) for i in range(image.dim)]
-        lo, hi = [p[0] for p in pairs], [p[1] for p in pairs]
+    if query == "_stored_estimate()":
+        lo, hi = image._stored_estimate()
     else:
-        image.estimate_ranges()
-        if image.state_lb is None:
-            pytest.fail(f"{name}: estimate_ranges stored no state bounds")
-        lo, hi = image.state_lb, image.state_ub
+        pairs = [tuple(float(b[0]) for b in image._stored_estimate([i])) for i in range(image.dim)]
+        lo, hi = [p[0] for p in pairs], [p[1] for p in pairs]
     assert_encloses(lo, hi, e_lo, e_hi, f"{name}: {query}")
     finite = np.all(np.isfinite(np.asarray(lo, dtype=np.float64))) and \
         np.all(np.isfinite(np.asarray(hi, dtype=np.float64)))
@@ -512,18 +489,18 @@ def _poisoning(real, poison, mode):
     ("parallel=True", "raise"),
 ])
 @pytest.mark.parametrize("name", ["rows-wide", "offset-box-tall"])
-def test_get_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
+def test_stored_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
         name, path, mode, monkeypatch):
     """When the LP of some pixels returns no optimum on the batch path
-    (the fallback of `Star._get_ranges_batch`, which answers for the
+    (the fallback of `Star._stored_ranges_batch`, which answers for the
     image star), or raises in a worker of the parallel path (the `except`
-    of `Star._get_ranges_parallel`), `get_ranges` must still contain the exact
-    range of those pixels (the fallback to ``estimate_range``), and keep the
+    of `Star._stored_ranges_parallel`), `_stored_ranges` must still contain the exact
+    range of those pixels (the fallback to ``_stored_estimate``), and keep the
     others exact. The failure is injected for flat indices 4 and 17 only.
     Catches a fallback that returns the lower bound twice, writes to the
     wrong pixel, or leaves the pixel at [0, 0]. An LP without an optimum on
     the parallel path is the defect marked in
-    :func:`test_get_ranges_of_an_unbounded_image_star_is_no_finite_bound`."""
+    :func:`test_stored_ranges_of_an_unbounded_image_star_is_no_finite_bound`."""
     import n2v.sets.star as star_module
     kind, shape_name = name.rsplit("-", 1)
     exact, image = low_rank(kind, shape_name)
@@ -532,11 +509,11 @@ def test_get_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
     monkeypatch.setattr(star_module, "solve_lp_batch", _poisoning(
         star_module.solve_lp_batch, poison, mode))
     if path == "parallel=False":
-        lo, hi = image.get_ranges(parallel=False)
+        lo, hi = image._stored_ranges(parallel=False)
     else:
-        lo, hi = image.get_ranges(parallel=True, n_workers=2)
+        lo, hi = image._stored_ranges(parallel=True, n_workers=2)
     e_lo, e_hi = exact.ranges()
-    what = f"{name}: get_ranges({path}) with failed LPs ({mode})"
+    what = f"{name}: _stored_ranges({path}) with failed LPs ({mode})"
     assert_encloses(lo, hi, e_lo, e_hi, what, rel=LP_REL)
     others = [i for i in range(image.dim) if i not in (4, 17)]
     assert_encloses(lo, hi, e_lo, e_hi, what, rel=LP_REL, tight=TIGHT_REL,
@@ -556,86 +533,19 @@ def _unbounded_image():
 
 
 @pytest.mark.parametrize("parallel", [False, True])
-def test_get_ranges_of_an_unbounded_image_star_is_no_finite_bound(parallel):
+def test_stored_ranges_of_an_unbounded_image_star_is_no_finite_bound(parallel):
     """Every pixel of this image star is unbounded below and bounded above
-    (rows ``a0 <= 1``, ``-1 <= a1 <= 1``, no predicate box): ``get_ranges``
+    (rows ``a0 <= 1``, ``-1 <= a1 <= 1``, no predicate box): ``_stored_ranges``
     must give -inf below (never NaN, never a finite number) and an upper
     bound at or above the true maximum ``c + 1 + |g2|``. The batch path is
     the passing neighbour on the same image."""
     image = _unbounded_image()
-    lo, hi = image.get_ranges(parallel=parallel, n_workers=2)
+    lo, hi = image._stored_ranges(parallel=parallel, n_workers=2)
     lo, hi = np.asarray(lo).reshape(-1), np.asarray(hi).reshape(-1)
     assert np.all(lo == -INF), f"lower bounds {lo}"
     true_max = image.V[:, :, :, 0].reshape(-1) + 1.0 + \
         np.abs(image.V[:, :, :, 2].reshape(-1))
     assert np.all(hi >= true_max), f"upper bounds {hi}"
-
-
-def test_get_range_of_an_empty_image_star_is_no_bound():
-    """An ImageStar whose rows contradict each other has no range:
-    ``get_range`` returns (None, None) (image_star.py, the None return)."""
-    image = ImageStar(np.hstack([np.ones((6, 1)), np.ones((6, 2))]),
-                      np.array([[1.0, 1.0]]), np.array([[-3.0]]),
-                      -np.ones(2), np.ones(2), 1, 3, 2)
-    assert image.get_range(0, 2, 1) == (None, None)
-
-
-@pytest.mark.parametrize("query", [
-    "get_range", "get_range_flat",
-    pytest.param("estimate_range", marks=known_bug(
-        23, "ImageStar.estimate_range with a flat index past the last pixel "
-            "lets numpy's IndexError escape where get_range and "
-            "get_range_flat refuse the same index with ValueError",
-        raises=IndexError)),
-])
-def test_range_queries_refuse_an_index_that_names_no_pixel(query):
-    """An index that names no pixel of a (5, 3, 2) image star is refused
-    with ValueError: for ``get_range`` a height, width or channel index equal
-    to its size or negative; for the flat queries the index ``dim`` (and -1
-    for ``get_range_flat``, whose documented range is 0 to dim - 1). A
-    missing check answers the range of another pixel through numpy's
-    negative indexing, or crashes."""
-    _, image = low_rank("rows", "tall")
-    H, W, C = image.height, image.width, image.num_channels
-    if query == "get_range":
-        bad = [(H, 0, 0), (-1, 0, 0), (0, W, 0), (0, -1, 0), (0, 0, C),
-               (0, 0, -1)]
-    elif query == "get_range_flat":
-        bad = [(image.dim,), (-1,)]
-    else:
-        bad = [(image.dim,)]
-    for index in bad:
-        with pytest.raises(ValueError):
-            getattr(image, query)(*index)
-
-
-@pytest.mark.parametrize("parallel", [False, True])
-def test_get_ranges_caches_the_range_of_each_pixel_for_a_later_maxpool(
-        parallel):
-    """``get_ranges`` (batch path and parallel path) caches its ranges in
-    ``state_lb`` and ``state_ub``, which approx MaxPool2d reads in place of
-    ``estimate_ranges``. A cached bound must contain the exact range of the
-    pixel it is stored at (the cache is the LP ranges: 1e-12 relative
-    outward pad), and MaxPool2d after the call must hold every float64
-    output of the true layer at points of the set. Catches a cache that
-    stores the lower bounds as the upper ones or the other way round, or in
-    another order. Not caching at all keeps the promise."""
-    exact, image = low_rank("rows", "tall")
-    C, H, W = SHAPES["tall"]
-    image.get_ranges(parallel=parallel, n_workers=2)
-    e_lo, e_hi = exact.ranges()
-    lo = np.full(image.dim, -INF) if image.state_lb is None else image.state_lb
-    hi = np.full(image.dim, INF) if image.state_ub is None else image.state_ub
-    assert_encloses(lo, hi, e_lo, e_hi,
-                    f"get_ranges(parallel={parallel}): cached bounds",
-                    rel=LP_REL)
-    pool = nn.MaxPool2d((2, 1), stride=(1, 2))
-    out = reach_one_layer(pool, [image], "approx", "maxpool after get_ranges")
-    q = chw_rows((C, H, W))
-    ys = replay_torch(pool, [p[q] for p in exact.points(extra=12)],
-                      (1, C, H, W))
-    assert_covered(out, ys, f"maxpool after get_ranges(parallel={parallel})",
-                   out_chw=(C, H - 1, (W - 1) // 2 + 1))
 
 
 # --------------------------------------------------------------------------- #
@@ -844,10 +754,9 @@ def test_image_intersect_half_space_is_the_exact_cut(shape_name, system):
                       f"{system}: image cut")
 
 
-def test_a_set_operation_after_estimate_ranges_holds_every_maxpool_output():
-    """State left by an earlier call: the operands carry the bounds that
-    ``estimate_ranges`` cached, and approx MaxPool2d reads the cached bounds
-    of the set it is given. For each set operation (diagonal and full
+def test_a_set_operation_after_stored_estimate_holds_every_maxpool_output():
+    """State left by an earlier call: the operands carry state bounds (set
+    here from ``_stored_estimate``). For each set operation (diagonal and full
     ``affine_map``, ``minkowski_sum``, ``convex_hull``,
     ``intersect_half_space``) on the (2, 5, 3) image stars, MaxPool2d of the
     result must hold every float64 output of the true layer at the exact
@@ -881,10 +790,9 @@ def test_a_set_operation_after_estimate_ranges_holds_every_maxpool_output():
     pool = nn.MaxPool2d((2, 1), stride=(1, 2))
     q = chw_rows((C, H, W))
     for name, (operation, true_vertices) in operations.items():
-        a.estimate_ranges()
-        b.estimate_ranges()
-        if a.state_lb is None or b.state_lb is None:
-            pytest.fail("test setup: estimate_ranges cached no bounds")
+        for operand in (a, b):
+            operand.state_lb, operand.state_ub = (
+                v.reshape(-1, 1) for v in operand._stored_estimate())
         result = operation()
         out = reach_one_layer(pool, [result], "approx", f"maxpool after {name}")
         points = [np.array([float(x) for x in v])[q] for v in true_vertices()]
@@ -1022,7 +930,7 @@ def test_image_sample_answers_for_every_non_empty_image_star(case, n):
 
 
 # --------------------------------------------------------------------------- #
-# Composition: MaxPool2d reads estimate_ranges                                  #
+# Composition: MaxPool2d reads _stored_estimate                                  #
 # --------------------------------------------------------------------------- #
 # (C, H, W), window, stride and method of the MaxPool2d cells. The approx
 # cells use the (2, 3, 5) and (2, 5, 3) images. The exact cells use images
@@ -1040,7 +948,7 @@ POOL_CASES = {
 @pytest.mark.parametrize("case", list(POOL_CASES))
 def test_maxpool_on_a_low_rank_image_star_holds_every_output(case):
     """MaxPool2d with an asymmetric window and stride on a two-channel image
-    star with binding rows reads the pixel bounds of ``estimate_ranges`` to
+    star with binding rows reads the pixel bounds of ``_stored_estimate`` to
     rule out candidates: every float64 output of the true layer at points of
     the set (vertices and midpoints, in channel-first order) is in a result
     of stored shape (C, H', W'), for an image wider than tall and one taller

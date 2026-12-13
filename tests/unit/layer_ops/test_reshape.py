@@ -51,7 +51,7 @@ class TestReshapeImageStar:
         assert len(result) == 1
         out = result[0]
         assert out.dim == 4
-        lb_out, ub_out = out.estimate_ranges()
+        lb_out, ub_out = out.estimate_bounds()
         # Bounds should be a permutation of the original bounds
         assert lb_out.min() >= 1.0 - 1e-6
         assert ub_out.max() <= 8.0 + 1e-6
@@ -83,7 +83,7 @@ class TestReshapeImageZono:
         result = _handle_reshape([img_zono], (1, -1))
 
         out = result[0]
-        lb_out, ub_out = out.get_bounds()
+        lb_out, ub_out = out.bounds()
         assert np.all(lb_out >= -1e-6)
         assert np.all(ub_out <= 1.0 + 1e-6)
 

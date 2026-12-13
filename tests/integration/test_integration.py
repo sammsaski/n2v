@@ -299,7 +299,7 @@ class TestRobustnessVerification:
             for j in (0, 2):
                 diff = np.zeros((1, 3))
                 diff[0, j], diff[0, true_class] = 1.0, -1.0
-                _, hi = star.affine_map(diff).get_ranges()
+                _, hi = star.affine_map(diff).bounds()
                 assert float(np.max(hi)) < 0, (
                     f"{what}: class {j} reaches class {true_class} by "
                     f"{float(np.max(hi))}")

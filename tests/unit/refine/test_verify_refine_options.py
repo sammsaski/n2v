@@ -130,8 +130,8 @@ def _output0_range(seed):
     _, _, S_in = _box()
     out0 = reach_pytorch_model(seq_net(2, 5, 5, 2, seed=seed), S_in,
                                method="exact")
-    return (min(float(S.get_range(0)[0]) for S in out0),
-            max(float(S.get_range(0)[1]) for S in out0))
+    return (min(float(S.bounds()[0][0]) for S in out0),
+            max(float(S.bounds()[1][0]) for S in out0))
 
 
 def _tau_instance(seed, arm):
@@ -282,7 +282,7 @@ def test_guidance_follows_the_most_violated_disjunct(monkeypatch):
     layers = extract_layers(net)
     root, _ = relaxed_reach(S_in, layers, {}, bound_mode="box")
     assert root.relax_meta
-    lo, hi = (float(v) for v in root.get_range(0))
+    lo, hi = (float(b[0]) for b in root.bounds())
     s1 = LinearSpec(np.array([[1.0, 0.0]]), np.array([lo + 0.2 * (hi - lo)]))
     s2 = LinearSpec(np.array([[1.0, 0.0]]), np.array([lo + 0.8 * (hi - lo)]))
     t1 = violation_lp(root, s1, include_Cd=True)[1]
@@ -314,8 +314,8 @@ def _disjunct_instance(seed):
     net = seq_net(2, 5, 5, 2, seed=seed)
     lb, ub, S_in = _box()
     out0 = reach_pytorch_model(net, S_in, method="exact")
-    mn = [min(float(S.get_range(k)[0]) for S in out0) for k in range(2)]
-    mx = [max(float(S.get_range(k)[1]) for S in out0) for k in range(2)]
+    mn = [min(float(S.bounds()[0][k]) for S in out0) for k in range(2)]
+    mx = [max(float(S.bounds()[1][k]) for S in out0) for k in range(2)]
     r = [mx[k] - mn[k] for k in range(2)]
     disjuncts = {
         "below0": LinearSpec([[1.0, 0.0]], [mn[0] - 0.05 * r[0]]),

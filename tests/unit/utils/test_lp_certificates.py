@@ -242,7 +242,7 @@ def test_certified_disjoint_output_star_is_unsat():
     S = reach_pytorch_model(
         net, Star.from_bounds(-0.3 * np.ones((4, 1)), 0.3 * np.ones((4, 1))),
         method="approx")[0]
-    y0_max = float(S.get_max(0))
+    y0_max = float(S._stored_max(0))
     thr = y0_max + 1e-6 * (1.0 + abs(y0_max))
     unsafe = HalfSpace(np.array([[-1.0, 0.0, 0.0]]), np.array([[-thr]]))
     assert verify_specification([S], unsafe).verdict == "UNSAT"
@@ -306,7 +306,7 @@ def test_exact_reach_on_tiny_coefficient_star_keeps_the_true_output():
     for method in ("exact", "approx"):
         R = reach_pytorch_model(net, S, method=method)
         assert verify_specification(R, unsafe).verdict != "UNSAT", method
-    assert S.get_min(0) <= x0[0] <= S.get_max(0)
+    assert S._stored_min(0) <= x0[0] <= S._stored_max(0)
 
 
 # ---------------------------------------------------------------------------

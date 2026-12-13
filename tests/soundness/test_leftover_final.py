@@ -3,7 +3,7 @@
 - ``ImageStar.from_bounds`` and ``Zono.from_bounds`` contain the input box
   exactly (the round-to-nearest center and half-width missed an endpoint by an
   ulp in about half of all intervals).
-- ``ImageStar.estimate_ranges`` / ``estimate_range`` without a predicate box
+- ``ImageStar._stored_estimate`` / ``_stored_estimate`` without a predicate box
   return a rigorous enclosure instead of raw LP values or None, checked
   against the exact range of every entry in fractions.
 - A Box reach through Linear -> BatchNorm keeps the BatchNorm unfused, so the
@@ -83,14 +83,14 @@ def test_zono_from_bounds_contains_the_box(seed):
     assert _contains_exactly(c, r, lb, ub)
 
 
-def test_imagestar_estimate_ranges_without_predicate_box_is_an_enclosure():
-    """``ImageStar.estimate_ranges`` and ``estimate_range`` of an image star
+def test_imagestar_stored_estimate_without_predicate_box_is_an_enclosure():
+    """``ImageStar._stored_estimate`` and ``_stored_estimate`` of an image star
     given by its rows alone (no predicate box) return an enclosure: padded
     LP bounds over a finite box computed from the rows
     (``Star._lp_enclosure``), never raw LP values. Against the exact range
     of every stored entry (the vertices of the predicate polytope in
     fractions, each stored float read as the rational it is) every bound
-    holds with zero slack, also from ``estimate_range`` for each entry. Two
+    holds with zero slack, also from ``_stored_estimate`` for each entry. Two
     stars: a 1x2x1 image over the unit square, and a 1x2x2 image (two
     channels, stored height, width, channel) whose polytope has a coupling
     row, with an entry far above 1, a negative range and a constant entry.
@@ -116,15 +116,15 @@ def test_imagestar_estimate_ranges_without_predicate_box_is_an_enclosure():
                                   (V2, C2, d2, (1, 2, 2))):
         S = ImageStar(Vs, Cs, ds, None, None, h, w, c)
         verts = vertices(matrix(Cs), vector(np.ravel(ds)))
-        lb, ub = S.estimate_ranges()
-        assert lb.shape == (h * w * c, 1)
+        lb, ub = S._stored_estimate()
+        assert lb.shape == (h * w * c,)
         assert np.all(np.isfinite(lb)) and np.all(np.isfinite(ub))
         for i, row in enumerate(Vs.reshape(-1, Vs.shape[-1])):
             values = [Fraction(float(row[0])) + dot(vector(row[1:]), v)
                       for v in verts]
-            lo, hi = S.estimate_range(i)
+            lo, hi = tuple(float(b[0]) for b in S._stored_estimate([i]))
             assert isinstance(lo, float) and isinstance(hi, float)
-            for low, high in ((lb[i, 0], ub[i, 0]), (lo, hi)):
+            for low, high in ((lb[i], ub[i]), (lo, hi)):
                 assert Fraction(float(low)) <= min(values), (h, w, c, i)
                 assert Fraction(float(high)) >= max(values), (h, w, c, i)
 

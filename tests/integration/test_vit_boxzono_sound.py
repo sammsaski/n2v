@@ -32,9 +32,9 @@ def _bounds(o):
     if isinstance(o, Box):
         return np.asarray(o.lb).reshape(-1), np.asarray(o.ub).reshape(-1)
     if isinstance(o, Zono):
-        lo, hi = o.get_bounds()
+        lo, hi = o.bounds()
         return np.asarray(lo).reshape(-1), np.asarray(hi).reshape(-1)
-    lo, hi = o.estimate_ranges()
+    lo, hi = o.estimate_bounds()
     return np.asarray(lo).reshape(-1), np.asarray(hi).reshape(-1)
 
 

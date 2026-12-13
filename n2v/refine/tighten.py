@@ -8,7 +8,7 @@ refinement mode.
 one constraint matrix). Backends:
 
   * ``"lp_cpu"``: HiGHS (exact range) on every dim, through Star's batched
-    LP-over-P primitive (the one behind ``Star.get_ranges``), padded outward
+    LP-over-P primitive (the one behind ``Star._stored_ranges``), padded outward
     by ``_lp_pad`` because an exact optimum is exact only to the solver's
     tolerance. HiGHS is used whatever solver is set globally
     (``_bound_lp_solver``): the pad is sized for it.
@@ -17,7 +17,7 @@ one constraint matrix). Backends:
     box-unstable dims only -- an *outward* enclosure of the range, sound at any
     solver accuracy. It runs on CPU torch when no CUDA device is usable.
 
-Compared with ``Star.estimate_ranges`` (the predicate-box interval that ignores
+Compared with ``Star._stored_estimate`` (the predicate-box interval that ignores
 C/d), these bounds are tighter-or-equal and still sound, so they stabilise more
 neurons and tighten the triangle relaxation -> fewer splits.
 
@@ -139,8 +139,8 @@ def _lp_ranges(S: Star, backend: str, dims: np.ndarray,
     for j, i in enumerate(dims):
         vmin, vmax = res[2 * j], res[2 * j + 1]
         if vmin is None or vmax is None:
-            a, b2 = S.estimate_range(int(i))         # sound box fallback
-            lo[j], hi[j] = a, b2
+            a, b2 = S._stored_estimate([int(i)])     # sound box fallback
+            lo[j], hi[j] = a[0], b2[0]
         else:
             lo[j], hi[j] = vmin + c[i], vmax + c[i]
             if backend == "lp_cpu":
@@ -167,7 +167,7 @@ def neuron_bounds(
     """
     Per-dimension range of ``S`` over its predicate polytope ``P``.
 
-    Returns ``(lb, ub)`` each shape ``(dim, 1)`` (matching ``estimate_ranges``).
+    Returns ``(lb, ub)`` each shape ``(dim, 1)``.
     ``lp_cpu`` solves every dim (exact HiGHS optimum, padded outward by
     ``_lp_pad``). ``dual_gpu`` values are NS-certified *outward* (lb <= true
     min, ub >= true max), so any downstream stabilisation stays sound.
@@ -189,9 +189,7 @@ def neuron_bounds(
         col = S.V[:, 0].reshape(-1, 1)
         return (col.copy(), col.copy(), {}) if collect_duals else (col.copy(), col.copy())
 
-    lb, ub = S.estimate_ranges()
-    lb = lb.copy()                          # don't alias S.state_lb/ub (estimate_ranges caches them)
-    ub = ub.copy()
+    lb, ub = (b.reshape(-1, 1) for b in S._stored_estimate())
     if backend == "dual_gpu":
         lbf, ubf = lb.flatten(), ub.flatten()
         dims = np.flatnonzero((lbf < 0.0) & (ubf > 0.0))
@@ -243,8 +241,7 @@ def neuron_bounds_population(stars, gpu_iters=None, warm=None, device=None):
             col = S.V[:, 0].reshape(-1, 1)
             results[i] = (col.copy(), col.copy(), {})
             continue
-        lb, ub = S.estimate_ranges()
-        lb, ub = lb.copy(), ub.copy()
+        lb, ub = (b.reshape(-1, 1) for b in S._stored_estimate())
         if S.predicate_lb is None or S.predicate_ub is None:
             r = neuron_bounds(S, "lp_cpu")
             results[i] = (r[0], r[1], {})

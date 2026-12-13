@@ -5,9 +5,9 @@ Covered: the constructor, ``from_bounds``, ``fresh_from_bounds`` and
 ``fresh_predicate_tag``; the set operations ``affine_map``,
 ``minkowski_sum``, ``intersect_half_space`` and ``convex_hull`` (and its
 refusal of centres whose difference overflows); the range queries
-``get_range``, ``get_ranges`` (batch path, parallel path, and the fallback of
-each when an LP gives no optimum), ``get_min``, ``get_max``, ``get_box``,
-``estimate_range`` and ``estimate_ranges``, with their refusal of an index
+``_stored_range``, ``_stored_ranges`` (batch path, parallel path, and the fallback of
+each when an LP gives no optimum), ``_stored_min``, ``_stored_max``, ``bounds`` and
+``_stored_estimate`` (all rows and chosen rows), with their refusal of an index
 outside the star, every HiGHS value and spelling of ``lp_solver`` (handed to
 every LP; the CVXPY solvers stop inside the range and are marked in
 ``test_soundness_range_rounding.py``, registry SET-6), the global solver
@@ -44,9 +44,9 @@ cut row); and float points of the true set are members by the LP oracle
 (``membership.distance``, slack ``LP_TOL``).
 
 Slack. None against the exact references for every set-returning method and
-for ``estimate_range(s)``, whose bounds are documented as outward-rounded
-enclosures. The LP range queries (``get_range(s)``, ``get_min``, ``get_max``,
-``get_box``) add the centre in round-to-nearest (registry row SET-5, owned by
+for ``_stored_estimate(s)``, whose bounds are documented as outward-rounded
+enclosures. The LP range queries (``_stored_range(s)``, ``_stored_min``, ``_stored_max``,
+``bounds``) add the centre in round-to-nearest (registry row SET-5, owned by
 the rounding author), so they get a pad of ``1e-12`` relative, and, because
 they claim the exact range, a tightness check at ``1e-9`` relative that sees
 a query that silently returns the interval estimate instead.
@@ -746,28 +746,25 @@ def test_convex_hull_refuses_centres_whose_difference_overflows():
 # --------------------------------------------------------------------------- #
 def _lp_query(star, query):
     n = star.dim
-    if query == "get_ranges(parallel=False)":
-        return star.get_ranges(parallel=False)
-    if query == "get_ranges(parallel=True)":
-        return star.get_ranges(parallel=True, n_workers=2)
-    if query == "get_ranges()":
-        return star.get_ranges()
+    if query == "_stored_ranges(parallel=False)":
+        return star._stored_ranges(parallel=False)
+    if query == "_stored_ranges(parallel=True)":
+        return star._stored_ranges(parallel=True, n_workers=2)
+    if query == "_stored_ranges()":
+        return star._stored_ranges()
     if query == "bounds()":
         return star.bounds()
-    if query == "get_range":
-        pairs = [star.get_range(i) for i in range(n)]
+    if query == "_stored_range":
+        pairs = [star._stored_range(i) for i in range(n)]
         return [p[0] for p in pairs], [p[1] for p in pairs]
-    if query == "get_min/get_max":
-        return ([star.get_min(i) for i in range(n)],
-                [star.get_max(i) for i in range(n)])
-    if query == "get_box":
-        box = star.get_box()
-        return box.lb, box.ub
+    if query == "_stored_min/_stored_max":
+        return ([star._stored_min(i) for i in range(n)],
+                [star._stored_max(i) for i in range(n)])
     raise ValueError(query)
 
 
-LP_QUERIES = ["get_ranges(parallel=False)", "get_ranges(parallel=True)",
-              "get_ranges()", "get_range", "get_min/get_max", "get_box"]
+LP_QUERIES = ["_stored_ranges(parallel=False)", "_stored_ranges(parallel=True)",
+              "_stored_ranges()", "_stored_range", "_stored_min/_stored_max"]
 
 
 @pytest.mark.parametrize("query", LP_QUERIES)
@@ -859,10 +856,6 @@ _EXTRA = {
 ESTIMATE_CASES = CASES + ["no-box-large-centre", "inexact-box",
                           "lower-bounds-only", "upper-bounds-only",
                           "no-box-constant", "no-box-scaled-columns"]
-# a star without both predicate bounds returns its LP enclosure and stores
-# nothing; a point star has no predicate variable to store bounds over
-_NO_BOX = ("no-box", "no-box-large-centre", "point", "lower-bounds-only",
-           "upper-bounds-only", "no-box-constant", "no-box-scaled-columns")
 _BOUNDED = ("no-box", "no-box-large-centre", "rows", "wide",
             "lower-bounds-only", "upper-bounds-only", "no-box-constant",
             "no-box-scaled-columns")
@@ -870,11 +863,10 @@ _BOUNDED = ("no-box", "no-box-large-centre", "rows", "wide",
 
 @pytest.mark.parametrize("name, query", [
     (name, query) for name in ESTIMATE_CASES
-    for query in ("estimate_ranges", "estimate_range", "stored state bounds")
-    if not (query == "stored state bounds" and name in _NO_BOX)])
+    for query in ("_stored_estimate()", "_stored_estimate([i])")])
 def test_estimate_query_encloses_the_exact_range(name, query):
-    """``estimate_range`` and ``estimate_ranges`` (and the state bounds
-    ``estimate_ranges`` stores) contain the exact range with no slack. On a
+    """``_stored_estimate`` of all rows and of one row at a time contain the
+    exact range with no slack. On a
     star without a predicate box (or with one side of it missing) they come
     from the padded LP enclosure; with a centre of about 2^40 and generators
     of about 2^-14 a centre added in round-to-nearest lands back inside the
@@ -888,16 +880,11 @@ def test_estimate_query_encloses_the_exact_range(name, query):
     predicate bounds sent down the interval path (a crash), and a constant
     entry given a padded interval."""
     exact, star = make(name)
-    if query == "estimate_ranges":
-        lo, hi = star.estimate_ranges()
-    elif query == "estimate_range":
-        pairs = [star.estimate_range(i) for i in range(star.dim)]
-        lo, hi = [p[0] for p in pairs], [p[1] for p in pairs]
+    if query == "_stored_estimate()":
+        lo, hi = star._stored_estimate()
     else:
-        star.estimate_ranges()
-        if star.state_lb is None:
-            pytest.fail(f"{name}: estimate_ranges stored no state bounds")
-        lo, hi = star.state_lb, star.state_ub
+        pairs = [tuple(float(b[0]) for b in star._stored_estimate([i])) for i in range(star.dim)]
+        lo, hi = [p[0] for p in pairs], [p[1] for p in pairs]
     e_lo, e_hi = exact.ranges()
     assert_encloses(lo, hi, e_lo, e_hi, f"{name}: {query}")
     if name in _BOUNDED:
@@ -933,10 +920,10 @@ def _poisoning(real, poison, mode):
     ("parallel=True", "raise")])
 @pytest.mark.parametrize("name", ["rows", "offset-box", "no-box",
                                   "half-open-box"])
-def test_get_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
+def test_stored_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
         name, path, mode, monkeypatch):
     """When the LP of some coordinates returns no optimum (or raises in a
-    worker of the parallel path), ``get_ranges`` falls back to the interval
+    worker of the parallel path), ``_stored_ranges`` falls back to the interval
     estimate for those coordinates: the fallback must still contain the exact
     range, and the coordinates whose LP worked stay exact. The failure is
     injected for coordinates 1 and 2 only. Catches a fallback that returns
@@ -948,11 +935,11 @@ def test_get_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
     monkeypatch.setattr(star_module, "solve_lp_batch", _poisoning(
         star_module.solve_lp_batch, poison, mode))
     if path == "parallel=False":
-        lo, hi = star.get_ranges(parallel=False)
+        lo, hi = star._stored_ranges(parallel=False)
     else:
-        lo, hi = star.get_ranges(parallel=True, n_workers=2)
+        lo, hi = star._stored_ranges(parallel=True, n_workers=2)
     e_lo, e_hi = exact.ranges()
-    what = f"{name}: get_ranges({path}) with failed LPs ({mode})"
+    what = f"{name}: _stored_ranges({path}) with failed LPs ({mode})"
     assert_encloses(lo, hi, e_lo, e_hi, what, rel=LP_REL)
     others = [i for i in range(exact.dim) if i not in (1, 2)]
     assert_encloses(lo, hi, e_lo, e_hi, what, rel=LP_REL, tight=TIGHT_REL,
@@ -960,15 +947,15 @@ def test_get_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
 
 
 def test_range_queries_of_an_empty_star_return_no_bound():
-    """A star whose rows contradict each other has no range: ``get_min``,
-    ``get_max`` and ``get_range`` return None, never a number a caller
-    would read as a bound (star.py, the None returns of get_min and
-    get_max). Its ``get_ranges`` may return any enclosure."""
+    """A star whose rows contradict each other has no range: ``_stored_min``,
+    ``_stored_max`` and ``_stored_range`` return None, never a number a caller
+    would read as a bound (star.py, the None returns of _stored_min and
+    _stored_max). Its ``_stored_ranges`` may return any enclosure."""
     star = Star(np.array([[0.5, 1.0, 0.0], [0.0, 0.5, 1.0]]),
                 np.array([[1.0, 1.0]]), np.array([[-3.0]]),
                 -np.ones(2), np.ones(2))
-    assert star.get_min(0) is None and star.get_max(1) is None
-    assert star.get_range(1) == (None, None)
+    assert star._stored_min(0) is None and star._stored_max(1) is None
+    assert star._stored_range(1) == (None, None)
 
 
 def _unbounded_below():
@@ -984,31 +971,30 @@ _UNBOUNDED_MAX = [Fraction(1), Fraction(7, 4)]
 
 
 def test_range_queries_of_a_star_unbounded_below_give_no_finite_minimum():
-    """The star of :func:`_unbounded_below`: ``get_min`` returns None (or
+    """The star of :func:`_unbounded_below`: ``_stored_min`` returns None (or
     -inf) and never a finite number, the maximum of y0 is at least 1, and
-    every query that returns bounds for all entries (``get_ranges`` on both
-    paths, ``get_box``, ``estimate_ranges``, ``estimate_range``) gives -inf
+    every query that returns bounds for all entries (``_stored_ranges`` on both
+    paths, ``bounds``, ``_stored_estimate``, ``_stored_estimate``) gives -inf
     as the lower bound of both entries and an upper bound at or above their
     maxima. The star has no predicate box, so the interval queries and the
-    fallback of ``get_ranges`` take the LP enclosure, which finds no finite
+    fallback of ``_stored_ranges`` take the LP enclosure, which finds no finite
     predicate box. Catches an enclosure that bounds the star over the box
     [-1, 1] (or any finite box) when its predicate polytope is unbounded."""
     star = _unbounded_below()
-    low = star.get_min(0)
+    low = star._stored_min(0)
     assert low is None or low == -INF, f"finite minimum {low}"
-    assert _ge(star.get_max(0), Fraction(1), LP_REL)
-    lo, _ = star.get_range(0)
+    assert _ge(star._stored_max(0), Fraction(1), LP_REL)
+    lo, _ = star._stored_range(0)
     assert lo is None or lo == -INF
-    pairs = lambda: [star.estimate_range(i) for i in range(2)]  # noqa: E731
+    pairs = lambda: [tuple(float(b[0]) for b in star._stored_estimate([i])) for i in range(2)]  # noqa: E731
     queries = {
-        "estimate_ranges": star.estimate_ranges,
-        "estimate_range": lambda: ([p[0] for p in pairs()],
-                                   [p[1] for p in pairs()]),
-        "get_ranges(parallel=False)": lambda: _lp_query(
-            star, "get_ranges(parallel=False)"),
-        "get_ranges(parallel=True)": lambda: _lp_query(
-            star, "get_ranges(parallel=True)"),
-        "get_box": lambda: _lp_query(star, "get_box"),
+        "_stored_estimate()": star._stored_estimate,
+        "_stored_estimate([i])": lambda: ([p[0] for p in pairs()],
+                                        [p[1] for p in pairs()]),
+        "_stored_ranges(parallel=False)": lambda: _lp_query(
+            star, "_stored_ranges(parallel=False)"),
+        "_stored_ranges(parallel=True)": lambda: _lp_query(
+            star, "_stored_ranges(parallel=True)"),
         "bounds()": lambda: _lp_query(star, "bounds()"),
     }
     for query, run in queries.items():
@@ -1021,31 +1007,31 @@ def test_range_queries_of_a_star_unbounded_below_give_no_finite_minimum():
 
 
 _UNBOUNDED_FALLBACK = (
-    "on a star unbounded below, get_range returns (None, None) although the "
-    "maximum exists, and get_ranges replaces the whole entry by its interval "
+    "on a star unbounded below, _stored_range returns (None, None) although the "
+    "maximum exists, and _stored_ranges replaces the whole entry by its interval "
     "estimate, so the documented exact range has an infinite upper bound "
     "where the maximum is finite")
 
 
 @pytest.mark.parametrize("query", [
-    "get_max",
+    "_stored_max",
     "bounds()",
-    pytest.param("get_ranges(parallel=False)", marks=known_bug(
+    pytest.param("_stored_ranges(parallel=False)", marks=known_bug(
         18, f"{_UNBOUNDED_FALLBACK} (batch path)")),
-    pytest.param("get_ranges(parallel=True)", marks=known_bug(
+    pytest.param("_stored_ranges(parallel=True)", marks=known_bug(
         18, f"{_UNBOUNDED_FALLBACK} (parallel path)")),
 ])
 def test_range_queries_of_a_star_unbounded_below_keep_its_finite_maximum(
         query):
-    """``get_ranges`` is documented as the exact range of every entry. On the
+    """``_stored_ranges`` is documented as the exact range of every entry. On the
     star of :func:`_unbounded_below` the maxima 1 and 7/4 are attained, so
     the upper bounds are those maxima (within the LP error of the exactness
-    checks above). ``get_max`` is the passing neighbour on the same star.
+    checks above). ``_stored_max`` is the passing neighbour on the same star.
     Catches a query that throws away the decided side of an entry when the
     other side has no optimum."""
     star = _unbounded_below()
-    if query == "get_max":
-        hi = [star.get_max(i) for i in range(2)]
+    if query == "_stored_max":
+        hi = [star._stored_max(i) for i in range(2)]
     else:
         _, hi = _lp_query(star, query)
     hi = [None if v is None else float(v)
@@ -1096,17 +1082,17 @@ def _point_cut(offset):
 
 
 @pytest.mark.parametrize("query, cut", [
-    ("get_range", "beyond"),
-    ("get_min/get_max", "beyond"),
-    ("get_range", "touching"),
-    ("get_min/get_max", "touching"),
+    ("_stored_range", "beyond"),
+    ("_stored_min/_stored_max", "beyond"),
+    ("_stored_range", "touching"),
+    ("_stored_min/_stored_max", "touching"),
 ])
 def test_range_queries_of_a_point_star_cut_by_a_half_space(query, cut):
     """A point star cut by a half-space a quarter beyond the point (what
     ``intersect_half_space`` returns in ``verify_specification``) is empty:
     its one row reads ``0 <= d`` with ``d < 0``, decided here in Fractions.
-    It has no range, so ``get_min`` and ``get_max`` return None (their
-    docstrings: "None if infeasible") and ``get_range`` returns
+    It has no range, so ``_stored_min`` and ``_stored_max`` return None (their
+    docstrings: "None if infeasible") and ``_stored_range`` returns
     ``(None, None)``, as for every other empty star
     (:func:`test_range_queries_of_an_empty_star_return_no_bound`). Cut through
     the point it is the point: each query returns the centre exactly (the
@@ -1117,18 +1103,18 @@ def test_range_queries_of_a_point_star_cut_by_a_half_space(query, cut):
     if star.nVar != 0 or any(v < 0 for v in d) is not (cut == "beyond"):
         pytest.fail(f"test data: the {cut} cut is not the expected point "
                     f"star (nVar {star.nVar}, rows 0 <= {d})")
-    if query == "get_range":
-        got = [star.get_range(i) for i in range(2)]
+    if query == "_stored_range":
+        got = [star._stored_range(i) for i in range(2)]
     else:
-        got = [(star.get_min(i), star.get_max(i)) for i in range(2)]
+        got = [(star._stored_min(i), star._stored_max(i)) for i in range(2)]
     expected = ([(None, None)] * 2 if cut == "beyond"
                 else [(point[i], point[i]) for i in range(2)])
     assert got == expected, f"{cut} cut: {query} returned {got}"
 
 
-@pytest.mark.parametrize("query", ["get_range", "get_min", "get_max"])
+@pytest.mark.parametrize("query", ["_stored_range", "_stored_min", "_stored_max"])
 def test_range_query_refuses_an_index_outside_the_star(query):
-    """``get_range``, ``get_min`` and ``get_max`` refuse an index below 0 and
+    """``_stored_range``, ``_stored_min`` and ``_stored_max`` refuse an index below 0 and
     one at the dimension with ``ValueError`` (the index check of each).
     Catches a check that lets a negative index through, where numpy wraps it
     and the query answers with the range of the last entry, and an
@@ -1141,22 +1127,20 @@ def test_range_query_refuses_an_index_outside_the_star(query):
 
 def test_range_queries_refuse_an_unknown_solver_name():
     """An ``lp_solver`` name that names no solver is refused with
-    ``ValueError`` by every LP range query, on both paths of ``get_ranges``
-    and by ``get_box``, before any LP is solved. Catches a query that hands
+    ``ValueError`` by every LP range query, on both paths of ``_stored_ranges``
+    and by ``bounds``, before any LP is solved. Catches a query that hands
     the name on unchecked: the worker of the parallel path swallows every
     exception and the batch path reads a failed solve as "no optimum", so an
     unread name would silently give interval estimates (or a crash) instead
     of the refusal."""
     _, star = make("rows")
     queries = {
-        "get_range": lambda: star.get_range(0, "no-such-solver"),
-        "get_min": lambda: star.get_min(0, "no-such-solver"),
-        "get_max": lambda: star.get_max(0, "no-such-solver"),
-        "get_ranges(parallel=False)": lambda: star.get_ranges(
-            lp_solver="no-such-solver", parallel=False),
-        "get_ranges(parallel=True)": lambda: star.get_ranges(
-            lp_solver="no-such-solver", parallel=True, n_workers=2),
-        "get_box": lambda: star.get_box(lp_solver="no-such-solver"),
+        "_stored_range": lambda: star._stored_range(0, "no-such-solver"),
+        "_stored_min": lambda: star._stored_min(0, "no-such-solver"),
+        "_stored_max": lambda: star._stored_max(0, "no-such-solver"),
+        "_stored_ranges(parallel=False)": lambda: star._stored_ranges(lp_solver="no-such-solver", parallel=False),
+        "_stored_ranges(parallel=True)": lambda: star._stored_ranges(lp_solver="no-such-solver", parallel=True, n_workers=2),
+        "bounds()": lambda: star.bounds(lp_solver="no-such-solver"),
     }
     for query, run in queries.items():
         with pytest.raises(ValueError):
@@ -1185,8 +1169,8 @@ def _recording(real, seen):
 @pytest.mark.parametrize("name", ["rows", "half-open-box"])
 def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
         name, solver, monkeypatch):
-    """Every range query (``get_range``, ``get_min``/``get_max``,
-    ``get_ranges`` on the batch and the parallel path, ``get_box``) with each
+    """Every range query (``_stored_range``, ``_stored_min``/``_stored_max``,
+    ``_stored_ranges`` on the batch and the parallel path, ``bounds``) with each
     HiGHS value of ``lp_solver`` returns the exact range (pad 1e-12, LP error
     1e-9 relative, as above), and every LP it solves is given the solver the
     caller named: each call of ``solve_lp`` and ``solve_lp_batch`` is
@@ -1194,7 +1178,7 @@ def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
     path) and a box open on one side (no certificate). The CVXPY solvers stop
     inside the range and are marked in ``test_soundness_range_rounding.py``
     (registry SET-6). Catches a query that drops the caller's solver on one
-    path (``get_box``, the batch path, a worker of the parallel path) and
+    path (``bounds``, the batch path, a worker of the parallel path) and
     solves with the global default instead."""
     import n2v.sets.star as star_module
     seen = []
@@ -1212,18 +1196,14 @@ def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
     with config_context(**changes):
         expected = resolve_lp_solver(value)
         queries = {
-            "get_range": lambda: tuple(zip(*[star.get_range(i, value)
+            "_stored_range": lambda: tuple(zip(*[star._stored_range(i, value)
                                              for i in range(n)])),
-            "get_min/get_max": lambda: ([star.get_min(i, value)
+            "_stored_min/_stored_max": lambda: ([star._stored_min(i, value)
                                          for i in range(n)],
-                                        [star.get_max(i, value)
+                                        [star._stored_max(i, value)
                                          for i in range(n)]),
-            "get_ranges(parallel=False)": lambda: star.get_ranges(
-                lp_solver=value, parallel=False),
-            "get_ranges(parallel=True)": lambda: star.get_ranges(
-                lp_solver=value, parallel=True, n_workers=2),
-            "get_box": lambda: (lambda box: (box.lb, box.ub))(
-                star.get_box(lp_solver=value)),
+            "_stored_ranges(parallel=False)": lambda: star._stored_ranges(lp_solver=value, parallel=False),
+            "_stored_ranges(parallel=True)": lambda: star._stored_ranges(lp_solver=value, parallel=True, n_workers=2),
         }
         for query, run in queries.items():
             seen.clear()
@@ -1243,11 +1223,9 @@ def test_range_queries_ignore_stale_stored_state_bounds(name):
     """A star can carry state bounds that do not hold its entries: given to
     the constructor, or kept by an operation that changed the set. No
     range query reads them: on a star whose stored bounds are its centre
-    alone, ``estimate_ranges``, ``estimate_range``, ``get_ranges`` (both
-    paths) and ``get_box`` still contain the exact range, and
-    ``estimate_ranges`` of a star with a predicate box replaces the stored
-    bounds by bounds that hold. Catches a query that returns stored state
-    bounds as a cache."""
+    alone, ``_stored_estimate`` (all rows and one row at a time),
+    ``_stored_ranges`` (both paths) and ``bounds`` still contain the exact
+    range. Catches a query that returns stored state bounds as a cache."""
     exact, fresh = make(name)
     centre = fresh.V[:, :1].copy()
     star = Star(fresh.V, fresh.C, fresh.d, fresh.predicate_lb,
@@ -1255,26 +1233,23 @@ def test_range_queries_ignore_stale_stored_state_bounds(name):
     e_lo, e_hi = exact.ranges()
     if all(lo == hi for lo, hi in zip(e_lo, e_hi)):
         pytest.fail("test data: the stored centre would be the exact range")
-    lo, hi = star.estimate_ranges()
-    assert_encloses(lo, hi, e_lo, e_hi, f"{name}: estimate_ranges")
-    pairs = [star.estimate_range(i) for i in range(star.dim)]
+    lo, hi = star._stored_estimate()
+    assert_encloses(lo, hi, e_lo, e_hi, f"{name}: _stored_estimate()")
+    pairs = [tuple(float(b[0]) for b in star._stored_estimate([i])) for i in range(star.dim)]
     assert_encloses([p[0] for p in pairs], [p[1] for p in pairs], e_lo, e_hi,
-                    f"{name}: estimate_range")
-    if star.predicate_lb is not None:
-        assert_encloses(star.state_lb, star.state_ub, e_lo, e_hi,
-                        f"{name}: state bounds after estimate_ranges")
-    for query in ("get_ranges(parallel=False)", "get_ranges(parallel=True)",
-                  "get_box"):
+                    f"{name}: _stored_estimate([i])")
+    for query in ("_stored_ranges(parallel=False)", "_stored_ranges(parallel=True)",
+                  "bounds()"):
         lo, hi = _lp_query(Star(fresh.V, fresh.C, fresh.d, fresh.predicate_lb,
                                 fresh.predicate_ub, state_lb=centre,
                                 state_ub=centre), query)
         assert_encloses(lo, hi, e_lo, e_hi, f"{name}: {query}", rel=LP_REL)
 
 
-@pytest.mark.parametrize("query", ["estimate_ranges", "estimate_range"])
+@pytest.mark.parametrize("query", ["_stored_estimate()", "_stored_estimate([i])"])
 def test_estimate_query_without_a_box_solves_on_highs_under_a_global_cvxpy_solver(
         query):
-    """``estimate_range(s)`` of a star without a predicate box is an
+    """``_stored_estimate(s)`` of a star without a predicate box is an
     enclosure, so its LPs run on HiGHS and are padded whatever the global
     solver is (``_lp_enclosure`` through ``_bound_lp_solver``). With the
     global solver set to SCS, the bounds of a star whose predicate columns
@@ -1283,10 +1258,10 @@ def test_estimate_query_without_a_box_solves_on_highs_under_a_global_cvxpy_solve
     the range of this star by up to about 1.2."""
     exact, star = make("no-box-scaled-columns")
     with config_context(lp_solver="SCS"):
-        if query == "estimate_ranges":
-            lo, hi = star.estimate_ranges()
+        if query == "_stored_estimate()":
+            lo, hi = star._stored_estimate()
         else:
-            pairs = [star.estimate_range(i) for i in range(star.dim)]
+            pairs = [tuple(float(b[0]) for b in star._stored_estimate([i])) for i in range(star.dim)]
             lo, hi = [p[0] for p in pairs], [p[1] for p in pairs]
     e_lo, e_hi = exact.ranges()
     assert_encloses(lo, hi, e_lo, e_hi, f"{query} under lp_solver SCS")
@@ -1637,10 +1612,10 @@ def test_relu_on_a_star_with_binding_rows_holds_the_exact_image(name, entry,
                                                                 method):
     """Linear, ReLU, Linear (dyadic) on a star whose rows bind. The approx
     ReLU with ``relax_method='range'`` and ``relax_factor=0.1`` classifies
-    the neurons by ``estimate_ranges`` and then takes the phase and the
-    triangle of every crossing neuron from ``get_max`` and ``get_min`` (the
-    default relaxation reads ``estimate_ranges`` alone); the exact ReLU
-    decides each phase by ``get_range``. On the 'rows' star the LP range of
+    the neurons by ``_stored_estimate`` and then takes the phase and the
+    triangle of every crossing neuron from ``_stored_max`` and ``_stored_min`` (the
+    default relaxation reads ``_stored_estimate`` alone); the exact ReLU
+    decides each phase by ``_stored_range``. On the 'rows' star the LP range of
     neuron 1 is [-47/16, -13/64] while its interval estimate reaches 3/16,
     so the kernel's answer rests on the LP ranges; the other two neurons
     cross zero. The 'rows' star goes through the model entry (which first

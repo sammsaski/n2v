@@ -38,9 +38,9 @@ class TestReLUReach:
 
         # Should not split, but zero out
         assert len(result) == 1
-        result[0].estimate_ranges()
-        np.testing.assert_allclose(result[0].state_lb, np.zeros((2, 1)), atol=1e-6)
-        np.testing.assert_allclose(result[0].state_ub, np.zeros((2, 1)), atol=1e-6)
+        result_lb, result_ub = result[0].estimate_bounds()
+        np.testing.assert_allclose(result_lb, np.zeros(2), atol=1e-6)
+        np.testing.assert_allclose(result_ub, np.zeros(2), atol=1e-6)
 
     def test_relu_star_exact_splitting(self):
         """Test ReLU with uncertain neuron (causes splitting)."""
@@ -89,9 +89,9 @@ class TestReLUReach:
         assert len(result) == 1
         pytest.assert_hexatope_valid(result[0])
         # Bounds should be preserved (all positive)
-        result_lb, result_ub = result[0].get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, lb, atol=1e-5)
-        np.testing.assert_allclose(result_ub, ub, atol=1e-5)
+        result_lb, result_ub = result[0].bounds()
+        np.testing.assert_allclose(result_lb, lb.reshape(-1), atol=1e-5)
+        np.testing.assert_allclose(result_ub, ub.reshape(-1), atol=1e-5)
 
     def test_relu_hexatope_approx_always_inactive(self):
         """Test ReLU approximation with Hexatope for always inactive neurons."""
@@ -104,9 +104,9 @@ class TestReLUReach:
         assert len(result) == 1
         pytest.assert_hexatope_valid(result[0])
         # All outputs should be zero
-        result_lb, result_ub = result[0].get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, np.zeros((3, 1)), atol=1e-6)
-        np.testing.assert_allclose(result_ub, np.zeros((3, 1)), atol=1e-6)
+        result_lb, result_ub = result[0].bounds()
+        np.testing.assert_allclose(result_lb, np.zeros(3), atol=1e-6)
+        np.testing.assert_allclose(result_ub, np.zeros(3), atol=1e-6)
 
     def test_relu_hexatope_approx_mixed(self):
         """Test ReLU approximation with Hexatope for mixed active/inactive/uncertain neurons."""
@@ -125,21 +125,21 @@ class TestReLUReach:
         all_lbs = []
         all_ubs = []
         for r in result:
-            r_lb, r_ub = r.get_bounds(solver='lp')
+            r_lb, r_ub = r.bounds()
             all_lbs.append(r_lb)
             all_ubs.append(r_ub)
         result_lb = np.min(all_lbs, axis=0)
         result_ub = np.max(all_ubs, axis=0)
 
         # First dimension: [-1, 1] -> approx [0, 1]
-        assert result_lb[0, 0] >= -1e-6
-        assert result_ub[0, 0] <= 1.0 + 1e-6
+        assert result_lb[0] >= -1e-6
+        assert result_ub[0] <= 1.0 + 1e-6
         # Second dimension: [-2, 0.5] -> approx [0, 0.5]
-        assert result_lb[1, 0] >= -1e-6
-        assert result_ub[1, 0] <= 0.5 + 1e-6
+        assert result_lb[1] >= -1e-6
+        assert result_ub[1] <= 0.5 + 1e-6
         # Third dimension: [1, 2] -> exact [1, 2]
-        np.testing.assert_allclose(result_lb[2, 0], 1.0, atol=1e-5)
-        np.testing.assert_allclose(result_ub[2, 0], 2.0, atol=1e-5)
+        np.testing.assert_allclose(result_lb[2], 1.0, atol=1e-5)
+        np.testing.assert_allclose(result_ub[2], 2.0, atol=1e-5)
 
     def test_relu_octatope_approx_always_active(self):
         """Test ReLU approximation with Octatope for always active neurons."""
@@ -152,9 +152,9 @@ class TestReLUReach:
         assert len(result) == 1
         pytest.assert_octatope_valid(result[0])
         # Bounds should be preserved (all positive)
-        result_lb, result_ub = result[0].get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, lb, atol=1e-5)
-        np.testing.assert_allclose(result_ub, ub, atol=1e-5)
+        result_lb, result_ub = result[0].bounds()
+        np.testing.assert_allclose(result_lb, lb.reshape(-1), atol=1e-5)
+        np.testing.assert_allclose(result_ub, ub.reshape(-1), atol=1e-5)
 
     def test_relu_octatope_approx_always_inactive(self):
         """Test ReLU approximation with Octatope for always inactive neurons."""
@@ -167,9 +167,9 @@ class TestReLUReach:
         assert len(result) == 1
         pytest.assert_octatope_valid(result[0])
         # All outputs should be zero
-        result_lb, result_ub = result[0].get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, np.zeros((3, 1)), atol=1e-6)
-        np.testing.assert_allclose(result_ub, np.zeros((3, 1)), atol=1e-6)
+        result_lb, result_ub = result[0].bounds()
+        np.testing.assert_allclose(result_lb, np.zeros(3), atol=1e-6)
+        np.testing.assert_allclose(result_ub, np.zeros(3), atol=1e-6)
 
     def test_relu_octatope_approx_mixed(self):
         """Test ReLU approximation with Octatope for mixed active/inactive/uncertain neurons."""
@@ -188,21 +188,21 @@ class TestReLUReach:
         all_lbs = []
         all_ubs = []
         for r in result:
-            r_lb, r_ub = r.get_bounds(solver='lp')
+            r_lb, r_ub = r.bounds()
             all_lbs.append(r_lb)
             all_ubs.append(r_ub)
         result_lb = np.min(all_lbs, axis=0)
         result_ub = np.max(all_ubs, axis=0)
 
         # First dimension: [-1, 1] -> approx [0, 1]
-        assert result_lb[0, 0] >= -1e-6
-        assert result_ub[0, 0] <= 1.0 + 1e-6
+        assert result_lb[0] >= -1e-6
+        assert result_ub[0] <= 1.0 + 1e-6
         # Second dimension: [-2, 0.5] -> approx [0, 0.5]
-        assert result_lb[1, 0] >= -1e-6
-        assert result_ub[1, 0] <= 0.5 + 1e-6
+        assert result_lb[1] >= -1e-6
+        assert result_ub[1] <= 0.5 + 1e-6
         # Third dimension: [1, 2] -> exact [1, 2]
-        np.testing.assert_allclose(result_lb[2, 0], 1.0, atol=1e-5)
-        np.testing.assert_allclose(result_ub[2, 0], 2.0, atol=1e-5)
+        np.testing.assert_allclose(result_lb[2], 1.0, atol=1e-5)
+        np.testing.assert_allclose(result_ub[2], 2.0, atol=1e-5)
 
     def test_relu_hexatope_vs_octatope_consistency(self):
         """Test that Hexatope and Octatope ReLU produce consistent results."""
@@ -218,8 +218,8 @@ class TestReLUReach:
         assert len(hexa_result) == 1
         assert len(octa_result) == 1
 
-        hexa_lb, hexa_ub = hexa_result[0].get_bounds(solver='lp')
-        octa_lb, octa_ub = octa_result[0].get_bounds(solver='lp')
+        hexa_lb, hexa_ub = hexa_result[0].bounds()
+        octa_lb, octa_ub = octa_result[0].bounds()
 
         np.testing.assert_allclose(hexa_lb, octa_lb, atol=1e-5)
         np.testing.assert_allclose(hexa_ub, octa_ub, atol=1e-5)

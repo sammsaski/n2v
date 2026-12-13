@@ -153,7 +153,7 @@ def _leakyrelu_single_star_exact(
     if I.dim == 0:
         return [I]
 
-    lb, ub = I.estimate_ranges()
+    lb, ub = I._stored_estimate()
     # Refine bounds with precomputed pre-pass bounds if available. As in
     # relu_reach._relu_single_star_exact, these round-to-nearest bounds only
     # save LPs here: they are widened by the LP pad before they may decide
@@ -162,9 +162,9 @@ def _leakyrelu_single_star_exact(
         lb, ub = intersect_precomputed(lb, ub, precomputed_bounds, pad=True)
 
     # Scale neurons that are always inactive (ub <= 0)
-    inactive_map = np.where(ub.flatten() <= 0)[0]
+    inactive_map = np.where(ub <= 0)[0]
     # Split on neurons crossing zero
-    split_map = np.where((lb.flatten() < 0) & (ub.flatten() > 0))[0]
+    split_map = np.where((lb < 0) & (ub > 0))[0]
 
     if gamma in (0.0, 1.0, -1.0) or len(inactive_map) + len(split_map) == 0:
         own = np.zeros(I.dim)
@@ -397,10 +397,7 @@ def _leakyrelu_single_star_approx(
     if I.dim == 0:
         return I
 
-    lb_est, ub_est = I.estimate_ranges()
-
-    lb_est = lb_est.flatten()
-    ub_est = ub_est.flatten()
+    lb_est, ub_est = I._stored_estimate()
 
     # Refine bounds with precomputed Zono pre-pass bounds if available
     if precomputed_bounds is not None:
@@ -665,8 +662,7 @@ def _leakyrelu_single_zono(I: Zono, gamma: float) -> Zono:
     the sum A c + m goes into the rounding radius (`radius_after_scaling`),
     beside max(1, |gamma|) times the input's radius.
     """
-    lb, ub = I.get_bounds()
-    l, u = lb[:, 0], ub[:, 0]
+    l, u = I._stored_bounds()
     negative = u <= 0
     crossing = np.flatnonzero((l < 0) & (u > 0))
 

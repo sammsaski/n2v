@@ -52,10 +52,10 @@ def _star_bounds(star, bounds: str, lp_solver: str):
     entry over the whole predicate system, solved on HiGHS and padded
     outward. Any other word raises ValueError."""
     if bounds == "lp":
-        lo, hi = star.get_ranges(lp_solver=_bound_lp_solver(lp_solver))
+        lo, hi = star._stored_ranges(lp_solver=_bound_lp_solver(lp_solver))
         lo, hi = _outward_lp_ranges(lo, hi, star.V)
     elif bounds == "estimate":
-        lo, hi = _as_flat(*star.estimate_ranges())
+        lo, hi = star._stored_estimate()
     else:
         raise ValueError(f"unknown bounds mode {bounds!r}")
     # Both queries bound the stored star; the radius makes them bounds of

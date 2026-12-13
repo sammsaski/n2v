@@ -58,13 +58,13 @@ class TestHexatopeReachability:
         star_out = nn_verifier.reach(Star.from_bounds(lb, ub), method='approx')
 
         # Get bounds from both
-        hex_lbs = [h.get_ranges(solver='lp')[0] for h in hex_out]
-        hex_ubs = [h.get_ranges(solver='lp')[1] for h in hex_out]
+        hex_lbs = [h.bounds()[0] for h in hex_out]
+        hex_ubs = [h.bounds()[1] for h in hex_out]
         hex_lb = np.min(hex_lbs, axis=0)
         hex_ub = np.max(hex_ubs, axis=0)
 
-        star_lbs = [s.get_ranges()[0] for s in star_out]
-        star_ubs = [s.get_ranges()[1] for s in star_out]
+        star_lbs = [s.bounds()[0] for s in star_out]
+        star_ubs = [s.bounds()[1] for s in star_out]
         star_lb = np.min(star_lbs, axis=0)
         star_ub = np.max(star_ubs, axis=0)
 

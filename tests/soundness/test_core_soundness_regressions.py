@@ -6,7 +6,7 @@ Each test pins one measured failure mode with a minimal reproduction:
     solver 'infeasible' is not a certificate at tiny scales (presolve
     artefact), and failure statuses must raise ``LPFailure`` or degrade the
     verdict to UNKNOWN, never read as "empty".
-  * Outward interval enclosures (8, 15, 19): ``estimate_ranges`` encloses the
+  * Outward interval enclosures (8, 15, 19): ``_stored_estimate`` encloses the
     exact rational interval and the exact-LP range.
   * Outward spec rows (12, including the touching case): a set that touches
     the unsafe region at exact margin 0 must not be rounded into "disjoint",
@@ -408,12 +408,12 @@ def _exact_interval(V, lb, ub):
 
 
 @pytest.mark.parametrize("seed", range(3))
-def test_estimate_ranges_encloses_exact_rational_interval(seed):
+def test_stored_estimate_encloses_exact_rational_interval(seed):
     """The float interval must contain the exact rational interval computed
     from the same float inputs: lb_float <= lb_exact and ub_float >= ub_exact.
     Without outward inflation this fails on a measurable fraction of random
     stars by a few ulps (every one of these stars fails under the
-    round-to-nearest sum, in ``estimate_ranges`` and in ``estimate_range``;
+    round-to-nearest sum, in ``_stored_estimate`` and in ``_stored_estimate``;
     three seeds keep a margin against instance luck)."""
     rng = np.random.default_rng(seed)
     dim, nVar = 7, 25
@@ -424,12 +424,12 @@ def test_estimate_ranges_encloses_exact_rational_interval(seed):
     ub = rng.uniform(0.1, 3.0, size=nVar)
     S = Star(V, np.zeros((0, nVar)), np.zeros((0, 1)),
              lb.reshape(-1, 1), ub.reshape(-1, 1))
-    flb, fub = S.estimate_ranges()
+    flb, fub = S._stored_estimate()
     elb, eub = _exact_interval(V, lb, ub)
     for i in range(dim):
-        assert Fraction(float(flb[i, 0])) <= elb[i], (seed, i)
-        assert Fraction(float(fub[i, 0])) >= eub[i], (seed, i)
-        a, b = S.estimate_range(i)
+        assert Fraction(float(flb[i])) <= elb[i], (seed, i)
+        assert Fraction(float(fub[i])) >= eub[i], (seed, i)
+        a, b = tuple(float(b[0]) for b in S._stored_estimate([i]))
         assert Fraction(a) <= elb[i] and Fraction(b) >= eub[i]
 
 
@@ -453,7 +453,7 @@ def test_outward_slack_is_tiny_nonnegative_and_inf_safe():
 
 
 def test_interval_bound_encloses_exact_lp_on_constrained_stars():
-    """estimate_ranges (box interval) must enclose get_ranges (exact LP over
+    """_stored_estimate (box interval) must enclose _stored_ranges (exact LP over
     the polytope) -- the property every neuron classification relies on."""
     rng = np.random.default_rng(3)
     for _ in range(20):
@@ -462,9 +462,9 @@ def test_interval_bound_encloses_exact_lp_on_constrained_stars():
         C = rng.standard_normal((4, nVar))
         d = np.abs(rng.standard_normal((4, 1))) + 0.5
         S = Star(V, C, d, -np.ones((nVar, 1)), np.ones((nVar, 1)))
-        ilb, iub = S.estimate_ranges()
-        glb, gub = S.get_ranges()
-        # get_ranges does not pad: the tolerance absorbs the LP optimum's own
+        ilb, iub = S._stored_estimate()
+        glb, gub = S._stored_ranges()
+        # _stored_ranges does not pad: the tolerance absorbs the LP optimum's own
         # 1e-7 solver tolerance.
         pad_l = 1e-7 * (1.0 + np.abs(glb.ravel()))
         pad_u = 1e-7 * (1.0 + np.abs(gub.ravel()))
@@ -501,11 +501,11 @@ def _exact_ranges(V, verts):
 
 @pytest.mark.parametrize("lp_solver", ["highs", "highs-ds"])
 def test_lp_ranges_of_a_constrained_star_hold_the_exact_range(lp_solver):
-    """``get_ranges`` and ``get_range`` of a star whose rows cut its finite
+    """``_stored_ranges`` and ``_stored_range`` of a star whose rows cut its finite
     predicate box return each LP optimum pushed outward to a rigorous bound
     (the NS certificate built from the solver's duals), so no bound lies
     inside the exact range, the extreme value over the vertices of the
-    predicate polytope in fractions; ``estimate_ranges`` holds it too. Zero
+    predicate polytope in fractions; ``_stored_estimate`` holds it too. Zero
     slack. The centre is 0, so the round-to-nearest addition of the centre
     (registry SET-5, marked in ``test_soundness_range_rounding.py``) cannot
     move a bound. Catches an optimum returned as the solver gives it: about
@@ -527,26 +527,26 @@ def test_lp_ranges_of_a_constrained_star_hold_the_exact_range(lp_solver):
         S = Star(V, C, d, lb, ub)
         exact = _exact_ranges(V, _polytope_vertices(C, d, lb.ravel(),
                                                     ub.ravel()))
-        glb, gub = S.get_ranges(lp_solver=lp_solver)
-        ilb, iub = S.estimate_ranges()
+        glb, gub = S._stored_ranges(lp_solver=lp_solver)
+        ilb, iub = S._stored_estimate()
         for i, (lo, hi) in enumerate(exact):
-            one_lb, one_ub = S.get_range(i, lp_solver=lp_solver)
-            for name, low, high in (("get_ranges", glb[i, 0], gub[i, 0]),
-                                    ("get_range", one_lb, one_ub),
-                                    ("estimate_ranges", ilb[i, 0],
-                                     iub[i, 0])):
+            one_lb, one_ub = S._stored_range(i, lp_solver=lp_solver)
+            for name, low, high in (("_stored_ranges", glb[i], gub[i]),
+                                    ("_stored_range", one_lb, one_ub),
+                                    ("_stored_estimate", ilb[i],
+                                     iub[i])):
                 assert Fraction(float(low)) <= lo, (name, i)
                 assert Fraction(float(high)) >= hi, (name, i)
             # the LP queries are documented as the exact range: the outward
             # push may cost rounding, not a looser bound (catches duals of
             # the scaled rows used as multipliers of the unscaled ones)
-            for name, low, high in (("get_ranges", glb[i, 0], gub[i, 0]),
-                                    ("get_range", one_lb, one_ub)):
+            for name, low, high in (("_stored_ranges", glb[i], gub[i]),
+                                    ("_stored_range", one_lb, one_ub)):
                 assert float(lo) - float(low) <= 1e-6 * (1 + abs(lo)), (name, i)
                 assert float(high) - float(hi) <= 1e-6 * (1 + abs(hi)), (name, i)
 
 
-def test_estimate_ranges_is_nan_free_with_infinite_box():
+def test_stored_estimate_is_nan_free_with_infinite_box():
     """With an infinite predicate entry, a zero generator on it contributes 0,
     not NaN (fix 13): a row that reads the unbounded variable is infinite
     both ways, a row that does not holds its exact range over the finite
@@ -558,14 +558,14 @@ def test_estimate_ranges_is_nan_free_with_infinite_box():
     C = np.array([[1.0, 0.0], [-1.0, 0.0]])
     d = np.array([[1.0], [1.0]])
     S = Star(V, C, d, np.array([[-np.inf], [-1.0]]), np.array([[np.inf], [1.0]]))
-    lb, ub = S.estimate_ranges()
+    lb, ub = S._stored_estimate()
     assert not np.isnan(lb).any() and not np.isnan(ub).any()
-    assert lb[0, 0] == -np.inf and ub[0, 0] == np.inf          # truthful
-    assert np.isfinite(lb[1, 0]) and np.isfinite(ub[1, 0])
-    assert lb[1, 0] <= 1.0 and 3.0 <= ub[1, 0]
-    assert lb[2, 0] <= 3.0 <= ub[2, 0]                         # zero row: finite
+    assert lb[0] == -np.inf and ub[0] == np.inf          # truthful
+    assert np.isfinite(lb[1]) and np.isfinite(ub[1])
+    assert lb[1] <= 1.0 and 3.0 <= ub[1]
+    assert lb[2] <= 3.0 <= ub[2]                         # zero row: finite
     for i, (lo, hi) in enumerate(((-np.inf, np.inf), (1.0, 3.0), (3.0, 3.0))):
-        one_lb, one_ub = S.estimate_range(i)
+        one_lb, one_ub = tuple(float(b[0]) for b in S._stored_estimate([i]))
         assert one_lb <= lo and one_ub >= hi, i
         assert not (np.isnan(one_lb) or np.isnan(one_ub)), i
 
@@ -591,9 +591,9 @@ def test_zono_relu_keeps_small_error_generator():
     assert np.any(R.V[0, Z.V.shape[1]:] != 0.0), "neuron 0 error generator dropped"
     # semantic check: the point x = 0 maps to relu(0) = 0, which the
     # generator-less (line) approximation cannot represent.
-    lb, ub = R.get_bounds()
-    assert lb[0, 0] <= 0.0 <= ub[0, 0]
-    assert ub[0, 0] >= 1e-10
+    lb, ub = R.bounds()
+    assert lb[0] <= 0.0 <= ub[0]
+    assert ub[0] >= 1e-10
     # Through the model entry: a Zono over [-1, 1]^2 through Linear (dyadic
     # weights, a crossing neuron of range 2^-34 either side) and ReLU. The
     # true outputs at the nine grid points are members of the returned set by
@@ -955,9 +955,9 @@ def test_plain_reach_with_infinite_predicate_box_is_an_enclosure(method):
     with torch.no_grad():
         Y = net(torch.as_tensor(X)).numpy()
     assert_covered(sets, list(Y[:128]), f"infinite predicate box, {method}")
-    lbs, ubs = zip(*[T.estimate_ranges() for T in sets])
-    lo = np.min(np.hstack(lbs), axis=1)
-    hi = np.max(np.hstack(ubs), axis=1)
+    lbs, ubs = zip(*[T._stored_estimate() for T in sets])
+    lo = np.min(np.stack(lbs), axis=0)
+    hi = np.max(np.stack(ubs), axis=0)
     assert np.all(Y.min(axis=0) >= lo - 1e-9)
     assert np.all(Y.max(axis=0) <= hi + 1e-9)
 

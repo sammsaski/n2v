@@ -23,7 +23,7 @@ class TestSigmoidStarApprox:
 
         assert len(result) == 1
         pytest.assert_star_valid(result[0])
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         # sigmoid(1) ~ 0.731, sigmoid(3) ~ 0.953
         assert np.all(out_lb > 0.5)
         assert np.all(out_ub < 1.0)
@@ -37,7 +37,7 @@ class TestSigmoidStarApprox:
         result = sigmoid_reach.sigmoid_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         assert np.all(out_lb > 0.0)
         assert np.all(out_ub < 0.5 + 1e-6)
 
@@ -50,10 +50,10 @@ class TestSigmoidStarApprox:
         result = sigmoid_reach.sigmoid_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         # sigmoid(-2) ~ 0.119, sigmoid(2) ~ 0.881
-        assert out_lb[0, 0] < 0.12 + 0.05
-        assert out_ub[0, 0] > 0.88 - 0.05
+        assert out_lb[0] < 0.12 + 0.05
+        assert out_ub[0] > 0.88 - 0.05
 
     def test_constant_input(self):
         """Constant input (lb == ub): output is sigmoid(value)."""
@@ -65,10 +65,10 @@ class TestSigmoidStarApprox:
         result = sigmoid_reach.sigmoid_star_approx(None, [star], NodeInputs(), RuleOptions())
 
         assert len(result) == 1
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
         expected = 1.0 / (1.0 + np.exp(-val))
-        np.testing.assert_allclose(out_lb[0, 0], expected, atol=1e-5)
-        np.testing.assert_allclose(out_ub[0, 0], expected, atol=1e-5)
+        np.testing.assert_allclose(out_lb[0], expected, atol=1e-5)
+        np.testing.assert_allclose(out_ub[0], expected, atol=1e-5)
 
     def test_dispatch(self):
         """Sigmoid routed through dispatcher."""
@@ -108,12 +108,12 @@ class TestSigmoidZono:
 
         assert len(result) == 1
         pytest.assert_zono_valid(result[0])
-        out_lb, out_ub = result[0].get_bounds()
+        out_lb, out_ub = result[0].bounds()
         from n2v.nn.layer_ops.sigmoid_reach import sigmoid
         expected_lb = sigmoid(lb)
         expected_ub = sigmoid(ub)
-        assert np.all(out_lb <= expected_lb + 1e-5)
-        assert np.all(out_ub >= expected_ub - 1e-5)
+        assert np.all(out_lb <= expected_lb.reshape(-1) + 1e-5)
+        assert np.all(out_ub >= expected_ub.reshape(-1) - 1e-5)
 
     def test_dispatch_zono(self):
         """Zono routed through dispatcher."""

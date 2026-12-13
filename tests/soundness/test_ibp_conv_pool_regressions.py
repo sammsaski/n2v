@@ -75,8 +75,8 @@ def _verdict(out, G, g):
 
 
 def _output_range(out, i=0):
-    lo = min(float(np.ravel(s.get_ranges()[0])[i]) for s in out)
-    hi = max(float(np.ravel(s.get_ranges()[1])[i]) for s in out)
+    lo = min(float(np.ravel(s.bounds()[0])[i]) for s in out)
+    hi = max(float(np.ravel(s.bounds()[1])[i]) for s in out)
     return lo, hi
 
 
@@ -191,7 +191,7 @@ def test_ibp_transpose_on_image_matches_reach(perm):
 
     # The reach set of the Transpose alone, in its own (HWC) row order
     T = NeuralNetwork(gm_t).reach(S, method='approx')[0]
-    r_lb, r_ub = T.to_star().estimate_ranges()
+    r_lb, r_ub = T.to_star().estimate_bounds()
     assert np.array_equal(ibp_lb.ravel(), np.ravel(r_lb))
     assert np.array_equal(ibp_ub.ravel(), np.ravel(r_ub))
 
@@ -435,14 +435,14 @@ def test_onnx_average_pool_default_excludes_padding():
     lb, ub = np.full((3, 3, 1), 0.9), np.full((3, 3, 1), 1.0)
     S = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=1)
     out = NeuralNetwork(gm).reach(S, method='approx')
-    lo, hi = out[0].to_star().estimate_ranges()
+    lo, hi = out[0].to_star().estimate_bounds()
     assert np.all(np.ravel(lo) <= 0.9 + 1e-12) and np.all(np.ravel(hi) >= 1.0 - 1e-12)
     G = np.zeros((1, 9))
     G[0, 0] = -1.0
     assert _verdict(out, G, [-0.8]) != 'UNSAT'
 
     Z = ImageZono.from_bounds(lb, ub, 3, 3, 1)
-    zlo, zhi = NeuralNetwork(gm).reach(Z, method='approx')[0].get_bounds()
+    zlo, zhi = NeuralNetwork(gm).reach(Z, method='approx')[0].bounds()
     assert np.all(np.ravel(zlo) <= 0.9 + 1e-12) and np.all(np.ravel(zhi) >= 1.0 - 1e-12)
 
     ilo, ihi, _ = bp._ibp_pool(np.full(9, 0.9), np.full(9, 1.0), pool, (1, 3, 3))
@@ -576,7 +576,7 @@ def test_conv_large_center_no_false_unsat(method, precompute):
                               height=2, width=2, num_channels=1)
     out = NeuralNetwork(model).reach(S, method=method, precompute_bounds=precompute)
     stars = [s.flatten_to_star() for s in out]
-    hi = max(float(np.ravel(s.get_ranges()[1])[0]) for s in stars)
+    hi = max(float(np.ravel(s.bounds()[1])[0]) for s in stars)
     assert hi >= 1000.00005 - 1000.0 - 1e-9
     assert _verdict(out, [[-1.0, 0.0, 0.0, 0.0]], [-3e-5]) != 'UNSAT'
 
@@ -673,7 +673,7 @@ def test_ibp_rounds_outward_on_a_cancelling_neuron():
     for kw in ({}, {'relax_method': 'area', 'relax_factor': 0.5}):
         out = NeuralNetwork(net).reach(S, method='approx',
                                        precompute_bounds='ibp', **kw)
-        hi = max(r.estimate_ranges()[1][0, 0] for r in out)
+        hi = max(r.estimate_bounds()[1][0] for r in out)
         assert Fraction(float(hi)) >= true_max * Fraction(1e17)
 
 
@@ -754,14 +754,14 @@ def test_maxpool_padding_is_never_the_max():
     for method in ('exact', 'approx'):
         out = getattr(maxpool2d_reach, f'maxpool2d_star_{method}')(
             layer, [S], NodeInputs(), RuleOptions())
-        lo = np.min([o.estimate_ranges()[0].ravel() for o in out], axis=0)
-        hi = np.max([o.estimate_ranges()[1].ravel() for o in out], axis=0)
+        lo = np.min([o.estimate_bounds()[0].ravel() for o in out], axis=0)
+        hi = np.max([o.estimate_bounds()[1].ravel() for o in out], axis=0)
         assert np.all(ys >= lo - 1e-12) and np.all(ys <= hi + 1e-12), method
         G = np.zeros((1, ys.shape[1]))
         G[0, 0] = 1.0
         assert _verdict(out, G, [-0.5]) != 'UNSAT', method
     zlo, zhi = maxpool2d_reach.maxpool2d_zono_approx(
-        layer, [Z], NodeInputs(), RuleOptions())[0].get_bounds()
+        layer, [Z], NodeInputs(), RuleOptions())[0].bounds()
     assert np.all(ys >= zlo.ravel() - 1e-12) and np.all(ys <= zhi.ravel() + 1e-12)
 
 
@@ -798,8 +798,8 @@ def test_batchnorm_without_affine_or_running_stats():
     S = ImageStar.from_bounds(np.zeros((4, 4, 1)), np.ones((4, 4, 1)),
                               height=4, width=4, num_channels=1)
     out = NeuralNetwork(model).reach(S, method='approx')
-    lo = np.min([o.estimate_ranges()[0].ravel() for o in out], axis=0)
-    hi = np.max([o.estimate_ranges()[1].ravel() for o in out], axis=0)
+    lo = np.min([o.estimate_bounds()[0].ravel() for o in out], axis=0)
+    hi = np.max([o.estimate_bounds()[1].ravel() for o in out], axis=0)
     with torch.no_grad():
         y = model(x).reshape(20, 2, 2, 2).permute(0, 2, 3, 1).reshape(20, -1).numpy()
     assert np.all(y >= lo - 1e-6) and np.all(y <= hi + 1e-6)
@@ -855,7 +855,7 @@ def test_maxpool_star_approx_starts_at_the_largest_lower_bound():
     ub = np.array([2.0, 1.5, -4.0, 3.0]).reshape(2, 2, 1)
     S = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
     out = maxpool2d_reach.maxpool2d_star_approx(layer, [S], NodeInputs(), RuleOptions())[0]
-    lo, hi = out.estimate_ranges()
+    lo, hi = out.estimate_bounds()
     # one-sided: the window's max ranges over [1, 3] (tightness is not checked)
     assert float(np.ravel(lo)[0]) <= 1.0 and float(np.ravel(hi)[0]) >= 3.0
 

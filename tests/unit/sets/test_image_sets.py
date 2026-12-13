@@ -61,13 +61,11 @@ class TestImageStar:
         with pytest.raises(ValueError):
             ImageStar(V, C, d, height=4, width=4, num_channels=1)
 
-    def test_estimate_ranges(self, simple_image_star):
+    def test_stored_estimate(self, simple_image_star):
         """Test range estimation for ImageStar."""
-        simple_image_star.estimate_ranges()
+        lb, ub = simple_image_star._stored_estimate()
 
-        assert simple_image_star.state_lb is not None
-        assert simple_image_star.state_ub is not None
-        assert simple_image_star.state_lb.shape[0] == simple_image_star.dim
+        assert lb.shape == ub.shape == (simple_image_star.dim,)
 
     def test_sample(self):
         """Test sampling images from ImageStar."""
@@ -190,8 +188,8 @@ class TestImageStar:
         with pytest.raises(ValueError):
             img_star.contains(wrong_shape)
 
-    def test_image_star_get_ranges_batch_matches_sequential(self):
-        """ImageStar batch get_ranges matches sequential computation."""
+    def test_image_star_stored_ranges_batch_matches_sequential(self):
+        """ImageStar batch _stored_ranges matches sequential computation."""
         from n2v.sets import ImageStar
         H, W, C = 2, 2, 1
         nVar = 3
@@ -209,13 +207,13 @@ class TestImageStar:
         lb_seq = np.zeros((istar.dim, 1))
         ub_seq = np.zeros((istar.dim, 1))
         for i in range(istar.dim):
-            lb_seq[i, 0], ub_seq[i, 0] = istar.get_range_flat(i)
+            lb_seq[i, 0], ub_seq[i, 0] = istar.to_star()._stored_range(i)
 
-        # Batch via get_ranges
-        lb_batch, ub_batch = istar.get_ranges(parallel=False)
+        # Batch via _stored_ranges
+        lb_batch, ub_batch = istar._stored_ranges(parallel=False)
 
-        np.testing.assert_allclose(lb_batch, lb_seq, atol=1e-6)
-        np.testing.assert_allclose(ub_batch, ub_seq, atol=1e-6)
+        np.testing.assert_allclose(lb_batch, lb_seq.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(ub_batch, ub_seq.reshape(-1), atol=1e-6)
 
 
 class TestImageZono:
@@ -252,12 +250,12 @@ class TestImageZono:
         assert isinstance(zono, Zono)
         assert zono.dim == simple_image_zono.dim
 
-    def test_get_bounds(self, simple_image_zono):
+    def test_bounds(self, simple_image_zono):
         """Test bounds computation."""
-        lb, ub = simple_image_zono.get_bounds()
+        lb, ub = simple_image_zono.bounds()
 
-        assert lb.shape[0] == simple_image_zono.dim
-        assert ub.shape[0] == simple_image_zono.dim
+        assert lb.size == simple_image_zono.dim
+        assert ub.size == simple_image_zono.dim
         assert np.all(lb <= ub)
 
     def test_dimension_validation(self):
@@ -294,7 +292,6 @@ class TestImageZono:
         np.testing.assert_array_equal(lb.reshape(-1), flat_lb)
         np.testing.assert_array_equal(ub.reshape(-1), flat_ub)
         np.testing.assert_array_equal(iz.estimate_bounds()[0], lb)
-        np.testing.assert_array_equal(iz.get_bounds()[1], flat_ub.reshape(-1, 1))
         assert iz.is_empty() is False
 
     def test_sample_gives_images_inside_the_bounds(self):
@@ -350,9 +347,9 @@ class TestImageSetOperations:
         img_star = ImageStar.from_bounds(lb, ub, height=28, width=28, num_channels=1)
 
         # Check bounds are within valid range
-        img_star.estimate_ranges()
-        assert np.all(img_star.state_lb >= -0.01)  # Allow small numerical error
-        assert np.all(img_star.state_ub <= 1.01)
+        est_lb, est_ub = img_star._stored_estimate()
+        assert np.all(est_lb >= -0.01)  # Allow small numerical error
+        assert np.all(est_ub <= 1.01)
 
     def test_multichannel_image_star(self):
         """Test ImageStar with multiple channels."""
@@ -375,7 +372,7 @@ class TestImageSetOperations:
         img_zono = ImageZono.from_bounds(lb, ub, height=8, width=8, num_channels=1)
 
         # Check bounds match
-        computed_lb, computed_ub = img_zono.get_bounds()
+        computed_lb, computed_ub = img_zono.bounds()
         computed_lb = computed_lb.reshape(8, 8, 1)
         computed_ub = computed_ub.reshape(8, 8, 1)
 

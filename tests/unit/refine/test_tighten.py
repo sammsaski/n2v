@@ -32,12 +32,12 @@ def _exact_outputs(net, lb, ub, n, seed=0):
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_lp_cpu_matches_get_range(seed):
-    """lp_cpu LPs every dim and matches Star.get_range."""
+def test_lp_cpu_matches_bounds(seed):
+    """lp_cpu LPs every dim and matches Star.bounds."""
     S, _, _, _ = _star_with_constraints(seed)
     lb, ub = neuron_bounds(S, "lp_cpu")
     for i in range(S.dim):
-        gmin, gmax = S.get_range(i)
+        gmin, gmax = tuple(b[i] for b in S.bounds())
         assert lb[i, 0] == pytest.approx(gmin, abs=1e-6)
         assert ub[i, 0] == pytest.approx(gmax, abs=1e-6)
 
@@ -45,13 +45,13 @@ def test_lp_cpu_matches_get_range(seed):
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
 def test_lp_bounds_tighter_than_box_and_sound(seed):
     S, net, lb, ub = _star_with_constraints(seed)
-    lb_box, ub_box = S.estimate_ranges()
+    lb_box, ub_box = S.estimate_bounds()
     lb_lp, ub_lp = neuron_bounds(S, "lp_cpu")
     # tighter-or-equal to the box interval
-    assert np.all(lb_lp >= lb_box - 1e-7)
-    assert np.all(ub_lp <= ub_box + 1e-7)
+    assert np.all(lb_lp.reshape(-1) >= lb_box - 1e-7)
+    assert np.all(ub_lp.reshape(-1) <= ub_box + 1e-7)
     # and strictly tighter somewhere (C/d actually constrains the range)
-    assert np.any(lb_lp > lb_box + 1e-6) or np.any(ub_lp < ub_box - 1e-6)
+    assert np.any(lb_lp.reshape(-1) > lb_box + 1e-6) or np.any(ub_lp.reshape(-1) < ub_box - 1e-6)
     # sound: every exact output (a subset of [[S]]) is within the LP bounds
     Y = _exact_outputs(net, lb, ub, 400, seed)
     assert np.all(Y >= lb_lp.flatten() - 1e-6)

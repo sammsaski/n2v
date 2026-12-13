@@ -272,17 +272,11 @@ def softmax_star_approx(
     out: List[Star] = []
     for star in sets:
         if options.ranges == 'lp':
-            lo, hi = star.get_ranges(lp_solver=solver)
+            lo, hi = star._stored_ranges(lp_solver=solver)
             lo, hi = _outward_lp_ranges(lo, hi, star.V)
         else:
-            # estimate_ranges stores its result on the star; the input is
-            # left as it was
-            stored = star.state_lb, star.state_ub
-            lo, hi = star.estimate_ranges()
-            star.state_lb, star.state_ub = stored
-        lo, hi = widened(np.asarray(lo, dtype=np.float64).reshape(-1),
-                         np.asarray(hi, dtype=np.float64).reshape(-1),
-                         star.rounding_radius)
+            lo, hi = star._stored_estimate()
+        lo, hi = widened(lo, hi, star.rounding_radius)
         a_lb, a_ub = _bounds(lo, hi, shape, axis)
         out.append(Star.fresh_from_bounds(a_lb, a_ub))
     return out

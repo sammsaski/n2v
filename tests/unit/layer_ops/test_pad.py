@@ -140,7 +140,7 @@ class TestZeroPad2dStar:
 
         result = reach_layer(pad, [img_star], method='exact')
         out = result[0]
-        lb_out, ub_out = out.estimate_ranges()
+        lb_out, ub_out = out.estimate_bounds()
 
         # Reshape to (H, W, C) for checking
         lb_img = lb_out.reshape(4, 4, 1)
@@ -199,7 +199,7 @@ class TestZeroPad2dZono:
 
         result = reach_layer(pad, [img_zono], method='approx')
         out = result[0]
-        lb_out, ub_out = out.get_bounds()
+        lb_out, ub_out = out.bounds()
 
         # First row (padding) should be zero
         lb_img = lb_out.reshape(4, 4, 1)

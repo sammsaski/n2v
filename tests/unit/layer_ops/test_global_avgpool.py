@@ -47,7 +47,7 @@ class TestGlobalAvgPoolReach:
         assert out.width == 1
         assert out.num_channels == 2
 
-        lb_out, ub_out = out.estimate_ranges()
+        lb_out, ub_out = out.estimate_bounds()
         lb_out = lb_out.flatten()
         ub_out = ub_out.flatten()
         assert np.all(lb_out >= 2.0 - 1e-6)

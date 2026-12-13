@@ -363,94 +363,19 @@ class ImageStar(ReachableSet):
         shape = self.get_image_shape()
         return lb.reshape(shape), ub.reshape(shape)
 
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        The interval bounds as two columns (dim, 1), pixels in the stored
-        order (height, width, channel). Unlike estimate_bounds they are the
-        bounds of the stored set alone: the rounding radius is not added.
+    def _stored_estimate(self, rows=None) -> Tuple[np.ndarray, np.ndarray]:
+        """The interval bounds of the stored arrays, for the layer rules, as
+        two vectors with the pixels in the stored order (height, width,
+        channel): Star._stored_estimate on the flat star."""
+        return self.to_star()._stored_estimate(rows)
 
-        It answers as Star.estimate_ranges does: a set without a predicate
-        box gets its bounds by LP. The result is also kept on the set
-        (state_lb, state_ub).
-        """
-        flat = self.to_star()
-        lb, ub = flat.estimate_ranges()
-        self.state_lb, self.state_ub = flat.state_lb, flat.state_ub
-        return lb, ub
-
-    def estimate_range(self, index: int) -> Tuple[float, float]:
-        """
-        The interval bounds of one pixel (Star.estimate_range).
-
-        Args:
-            index: The pixel's place in the stored order, 0 to dim - 1
-
-        Returns:
-            (lower, upper)
-        """
-        return self.to_star().estimate_range(index)
-
-    def get_ranges(self, lp_solver: Optional[str] = None,
-                   parallel: bool = None,
-                   n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        The LP range of every pixel as two columns (dim, 1), pixels in the
-        stored order (height, width, channel). Answered by the flat star
-        (Star.get_ranges), and kept on the set (state_lb, state_ub).
-
-        Args:
-            lp_solver: LP solver to use
-            parallel: If True, use parallel LP solving (None = use global config)
-            n_workers: Number of workers (None = use global config)
-
-        Returns:
-            Tuple of (lb, ub) arrays, each shape (dim, 1)
-        """
-        lb, ub = self.to_star().get_ranges(lp_solver=lp_solver, parallel=parallel,
-                                           n_workers=n_workers)
-        self.state_lb, self.state_ub = lb, ub
-        return lb, ub
-
-    def get_range(self, h: int, w: int, c: int,
-                  lp_solver: Optional[str] = None) -> Tuple[float, float]:
-        """
-        The LP range of one pixel (Star.get_range on the flat star).
-
-        Args:
-            h: Height index
-            w: Width index
-            c: Channel index
-            lp_solver: LP solver to use
-
-        Returns:
-            (min, max), or (None, None) when an LP has no optimum
-        """
-        if h < 0 or h >= self.height:
-            raise ValueError(f"h={h} out of range [0, {self.height})")
-        if w < 0 or w >= self.width:
-            raise ValueError(f"w={w} out of range [0, {self.width})")
-        if c < 0 or c >= self.num_channels:
-            raise ValueError(f"c={c} out of range [0, {self.num_channels})")
-        index = (h * self.width + w) * self.num_channels + c
-        return self.to_star().get_range(index, lp_solver)
-
-    def get_range_flat(self, index: int,
-                       lp_solver: Optional[str] = None) -> Tuple[float, float]:
-        """
-        The LP range of one pixel, named by its place in the stored order.
-
-        Args:
-            index: Flattened index (0 to dim-1)
-            lp_solver: LP solver to use
-
-        Returns:
-            (min, max), or (None, None) when an LP has no optimum
-        """
-        h = index // (self.width * self.num_channels)
-        remainder = index % (self.width * self.num_channels)
-        w = remainder // self.num_channels
-        c = remainder % self.num_channels
-        return self.get_range(h, w, c, lp_solver)
+    def _stored_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
+                       n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
+        """The LP range of every pixel of the stored arrays, for the layer
+        rules, as two vectors in the stored order (height, width, channel):
+        Star._stored_ranges on the flat star."""
+        return self.to_star()._stored_ranges(lp_solver=lp_solver, parallel=parallel,
+                                             n_workers=n_workers)
 
     def _solve_lp_batch(
         self,

@@ -815,15 +815,15 @@ def test_rows_of_very_different_scales_are_solved_as_given(problem):
                    f"solve_lp_batch({solver}) {problem} objective {k}")
     star = Star(np.hstack([np.zeros((n, 1)), np.eye(n)]), A, b.reshape(-1, 1))
     for solver in (None, "highs-ds"):
-        lo, hi = star.get_ranges(lp_solver=solver)
+        lo, hi = star._stored_ranges(lp_solver=solver)
         for i in range(n):
             what = f"Star({solver}) {problem} entry {i}"
-            _check(lo[i, 0], exact[i, True], True, f"get_ranges {what}")
-            _check(hi[i, 0], exact[i, False], False, f"get_ranges {what}")
-            _check(star.get_min(i, solver), exact[i, True], True,
-                   f"get_min {what}")
-            _check(star.get_max(i, solver), exact[i, False], False,
-                   f"get_max {what}")
+            _check(lo[i], exact[i, True], True, f"_stored_ranges {what}")
+            _check(hi[i], exact[i, False], False, f"_stored_ranges {what}")
+            _check(star._stored_min(i, solver), exact[i, True], True,
+                   f"_stored_min {what}")
+            _check(star._stored_max(i, solver), exact[i, False], False,
+                   f"_stored_max {what}")
     boxed, empty = star.with_finite_predicate_box()
     assert not empty, problem
     for i in range(n):
@@ -875,7 +875,7 @@ def test_a_row_too_wide_for_the_solver_is_not_answered_without_a_box():
         assert values == [None] * 6, (solver, values)
     star = Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), A, b.reshape(-1, 1))
     for solver in (None, "highs-ds"):
-        lo, hi = star.get_ranges(lp_solver=solver)
+        lo, hi = star._stored_ranges(lp_solver=solver)
         assert np.all(lo == -np.inf) and np.all(hi == np.inf), (solver, lo, hi)
     with pytest.raises(ValueError, match="no trustworthy finite predicate box"):
         star.with_finite_predicate_box()

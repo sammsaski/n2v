@@ -24,9 +24,9 @@ class TestOctatope:
         pytest.assert_octatope_valid(octatope)
 
         # Check bounds are preserved
-        computed_lb, computed_ub = octatope.get_ranges(solver='lp')
-        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = octatope.bounds()
+        np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub.reshape(-1), atol=1e-6)
 
     def test_affine_map(self, simple_octatope):
         """Test affine transformation."""
@@ -40,20 +40,20 @@ class TestOctatope:
         assert result.nVar == simple_octatope.nVar
         pytest.assert_octatope_valid(result)
 
-    def test_estimate_ranges(self, simple_octatope):
+    def test_estimate_bounds(self, simple_octatope):
         """Test range estimation."""
-        lb, ub = simple_octatope.estimate_ranges()
+        lb, ub = simple_octatope.estimate_bounds()
 
-        assert lb.shape == (simple_octatope.dim, 1)
-        assert ub.shape == (simple_octatope.dim, 1)
+        assert lb.shape == (simple_octatope.dim,)
+        assert ub.shape == (simple_octatope.dim,)
         assert np.all(lb <= ub)
 
-    def test_get_bounds(self, simple_octatope):
+    def test_bounds(self, simple_octatope):
         """Test bounds computation."""
-        lb, ub = simple_octatope.get_bounds(solver='lp')
+        lb, ub = simple_octatope.bounds()
 
-        assert lb.shape == (simple_octatope.dim, 1)
-        assert ub.shape == (simple_octatope.dim, 1)
+        assert lb.shape == (simple_octatope.dim,)
+        assert ub.shape == (simple_octatope.dim,)
         assert np.all(lb <= ub)
 
     def test_identity_transformation(self):
@@ -67,9 +67,9 @@ class TestOctatope:
         b = np.zeros((2, 1))
         result = octatope.affine_map(W, b)
 
-        result_lb, result_ub = result.estimate_ranges()
-        np.testing.assert_allclose(result_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(result_ub, ub, atol=1e-6)
+        result_lb, result_ub = result.estimate_bounds()
+        np.testing.assert_allclose(result_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(result_ub, ub.reshape(-1), atol=1e-6)
 
     def test_translation(self):
         """Test pure translation."""
@@ -82,12 +82,12 @@ class TestOctatope:
         b = np.array([[2.0], [3.0]])
         result = octatope.affine_map(W, b)
 
-        result_lb, result_ub = result.estimate_ranges()
+        result_lb, result_ub = result.estimate_bounds()
         expected_lb = np.array([[2.0], [3.0]])
         expected_ub = np.array([[3.0], [4.0]])
 
-        np.testing.assert_allclose(result_lb, expected_lb, atol=1e-6)
-        np.testing.assert_allclose(result_ub, expected_ub, atol=1e-6)
+        np.testing.assert_allclose(result_lb, expected_lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(result_ub, expected_ub.reshape(-1), atol=1e-6)
 
     def test_scaling(self):
         """Test scaling transformation."""
@@ -99,12 +99,12 @@ class TestOctatope:
         W = np.eye(2) * 2
         result = octatope.affine_map(W)
 
-        result_lb, result_ub = result.estimate_ranges()
+        result_lb, result_ub = result.estimate_bounds()
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[2.0], [2.0]])
 
-        np.testing.assert_allclose(result_lb, expected_lb, atol=1e-6)
-        np.testing.assert_allclose(result_ub, expected_ub, atol=1e-6)
+        np.testing.assert_allclose(result_lb, expected_lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(result_ub, expected_ub.reshape(-1), atol=1e-6)
 
     def test_dimension_reduction(self):
         """Test dimension reduction."""
@@ -118,7 +118,7 @@ class TestOctatope:
         result = octatope.affine_map(W)
 
         assert result.dim == 2
-        result_lb, result_ub = result.estimate_ranges()
+        result_lb, result_ub = result.estimate_bounds()
 
         # First dimension: [0, 1]
         # Second dimension: [0, 2] (sum of two [0, 1] ranges)
@@ -143,7 +143,7 @@ class TestOctatope:
 
     def test_octatope_to_box_conversion(self, simple_octatope):
         """Test conversion to Box."""
-        box = simple_octatope.get_box()
+        box = Box(*simple_octatope.bounds())
 
         assert box.dim == simple_octatope.dim
         assert np.all(box.lb <= box.ub)
@@ -166,10 +166,10 @@ class TestOctatope:
         ub = np.array([[1.0], [2.0]])
         octatope = Octatope.from_bounds(lb, ub)
 
-        lb_computed, ub_computed = octatope.get_bounds(solver='lp')
+        lb_computed, ub_computed = octatope.bounds()
 
-        assert np.allclose(lb_computed, lb, atol=1e-6)
-        assert np.allclose(ub_computed, ub, atol=1e-6)
+        assert np.allclose(lb_computed, lb.reshape(-1), atol=1e-6)
+        assert np.allclose(ub_computed, ub.reshape(-1), atol=1e-6)
 
     def test_exact_affine_transformed(self):
         """Test exact bounds after affine transformation."""
@@ -181,13 +181,13 @@ class TestOctatope:
         W = np.eye(2) * 2
         octatope_transformed = octatope.affine_map(W)
 
-        lb_computed, ub_computed = octatope_transformed.get_bounds(solver='lp')
+        lb_computed, ub_computed = octatope_transformed.bounds()
 
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[2.0], [2.0]])
 
-        assert np.allclose(lb_computed, expected_lb, atol=1e-6)
-        assert np.allclose(ub_computed, expected_ub, atol=1e-6)
+        assert np.allclose(lb_computed, expected_lb.reshape(-1), atol=1e-6)
+        assert np.allclose(ub_computed, expected_ub.reshape(-1), atol=1e-6)
 
     def test_exact_dimension_reduction(self):
         """Test exact bounds after dimension reduction."""
@@ -200,13 +200,13 @@ class TestOctatope:
                       [0.0, 1.0, 1.0]])
         octatope_projected = octatope.affine_map(W)
 
-        lb_computed, ub_computed = octatope_projected.get_bounds(solver='lp')
+        lb_computed, ub_computed = octatope_projected.bounds()
 
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[1.0], [2.0]])
 
-        assert np.allclose(lb_computed, expected_lb, atol=1e-6)
-        assert np.allclose(ub_computed, expected_ub, atol=1e-6)
+        assert np.allclose(lb_computed, expected_lb.reshape(-1), atol=1e-6)
+        assert np.allclose(ub_computed, expected_ub.reshape(-1), atol=1e-6)
 
     def test_exact_vs_estimate(self):
         """Verify exact bounds are tighter or equal to estimates."""
@@ -219,8 +219,8 @@ class TestOctatope:
                       [0.0, 1.0, 0.5]])
         octatope_transformed = octatope.affine_map(W)
 
-        lb_exact, ub_exact = octatope_transformed.get_bounds(solver='lp')
-        lb_estimate, ub_estimate = octatope_transformed.estimate_ranges()
+        lb_exact, ub_exact = octatope_transformed.bounds()
+        lb_estimate, ub_estimate = octatope_transformed.estimate_bounds()
 
         # Exact should be contained in estimate
         assert np.all(lb_exact >= lb_estimate - 1e-6)
@@ -234,8 +234,8 @@ class TestOctatope:
         hexatope = Hexatope.from_bounds(lb, ub)
         octatope = Octatope.from_bounds(lb, ub)
 
-        lb_hex, ub_hex = hexatope.get_bounds(solver='lp')
-        lb_oct, ub_oct = octatope.get_bounds(solver='lp')
+        lb_hex, ub_hex = hexatope.bounds()
+        lb_oct, ub_oct = octatope.bounds()
 
         assert np.allclose(lb_hex, lb_oct, atol=1e-6)
         assert np.allclose(ub_hex, ub_oct, atol=1e-6)
@@ -378,9 +378,9 @@ class TestOctatope:
         assert octatope.dim == 1
         assert octatope.nVar == 1
 
-        computed_lb, computed_ub = octatope.get_bounds(solver='lp')
-        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = octatope.bounds()
+        np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub.reshape(-1), atol=1e-6)
 
     def test_from_bounds_mismatched_dimensions(self):
         """Test that mismatched dimensions raise error."""
@@ -427,8 +427,8 @@ class TestOctatope:
         star = octatope.to_star()
 
         # Star should represent similar region
-        star_lb, star_ub = star.get_ranges()
-        oct_lb, oct_ub = octatope.get_bounds(solver='lp')
+        star_lb, star_ub = star.bounds()
+        oct_lb, oct_ub = octatope.bounds()
 
         # Bounds should be close (Star may be looser)
         np.testing.assert_allclose(star_lb, oct_lb, atol=1e-3)
@@ -445,9 +445,9 @@ class TestOctatope:
         octatope = Octatope.from_bounds(lb, ub)
 
         # Should handle large values
-        computed_lb, computed_ub = octatope.get_bounds(solver='lp')
-        assert np.all(computed_lb >= lb - 1e-3)
-        assert np.all(computed_ub <= ub + 1e-3)
+        computed_lb, computed_ub = octatope.bounds()
+        assert np.all(computed_lb >= lb.reshape(-1) - 1e-3)
+        assert np.all(computed_ub <= ub.reshape(-1) + 1e-3)
 
     def test_small_bounds(self):
         """Test with very small bound ranges."""
@@ -456,9 +456,9 @@ class TestOctatope:
         octatope = Octatope.from_bounds(lb, ub)
 
         # Should handle small values
-        computed_lb, computed_ub = octatope.get_bounds(solver='lp')
+        computed_lb, computed_ub = octatope.bounds()
         assert np.all(computed_lb >= -1e-5)
-        assert np.all(computed_ub <= ub + 1e-5)
+        assert np.all(computed_ub <= ub.reshape(-1) + 1e-5)
 
     def test_negative_bounds(self):
         """Test with negative bounds."""
@@ -466,18 +466,18 @@ class TestOctatope:
         ub = np.array([[-1.0], [0.0]])
         octatope = Octatope.from_bounds(lb, ub)
 
-        computed_lb, computed_ub = octatope.get_bounds(solver='lp')
-        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = octatope.bounds()
+        np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub.reshape(-1), atol=1e-6)
 
-    def test_get_bounds_mcf_vs_lp(self):
+    def test_stored_ranges_mcf_vs_lp(self):
         """Test that MCF and LP solvers give same bounds."""
         lb = np.array([[0.0], [0.0], [0.0]])
         ub = np.array([[1.0], [2.0], [3.0]])
         octatope = Octatope.from_bounds(lb, ub)
 
-        bounds_mcf = octatope.get_bounds(solver='mcf')
-        bounds_lp = octatope.get_bounds(solver='lp')
+        bounds_mcf = octatope._stored_ranges('mcf')
+        bounds_lp = octatope.bounds()
 
         np.testing.assert_allclose(bounds_mcf[0], bounds_lp[0], atol=1e-5)
         np.testing.assert_allclose(bounds_mcf[1], bounds_lp[1], atol=1e-5)
@@ -695,7 +695,7 @@ class TestOctatope:
         assert oct_result.contains(np.array([1.4, 0.9]))
 
         # Verify optimization respects constraints
-        lb_result, ub_result = oct_result.get_ranges(solver='lp')
+        lb_result, ub_result = oct_result.bounds()
 
         # Check tightening occurred
         assert ub_result[0] <= 2.0
@@ -727,7 +727,7 @@ class TestOctatope:
         assert result.contains(np.array([0.2, 0.2]))
 
         # Verify bounds are tightened
-        lb_result, ub_result = result.get_ranges(solver='lp')
+        lb_result, ub_result = result.bounds()
         assert ub_result[0] <= 1.0  # Should be tightened
         assert ub_result[1] <= 1.0  # Should be tightened
 
@@ -773,8 +773,8 @@ class TestUTVPIBoundingBoxCorrectness:
         o_int = o.intersect_half_space(H, g)
 
         # Verify ranges are tighter than original
-        lb_int, ub_int = o_int.get_ranges(solver='lp')
-        lb_orig, ub_orig = o.get_ranges(solver='lp')
+        lb_int, ub_int = o_int.bounds()
+        lb_orig, ub_orig = o.bounds()
 
         assert np.all(lb_int >= lb_orig - 1e-6)
         assert np.all(ub_int <= ub_orig + 1e-6)
@@ -791,13 +791,13 @@ class TestUTVPIBoundingBoxCorrectness:
         g = np.array([[1.0]])
         o_int = o.intersect_half_space(H, g)
 
-        lb_int, ub_int = o_int.get_ranges(solver='lp')
+        lb_int, ub_int = o_int.bounds()
 
         # Each variable should still have lb >= 0
         assert np.all(lb_int >= -1e-6)
         # Each variable should have ub <= 1.0 (since x0+x1<=1 and both >= 0)
-        assert ub_int[0, 0] <= 1.0 + 1e-6
-        assert ub_int[1, 0] <= 1.0 + 1e-6
+        assert ub_int[0] <= 1.0 + 1e-6
+        assert ub_int[1] <= 1.0 + 1e-6
 
     def test_bounding_box_two_variable_bounds(self):
         """Test that two-variable (cross) bounds are correctly computed."""
@@ -816,8 +816,8 @@ class TestUTVPIBoundingBoxCorrectness:
         # Point (0.5, 0.5) should be outside (2*0.5 + 0.5 = 1.5 > 1.0)
         # But since we over-approximate, it might still be in the octatope
         # Just verify the bounds are tightened
-        lb_int, ub_int = o_int.get_ranges(solver='lp')
-        assert ub_int[0, 0] <= 0.5 + 1e-6  # x0 <= 0.5 since 2*x0 <= 1
+        lb_int, ub_int = o_int.bounds()
+        assert ub_int[0] <= 0.5 + 1e-6  # x0 <= 0.5 since 2*x0 <= 1
 
     def test_bounding_box_soundness_with_samples(self):
         """Test that the bounding box is sound: all feasible points are contained."""

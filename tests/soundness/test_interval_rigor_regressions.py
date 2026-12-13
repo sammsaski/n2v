@@ -1,7 +1,7 @@
 """Regressions for the interval enclosures of Star / ImageStar / Zono.
 
-  * Every interval bound (``estimate_ranges``, ``estimate_range``,
-    ``Zono.get_bounds`` / ``get_box`` / ``get_ranges`` / ``get_range``)
+  * Every interval bound (``_stored_estimate``, ``_stored_estimate``,
+    ``Zono.bounds`` / ``bounds`` / ``_stored_ranges`` / ``_stored_range``)
     encloses the exact rational interval, including infinite predicate boxes
     (no ``0 * inf = NaN``) and products that underflow.
   * Each direction is charged only for the rounding of the terms it sums, so
@@ -10,7 +10,7 @@
     crossing and split exact reach into 2^n stars).
   * ``Zono.order_reduction_box`` rounds its interval-hull radius outward, so
     the reduced Zono contains the original.
-  * ``estimate_ranges`` keeps its temporaries bounded (it runs on every ReLU
+  * ``_stored_estimate`` keeps its temporaries bounded (it runs on every ReLU
     layer; the full-size slack temporaries cost ~5x the generator matrix).
   * A Star / ImageStar built without C/d stores a ``(0, nVar)`` constraint
     matrix, so reach and ``verify_specification`` can stack rows onto it.
@@ -126,23 +126,23 @@ def test_star_and_imagestar_interval_encloses_exact(kind):
         n, dim = G.shape[1], G.shape[0]
         elo, ehi = _exact_interval(c, G, lb, ub)
         S = Star(V, np.zeros((0, n)), np.zeros((0, 1)), lb, ub)
-        flo, fhi = S.estimate_ranges()
+        flo, fhi = S._stored_estimate()
         _assert_encloses(flo, fhi, elo, ehi, (kind, t, "Star"))
-        single = [S.estimate_range(i) for i in range(dim)]
+        single = [tuple(float(b[0]) for b in S._stored_estimate([i])) for i in range(dim)]
         _assert_encloses([a for a, _ in single], [b for _, b in single],
-                         elo, ehi, (kind, t, "Star.estimate_range"))
+                         elo, ehi, (kind, t, "Star._stored_estimate"))
         I = ImageStar(V.reshape(1, 1, dim, n + 1), np.zeros((0, n)),
                       np.zeros((0, 1)), lb, ub)
-        flo, fhi = I.estimate_ranges()
+        flo, fhi = I._stored_estimate()
         _assert_encloses(flo, fhi, elo, ehi, (kind, t, "ImageStar"))
-        single = [I.estimate_range(i) for i in range(dim)]
+        single = [tuple(float(b[0]) for b in I._stored_estimate([i])) for i in range(dim)]
         _assert_encloses([a for a, _ in single], [b for _, b in single],
-                         elo, ehi, (kind, t, "ImageStar.estimate_range"))
+                         elo, ehi, (kind, t, "ImageStar._stored_estimate"))
 
 
-def test_zono_bounds_box_ranges_enclose_exact():
-    """get_box / get_ranges / get_range used to skip the outward rounding
-    that get_bounds had (they feed the trig and pow reach)."""
+def test_zono_bounds_enclose_exact():
+    """The bounds of the stored arrays used to skip the outward rounding
+    (they feed the trig and pow reach)."""
     rng = np.random.default_rng(5)
     cases = [_random_case(rng, "unit") for _ in range(60)]
     cases += [(c, G, lb, ub) for c, G, lb, ub in _special_rows()
@@ -151,13 +151,9 @@ def test_zono_bounds_box_ranges_enclose_exact():
         n = G.shape[1]
         elo, ehi = _exact_interval(c, G, -np.ones(n), np.ones(n))
         Z = Zono(c.reshape(-1, 1), G)
-        _assert_encloses(*Z.get_bounds(), elo, ehi, (t, "get_bounds"))
-        box = Z.get_box()
-        _assert_encloses(box.lb, box.ub, elo, ehi, (t, "get_box"))
-        _assert_encloses(*Z.get_ranges(), elo, ehi, (t, "get_ranges"))
-        single = [Z.get_range(i) for i in range(G.shape[0])]
-        _assert_encloses([a for a, _ in single], [b for _, b in single],
-                         elo, ehi, (t, "get_range"))
+        _assert_encloses(*Z.bounds(), elo, ehi, (t, "bounds"))
+        _assert_encloses(*Z.estimate_bounds(), elo, ehi, (t, "estimate_bounds"))
+        _assert_encloses(*Z._stored_bounds(), elo, ehi, (t, "_stored_bounds"))
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -186,14 +182,14 @@ def test_unbounded_predicate_does_not_poison_bounded_rows():
     V = np.array([[0.5, 1.0, 0.0], [0.0, 0.0, 2.0]])
     lb, ub = np.array([-1.0, -np.inf]), np.array([1.0, np.inf])
     S = Star(V, np.zeros((0, 2)), np.zeros((0, 1)), lb, ub)
-    assert S.estimate_range(0) == (-0.5, 1.5)
-    assert S.estimate_range(1) == (-np.inf, np.inf)
+    assert tuple(float(b[0]) for b in S._stored_estimate([0])) == (-0.5, 1.5)
+    assert tuple(float(b[0]) for b in S._stored_estimate([1])) == (-np.inf, np.inf)
     I = ImageStar(V.reshape(1, 1, 2, 3), np.zeros((0, 2)), np.zeros((0, 1)),
                   lb, ub)
-    ilb, iub = I.estimate_ranges()
+    ilb, iub = I._stored_estimate()
     np.testing.assert_array_equal(ilb.ravel(), [-0.5, -np.inf])
     np.testing.assert_array_equal(iub.ravel(), [1.5, np.inf])
-    assert I.estimate_range(0) == (-0.5, 1.5)
+    assert tuple(float(b[0]) for b in I._stored_estimate([0])) == (-0.5, 1.5)
 
 
 # ---------------------------------------------------------------------------
@@ -205,21 +201,21 @@ def test_unit_box_star_bounds_are_exact():
     must come back as exactly 0 and 1 (a -1e-15 lower bound made every ReLU
     on it crossing)."""
     S = Star.from_bounds(np.zeros((6, 1)), np.ones((6, 1)))
-    lb, ub = S.estimate_ranges()
-    np.testing.assert_array_equal(lb, np.zeros((6, 1)))
-    np.testing.assert_array_equal(ub, np.ones((6, 1)))
+    lb, ub = S._stored_estimate()
+    np.testing.assert_array_equal(lb, np.zeros(6))
+    np.testing.assert_array_equal(ub, np.ones(6))
     lo = np.array([-1.0, 0.0, -2.0, 0.0, -0.75])
     hi = np.array([0.0, 1.0, 0.0, 3.0, 0.25])
-    lb, ub = Box(lo, hi).to_star().estimate_ranges()
+    lb, ub = Box(lo, hi).to_star()._stored_estimate()
     np.testing.assert_array_equal(lb.ravel(), lo)
     np.testing.assert_array_equal(ub.ravel(), hi)
     I = ImageStar.from_bounds(np.zeros((2, 2, 1)), np.ones((2, 2, 1)), 2, 2, 1)
-    lb, ub = I.estimate_ranges()
-    np.testing.assert_array_equal(lb, np.zeros((4, 1)))
-    np.testing.assert_array_equal(ub, np.ones((4, 1)))
-    z_lb, z_ub = Zono.from_bounds(np.zeros(3), np.ones(3)).get_bounds()
-    np.testing.assert_array_equal(z_lb, np.zeros((3, 1)))
-    np.testing.assert_array_equal(z_ub, np.ones((3, 1)))
+    lb, ub = I._stored_estimate()
+    np.testing.assert_array_equal(lb, np.zeros(4))
+    np.testing.assert_array_equal(ub, np.ones(4))
+    z_lb, z_ub = Zono.from_bounds(np.zeros(3), np.ones(3)).bounds()
+    np.testing.assert_array_equal(z_lb, np.zeros(3))
+    np.testing.assert_array_equal(z_ub, np.ones(3))
 
 
 def test_each_direction_charged_only_for_its_own_terms():
@@ -231,11 +227,11 @@ def test_each_direction_charged_only_for_its_own_terms():
                   [0.0, 0.0, 0.0, 1.0]])      # identity on a relax variable
     ub_pred = np.array([0.3, 0.9, 0.7])
     S = Star(V, np.zeros((0, 3)), np.zeros((0, 1)), np.zeros(3), ub_pred)
-    lb, ub = S.estimate_ranges()
+    lb, ub = S._stored_estimate()
     np.testing.assert_array_equal(lb.ravel(), [0.0, 0.25, 0.0])
-    assert ub[0, 0] > 0.3 * 0.3 + 0.7 * 0.9          # inflated upward only
-    assert ub[0, 0] - (0.3 * 0.3 + 0.7 * 0.9) < 1e-14
-    assert ub[1, 0] == 0.25 and 0.7 <= ub[2, 0] < 0.7 + 1e-14
+    assert ub[0] > 0.3 * 0.3 + 0.7 * 0.9          # inflated upward only
+    assert ub[0] - (0.3 * 0.3 + 0.7 * 0.9) < 1e-14
+    assert ub[1] == 0.25 and 0.7 <= ub[2] < 0.7 + 1e-14
 
 
 def test_relu_on_nonneg_box_is_one_star_in_approx_reach():
@@ -251,7 +247,7 @@ def test_relu_on_nonneg_box_is_one_star_in_approx_reach():
 # Bounded temporaries
 # ---------------------------------------------------------------------------
 
-def test_estimate_ranges_temporaries_are_bounded():
+def test_stored_estimate_temporaries_are_bounded():
     rng = np.random.default_rng(0)
     h, w, ch, n = 16, 16, 32, 2047
     V = rng.standard_normal((h, w, ch, n + 1))
@@ -262,7 +258,7 @@ def test_estimate_ranges_temporaries_are_bounded():
     for X in (I, S):
         tracemalloc.start()
         try:
-            flo, fhi = X.estimate_ranges()
+            flo, fhi = X._stored_estimate()
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
@@ -285,7 +281,7 @@ def test_transposed_imagestar_basis_matches_contiguous():
     I = ImageStar(V, np.zeros((0, 8)), np.zeros((0, 1)), lb, ub)
     J = ImageStar(np.ascontiguousarray(V), np.zeros((0, 8)),
                   np.zeros((0, 1)), lb, ub)
-    for a, b in zip(I.estimate_ranges(), J.estimate_ranges()):
+    for a, b in zip(I._stored_estimate(), J._stored_estimate()):
         np.testing.assert_array_equal(a, b)
 
 

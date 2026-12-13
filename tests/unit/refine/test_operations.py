@@ -61,9 +61,9 @@ def test_split_returns_two_children_fixing_one_neuron(seed):
     S_out, meta = relaxed_reach(S_in, layers, bound_mode="box")
     # a spec whose unsafe region overlaps the output range, so the node is not
     # pruned and a faithful witness exists.
-    lb_o, ub_o = S_out.get_ranges()
+    lb_o, ub_o = S_out.bounds()
     G = np.zeros((1, S_out.dim)); G[0, 0] = 1.0          # unsafe := { y0 <= mid }
-    g = np.array([0.5 * (lb_o[0, 0] + ub_o[0, 0])])
+    g = np.array([0.5 * (lb_o[0] + ub_o[0])])
     spec = LinearSpec(G, g)
 
     res = violation_lp(S_out, spec, include_Cd=True)
@@ -99,9 +99,9 @@ def test_split_wave_fallback_reach_forwards_gpu_iters(monkeypatch):
 
     _, layers, S_in, _, _ = _problem(0)
     root, _ = relaxed_reach(S_in, layers, bound_mode="box")
-    lb_o, ub_o = root.get_ranges()
+    lb_o, ub_o = root.bounds()
     G = np.zeros((1, root.dim)); G[0, 0] = 1.0           # unsafe := { y0 <= mid }
-    spec = LinearSpec(G, np.array([0.5 * (lb_o[0, 0] + ub_o[0, 0])]))
+    spec = LinearSpec(G, np.array([0.5 * (lb_o[0] + ub_o[0])]))
     alpha, t = violation_lp(root, spec, include_Cd=True)
     wit = make_witness(root, spec, alpha, t, "faithful")
 
@@ -192,10 +192,10 @@ def test_pin_rows_match_forced_phase_reach():
 def test_verify_refine_certifies_disjoint_spec_unsat(seed):
     net, layers, S_in, _, _ = _problem(seed)
     S_out, _ = relaxed_reach(S_in, layers, bound_mode="box")
-    lb_o, ub_o = S_out.get_ranges()
+    lb_o, ub_o = S_out.bounds()
     # unsafe region far below the reachable range on dim 0 -> provably disjoint
     G = np.zeros((1, S_out.dim)); G[0, 0] = 1.0
-    g = np.array([lb_o[0, 0] - 10.0])
+    g = np.array([lb_o[0] - 10.0])
     spec = LinearSpec(G, g)
     res = verify_refine(S_in, net, spec, FaithfulSelector(), layers=layers,
                         node_budget=1, **CPU_CONFIG)

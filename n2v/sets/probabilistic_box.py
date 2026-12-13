@@ -204,18 +204,6 @@ class ProbabilisticBox:
         """The same as bounds(): the bounds of a box need no estimate."""
         return self._box.estimate_bounds()
 
-    def get_range(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds as two new columns (n, 1). An older name of bounds()."""
-        return self._box.get_range()
-
-    def get_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds as two new columns (n, 1). An older name of bounds()."""
-        return self._box.get_ranges()
-
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds as two new columns (n, 1). An older name of estimate_bounds()."""
-        return self._box.estimate_ranges()
-
     def contains(self, points: np.ndarray, *, tol: float = 0.0) -> Union[bool, np.ndarray]:
         """
         Whether points lie in the box. The statement of the box is about

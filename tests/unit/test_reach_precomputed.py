@@ -50,7 +50,7 @@ class TestReachWithPrecomputeBounds:
         n_samples = 500
         samples = lb + (ub - lb) * np.random.rand(3, n_samples)
 
-        out_lb, out_ub = result[0].estimate_ranges()
+        out_lb, out_ub = result[0].estimate_bounds()
 
         for i in range(n_samples):
             x = torch.tensor(samples[:, i:i+1].T, dtype=torch.float32)
@@ -73,8 +73,8 @@ class TestReachWithPrecomputeBounds:
             model, input_set, method='approx', precompute_bounds=False
         )
 
-        lb_d, ub_d = result_default[0].estimate_ranges()
-        lb_f, ub_f = result_false[0].estimate_ranges()
+        lb_d, ub_d = result_default[0].estimate_bounds()
+        lb_f, ub_f = result_false[0].estimate_bounds()
         np.testing.assert_allclose(lb_d, lb_f, atol=1e-10)
         np.testing.assert_allclose(ub_d, ub_f, atol=1e-10)
 

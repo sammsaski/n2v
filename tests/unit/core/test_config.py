@@ -260,10 +260,10 @@ def _box_image_star(dim):
     (20, 8, [8]),       # from 20 on: the configured count
     (12, 3, [3]),       # never more than configured
 ])
-@pytest.mark.parametrize("query", ["get_ranges", "bounds"])
-def test_get_ranges_follows_the_settings(make_set, dim, n_workers, pools,
+@pytest.mark.parametrize("query", ["_stored_ranges", "bounds"])
+def test_stored_ranges_follows_the_settings(make_set, dim, n_workers, pools,
                                          query, thread_pools):
-    """`get_ranges()` with `parallel=None`, and `bounds()`, build a
+    """`_stored_ranges()` with `parallel=None`, and `bounds()`, build a
     thread pool exactly when `should_use_parallel(dim)` is true, with
     `get_n_workers(dim)` workers, and the ranges are those of the box
     either way."""
@@ -276,13 +276,13 @@ def test_get_ranges_follows_the_settings(make_set, dim, n_workers, pools,
 
 @pytest.mark.parametrize("make_set", [_box_star, _box_image_star],
                          ids=["Star", "ImageStar"])
-def test_get_ranges_with_parallel_lp_on_uses_threads_below_the_threshold(
+def test_stored_ranges_with_parallel_lp_on_uses_threads_below_the_threshold(
         make_set, thread_pools):
     """With ``parallel_lp`` on, a set below the threshold is solved on
     threads as well, with the cap of 2 workers for fewer than 10
     dimensions."""
     set_parallel(True, n_workers=8)
-    make_set(5).get_ranges()
+    make_set(5)._stored_ranges()
     assert thread_pools == [2]
 
 

@@ -41,7 +41,7 @@ class TestZonoMatMul:
         result = zono.affine_map(W.T)
 
         # Get bounds of the output zonotope
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result.bounds()
 
         # Sample from input zonotope and transform
         n_samples = 500
@@ -49,8 +49,8 @@ class TestZonoMatMul:
             alpha = np.random.uniform(-1, 1, size=(V.shape[1], 1))
             x = c + V @ alpha  # point in input zono
             y = W.T @ x  # apply W^T (column-vector matmul)
-            assert np.all(y >= result_lb - 1e-10), f"Sample below lb: {y.T} < {result_lb.T}"
-            assert np.all(y <= result_ub + 1e-10), f"Sample above ub: {y.T} > {result_ub.T}"
+            assert np.all(y.reshape(-1) >= result_lb - 1e-10), f"Sample below lb: {y.T} < {result_lb.T}"
+            assert np.all(y.reshape(-1) <= result_ub + 1e-10), f"Sample above ub: {y.T} > {result_ub.T}"
 
     def test_scaling_weight(self):
         """MatMul with a diagonal scaling weight should scale center and generators."""

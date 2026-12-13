@@ -221,7 +221,7 @@ def _entry_ranges(I: Star, lp_solver: Optional[str]):
     ubs = np.zeros(N)
     estimate = None
     for i in range(N):
-        lo, hi = I.get_range(i, solver)
+        lo, hi = I._stored_range(i, solver)
         if lo is None or hi is None:
             if estimate is None:
                 estimate = I.estimate_bounds()

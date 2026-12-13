@@ -191,7 +191,7 @@ class TestPipelineSoundness:
         img = ImageStar.from_bounds(hwc, hwc, height=H, width=W,
                                     num_channels=C)
         out = self._reach(conv, gemm, img)
-        lo, hi = out.estimate_ranges()
+        lo, hi = out.estimate_bounds()
         lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
         with torch.no_grad():
             y = forward(torch.tensor(chw[np.newaxis],
@@ -206,7 +206,7 @@ class TestPipelineSoundness:
         img = ImageStar.from_bounds(lb, ub, height=H, width=W,
                                     num_channels=C)
         out = self._reach(conv, gemm, img)
-        lo, hi = out.estimate_ranges()
+        lo, hi = out.estimate_bounds()
         lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
         rng = np.random.default_rng(3)
         for _ in range(200):

@@ -1,4 +1,4 @@
-"""Bounds that are not moved outward: range queries, the cache they leave,
+"""Bounds that are not moved outward: range queries, pooling behind them,
 Softmax, the Hexatope and Octatope split bounds, a Star without a finite
 predicate box, and the slope product of LeakyReLU.
 
@@ -18,11 +18,10 @@ The sections, each with the registry rows it marks (``DEFECTS.md``):
 
 1. The LP range queries of a Star and an ImageStar add the centre to the LP
    optimum by round-to-nearest, so a bound can lie inside the exact range
-   (SET-5). The interval queries ``estimate_ranges`` and ``estimate_range``
-   round outward and are the neighbours.
-2. ``ImageStar.get_ranges`` stores those unpadded ranges in ``state_lb`` and
-   ``state_ub``, and MaxPool2d reads them instead of computing its own
-   (POOL-5); a false UNSAT behind a Linear layer with weight 2**60.
+   (SET-5). The interval query ``_stored_estimate``
+   rounds outward and is the neighbour.
+2. MaxPool2d, ReLU and LeakyReLU on an image whose unpadded LP ranges round
+   inward (POOL-5); a false UNSAT behind a Linear layer with weight 2**60.
 3. Softmax followed by an affine layer whose terms cancel: the unrounded
    Softmax bound gives a false UNSAT on every entry point (ROUND-6).
 4. Hexatope and Octatope ReLU pieces whose new rows come from LP solves: a
@@ -271,58 +270,43 @@ _IMAGE_FAMILIES = {
 }
 
 
-def _box_query(s):
-    box = s.get_box()
-    return box.lb, box.ub
-
-
 _STAR_QUERIES = {
-    "get_ranges": lambda s: s.get_ranges(),
-    "get_ranges_batch": lambda s: s.get_ranges(parallel=False),
-    "get_ranges_parallel": lambda s: s.get_ranges(parallel=True, n_workers=2),
-    "get_range": lambda s: tuple(zip(*[s.get_range(i) for i in range(s.dim)])),
-    "get_min_get_max": lambda s: ([s.get_min(i) for i in range(s.dim)],
-                                  [s.get_max(i) for i in range(s.dim)]),
-    "get_box": _box_query,
+    "_stored_ranges": lambda s: s._stored_ranges(),
+    "_stored_ranges_batch": lambda s: s._stored_ranges(parallel=False),
+    "_stored_ranges_parallel": lambda s: s._stored_ranges(parallel=True, n_workers=2),
+    "_stored_range": lambda s: tuple(zip(*[s._stored_range(i) for i in range(s.dim)])),
+    "_stored_min_stored_max": lambda s: ([s._stored_min(i) for i in range(s.dim)],
+                                         [s._stored_max(i) for i in range(s.dim)]),
     "bounds": lambda s: s.bounds(),
-    "estimate_ranges": lambda s: s.estimate_ranges(),
-    "estimate_range": lambda s: tuple(zip(*[s.estimate_range(i)
-                                            for i in range(s.dim)])),
+    "_stored_estimate": lambda s: s._stored_estimate(),
+    "_stored_estimate_rows": lambda s: tuple(zip(*[
+        tuple(float(b[0]) for b in s._stored_estimate([i])) for i in range(s.dim)])),
 }
 
-
-def _image_get_range(s):
-    """``get_range(h, w, c)`` in the stored (height, width, channel) order."""
-    return tuple(zip(*[s.get_range(h, w, c) for h in range(s.height)
-                       for w in range(s.width)
-                       for c in range(s.num_channels)]))
-
-
 _IMAGE_QUERIES = {
-    "get_ranges": lambda s: s.get_ranges(),
-    "get_ranges_batch": lambda s: s.get_ranges(parallel=False),
-    "get_ranges_parallel": lambda s: s.get_ranges(parallel=True, n_workers=2),
-    "get_range": _image_get_range,
-    "get_range_flat": lambda s: tuple(zip(*[s.get_range_flat(i)
-                                            for i in range(s.dim)])),
+    "_stored_ranges": lambda s: s._stored_ranges(),
+    "_stored_ranges_batch": lambda s: s._stored_ranges(parallel=False),
+    "_stored_ranges_parallel": lambda s: s._stored_ranges(parallel=True, n_workers=2),
+    "_stored_range": lambda s: tuple(zip(*[s.to_star()._stored_range(i)
+                                           for i in range(s.dim)])),
     "bounds": lambda s: tuple(v.reshape(-1) for v in s.bounds()),
-    "estimate_ranges": lambda s: s.estimate_ranges(),
-    "estimate_range": lambda s: tuple(zip(*[s.estimate_range(i)
-                                            for i in range(s.dim)])),
+    "_stored_estimate": lambda s: s._stored_estimate(),
+    "_stored_estimate_rows": lambda s: tuple(zip(*[
+        tuple(float(b[0]) for b in s._stored_estimate([i])) for i in range(s.dim)])),
 }
 
 # The LP cells of the one-ulp families: one per line of library arithmetic
 # that adds the centre, on the family where a sum rounded to nearest shows
 # on every IEEE machine (centre 1, generator 2**-60): bounds(), which adds
-# the centre inside the LP layer, Star._get_ranges_batch (get_ranges, and
-# through it get_box and parallel=False), Star.get_range (and
-# _get_ranges_parallel, which calls it), Star.get_min and Star.get_max. The
+# the centre inside the LP layer, Star._stored_ranges_batch (_stored_ranges
+# and parallel=False), Star._stored_range (and
+# _stored_ranges_threaded, which calls it), Star._stored_min and Star._stored_max. The
 # queries of an ImageStar are answered by its flat star and reach the same
 # lines. The random families keep their interval queries only; their LP
 # queries ran the same lines.
 _ONE_ULP_LP_CELLS = {
-    "one_ulp": ("bounds", "get_ranges", "get_range", "get_min_get_max"),
-    "image_one_ulp": ("bounds", "get_ranges", "get_range")}
+    "one_ulp": ("bounds", "_stored_ranges", "_stored_range", "_stored_min_stored_max"),
+    "image_one_ulp": ("bounds", "_stored_ranges", "_stored_range")}
 
 
 def _range_cells():
@@ -331,7 +315,7 @@ def _range_cells():
                               (_IMAGE_FAMILIES, _IMAGE_QUERIES)):
         for family in families:
             for query in queries:
-                every_query = (query.startswith("estimate")
+                every_query = (query.startswith("_stored_estimate")
                                or "centre_zero" in family
                                or "dyadic" in family or "point" in family)
                 if (not every_query
@@ -423,10 +407,10 @@ _NO_BOX_FAMILIES = {"big_centre": _big_centre_stars,
     for family in ("one_ulp", "random_with_row", "dyadic", "big_centre",
                    "image_one_ulp", "image_random_with_row", "image_dyadic",
                    "image_big_centre")
-    for query in ("estimate_ranges", "estimate_range")])
+    for query in ("_stored_estimate", "_stored_estimate_rows")])
 def test_an_interval_query_without_a_finite_box_holds_the_exact_range(
         family, query):
-    """``estimate_ranges`` and ``estimate_range`` on a set with no predicate
+    """``_stored_estimate`` (all rows, and one row at a time) on a set with no predicate
     box take a padded HiGHS LP and then add the centre; the promise is the
     same as with a box: every bound holds the exact range of its entry
     (rationals, over the rows). Catches the centre added to the LP optimum
@@ -451,8 +435,8 @@ def test_an_interval_query_without_a_finite_box_holds_the_exact_range(
 # An entry whose LP has no optimum. x0 = 1/4 + a1 and x1 = 1/2 + 3/4 a2 over
 # -1 <= a1 <= 1 and a2 >= 0, as rows only: the maximum of x1 is unbounded,
 # so its LP gives no optimum and the query falls back to an enclosure of
-# that entry (``Star._estimate_rows`` on the batch and the parallel path,
-# ``ImageStar.estimate_range`` on the image batch path), while x0 keeps its
+# that entry (``Star._stored_estimate`` of that row on the batch and the parallel
+# path, for an ImageStar through its flat star), while x0 keeps its
 # LP range. The data are dyadic, so the LP range of x0 is exact. The
 # ImageStar parallel path writes NaN here (registry SET-12, marked in
 # ``test_soundness_image_star_sets.py``), and an infinite lower bound of x1
@@ -467,14 +451,13 @@ def _no_optimum_star():
 
 
 _NO_OPTIMUM_QUERIES = {
-    "Star-get_ranges_batch": lambda: _no_optimum_star().get_ranges(
+    "Star-_stored_ranges_batch": lambda: _no_optimum_star()._stored_ranges(
         parallel=False),
-    "Star-get_ranges_parallel": lambda: _no_optimum_star().get_ranges(
+    "Star-_stored_ranges_parallel": lambda: _no_optimum_star()._stored_ranges(
         parallel=True, n_workers=2),
-    "Star-get_box": lambda: _box_query(_no_optimum_star()),
-    "ImageStar-get_ranges_batch": lambda: ImageStar(
+    "ImageStar-_stored_ranges_batch": lambda: ImageStar(
         _no_optimum_star().V.reshape(1, 1, 2, 3), _no_optimum_star().C,
-        _no_optimum_star().d, None, None, 1, 1, 2).get_ranges(parallel=False),
+        _no_optimum_star().d, None, None, 1, 1, 2)._stored_ranges(parallel=False),
 }
 
 
@@ -494,14 +477,14 @@ def test_an_entry_whose_lp_has_no_optimum_gets_an_enclosure(query):
 
 
 # --------------------------------------------------------------------------- #
-# 2. The cache ImageStar.get_ranges() leaves behind (POOL-5)                    #
+# 2. Kernels on an image whose LP ranges round inward (POOL-5)                  #
 # --------------------------------------------------------------------------- #
 # An ImageStar of (H, W, C) = (2, 4, 2) over a1, a2 in [-1, 1]. Channel 0 holds
-# 1 + 2**-60 a1 and 1 + 2**-60 a2 in the first 2x2 window, so get_ranges()
+# 1 + 2**-60 a1 and 1 + 2**-60 a2 in the first 2x2 window, so _stored_ranges()
 # gives both [1.0, 1.0] and the window's true maximum 1 + 2**-60 at
-# a = (-1, 1) is above the cached upper bound; 10 + a1 in the second window
+# a = (-1, 1) is above that upper bound; 10 + a1 in the second window
 # pins a1 in the output. Channel 1 pins a2 (10 + a2) and holds two pixels that
-# straddle zero, one of them with an upper end that get_ranges() rounds inward
+# straddle zero, one of them with an upper end that _stored_ranges() rounds inward
 # (0.5 + 1.5 a1 + 2**-60 a2). Channel 1 also holds two negative pixels whose
 # ranges overlap, -2 + a1 / 2 and -1.75 + a2 / 4 at (0, 1) and (0, 2): with
 # padding 1 they share a border window with two padded positions, so a pool
@@ -510,7 +493,7 @@ def test_an_entry_whose_lp_has_no_optimum_gets_an_enclosure(query):
 _IMAGE_SHAPE = (2, 4, 2)                        # height, width, channels
 
 
-def _cache_image():
+def _pool_image():
     V = np.zeros(_IMAGE_SHAPE + (3,))
     V[0, 0, 0] = [1.0, TINY, 0.0]
     V[0, 1, 0] = [1.0, 0.0, TINY]
@@ -527,7 +510,7 @@ def _cache_image():
 def _pixels(a):
     """The exact image at the predicate point ``a`` as a (C, H, W) nested
     list, in the network's order."""
-    V = _cache_image().V
+    V = _pool_image().V
     height, width, channels = _IMAGE_SHAPE
     return [[[rational.frac(V[h, w, c, 0]) + rational.frac(V[h, w, c, 1]) * a[0]
               + rational.frac(V[h, w, c, 2]) * a[1]
@@ -563,7 +546,7 @@ def _stored(x):
             for c in range(len(x))]
 
 
-_CACHE_LAYERS = {
+_POOL_IMAGE_LAYERS = {
     # name: (layer, the exact function on a (C, H, W) nested list)
     "MaxPool2d": (lambda: nn.MaxPool2d(2), lambda x: _max_pool(x, 0)),
     "MaxPool2d_padding_1": (lambda: nn.MaxPool2d(2, padding=1),
@@ -577,37 +560,19 @@ _CACHE_LAYERS = {
 # Predicate points: the quarter grid of [-1, 1]^2, corners included.
 _GRID = [(F(i, 2), F(j, 2)) for i in range(-2, 3) for j in range(-2, 3)]
 
-def _cache_cells():
-    return [pytest.param(name, method, cached,
-                         id=f"{name}-{method}-{'after' if cached else 'without'}"
-                            f"-get_ranges")
-            for name in _CACHE_LAYERS for method in ("approx", "exact")
-            for cached in (False, True)]
-
-
-@pytest.mark.parametrize("name,method,cached", _cache_cells())
-def test_a_kernel_after_get_ranges_holds_every_output(name, method, cached):
-    """Catches MaxPool2d taking the input's ranges from the cache an earlier
-    ``ImageStar.get_ranges()`` call left (registry POOL-5, without padding,
-    approx and exact), a result stored in the wrong (height, width, channel)
-    order, and a window or a neuron whose true value is left out (padding
-    read as a candidate, a ReLU or LeakyReLU relaxation row that cuts the
-    graph, a dropped exact piece). True outputs are exact at the 25
-    predicate points of the quarter grid. Neighbours that pass today: the
-    same calls without the earlier ``get_ranges()``; MaxPool2d with padding,
-    which pools a padded copy that has no cache; ReLU and LeakyReLU. For
-    these two a kernel that read the cache would not be seen (planted and
-    run: nothing is left out), because their relaxation slope is moved
-    outward by 2**-50, far more than the cache's error, and a pixel whose
-    range touches zero has a generator as large as its centre, so its cached
-    end is not rounded inward. By code reading only ``Star.sample`` reads
-    the cache."""
-    make_layer, function = _CACHE_LAYERS[name]
-    image = _cache_image()
-    if cached:
-        image.get_ranges()
-        if image.state_ub is None:
-            pytest.fail("get_ranges() left no cache; the cell tests nothing")
+@pytest.mark.parametrize("name,method", [
+    pytest.param(name, method, id=f"{name}-{method}")
+    for name in _POOL_IMAGE_LAYERS for method in ("approx", "exact")])
+def test_a_kernel_on_the_pool_image_holds_every_output(name, method):
+    """Catches MaxPool2d taking the unpadded LP ranges of its input for its
+    own (registry POOL-5, without padding, approx and exact), a result
+    stored in the wrong (height, width, channel) order, and a window or a
+    neuron whose true value is left out (padding read as a candidate, a
+    ReLU or LeakyReLU relaxation row that cuts the graph, a dropped exact
+    piece). True outputs are exact at the 25 predicate points of the
+    quarter grid."""
+    make_layer, function = _POOL_IMAGE_LAYERS[name]
+    image = _pool_image()
     sets = reach_layer(make_layer(), [image], method)
     if not sets:
         pytest.fail(f"{name} {method}: no reach sets; an empty result is not "
@@ -616,7 +581,7 @@ def test_a_kernel_after_get_ranges_holds_every_output(name, method, cached):
     missed = [a for a in _GRID
               if not held(holders, _stored(function(_pixels(a))))]
     assert not missed, (
-        f"{name} {method}, {'after' if cached else 'without'} get_ranges(): "
+        f"{name} {method}: "
         f"the true output at the predicate points {[tuple(map(float, a)) for a in missed]} "
         f"is in none of the {len(sets)} returned sets")
 
@@ -660,27 +625,19 @@ def _pool_then_gemm_onnx(tmp_path):
     return path, W, B
 
 
-# One cell after get_ranges() per kernel that reads the cache (approx and exact
-# MaxPool2d) on the model entry; NeuralNetwork.reach and an ONNX graph loaded
-# with load_onnx (which builds the same nn.MaxPool2d) reach the same kernel,
-# so they keep only the neighbour without the earlier get_ranges() call.
-@pytest.mark.parametrize("entry,method,cached", [
-    pytest.param(entry, method, cached,
-                 id=f"{entry}-{method}-{'after' if cached else 'without'}"
-                    f"-get_ranges")
+@pytest.mark.parametrize("entry,method", [
+    pytest.param(entry, method, id=f"{entry}-{method}")
     for entry in ("reach_pytorch_model", "NeuralNetwork", "onnx")
-    for method in ("approx", "exact") for cached in (False, True)
-    if entry == "reach_pytorch_model" or not cached])
-def test_no_unsat_after_get_ranges_on_a_pooled_image(tmp_path, entry, method,
-                                                     cached):
+    for method in ("approx", "exact")])
+def test_no_unsat_on_a_pooled_image(tmp_path, entry, method):
     """The verdict behind POOL-5. At a = (-1, 1) the exact output of the
     network with its stored weights is y = (1, -1), in the unsafe region
-    -y0 + y1 <= -1.5; the window maximum 1 + 2**-60 that the cached bound
-    leaves out is multiplied by 2**60. Without the earlier ``get_ranges()``
-    the answer is UNKNOWN today, the neighbour, on ``reach_pytorch_model``,
-    ``NeuralNetwork.reach`` and the ONNX graph loaded with ``load_onnx``.
-    Catches a false UNSAT from a pooled bound or a Flatten or Gemm that
-    drops the pooled maximum on any of the three entries."""
+    -y0 + y1 <= -1.5; the window maximum 1 + 2**-60 that an unpadded LP
+    range leaves out is multiplied by 2**60. The answer is UNKNOWN today on
+    ``reach_pytorch_model``, ``NeuralNetwork.reach`` and the ONNX graph
+    loaded with ``load_onnx``. Catches a false UNSAT from a pooled bound or
+    a Flatten or Gemm that drops the pooled maximum on any of the three
+    entries."""
     if entry == "onnx":
         path, W_stored, b_stored = _pool_then_gemm_onnx(tmp_path)
         model = load_onnx(path)
@@ -694,9 +651,7 @@ def test_no_unsat_after_get_ranges_on_a_pooled_image(tmp_path, entry, method,
     y = [rational.dot(row, flat) + bi for row, bi in zip(W, b)]
     if not -y[0] + y[1] <= F(-3, 2):
         pytest.fail(f"the exact output {y} is not in the unsafe region")
-    image = _cache_image()
-    if cached:
-        image.get_ranges()
+    image = _pool_image()
     if entry == "NeuralNetwork":
         sets = NeuralNetwork(model).reach(image, method=method)
     else:
@@ -1010,24 +965,23 @@ def _tiny_row_star(variant):
 
 
 _TINY_ROW_QUERIES = {
-    "get_ranges": lambda s: s.get_ranges(),
-    "get_range": lambda s: s.get_range(0),
-    "get_min_get_max": lambda s: ([s.get_min(0)], [s.get_max(0)]),
-    "get_box": _box_query,
-    "estimate_ranges": lambda s: s.estimate_ranges(),
+    "_stored_ranges": lambda s: s._stored_ranges(),
+    "_stored_range": lambda s: s._stored_range(0),
+    "_stored_min_stored_max": lambda s: ([s._stored_min(0)], [s._stored_max(0)]),
+    "_stored_estimate": lambda s: s._stored_estimate(),
 }
 
 
 def _tiny_row_cell(variant, query):
     """Whether the cell is run. On a Star whose predicate box is absent or
     infinite, one cell per path that solves the bound LPs: the batch of
-    ``get_ranges`` (which ``get_range`` and ``get_box`` reach as well, so
-    their cells keep only the neighbours) and the single LPs of ``get_min``
-    and ``get_max``; and the interval query, which on a Star with no box
+    ``_stored_ranges`` (which ``_stored_range`` reaches as well, so
+    its cells keep only the neighbours) and the single LPs of ``_stored_min``
+    and ``_stored_max``; and the interval query, which on a Star with no box
     takes its LP box from ``Star.with_finite_predicate_box`` (an infinite box
     gives infinite interval bounds, which hold the range)."""
     return (variant not in ("none", "infinite")
-            or query in ("get_ranges", "get_min_get_max", "estimate_ranges"))
+            or query in ("_stored_ranges", "_stored_min_stored_max", "_stored_estimate"))
 
 
 @pytest.mark.parametrize("variant,query", [
@@ -1039,7 +993,7 @@ def test_a_range_query_keeps_a_tiny_constraint_coefficient(variant, query):
     coefficient dropped (registry SET-7, direct calls): the exact range of
     x over the stored rows is [0, 4] (rationals), and every returned bound
     must hold it. A refusal (``NotImplementedError`` or ``ValueError``)
-    keeps the promise too. ``estimate_ranges`` of the Star with no box
+    keeps the promise too. ``_stored_estimate`` of the Star with no box
     returns [-8.2e-4, 8.2e-4] today. Neighbours: a finite predicate box, and
     the row rescaled by 2**20."""
     s = _tiny_row_star(variant)
@@ -1270,29 +1224,23 @@ def _scaled_set(kind, seed, set_kind, box):
 
 
 def _star_solver_queries(s, solver):
-    yield "get_ranges", s.get_ranges(lp_solver=solver)
-    yield "get_range", tuple(zip(*[s.get_range(i, solver)
-                                   for i in range(s.dim)]))
-    yield "get_min_get_max", ([s.get_min(i, solver) for i in range(s.dim)],
-                              [s.get_max(i, solver) for i in range(s.dim)])
-    box = s.get_box(lp_solver=solver)
-    yield "get_box", (box.lb, box.ub)
+    yield "_stored_ranges", s._stored_ranges(lp_solver=solver)
+    yield "_stored_range", tuple(zip(*[s._stored_range(i, solver)
+                                       for i in range(s.dim)]))
+    yield "_stored_min_stored_max", ([s._stored_min(i, solver) for i in range(s.dim)],
+                                     [s._stored_max(i, solver) for i in range(s.dim)])
 
 
 def _image_solver_queries(s, solver):
-    yield "get_ranges", s.get_ranges(lp_solver=solver)
-    yield "get_range", tuple(zip(*[s.get_range(h, w, c, solver)
-                                   for h in range(s.height)
-                                   for w in range(s.width)
-                                   for c in range(s.num_channels)]))
-    yield "get_range_flat", tuple(zip(*[s.get_range_flat(i, solver)
-                                        for i in range(s.dim)]))
+    yield "_stored_ranges", s._stored_ranges(lp_solver=solver)
+    yield "to_star()._stored_range", tuple(zip(*[s.to_star()._stored_range(i, solver)
+                                                 for i in range(s.dim)]))
 
 
 _RAW_SOLVER_OPTIMUM = known_bug(
     17, "on a Star or ImageStar without a finite predicate box the range "
-        "queries (get_ranges, get_range, get_min, get_max, get_box, "
-        "get_range_flat) return the caller's solver's optimum plus the "
+        "queries (_stored_ranges, _stored_range, _stored_min, _stored_max) "
+        "return the caller's solver's optimum plus the "
         "centre with no certificate and no pad: HiGHS ends one unit in the "
         "last place inside the exact range, SCS, CLARABEL and OSQP by up to "
         "the whole range width")
@@ -1305,8 +1253,8 @@ _CVXPY_OPTIMUM_WITH_A_BOX = known_bug(
 
 
 # The marked cells, one per branch of the LP layer that returns an optimum
-# with no certificate (the Star cells run the batch of get_ranges, get_range
-# and get_box and the single LPs of get_min and get_max): the highspy branch
+# with no certificate (the Star cells run the batch of _stored_ranges and _stored_range
+# and the single LPs of _stored_min and _stored_max): the highspy branch
 # (None; 'highs' takes the same one), the scipy branch ('highs-ds';
 # 'highs-ipm' the same) and the CVXPY branch (SCS, CLARABEL and OSQP share
 # ``_solve_lp_cvxpy``), each with no predicate box and with an infinite one,
@@ -1548,10 +1496,7 @@ def _exact_zono_ranges(z):
 
 
 _ZONO_QUERIES = {
-    "get_bounds": lambda z: z.get_bounds(),
-    "estimate_ranges": lambda z: z.estimate_ranges(),
-    "get_range": lambda z: tuple(zip(*[z.get_range(i) for i in range(z.dim)])),
-    "get_box": _box_query,
+    "_stored_bounds": lambda z: z._stored_bounds(),
 }
 
 
@@ -1561,9 +1506,9 @@ def _zono_range_cells():
              for query in _ZONO_QUERIES]
     cells += [pytest.param("ImageZono", "random", query,
                            id=f"ImageZono-random-{query}")
-              for query in ("get_bounds", "get_range")]
+              for query in _ZONO_QUERIES]
     cells += [pytest.param("Box", "random", query, id=f"Box-random-{query}")
-              for query in ("get_range", "get_ranges", "estimate_ranges")]
+              for query in ("bounds", "estimate_bounds")]
     return cells
 
 
@@ -1655,13 +1600,12 @@ _HEXOCT_FAMILIES = {
 }
 
 _HEXOCT_QUERIES = {
-    "get_ranges": lambda s, solver: s.get_ranges(solver),
-    "get_range": lambda s, solver: tuple(zip(*[s.get_range(i, solver)
-                                               for i in range(s.dim)])),
-    "get_bounds": lambda s, solver: s.get_bounds(solver),
-    "get_box": lambda s, solver: _box_query(s),
+    "_stored_ranges": lambda s, solver: s._stored_ranges(solver),
+    "optimize_linear": lambda s, solver: tuple(
+        [s.optimize_linear(entry, maximize=side, solver=solver) for entry in np.eye(s.dim)]
+        for side in (False, True)),
     "bounds": lambda s, solver: s.bounds(),
-    "estimate_ranges": lambda s, solver: s.estimate_ranges(),
+    "_stored_estimate": lambda s, solver: s._stored_estimate(),
     "estimate_bounds": lambda s, solver: s.estimate_bounds(),
 }
 
@@ -1671,13 +1615,8 @@ _HEXOCT_QUERIES = {
 _HEXOCT_EXACT = {}
 
 
-def _box_query(s):
-    box = s.get_box()
-    return box.lb, box.ub
-
-
 _MCF_NO_ANSWER = flow_path_bug(
-    "Hexatope.get_range(i, 'mcf') returns (None, None) for a bounded "
+    "Hexatope.optimize_linear with 'mcf' returns None for an entry of a bounded "
     "nonempty set when the objective's node demands do not sum to exactly "
     "0 in float64 (entry 1e6 + 0.1 + x1/3 + x2/10): the minimum-cost flow "
     "accepts them by np.isclose, networkx's network_simplex raises "
@@ -1696,12 +1635,12 @@ def _hexoct_range_cells():
     solver argument under both solvers, and 'lp' on the one-ulp data, where
     a centre term added to nearest lands inside. The marked cells are the
     flow's own answers: 'mcf' on the one-ulp data of both types (the centre
-    term is added to nearest), and ``get_range`` with 'mcf' on a generator
+    term is added to nearest), and ``optimize_linear`` with 'mcf' on a generator
     row whose node demands do not sum exactly, which answers None; on the
-    same set ``get_ranges`` takes the certified LP for that entry, a
+    same set ``_stored_ranges`` takes the certified LP for that entry, a
     neighbour that holds the range."""
-    solver_queries = ("get_ranges", "get_range", "get_bounds")
-    other_queries = ("get_box", "bounds", "estimate_ranges", "estimate_bounds")
+    solver_queries = ("_stored_ranges", "optimize_linear")
+    other_queries = ("bounds", "_stored_estimate", "estimate_bounds")
     cells = []
     for cls in ("Hexatope", "Octatope"):
         cells += [pytest.param(cls, "kernel", solver, q,
@@ -1710,16 +1649,16 @@ def _hexoct_range_cells():
         cells += [pytest.param(cls, "kernel", "none", q,
                                id=f"{cls}-kernel-{q}")
                   for q in other_queries]
-        cells.append(pytest.param(cls, "one_ulp", "lp", "get_ranges",
-                                  id=f"{cls}-one_ulp-lp-get_ranges"))
-        cells.append(pytest.param(cls, "one_ulp", "mcf", "get_ranges",
+        cells.append(pytest.param(cls, "one_ulp", "lp", "_stored_ranges",
+                                  id=f"{cls}-one_ulp-lp-_stored_ranges"))
+        cells.append(pytest.param(cls, "one_ulp", "mcf", "_stored_ranges",
                                   marks=_MCF_CENTRE_TO_NEAREST,
-                                  id=f"{cls}-one_ulp-mcf-get_ranges"))
-    cells.append(pytest.param("Hexatope", "inexact", "mcf", "get_range",
+                                  id=f"{cls}-one_ulp-mcf-_stored_ranges"))
+    cells.append(pytest.param("Hexatope", "inexact", "mcf", "optimize_linear",
                               marks=_MCF_NO_ANSWER,
-                              id="Hexatope-inexact-mcf-get_range"))
-    cells.append(pytest.param("Hexatope", "inexact", "mcf", "get_ranges",
-                              id="Hexatope-inexact-mcf-get_ranges"))
+                              id="Hexatope-inexact-mcf-optimize_linear"))
+    cells.append(pytest.param("Hexatope", "inexact", "mcf", "_stored_ranges",
+                              id="Hexatope-inexact-mcf-_stored_ranges"))
     return cells
 
 
@@ -1730,8 +1669,8 @@ def test_a_hexatope_or_octatope_range_query_holds_the_exact_range(
     the exact range of its entry: an LP optimum taken with no outward step,
     the centre term added to nearest by the 'mcf'
     queries, a minimum and a maximum swapped, a centre term with the wrong
-    sign, a fallback that reads another entry, and a ``get_box``,
-    ``bounds`` or ``get_bounds`` that changes the ranges. The exact range is
+    sign, a fallback that reads another entry, and a
+    ``bounds`` that changes the ranges. The exact range is
     the least and greatest value over the vertices of the set's own kernel
     polytope, in rationals, zero slack."""
     s = _HEXOCT_FAMILIES[(cls, family)]()

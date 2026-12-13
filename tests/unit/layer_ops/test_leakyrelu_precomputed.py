@@ -20,7 +20,7 @@ class TestLeakyReLUWithPrecomputedBounds:
         result_without = leakyrelu_star_exact(nn.LeakyReLU(0.1), [star], NodeInputs(), RuleOptions())
 
         zono = Zono.from_bounds(lb, ub)
-        pre_lb, pre_ub = zono.estimate_ranges()
+        pre_lb, pre_ub = zono.bounds()
         result_with = leakyrelu_star_exact(
             nn.LeakyReLU(0.1), [star], NodeInputs(bounds=(pre_lb, pre_ub)), RuleOptions()
         )
@@ -38,9 +38,9 @@ class TestLeakyReLUWithPrecomputedBounds:
         )
         result_exact = leakyrelu_star_exact(nn.LeakyReLU(0.1), [star], NodeInputs(), RuleOptions())
 
-        approx_lb, approx_ub = result_approx[0].estimate_ranges()
+        approx_lb, approx_ub = result_approx[0].estimate_bounds()
         for exact_star in result_exact:
-            exact_lb, exact_ub = exact_star.get_ranges()
+            exact_lb, exact_ub = exact_star.bounds()
             assert np.all(approx_lb <= exact_lb + 1e-6)
             assert np.all(approx_ub >= exact_ub - 1e-6)
 

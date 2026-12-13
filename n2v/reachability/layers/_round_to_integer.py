@@ -88,7 +88,7 @@ def _entry_ranges(star: Star, solver: str) -> Optional[Tuple[np.ndarray, np.ndar
     lbs = np.zeros(star.dim)
     ubs = np.zeros(star.dim)
     for i in range(star.dim):
-        l_val, u_val = star.get_range(i, solver)
+        l_val, u_val = star._stored_range(i, solver)
         if l_val is None or u_val is None:
             if _proven_empty(star, solver):
                 return None

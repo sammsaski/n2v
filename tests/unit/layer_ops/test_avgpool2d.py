@@ -51,9 +51,9 @@ class TestAvgPool2DReach:
         result = avgpool2d_reach.avgpool2d_star_exact(layer, [img_star], NodeInputs(), RuleOptions())[0]
 
         # Average of 1s should be 1
-        result.estimate_ranges()
-        np.testing.assert_allclose(result.state_lb, np.ones((4, 1)), atol=1e-6)
-        np.testing.assert_allclose(result.state_ub, np.ones((4, 1)), atol=1e-6)
+        result_lb, result_ub = result.estimate_bounds()
+        np.testing.assert_allclose(result_lb.reshape(-1), np.ones(4), atol=1e-6)
+        np.testing.assert_allclose(result_ub.reshape(-1), np.ones(4), atol=1e-6)
 
     def test_avgpool2d_zono(self, simple_image_zono):
         """Test AvgPool2D with ImageZono."""

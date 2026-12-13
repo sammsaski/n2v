@@ -18,10 +18,9 @@ from typing import List, Optional, Tuple, Union, TYPE_CHECKING
 import numpy as np
 
 # n2v.sets.box and n2v.sets.image_star import this module, so it cannot
-# import them at the top. They are imported here for the type hints only,
-# and inside the three methods that build a Box or an ImageStar.
+# import them at the top. ImageStar is imported here for the type hints
+# only, and both inside the methods that build a Box or an ImageStar.
 if TYPE_CHECKING:
-    from n2v.sets.box import Box
     from n2v.sets.image_star import ImageStar
 
 from n2v.sets._membership import independent_generators, points_as_rows, proven_outside
@@ -794,35 +793,24 @@ class Star(ReachableSet):
             groups = list(pool.map(solve, np.array_split(entries, n_workers)))
         return [side for group in groups for side in group]
 
-    def get_box(self, lp_solver: Optional[str] = None) -> 'Box':
+    # The queries below read the stored arrays alone, for the layer rules: a
+    # rule decides on the stored values and carries the rounding radius
+    # itself. bounds() and estimate_bounds() are the queries of the set.
+
+    def _stored_range(self, index: int,
+                      lp_solver: Optional[str] = None) -> Tuple[Optional[float], Optional[float]]:
         """
-        The bounding box of the star, as a Box: the LP ranges of the stored
-        arrays (get_ranges), moved outward by the rounding radius, since a
-        box carries none.
+        The LP range of one entry of the stored arrays.
+
+        The range does not hold the rounding radius, and it carries no safety
+        margin: the caller pads it (lpsolver._lp_pad).
 
         Args:
-            lp_solver: LP solver to use ('highs', 'SCS', etc.), or None
-                for the solver that is set
-
-        Returns:
-            Box object
-        """
-        # Inside the method: n2v.sets.box imports this module.
-        from n2v.sets.box import Box
-        solver = resolve_lp_solver(lp_solver)
-        lb, ub = self.get_ranges(lp_solver=solver)
-        return Box(*widened(lb, ub, self.rounding_radius.reshape(lb.shape)))
-
-    def get_range(self, index: int, lp_solver: Optional[str] = None) -> Tuple[float, float]:
-        """
-        Compute exact range at specific dimension using LP.
-
-        Args:
-            index: Dimension index (0-based)
+            index: The entry, from 0
             lp_solver: LP solver to use
 
         Returns:
-            Tuple of (min, max) values
+            (min, max), or (None, None) when an LP has no optimum
         """
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
@@ -847,19 +835,17 @@ class Star(ReachableSet):
         return (np.float64(_add_dir_scalar(xmin_val, self.V[index, 0], -1.0)),
                 np.float64(_add_dir_scalar(xmax_val, self.V[index, 0], 1.0)))
 
-    def get_min(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
+    def _stored_min(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
-        Compute exact minimum at specific dimension using LP.
-
-        More efficient than get_range() when only the minimum is needed,
-        as it only solves one LP instead of two.
+        The LP minimum of one entry of the stored arrays (see _stored_range):
+        one LP where the range takes two.
 
         Args:
-            index: Dimension index (0-based)
+            index: The entry, from 0
             lp_solver: LP solver to use
 
         Returns:
-            Minimum value, or None if infeasible
+            The minimum, or None when the LP has no optimum
         """
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
@@ -873,22 +859,20 @@ class Star(ReachableSet):
         if xmin is None:
             return None
 
-        # Add the center, rounded outward (see get_range)
+        # Add the center, rounded outward (see _stored_range)
         return np.float64(_add_dir_scalar(xmin, self.V[index, 0], -1.0))
 
-    def get_max(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
+    def _stored_max(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
-        Compute exact maximum at specific dimension using LP.
-
-        More efficient than get_range() when only the maximum is needed,
-        as it only solves one LP instead of two.
+        The LP maximum of one entry of the stored arrays (see _stored_range):
+        one LP where the range takes two.
 
         Args:
-            index: Dimension index (0-based)
+            index: The entry, from 0
             lp_solver: LP solver to use
 
         Returns:
-            Maximum value, or None if infeasible
+            The maximum, or None when the LP has no optimum
         """
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
@@ -902,83 +886,57 @@ class Star(ReachableSet):
         if xmax is None:
             return None
 
-        # Add the center, rounded outward (see get_range)
+        # Add the center, rounded outward (see _stored_range)
         return np.float64(_add_dir_scalar(xmax, self.V[index, 0], 1.0))
 
-    def get_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
-                   n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
+    def _stored_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
+                       n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Compute exact ranges for all dimensions.
+        The LP range of every entry of the stored arrays (see _stored_range).
+        An entry whose LP has no optimum gets the interval estimate
+        (_stored_estimate).
 
         Args:
             lp_solver: LP solver to use
-            parallel: If True, use parallel LP solving. If None, use global config (default: None)
-            n_workers: Number of parallel workers. If None, use global config (default: None)
+            parallel: True solves the entries on threads, False in one batch;
+                None follows n2v.set_parallel
+            n_workers: The number of threads; None follows n2v.set_parallel
 
         Returns:
-            Tuple of (lb, ub) arrays
-
-        Note:
-            Parallel solving is beneficial for high-dimensional outputs (dim > 10).
-            For small dimensions, sequential solving is faster due to overhead.
-
-        Example:
-            >>> # Use global configuration
-            >>> lb, ub = star.get_ranges()
-
-            >>> # Force parallel with 8 workers
-            >>> lb, ub = star.get_ranges(parallel=True, n_workers=8)
-
-            >>> # Force sequential
-            >>> lb, ub = star.get_ranges(parallel=False)
+            (lb, ub): two new vectors of dim entries.
         """
         solver = resolve_lp_solver(lp_solver)
-        # Determine if we should use parallel
         if parallel is None:
             use_parallel = should_use_parallel(self.dim)
         else:
             use_parallel = parallel and self.dim > 1
 
-        # Determine number of workers
         if n_workers is None:
             n_workers = get_n_workers(self.dim)
 
         if use_parallel:
-            return self._get_ranges_parallel(solver, n_workers)
+            return self._stored_ranges_threaded(solver, n_workers)
 
-        # Batch path: single solve_lp_batch call for all dimensions
-        return self._get_ranges_batch(solver)
+        # One solve_lp_batch call for all entries
+        return self._stored_ranges_batch(solver)
 
-    def _get_ranges_parallel(self, lp_solver: Optional[str] = None,
-                            n_workers: int = 4) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Compute ranges for all dimensions in parallel using ThreadPoolExecutor.
-
-        Args:
-            lp_solver: LP solver to use
-            n_workers: Number of parallel workers
-
-        Returns:
-            Tuple of (lb, ub) arrays
-        """
-        lb = np.zeros((self.dim, 1))
-        ub = np.zeros((self.dim, 1))
+    def _stored_ranges_threaded(self, lp_solver: Optional[str] = None,
+                                n_workers: int = 4) -> Tuple[np.ndarray, np.ndarray]:
+        """_stored_ranges with one task per entry on a thread pool (an LP
+        solve releases the interpreter lock)."""
+        lb = np.zeros(self.dim)
+        ub = np.zeros(self.dim)
 
         def compute_range(i):
-            """Compute range for dimension i."""
+            """The range of entry i; (None, None) when its solve raises."""
             try:
-                return i, self.get_range(i, lp_solver)
+                return i, self._stored_range(i, lp_solver)
             except Exception:
-                # If LP fails, return None to indicate failure
                 return i, (None, None)
 
-        # Use ThreadPoolExecutor for IO-bound LP solving
-        # (LP solvers release GIL when calling external libraries)
         with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            # Submit all tasks
             futures = [executor.submit(compute_range, i) for i in range(self.dim)]
 
-            # Collect results
             failed = []
             for future in futures:
                 i, (lb_i, ub_i) = future.result()
@@ -989,28 +947,18 @@ class Star(ReachableSet):
                     failed.append(i)
 
         if failed:
-            # LP failed for these dimensions, use estimates
-            lb[failed, 0], ub[failed, 0] = self._estimate_rows(failed)
+            # No optimum for these entries: the interval estimate
+            lb[failed], ub[failed] = self._stored_estimate(failed)
 
         return lb, ub
 
-    def _get_ranges_batch(
+    def _stored_ranges_batch(
         self, lp_solver: Optional[str] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Compute ranges for all dimensions using a single batched LP call.
-
-        Builds all 2*dim objectives and solves them in one solve_lp_batch call.
-        When highspy is available, this builds the HiGHS model once.
-
-        Args:
-            lp_solver: LP solver to use
-
-        Returns:
-            Tuple of (lb, ub) arrays, each shape (dim, 1)
-        """
+        """_stored_ranges with all 2 * dim objectives in one solve_lp_batch
+        call, which builds the HiGHS model once."""
         if self.nVar == 0:
-            center = self.V[:, 0:1]
+            center = self.V[:, 0]
             return center.copy(), center.copy()
 
         # Build all objectives: min and max for each dimension
@@ -1025,8 +973,8 @@ class Star(ReachableSet):
             objectives, minimize_flags, lp_solver,
         )
 
-        lb = np.zeros((self.dim, 1))
-        ub = np.zeros((self.dim, 1))
+        lb = np.zeros(self.dim)
+        ub = np.zeros(self.dim)
 
         failed = []
         for i in range(self.dim):
@@ -1035,88 +983,54 @@ class Star(ReachableSet):
             if xmin_val is None or xmax_val is None:
                 failed.append(i)
             else:
-                # The center is added with outward rounding (see get_range)
+                # The center is added with outward rounding (see _stored_range)
                 lb[i] = _add_dir_scalar(xmin_val, self.V[i, 0], -1.0)
                 ub[i] = _add_dir_scalar(xmax_val, self.V[i, 0], 1.0)
 
         if failed:
-            # LP failed for these dimensions, use estimates
-            lb[failed, 0], ub[failed, 0] = self._estimate_rows(failed)
+            # No optimum for these entries: the interval estimate
+            lb[failed], ub[failed] = self._stored_estimate(failed)
 
         return lb, ub
 
-    def estimate_range(self, index: int) -> Tuple[float, float]:
+    def _stored_estimate(self, rows=None) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Fast over-approximate range estimation using predicate bounds.
+        The interval bounds of the stored arrays over the predicate box: of
+        every entry, or of the entries `rows`.
 
-        Args:
-            index: Dimension index (0-based)
+        They do not hold the rounding radius (estimate_bounds() does). A star
+        without a predicate box has no interval to take: it gets padded LP
+        bounds over a box that is made finite first (_lp_enclosure), infinite
+        where no finite box can be proven.
 
         Returns:
-            Tuple of (min_estimate, max_estimate)
+            (lb, ub): two new vectors, one entry per row asked for.
         """
+        if rows is not None:
+            rows = np.asarray(rows, dtype=np.intp).reshape(-1)
         if self.predicate_lb is None or self.predicate_ub is None:
-            # No predicate box: padded HiGHS LP bounds (see _lp_enclosure).
-            lb, ub = self._lp_enclosure([index])
-            return float(lb[0]), float(ub[0])
+            # No predicate box: padded HiGHS LP bounds.
+            return self._lp_enclosure(np.arange(self.dim) if rows is None else rows)
 
-        # SOUNDNESS: round-to-nearest interval arithmetic is not an enclosure;
-        # ``outward_interval_bounds`` moves each bound outward by a rigorous
-        # bound on its own rounding (and masks 0 * inf for unbounded
-        # predicates), so a neuron classification never rests on a bound that
-        # sits a few ulps inside the true range.
-        lb, ub = _outward_bounds(self.V[index, 0], self.V[index, 1:],
-                                 self.predicate_lb, self.predicate_ub)
-        return float(lb), float(ub)
-
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Fast over-approximate ranges for all dimensions using vectorized operations.
-
-        Uses matrix operations instead of loops for efficiency.
-        Also stores results in state_lb and state_ub for convenience.
-
-        Returns:
-            Tuple of (lb, ub) arrays, each shape (dim, 1)
-        """
-        if self.predicate_lb is None or self.predicate_ub is None:
-            # No predicate box: padded HiGHS LP bounds (see _lp_enclosure).
-            lb, ub = self._lp_enclosure(np.arange(self.dim))
-            return lb.reshape(-1, 1), ub.reshape(-1, 1)
-
-        # SOUNDNESS: the interval sums are round-to-nearest and can land a few
-        # ulps INSIDE the true range, which downstream reads as a stable neuron
-        # (output zeroed or passed through with no constraint) -- an
-        # under-approximation. ``outward_interval_bounds`` makes each bound a
+        # SOUNDNESS: interval sums rounded to nearest can land a few ulps
+        # INSIDE the true range, which a rule reads as a stable neuron (output
+        # zeroed or passed through with no constraint): an
+        # under-approximation. outward_interval_bounds makes each bound a
         # rigorous enclosure, charging it only for the rounding of the terms
         # it sums (an exactly computed bound stays exact), masks 0 * inf for
         # unbounded predicates and keeps its temporaries bounded.
-        lb, ub = _outward_bounds(self.V[:, 0], self.V[:, 1:],
+        # Every entry is read in place: an index array would copy V.
+        entries = slice(None) if rows is None else rows
+        lb, ub = _outward_bounds(self.V[entries, 0], self.V[entries, 1:],
                                  self.predicate_lb, self.predicate_ub)
-        lb = lb.reshape(-1, 1)
-        ub = ub.reshape(-1, 1)
-
-        # Store in state attributes for later use
-        self.state_lb = lb
-        self.state_ub = ub
-
-        return lb, ub
-
-    def _estimate_rows(self, rows) -> Tuple[np.ndarray, np.ndarray]:
-        """``estimate_range`` of the dimensions ``rows`` at once, as 1-D
-        arrays (one LP batch for a star with no predicate box)."""
-        rows = np.asarray(rows, dtype=np.intp).reshape(-1)
-        if self.predicate_lb is None or self.predicate_ub is None:
-            return self._lp_enclosure(rows)
-        lb, ub = _outward_bounds(self.V[rows, 0], self.V[rows, 1:],
-                                 self.predicate_lb, self.predicate_ub)
-        return np.asarray(lb).reshape(-1), np.asarray(ub).reshape(-1)
+        return (np.array(lb, dtype=np.float64).reshape(-1),
+                np.array(ub, dtype=np.float64).reshape(-1))
 
     def _lp_enclosure(self, rows) -> Tuple[np.ndarray, np.ndarray]:
         """Rigorous bounds of the dimensions ``rows`` by LP, for a star with
         no predicate box to take interval bounds over.
 
-        Callers of ``estimate_range(s)`` use the result as an enclosure.
+        Callers of _stored_estimate use the result as an enclosure.
 
         - The predicate box is first made finite
           (`with_finite_predicate_box`). Over a finite box

@@ -87,7 +87,7 @@ def test_hexa_octa_mcf_solves_counted(fixture, request):
     # A range query with solver='mcf' runs the network simplex, which counts
     # its solves: one per bound, two bounds for each of the two entries.
     with profile(level="layer") as p:
-        X.get_ranges(solver="mcf")
+        X._stored_ranges("mcf")
 
     total_mcf = p.subtree_counters(p.root).get("n_mcf_solves", 0)
     assert total_mcf == 4

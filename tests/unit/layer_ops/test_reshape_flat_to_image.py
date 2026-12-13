@@ -101,7 +101,7 @@ class TestPipelineSoundness:
         x = np.linspace(-1.0, 1.0, 5)
         star = Star.from_bounds(x, x)
         out = self._reach(gemm, conv, relu, star)
-        lo, hi = out.estimate_ranges()
+        lo, hi = out.estimate_bounds()
         lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
         with torch.no_grad():
             y = forward(torch.tensor(x, dtype=torch.float32)
@@ -115,7 +115,7 @@ class TestPipelineSoundness:
         lb, ub = np.full(5, -1.0), np.ones(5)
         star = Star.from_bounds(lb, ub)
         out = self._reach(gemm, conv, relu, star)
-        lo, hi = out.estimate_ranges()
+        lo, hi = out.estimate_bounds()
         lo, hi = np.asarray(lo).flatten(), np.asarray(hi).flatten()
         rng = np.random.default_rng(2)
         for _ in range(300):

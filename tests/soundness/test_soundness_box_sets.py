@@ -5,8 +5,8 @@ Covered: the constructor through its zonotope form (centre and generators,
 with a zero-width coordinate in front of a perturbed one), its refusals of
 bounds that are no box, the refusal of a zonotope form for infinite bounds,
 and its independence from the caller's arrays; ``to_zono`` and ``to_star`` (``Star.from_bounds`` is
-``Box.to_star``); the range queries ``get_range``, ``get_ranges`` and
-``estimate_ranges``; ``affine_map`` with a non-square matrix and with a 1-D
+``Box.to_star``); the range queries ``bounds`` and
+``estimate_bounds``; ``affine_map`` with a non-square matrix and with a 1-D
 weight row, with and without a bias, on a box with infinite ends (directly
 and through a Linear layer), and its refusal of a weight or bias of another
 size; ``minkowski_sum``, ``convex_hull``, ``union`` and ``box_hull``, and
@@ -230,7 +230,7 @@ def test_box_of_scalar_bounds_is_the_interval_or_refused():
         box = Box(-0.75, 2.5)
     except ValueError:
         return
-    got_lo, got_hi = box.get_ranges()
+    got_lo, got_hi = box.bounds()
     assert_exact(_as_box(got_lo, got_hi), fr([-0.75]), fr([2.5]),
                  "scalar bounds")
     _assert_zonotope_form(box, [-0.75], [2.5], True, "scalar bounds")
@@ -244,7 +244,7 @@ def test_box_does_not_change_when_the_callers_arrays_change(dtype):
     """A Box keeps the set it was built from when the caller later writes
     into the arrays it passed (a loop that reuses one pair of bound arrays
     for several input regions). After the caller's column arrays are
-    overwritten, ``get_range``, ``get_ranges`` and ``estimate_ranges`` still
+    overwritten, ``bounds`` and ``estimate_bounds`` still
     give the original bounds exactly, and the zonotope form still holds every
     corner of the original box and nothing beyond. float32 arrays are
     converted, and so copied, today: the passing neighbour. Catches bounds
@@ -255,7 +255,7 @@ def test_box_does_not_change_when_the_callers_arrays_change(dtype):
     box = Box(lo_arr, hi_arr)
     lo_arr[:] = 7.0
     hi_arr[:] = -7.0
-    for query in ("get_range", "get_ranges", "estimate_ranges"):
+    for query in ("bounds", "estimate_bounds"):
         got_lo, got_hi = getattr(box, query)()
         assert_exact(_as_box(got_lo, got_hi), fr(lo), fr(hi),
                      f"{dtype}: {query} after the caller changed its arrays")
@@ -300,11 +300,10 @@ def test_box_with_infinite_bounds_has_no_zonotope_form_and_no_star():
 # --------------------------------------------------------------------------- #
 # Range queries                                                                 #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("query", ["get_range", "get_ranges",
-                                   "estimate_ranges"])
+@pytest.mark.parametrize("query", ["bounds", "estimate_bounds"])
 @pytest.mark.parametrize("data", ["inexact"])
 def test_range_query_is_the_box(data, query):
-    """``get_range``, ``get_ranges`` and ``estimate_ranges`` of a Box return
+    """``bounds`` and ``estimate_bounds`` of a Box return
     ``(lower, upper)`` equal to its bounds, checked one side at a time (a box
     is its own exact range). The bounds are not dyadic, so a range computed
     from the centre and half-width shows; a centre different from either

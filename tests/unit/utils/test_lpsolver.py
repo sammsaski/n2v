@@ -332,7 +332,7 @@ class TestHighspyUndecidedRetry:
         assert fval <= -1.25 and fval == pytest.approx(-1.25, abs=1e-9)
 
     def test_star_range_and_mccormick_product(self, monkeypatch):
-        """The failure surfaced as Star.get_range -> (None, None) and a
+        """The failure surfaced as Star._stored_range -> (None, None) and a
         ValueError from the McCormick product of two stars."""
         from n2v.nn.reach import _mul_stars_mccormick
         from n2v.sets import Star
@@ -341,14 +341,14 @@ class TestHighspyUndecidedRetry:
         V = np.array([[0.0, 1.0, 0.0], [0.5, 0.0, 1.0]])
         S = Star(V, _A, _B.reshape(-1, 1), _LB.reshape(-1, 1),
                  _UB.reshape(-1, 1))
-        lo, hi = S.get_range(0, 'highs')
+        lo, hi = S._stored_range(0, 'highs')
         assert lo == pytest.approx(0.5, abs=1e-9) and lo <= 0.5
         assert hi == pytest.approx(3.0, abs=1e-9) and hi >= 3.0
 
         T = Star(V[::-1].copy(), _A, _B.reshape(-1, 1), _LB.reshape(-1, 1),
                  _UB.reshape(-1, 1))
         Z = _mul_stars_mccormick(S, T, 'highs')
-        zlo, zhi = Z.get_ranges('highs')
+        zlo, zhi = Z._stored_ranges('highs')
         # sampled products x0 * (y + 0.5) and (y + 0.5) * x0 lie in the range
         rng = np.random.default_rng(0)
         pts = rng.uniform(_LB, _UB, size=(2000, 2))

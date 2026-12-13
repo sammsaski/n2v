@@ -178,8 +178,8 @@ def test_relaxation_box_survives_lp_undershoot(monkeypatch, op):
     run, (lo, hi) = _CASES[op]
     outs = run("highs")
     monkeypatch.undo()
-    out_lo = min(float(o.estimate_ranges()[0][0, 0]) for o in outs)
-    out_hi = max(float(o.estimate_ranges()[1][0, 0]) for o in outs)
+    out_lo = min(float(o._stored_estimate()[0][0]) for o in outs)
+    out_hi = max(float(o._stored_estimate()[1][0]) for o in outs)
     assert out_lo <= lo and out_hi >= hi, (out_lo, lo, out_hi, hi)
 
 
@@ -217,8 +217,8 @@ def test_relaxation_box_survives_lp_undershoot_below_minus_one_and_at_zero(
         outs = sigmoid_star_approx(None, [X], NodeInputs(), RuleOptions(lp_solver="highs"))
         lo, hi = _sigmoid(lo_x), _sigmoid(hi_x)
     monkeypatch.undo()
-    out_lo = min(float(o.estimate_ranges()[0][0, 0]) for o in outs)
-    out_hi = max(float(o.estimate_ranges()[1][0, 0]) for o in outs)
+    out_lo = min(float(o._stored_estimate()[0][0]) for o in outs)
+    out_hi = max(float(o._stored_estimate()[1][0]) for o in outs)
     assert out_lo <= lo and out_hi >= hi, (out_lo, lo, out_hi, hi)
 
 
@@ -246,8 +246,8 @@ def test_constant_rows_stay_exact():
     S = Star(np.array([[0.0, 0.0], [0.25, 0.75]]), np.zeros((0, 1)),
              np.zeros((0, 1)), -np.ones((1, 1)), np.ones((1, 1)))
     out = sigmoid_star_approx(None, [S], NodeInputs(), RuleOptions())[0]
-    lo, hi = out.estimate_ranges()
-    assert lo[0, 0] == hi[0, 0] == 0.5
+    lo, hi = out._stored_estimate()
+    assert lo[0] == hi[0] == 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -274,15 +274,15 @@ def test_mccormick_with_an_inexact_solver_is_not_a_false_unsat(inexact_scs):
     S = Star(S.V, np.vstack([S.C, C]), np.vstack([S.d, d]),
              S.predicate_lb, S.predicate_ub)
     i = 0
-    M = S.get_max(i, "highs")
+    M = S._stored_max(i, "highs")
     V = S.V.copy()
     V[i, 0] -= M - inexact_scs / 2                     # true max: delta / 2 > 0
     P = np.zeros((1, S.dim))
     P[0, i] = 1.0
     x = Star(V, S.C, S.d, S.predicate_lb, S.predicate_ub).affine_map(P)
-    true_max = x.get_max(0, "highs")
+    true_max = x._stored_max(0, "highs")
     assert true_max == pytest.approx(inexact_scs / 2, abs=1e-8)
-    assert x.get_max(0, "SCS") < 0                     # the inexact solver's range excludes it
+    assert x._stored_max(0, "SCS") < 0                     # the inexact solver's range excludes it
     y = Star.from_bounds(np.array([[1.0]]), np.array([[1.001]]))
     unsafe = HalfSpace(np.array([[-1.0]]), np.array([[-true_max / 2]]))
     Z = _mul_sets([x], [y], "SCS")

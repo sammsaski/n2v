@@ -1,7 +1,7 @@
 """Regressions for rounding in the set conversions and the directed-rounding
 helpers (n2v/sets/star.py, n2v/sets/box.py, n2v/utils/ns_certificate.py).
 
-- ``Star.estimate_range(s)`` on a star with no predicate box took raw LP
+- ``Star._stored_estimate(s)`` on a star with no predicate box took raw LP
   optima from the configured default solver with no outward pad, so under
   SCS the "over-approximate" range left out feasible points. An LP with no
   optimum (infeasible or unbounded) came back as ``None`` / NaN.
@@ -42,7 +42,7 @@ def _dot(row, x):
 
 
 # ---------------------------------------------------------------------------
-# Star.estimate_range(s) with no predicate box
+# Star._stored_estimate(s) with no predicate box
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -54,8 +54,8 @@ def scs_default():
         yield
 
 
-def test_estimate_ranges_without_predicate_box_contain_feasible_points(scs_default):
-    """``estimate_ranges`` and ``estimate_range`` of Stars with no predicate
+def test_stored_estimate_without_predicate_box_contain_feasible_points(scs_default):
+    """``_stored_estimate`` and ``_stored_estimate`` of Stars with no predicate
     box, with SCS as the configured default solver: the value at every LP
     solution point that is exactly feasible (rationals) must lie inside the
     returned range. Catches the interval LPs run on the configured solver
@@ -70,9 +70,9 @@ def test_estimate_ranges_without_predicate_box_contain_feasible_points(scs_defau
         V = np.hstack([rng.normal(size=(3, 1)), rng.normal(size=(3, n))])
         S = Star(V, C, d)
         assert S.predicate_lb is None
-        lo, hi = S.estimate_ranges()
+        lo, hi = S._stored_estimate()
         for i in range(S.dim):
-            lo_i, hi_i = S.estimate_range(i)
+            lo_i, hi_i = tuple(float(b[0]) for b in S._stored_estimate([i]))
             for minimize in (True, False):
                 x, _, status, _ = solve_lp(V[i, 1:], A=C, b=d,
                                            lp_solver="highs", minimize=minimize)
@@ -83,37 +83,37 @@ def test_estimate_ranges_without_predicate_box_contain_feasible_points(scs_defau
                        for r, di in zip(C, d.ravel())):
                     continue    # not exactly feasible: not a witness
                 val = Fraction(float(V[i, 0])) + _dot(V[i, 1:], x)
-                assert Fraction(float(lo[i, 0])) <= val <= Fraction(float(hi[i, 0]))
+                assert Fraction(float(lo[i])) <= val <= Fraction(float(hi[i]))
                 assert Fraction(lo_i) <= val <= Fraction(hi_i)
                 checked += 1
     assert checked >= 20
 
 
-def test_estimate_range_without_predicate_box_is_never_undecided_or_nan():
+def test_stored_estimate_without_predicate_box_is_never_undecided_or_nan():
     """An infeasible Star and a Star unbounded below, both with no predicate
     box: the interval queries return infinite bounds, never None, NaN or a
-    decided finite value, and ``get_ranges`` of the infeasible Star falls
+    decided finite value, and ``_stored_ranges`` of the infeasible Star falls
     back to them without NaN. Catches an LP with no optimum read as a
     number."""
     # x <= -1 and x >= 1: infeasible, no predicate box.
     S = Star(np.array([[0.0, 1.0]]), np.array([[1.0], [-1.0]]),
              np.array([[-1.0], [-1.0]]))
-    assert S.estimate_range(0) == (-np.inf, np.inf)
-    lo, hi = S.estimate_ranges()
-    assert lo[0, 0] == -np.inf and hi[0, 0] == np.inf
-    # The LP range falls back to estimate_range when its LP fails.
-    lo, hi = S.get_ranges()
+    assert tuple(float(b[0]) for b in S._stored_estimate([0])) == (-np.inf, np.inf)
+    lo, hi = S._stored_estimate()
+    assert lo[0] == -np.inf and hi[0] == np.inf
+    # The LP range falls back to _stored_estimate when its LP fails.
+    lo, hi = S._stored_ranges()
     assert not np.isnan(lo).any() and not np.isnan(hi).any()
 
     # x <= 1 only: unbounded below. The predicate variable has no finite
     # box, so the max is not trusted either.
     S = Star(np.array([[0.0, 1.0]]), np.array([[1.0]]), np.array([[1.0]]))
-    lo_i, hi_i = S.estimate_range(0)
+    lo_i, hi_i = tuple(float(b[0]) for b in S._stored_estimate([0]))
     assert lo_i == -np.inf and hi_i > 1.0
 
 
 @pytest.mark.parametrize("eps", [1e-8, 1e-10, 1e-12])
-def test_estimate_range_without_predicate_box_is_unbounded_along_a_small_slope(eps):
+def test_stored_estimate_without_predicate_box_is_unbounded_along_a_small_slope(eps):
     """x = a1 + eps a2 over a2 >= 0 is unbounded above along a slope at or
     below HiGHS's dual tolerance: the upper bound must hold the values at
     a2 = 1e12 and 1e100. Catches a finite optimum of an unbounded LP taken
@@ -123,16 +123,16 @@ def test_estimate_range_without_predicate_box_is_unbounded_along_a_small_slope(e
     S = Star(np.array([[0.0, 1.0, eps]]),
              np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, -1.0]]),
              np.array([[1.0], [1.0], [0.0]]))
-    lo, hi = S.estimate_ranges()
-    lo_i, hi_i = S.estimate_range(0)
+    lo, hi = S._stored_estimate()
+    lo_i, hi_i = tuple(float(b[0]) for b in S._stored_estimate([0]))
     for a2 in (1e12, 1e100):                       # (1, a2) is feasible
         val = Fraction(1) + Fraction(eps) * Fraction(a2)
         # (a Fraction compares exactly with a float, infinities included)
-        assert val <= float(hi[0, 0]) and val <= hi_i
-    assert lo[0, 0] <= -1.0 and lo_i <= -1.0
+        assert val <= float(hi[0]) and val <= hi_i
+    assert lo[0] <= -1.0 and lo_i <= -1.0
 
 
-def test_estimate_range_without_predicate_box_survives_center_cancellation():
+def test_stored_estimate_without_predicate_box_survives_center_cancellation():
     """A centre that nearly cancels an LP optimum of about 1e11: the exact
     values at the largest feasible float points must lie inside the range.
     Catches a pad sized by the sum instead of by the optimum, and a centre
@@ -146,25 +146,25 @@ def test_estimate_range_without_predicate_box_survives_center_cancellation():
         c = -float(Fraction(f) / Fraction(q))
         S = Star(np.array([[c, f]]), np.array([[q], [-q]]),
                  np.array([[1.0], [1.0]]))
-        lo_i, hi_i = S.estimate_range(0)
-        lo, hi = S.estimate_ranges()
+        lo_i, hi_i = tuple(float(b[0]) for b in S._stored_estimate([0]))
+        lo, hi = S._stored_estimate()
         a = 1.0 / q
         while Fraction(q) * Fraction(a) > 1:       # largest feasible float
             a = np.nextafter(a, -np.inf)
         for alpha in (a, -a):
             val = Fraction(c) + Fraction(f) * Fraction(alpha)
             assert lo_i <= val <= hi_i
-            assert float(lo[0, 0]) <= val <= float(hi[0, 0])
+            assert float(lo[0]) <= val <= float(hi[0])
 
 
-def test_estimate_ranges_without_predicate_box_keep_constant_rows_exact():
+def test_stored_estimate_without_predicate_box_keep_constant_rows_exact():
     """A row with no generator is the constant 0.3 exactly, also with no
     predicate box. Catches a constant row padded or replaced by an LP
     bound (the kernels read an exact constant as a constant neuron)."""
     S = Star(np.array([[0.3, 0.0], [0.1, 1.0]]), np.array([[1.0], [-1.0]]),
              np.array([[1.0], [1.0]]))
-    lo, hi = S.estimate_ranges()
-    assert lo[0, 0] == hi[0, 0] == 0.3
+    lo, hi = S._stored_estimate()
+    assert lo[0] == hi[0] == 0.3
 
 
 # ---------------------------------------------------------------------------

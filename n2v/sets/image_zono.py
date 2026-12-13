@@ -259,23 +259,8 @@ class ImageZono(ReachableSet):
         points = self.to_zono().sample(n, seed=seed)
         return points.reshape(n, self.height, self.width, self.num_channels)
 
-    # ======================== Older names of the bounds ========================
-    # The kernels still call these. Each gives the bounds of the stored arrays
-    # (bounds() without the rounding radius), flat, in the stored order
-    # (height, width, channel).
-
-    def get_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds of the stored arrays as two columns (n, 1). An older name."""
-        return self.to_zono().get_bounds()
-
-    def get_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds of the stored arrays as two columns (n, 1). An older name."""
-        return self.to_zono().get_bounds()
-
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """The bounds of the stored arrays as two columns (n, 1). An older name."""
-        return self.to_zono().get_bounds()
-
-    def get_range(self, index: int) -> Tuple[float, float]:
-        """The bounds of the stored arrays at this flat index. An older name."""
-        return self.to_zono().get_range(index)
+    def _stored_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The bounds of the stored arrays, for the layer rules: bounds()
+        without the rounding radius, as two vectors in the stored order
+        (height, width, channel)."""
+        return self.to_zono()._stored_bounds()

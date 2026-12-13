@@ -208,7 +208,7 @@ def _one_star(trig: Trig, I: Star, lp_solver: Optional[str]) -> Optional[Star]:
     lbs = np.full(N, -np.inf)
     ubs = np.full(N, np.inf)
     for i in range(N):
-        lo, hi = I.get_range(i, solver)
+        lo, hi = I._stored_range(i, solver)
         if lo is not None and hi is not None:
             lbs[i], ubs[i] = lo, hi
     lbs, ubs = _outward_lp_ranges(lbs, ubs, I.V)
@@ -326,7 +326,7 @@ def reach_zonos(trig: Trig, sets: List) -> List:
     with one generator per entry."""
     out = []
     for z in sets:
-        lo, hi = z.get_ranges()
+        lo, hi = z._stored_bounds()
         zlo, zhi = trig_range(trig, lo, hi)
         c, r = outward_center_radius(zlo, zhi)
         c = c.reshape(-1, 1)

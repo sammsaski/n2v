@@ -104,7 +104,7 @@ def phase_range(I: Star, index: int, lp_solver: Optional[str]):
       `lp_solver` names, unless it names a HiGHS variant), each moved
       outward by its LP pad `pad_lo` or `pad_hi`;
     - where the LPs give no optimum and `I` is not shown empty: the outward
-      interval bound over the predicate box (`Star.estimate_range`), or
+      interval bound over the predicate box (`Star._stored_estimate`), or
       `(-inf, inf)` when `I` has no predicate box, with zero pads. The
       neuron is then undecided, never dropped.
 
@@ -119,14 +119,14 @@ def phase_range(I: Star, index: int, lp_solver: Optional[str]):
         return c, c, 0.0, 0.0
 
     solver = _bound_lp_solver(lp_solver)
-    xmin, xmax = I.get_range(index, solver)
+    xmin, xmax = I._stored_range(index, solver)
     if xmin is None or xmax is None:
         if _certified_empty(I, solver):
             return None
         if I.predicate_lb is None or I.predicate_ub is None:
             return -np.inf, np.inf, 0.0, 0.0
-        lo, hi = I.estimate_range(index)
-        return lo, hi, 0.0, 0.0
+        lo, hi = I._stored_estimate([index])
+        return float(lo[0]), float(hi[0]), 0.0, 0.0
 
     pad_lo, pad_hi = _lp_pad(xmin), _lp_pad(xmax)
     return xmin - pad_lo, xmax + pad_hi, pad_lo, pad_hi
@@ -234,7 +234,7 @@ def get_maxs(
     xmax = fallback.copy()
 
     for i, idx in enumerate(indices):
-        result = star.get_max(int(idx), solver)
+        result = star._stored_max(int(idx), solver)
         if result is not None:
             xmax[i] = np.fmin(result + _lp_pad(result), fallback[i])
 
@@ -274,7 +274,7 @@ def get_mins(
     xmin = fallback.copy()
 
     for i, idx in enumerate(indices):
-        result = star.get_min(int(idx), solver)
+        result = star._stored_min(int(idx), solver)
         if result is not None:
             xmin[i] = np.fmax(result - _lp_pad(result), fallback[i])
 

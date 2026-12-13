@@ -216,8 +216,8 @@ class TestInlineActivationRegression:
         _assert_holds_every_output(registered_stars, registered_model,
                                    "nn.ReLU model")
         for f_star, r_star in zip(functional_stars, registered_stars):
-            f_lb, f_ub = f_star.get_ranges()
-            r_lb, r_ub = r_star.get_ranges()
+            f_lb, f_ub = f_star.bounds()
+            r_lb, r_ub = r_star.bounds()
             np.testing.assert_allclose(f_lb, r_lb, atol=1e-6)
             np.testing.assert_allclose(f_ub, r_ub, atol=1e-6)
 

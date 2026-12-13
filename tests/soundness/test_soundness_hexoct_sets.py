@@ -2,14 +2,14 @@
 
 What the file covers: ``from_bounds``; ``affine_map`` through the Linear
 kernel (``reach_layer`` and the model entry); the range queries
-(``get_range``, ``get_ranges``, ``get_bounds``, ``get_box``,
-``optimize_linear``, ``estimate_range(s)``) with the solvers
+(``_stored_ranges``, ``bounds``,
+``optimize_linear``, ``estimate_bounds``) with the solvers
 'lp' (the certified LP layer) and 'mcf' (min-cost flow on the constraint
 graph, through ``UTVPIConstraintSystem.to_dcs`` for an Octatope), each
 against the exact range in both directions, on kernels with
 and without a negative edge, with two rows on one pair of variables, with no
 row, and with a row of infinite bound; their refusals (an unknown solver,
-an index outside the set, a constraint system given an index outside it or
+a constraint system given an index outside it or
 a UTVPI row it cannot hold); ``intersect_half_space`` on each kind of row
 (a row that is already a difference or UTVPI row, a
 scaled one, a general one, two rows, coefficients equal only up to a
@@ -379,7 +379,7 @@ def test_from_bounds_holds_every_corner_of_a_non_dyadic_box(kind):
 
 
 # --------------------------------------------------------------------------- #
-# estimate_range(s) on a kernel in [-1, 1]                                      #
+# estimate_bounds on a kernel in [-1, 1]                                        #
 # --------------------------------------------------------------------------- #
 def _generator_sets(kind, data):
     """Sets on the kernel box [-1, 1]^3 with coupled generators: dyadic
@@ -404,9 +404,9 @@ def _generator_sets(kind, data):
 
 @pytest.mark.parametrize("data", ["dyadic", "float64"])
 @pytest.mark.parametrize("kind", KINDS)
-def test_estimate_ranges_hold_the_exact_range(kind, data):
-    """``estimate_range`` and ``estimate_ranges`` (the bounds the ReLU split
-    uses when no solver is given) hold the exact range of a set whose kernel
+def test_estimate_bounds_hold_the_exact_range(kind, data):
+    """``estimate_bounds`` (the bounds the ReLU split
+    uses when no solver is given) holds the exact range of a set whose kernel
     is the box [-1, 1]^3, zero slack. Catches a sum of signed generator
     entries instead of magnitudes (a neuron whose generators are mostly
     negative gets an upper bound below its maximum), an absolute value of the
@@ -414,13 +414,9 @@ def test_estimate_ranges_hold_the_exact_range(kind, data):
     which can lie inside the exact range (registry HEXOCT-8)."""
     for k, s in enumerate(_generator_sets(kind, data)):
         exact_lo, exact_hi = _exact_ranges(s)
-        lo, hi = s.estimate_ranges()
+        lo, hi = s.estimate_bounds()
         _assert_range(lo, hi, exact_lo, exact_hi, 0,
-                      f"{kind}.estimate_ranges set {k} ({data})")
-        for i in range(s.dim):
-            a, b = s.estimate_range(i)
-            _assert_range([a], [b], exact_lo[i:i + 1], exact_hi[i:i + 1], 0,
-                          f"{kind}.estimate_range({i}) set {k} ({data})")
+                      f"{kind}.estimate_bounds set {k} ({data})")
 
 
 # --------------------------------------------------------------------------- #
@@ -448,21 +444,17 @@ def _single_variable(kind, low, high):
     pytest.param((-0.5, 1.0), id="t-in-[-1/2,1]"),
     pytest.param((-3.0, 3.0), id="t-in-[-3,3]")])
 @pytest.mark.parametrize("kind", KINDS)
-def test_estimate_ranges_of_a_kernel_variable_beyond_one(kind, bounds):
+def test_estimate_bounds_of_a_kernel_variable_beyond_one(kind, bounds):
     """A legal set ``(t, 2 t)`` whose rows give the kernel variable t the
-    interval ``bounds``: ``estimate_ranges`` and ``estimate_range`` hold its
+    interval ``bounds``: ``estimate_bounds`` holds its
     exact range. Catches an estimate that assumes every kernel variable lies
     in [-1, 1] (t in [-3, 3] then gets (-1, 1); registry HEXOCT-11). The
     ReLU kernel on such a set is in ``test_soundness_hexoct_relu.py``."""
     s = _single_variable(kind, *bounds)
     exact_lo, exact_hi = _exact_ranges(s)
-    lo, hi = s.estimate_ranges()
+    lo, hi = s.estimate_bounds()
     _assert_range(lo, hi, exact_lo, exact_hi, 0,
-                  f"{kind}.estimate_ranges, t in {bounds}")
-    for i in range(2):
-        a, b = s.estimate_range(i)
-        _assert_range([a], [b], exact_lo[i:i + 1], exact_hi[i:i + 1], 0,
-                      f"{kind}.estimate_range({i}), t in {bounds}")
+                  f"{kind}.estimate_bounds, t in {bounds}")
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -470,8 +462,8 @@ def test_estimate_ranges_of_a_kernel_variable_beyond_one(kind, bounds):
     pytest.param("t-in-[-3,3]", id="bounded"),
     pytest.param("t<=3", id="open-below")])
 @pytest.mark.parametrize("kind", KINDS)
-def test_get_ranges_hold_every_member(kind, case, solver):
-    """``get_ranges`` returns a range that holds every member of the set,
+def test_stored_ranges_hold_every_member(kind, case, solver):
+    """``_stored_ranges`` returns a range that holds every member of the set,
     with an infinite end where the set has none. Members: t = -100 (only for
     the set open below), -3, 0 and 3, with outputs ``(t, 2 t)``; zero slack.
     The bounded set gets finite ends. Catches an entry answered by a [-1, 1]
@@ -480,9 +472,9 @@ def test_get_ranges_hold_every_member(kind, case, solver):
     or gives up on a bounded set."""
     s = _single_variable(kind, -3.0 if case == "t-in-[-3,3]" else None, 3.0)
     members = [-3.0, 0.0, 3.0] + ([-100.0] if case == "t<=3" else [])
-    lo, hi = s.get_ranges(solver=solver)
+    lo, hi = s._stored_ranges(solver)
     lo, hi = np.asarray(lo).reshape(-1), np.asarray(hi).reshape(-1)
-    what = f"{kind}.get_ranges(solver={solver!r}) on the set with {case}"
+    what = f"{kind}._stored_ranges({solver!r}) on the set with {case}"
     for t in members:
         y = np.array([t, 2 * t])
         assert np.all(lo <= y) and np.all(y <= hi), (
@@ -567,22 +559,15 @@ _OBJECTIVES = [[1.0, -2.0, 0.5], [-0.25, 0.75, 1.0]]
 
 def _query(s, query, solver):
     """``(lo, hi)`` per entry from one of the range queries."""
-    if query == "get_ranges":
-        return s.get_ranges(solver=solver)
-    if query == "get_bounds":
-        return s.get_bounds(solver=solver)
-    if query == "get_box":          # takes no solver: the certified LP
-        box = s.get_box()
-        return box.lb, box.ub
-    if query == "get_range":
-        pairs = [s.get_range(i, solver=solver) for i in range(s.dim)]
-        return [p[0] for p in pairs], [p[1] for p in pairs]
+    if query == "_stored_ranges":
+        return s._stored_ranges(solver)
+    if query == "bounds":          # takes no solver: the certified LP
+        return s.bounds()
     raise ValueError(query)
 
 
-_RANGE_QUERIES = [(solver, query) for solver in SOLVERS
-                  for query in ("get_ranges", "get_bounds", "get_range")
-                  ] + [("lp", "get_box")]
+_RANGE_QUERIES = [(solver, "_stored_ranges") for solver in SOLVERS
+                  ] + [("lp", "bounds")]
 
 
 @pytest.mark.parametrize("solver,query", _RANGE_QUERIES)
@@ -594,7 +579,7 @@ def test_range_queries_hold_the_exact_range(kind, solver, query):
     one-variable rows written with a zero first coefficient), against the
     exact range from the vertices, in both directions. Holding it: zero
     slack (an 'lp' bound without its outward step is registry HEXOCT-4).
-    Being it: at most ``_OUTWARD`` outside. ``get_box`` takes no solver and
+    Being it: at most ``_OUTWARD`` outside. ``bounds`` takes no solver and
     is checked as 'lp'. Every edge of
     these kernels has a non-negative cost, so the min-cost flow takes no cost
     shift. Catches a constraint-graph edge pointing the wrong way (the
@@ -623,7 +608,7 @@ _SAME_VARIABLE_ROWS = [(0, 0, 1, 1, 1.0), (0, 0, -1, -1, 1.0),
 
 @pytest.mark.parametrize("solver", SOLVERS)
 def test_octatope_rows_with_both_coefficients_on_one_variable(solver):
-    """``get_ranges`` of an Octatope with rows ``(i, i, ai, aj, b)`` whose two
+    """``_stored_ranges`` of an Octatope with rows ``(i, i, ai, aj, b)`` whose two
     coefficients are both nonzero, which ``UTVPIConstraintSystem`` reads as
     ``(ai + aj) x_i <= b``: the exact range in both directions
     (``_assert_exact_range``). Catches a row that keeps only the first
@@ -639,10 +624,10 @@ def test_octatope_rows_with_both_coefficients_on_one_variable(solver):
                                                   _SAME_VARIABLE_ROWS))]
     exact_lo = [min(v[i] for v in verts) for i in range(2)]
     exact_hi = [max(v[i] for v in verts) for i in range(2)]
-    lo, hi = _in_child(lambda: s.get_ranges(solver=solver), _MCF_LIMIT)
+    lo, hi = _in_child(lambda: s._stored_ranges(solver), _MCF_LIMIT)
     _assert_exact_range(lo, hi, exact_lo, exact_hi, solver,
                         f"Octatope with two coefficients on one variable: "
-                        f"get_ranges({solver!r})")
+                        f"_stored_ranges({solver!r})")
 
 
 # The exact reference of every other cell of this file is read from the rows a
@@ -757,7 +742,7 @@ _MCF_HANG = flow_path_bug(
     "the min-cost-flow optimisation of a Hexatope (networkx network_simplex "
     "on float costs and demands, after a cost shift of |min cost| + 1e-10) "
     "does not terminate when the kernel has a negative difference bound "
-    "(x0 - x1 <= -1/4 with coupled generators): get_ranges(solver='mcf') "
+    "(x0 - x1 <= -1/4 with coupled generators): _stored_ranges('mcf') "
     "never answers (registry HEXOCT-10)",
     raises=TimeoutError)
 
@@ -775,15 +760,15 @@ _COST_SHIFT_ROUNDED = flow_path_bug(
     pytest.param(0.25, id="x0-x1<=1/4"),
     pytest.param(-0.25, id="x0-x1<=-1/4", marks=_MCF_HANG)])
 def test_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
-    """``get_ranges(solver='mcf')`` run in a child process with a time limit
+    """``_stored_ranges('mcf')`` run in a child process with a time limit
     of 3 s: it answers, and the range holds the exact range (zero slack).
     The neighbour with a non-negative bound answers in milliseconds with the
     same harness and reference."""
     s = _difference_bound_set(bound)
     exact_lo, exact_hi = _exact_ranges(s)
-    lo, hi = _in_child(lambda: s.get_ranges(solver="mcf"), _MCF_LIMIT)
+    lo, hi = _in_child(lambda: s._stored_ranges("mcf"), _MCF_LIMIT)
     _assert_range(lo, hi, exact_lo, exact_hi, 0,
-                  f"Hexatope.get_ranges(solver='mcf'), x0 - x1 <= {bound}")
+                  f"Hexatope._stored_ranges('mcf'), x0 - x1 <= {bound}")
 
 
 @pytest.mark.parametrize("bound", [
@@ -791,7 +776,7 @@ def test_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
     pytest.param(-0.25, id="y0-y1<=-1/4", marks=_COST_SHIFT_ROUNDED)])
 def test_octatope_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
     """The Octatope [-1, 1]^2 cut by y0 - y1 <= ``bound`` through
-    ``intersect_half_space``: ``get_ranges(solver='mcf')``, run in a child
+    ``intersect_half_space``: ``_stored_ranges('mcf')``, run in a child
     process with a time limit of 3 s, answers and holds the exact range
     (zero slack). The negative bound gives the constraint graph a negative
     edge, and the flow takes its cost shift (marked). The neighbour
@@ -799,9 +784,9 @@ def test_octatope_min_cost_flow_ranges_answer_and_hold_the_exact_range(bound):
     s = Octatope.from_bounds(np.full(2, -1.0), np.full(2, 1.0))
     s = s.intersect_half_space(np.array([[1.0, -1.0]]), np.array([[bound]]))
     exact_lo, exact_hi = _exact_ranges(s)
-    lo, hi = _in_child(lambda: s.get_ranges(solver="mcf"), _MCF_LIMIT)
+    lo, hi = _in_child(lambda: s._stored_ranges("mcf"), _MCF_LIMIT)
     _assert_range(lo, hi, exact_lo, exact_hi, 0,
-                  f"Octatope.get_ranges(solver='mcf'), y0 - y1 <= {bound}")
+                  f"Octatope._stored_ranges('mcf'), y0 - y1 <= {bound}")
 
 
 _OCT_BOX_ROWS = [r for i in range(3) for r in ((i, i, 1, 0, 1.0),
@@ -837,7 +822,7 @@ def _negative_bound_set(case):
     "oct-coupled-sum",
     pytest.param("oct-coupled-difference", marks=_COST_SHIFT_ROUNDED)])
 def test_min_cost_flow_with_a_negative_edge_holds_the_exact_range(case):
-    """``get_ranges(solver='mcf')`` on sets with a negative difference bound
+    """``_stored_ranges('mcf')`` on sets with a negative difference bound
     or a negative UTVPI bound (the cost-shift branch of
     ``flow_optimum``), run in a child process with a time limit of 3 s:
     the range holds the exact range, zero slack. These sets answer; the
@@ -846,16 +831,16 @@ def test_min_cost_flow_with_a_negative_edge_holds_the_exact_range(case):
     row of an Octatope converted with the wrong pair of split variables."""
     s = _negative_bound_set(case)
     exact_lo, exact_hi = _exact_ranges(s)
-    lo, hi = _in_child(lambda: s.get_ranges(solver="mcf"), _MCF_LIMIT)
+    lo, hi = _in_child(lambda: s._stored_ranges("mcf"), _MCF_LIMIT)
     _assert_range(lo, hi, exact_lo, exact_hi, 0,
-                  f"get_ranges(solver='mcf') on the {case} set")
+                  f"_stored_ranges('mcf') on the {case} set")
 
 
 # --------------------------------------------------------------------------- #
 # The min-cost-flow range is documented as exact                                #
 # --------------------------------------------------------------------------- #
 _COST_SHIFT_NOT_EXACT = flow_path_bug(
-    "get_ranges(solver='mcf') shifts every edge cost by |min cost| + 1e-10 "
+    "_stored_ranges('mcf') shifts every edge cost by |min cost| + 1e-10 "
     "when the constraint graph has a negative edge, which changes which flow "
     "is cheapest (a path of fewer edges gains); the value is that of a worse "
     "flow, sound and up to 0.25 wider than the exact range here (Hexatope box "
@@ -879,7 +864,7 @@ def _identity_cut_set(kind, bound):
     pytest.param(-0.25, id="negative-bound", marks=_COST_SHIFT_NOT_EXACT)])
 @pytest.mark.parametrize("kind", KINDS)
 def test_min_cost_flow_range_is_the_exact_range(kind, bound):
-    """``get_ranges(solver='mcf')``, run in a child process with a time limit
+    """``_stored_ranges('mcf')``, run in a child process with a time limit
     of 3 s (HEXOCT-10), is the exact range of the set in both directions
     (``_assert_exact_range``: no slack inside, 1e-12 outside). The neighbour
     with a positive bound has no negative edge and passes with the same
@@ -888,9 +873,9 @@ def test_min_cost_flow_range_is_the_exact_range(kind, bound):
     not halved for an Octatope's split variables, a centre term dropped."""
     s = _identity_cut_set(kind, bound)
     exact_lo, exact_hi = _exact_ranges(s)
-    lo, hi = _in_child(lambda: s.get_ranges(solver="mcf"), _MCF_LIMIT)
+    lo, hi = _in_child(lambda: s._stored_ranges("mcf"), _MCF_LIMIT)
     _assert_exact_range(lo, hi, exact_lo, exact_hi, "mcf",
-                        f"{kind}.get_ranges(solver='mcf'), cut bound {bound}")
+                        f"{kind}._stored_ranges('mcf'), cut bound {bound}")
 
 
 # --------------------------------------------------------------------------- #
@@ -922,10 +907,10 @@ def _two_cut_cells():
     return [pytest.param(
                 kind, consumer, order, id=f"{kind}-{consumer}-{order}",
                 marks=(_MCF_HANG_AFTER_A_CUT
-                       if (kind, consumer) == ("Hexatope", "get_ranges-mcf")
+                       if (kind, consumer) == ("Hexatope", "_stored_ranges-mcf")
                        else ()))
             for kind in KINDS
-            for consumer in ("get_ranges-mcf", "get_ranges-lp", "is_empty")
+            for consumer in ("_stored_ranges-mcf", "_stored_ranges-lp", "is_empty")
             for order in ("tighter-last", "tighter-first")]
 
 
@@ -933,7 +918,7 @@ def _two_cut_cells():
 def test_two_cuts_on_one_difference_are_both_read(kind, consumer, order):
     """Two cuts on the same difference, a tight one and a loose one, in either
     order: the set is the intersection of both, whatever the order.
-    ``get_ranges-mcf`` and ``get_ranges-lp`` (cuts 1/2 and 3/2): the range
+    ``_stored_ranges-mcf`` and ``_stored_ranges-lp`` (cuts 1/2 and 3/2): the range
     is the exact range (``_assert_exact_range``; the flow in a child process
     with the 3 s limit, and marked for the Hexatope, where it does not end).
     ``is_empty`` (cuts -3 and 3, empty by the exact feasibility
@@ -953,9 +938,9 @@ def test_two_cuts_on_one_difference_are_both_read(kind, consumer, order):
         return
     solver = consumer.split("-")[1]
     exact_lo, exact_hi = _exact_ranges(s)
-    lo, hi = _in_child(lambda: s.get_ranges(solver=solver), _MCF_LIMIT)
+    lo, hi = _in_child(lambda: s._stored_ranges(solver), _MCF_LIMIT)
     _assert_exact_range(lo, hi, exact_lo, exact_hi, solver,
-                        f"{what}: get_ranges(solver={solver!r})")
+                        f"{what}: _stored_ranges({solver!r})")
 
 
 # --------------------------------------------------------------------------- #
@@ -963,10 +948,10 @@ def test_two_cuts_on_one_difference_are_both_read(kind, consumer, order):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("kind", KINDS)
-def test_get_ranges_with_a_row_of_infinite_bound_hold_every_member(kind, solver):
+def test_stored_ranges_with_a_row_of_infinite_bound_hold_every_member(kind, solver):
     """The set ``(t, 2 t)`` for t in [-3, 3] built with one more row of
     infinite bound (Hexatope x_0 <= inf, Octatope x_0 <= inf), which binds
-    nothing. ``get_ranges`` holds the members t = -3, 0, 3 (outputs
+    nothing. ``_stored_ranges`` holds the members t = -3, 0, 3 (outputs
     ``(t, 2 t)``, zero slack) and stays inside [-4, 4] x [-8, 8]. Catches a
     row of infinite bound read as a cut, one that replaces the finite bound
     on the same variable (the range becomes infinite), and one handed to the
@@ -978,9 +963,9 @@ def test_get_ranges_with_a_row_of_infinite_bound_hold_every_member(kind, solver)
         s = _octatope([0.0, 0.0], [[1.0], [2.0]],
                       [(0, 0, 1, 0, 3.0), (0, 0, -1, 0, 3.0),
                        (0, 0, 1, 0, np.inf)])
-    lo, hi = s.get_ranges(solver=solver)
+    lo, hi = s._stored_ranges(solver)
     lo, hi = np.asarray(lo).reshape(-1), np.asarray(hi).reshape(-1)
-    what = f"{kind}.get_ranges(solver={solver!r}) with a row of infinite bound"
+    what = f"{kind}._stored_ranges({solver!r}) with a row of infinite bound"
     for t in (-3.0, 0.0, 3.0):
         y = np.array([t, 2 * t])
         assert np.all(lo <= y) and np.all(y <= hi), (
@@ -995,7 +980,7 @@ _NO_EDGE = flow_path_bug(
     "flow_optimum (n2v/sets/_constraints.py) takes min() over the edges of "
     "the constraint graph before its try, so for a set with no rows (a "
     "point: its one kernel variable has a zero generator) "
-    "get_ranges(solver='mcf') raises 'ValueError: min() iterable argument is "
+    "_stored_ranges('mcf') raises 'ValueError: min() iterable argument is "
     "empty' where 'lp' answers the point; an Octatope reaches the same line "
     "through to_dcs",
     raises=ValueError)
@@ -1006,16 +991,16 @@ _NO_EDGE = flow_path_bug(
 def test_ranges_of_a_point_set_without_rows(kind, solver):
     """The point (3/2, -1/2) built with the public constructor: one kernel
     variable with a zero generator and no row.
-    ``get_ranges`` is [3/2, 3/2] x [-1/2, -1/2] in both directions
+    ``_stored_ranges`` is [3/2, 3/2] x [-1/2, -1/2] in both directions
     (``_assert_exact_range``); the 'lp' neighbour passes. Catches a crash of
     the min-cost flow on a graph with no edge (marked) and a centre term
     dropped by either solver."""
     build = _hexatope if kind == "Hexatope" else _octatope
     s = build([1.5, -0.5], [[0.0], [0.0]], [])
-    lo, hi = s.get_ranges(solver=solver)
+    lo, hi = s._stored_ranges(solver)
     point = [Fraction(3, 2), Fraction(-1, 2)]
     _assert_exact_range(lo, hi, point, point, solver,
-                        f"{kind} point without rows: get_ranges({solver!r})")
+                        f"{kind} point without rows: _stored_ranges({solver!r})")
 
 
 # --------------------------------------------------------------------------- #
@@ -1030,17 +1015,11 @@ def _refused_call(kind, call):
     n = s.dim
     cube = flat_set(kind, -np.ones(3), np.ones(3))
     queries = {
-        "get_ranges-unknown-solver": lambda: s.get_ranges(solver="highs"),
-        "get_range-unknown-solver": lambda: s.get_range(0, solver="highs"),
-        "get_bounds-unknown-solver": lambda: s.get_bounds(solver="highs"),
+        "_stored_ranges-unknown-solver": lambda: s._stored_ranges("highs"),
         "optimize_linear-unknown-solver": lambda: s.optimize_linear(
             np.ones(n), solver="highs"),
-        "get_range-index-dim": lambda: s.get_range(n, solver="lp"),
-        "get_range-index-minus-1": lambda: s.get_range(-1, solver="lp"),
         "optimize_linear-objective-too-long": lambda: s.optimize_linear(
             np.ones(n + 1), solver="lp"),
-        "estimate_range-index-dim": lambda: s.estimate_range(n),
-        "estimate_range-index-minus-1": lambda: s.estimate_range(-1),
         "intersect_half_space-row-of-another-width": lambda: (
             cube.intersect_half_space(np.array([[1.0, -1.0, 0.0, 0.0]]),
                                       np.array([[0.5]]))),
@@ -1068,12 +1047,9 @@ def _refused_call(kind, call):
 
 def _refusal_cells():
     cells = []
-    calls = ["get_ranges-unknown-solver",
-             "get_range-unknown-solver", "get_bounds-unknown-solver",
+    calls = ["_stored_ranges-unknown-solver",
              "optimize_linear-unknown-solver",
-             "get_range-index-dim", "get_range-index-minus-1",
              "optimize_linear-objective-too-long",
-             "estimate_range-index-dim", "estimate_range-index-minus-1",
              "intersect_half_space-row-of-another-width",
              "intersect_half_space-bound-of-another-length",
              "add_constraint-first-index-3", "add_constraint-second-index-3",
@@ -1088,9 +1064,8 @@ def _refusal_cells():
 @pytest.mark.parametrize("kind,call", _refusal_cells())
 def test_queries_and_constraint_systems_refuse_what_they_cannot_read(kind,
                                                                      call):
-    """Every range query given a solver name other than 'lp' and 'mcf', an
-    index outside the set (the index dim, and -1, which numpy would read as
-    the last entry), or an objective of the wrong size,
+    """Every range query given a solver name other than 'lp' and 'mcf'
+    or an objective of the wrong size,
     ``intersect_half_space`` given a row of another width or a bound vector
     of another length than its rows, and every constraint system given a
     variable index outside it or a UTVPI row with a coefficient outside
@@ -1122,7 +1097,7 @@ def _one_variable_row_set(b):
 
 
 @pytest.mark.parametrize("consumer", [
-    "get_ranges-mcf", "is_empty", "get_ranges-lp", "contains", "to_star"])
+    "_stored_ranges-mcf", "is_empty", "_stored_ranges-lp", "contains", "to_star"])
 def test_a_one_variable_difference_row_keeps_every_member(consumer):
     """The set [-2, 2] built with the vacuous row (0, 0, 1/2), which reads
     0 <= 1/2: every consumer of the stored rows keeps the members -2, -3/2,
@@ -1135,8 +1110,8 @@ def test_a_one_variable_difference_row_keeps_every_member(consumer):
         return
     members = [-2.0, -1.5, 0.0, 2.0]
     what = f"Hexatope with the row (0, 0, 1/2): {consumer}"
-    if consumer.startswith("get_ranges"):
-        lo, hi = s.get_ranges(solver=consumer.split("-")[1])
+    if consumer.startswith("_stored_ranges"):
+        lo, hi = s._stored_ranges(consumer.split("-")[1])
         _assert_range(lo, hi, [Fraction(-2)], [Fraction(2)], 0, what)
     elif consumer == "is_empty":
         assert s.is_empty() is False, f"{what}: a non-empty set is empty"
@@ -1441,7 +1416,7 @@ def test_relu_split_by_general_rows_holds_the_exact_image(kind, entry):
 def test_relu_with_lp_phases_holds_the_image(kind):
     """Linear then ReLU of the cell above through ``reach_layer``, the ReLU
     with ``solver='lp'``: each neuron's phase then comes from
-    `get_ranges(solver='lp')` and
+    `_stored_ranges('lp')` and
     not from the interval estimate. Every piece of the exact image is in one
     returned set, exactly, and 128 member points replayed on
     torch in float64 are covered. Catches an 'lp' range that is too narrow
@@ -1449,7 +1424,7 @@ def test_relu_with_lp_phases_holds_the_image(kind):
     one loses the outputs on its other side."""
     lo, hi = _GEN_LO, _GEN_HI
     s = flat_set(kind, lo, hi)
-    what = f"Linear-ReLU on a {kind}, ReLU phases from get_ranges('lp')"
+    what = f"Linear-ReLU on a {kind}, ReLU phases from _stored_ranges('lp')"
     mid = reach_one_layer(_linear(_GEN_W1, _GEN_B1), [s], "approx", what)
     out = reach_one_layer(nn.ReLU(), mid, "approx", what, solver="lp")
     model = nn.Sequential(_linear(_GEN_W1, _GEN_B1), nn.ReLU())

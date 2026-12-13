@@ -125,7 +125,7 @@ def verify_refine_input_crown(
 
     G = np.asarray(spec.G, dtype=np.float64)
     g = np.asarray(spec.g, dtype=np.float64).flatten()
-    lb0, ub0 = (b.flatten() for b in input_star.estimate_ranges())
+    lb0, ub0 = input_star._stored_estimate()
 
     # SAT candidates. The search box is the input star's OUTWARD interval (a
     # sound cover for pruning), so its vertices can sit a few ulps outside

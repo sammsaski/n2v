@@ -43,9 +43,9 @@ class TestConv2DReach:
         result = conv2d_reach.conv2d_star_exact(layer, [img_star], NodeInputs(), RuleOptions())[0]
 
         # Should preserve bounds (identity conv)
-        result.estimate_ranges()
-        assert np.all(result.state_lb >= -0.01)
-        assert np.all(result.state_ub <= 1.01)
+        result_lb, result_ub = result.estimate_bounds()
+        assert np.all(result_lb >= -0.01)
+        assert np.all(result_ub <= 1.01)
 
     def test_conv2d_strided(self, simple_image_star):
         """Test Conv2D with stride."""

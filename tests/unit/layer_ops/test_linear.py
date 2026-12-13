@@ -79,9 +79,9 @@ class TestLinearReach:
         result = linear_reach.linear_star_exact(layer, [star], NodeInputs(), RuleOptions())[0]
 
         # Expected: [0, 1] + 1 = [1, 2]
-        result.estimate_ranges()
-        np.testing.assert_allclose(result.state_lb, np.array([[1.0], [1.0]]), atol=1e-5)
-        np.testing.assert_allclose(result.state_ub, np.array([[2.0], [2.0]]), atol=1e-5)
+        result_lb, result_ub = result.estimate_bounds()
+        np.testing.assert_allclose(result_lb, np.array([1.0, 1.0]), atol=1e-5)
+        np.testing.assert_allclose(result_ub, np.array([2.0, 2.0]), atol=1e-5)
 
     def test_linear_hexatope(self, simple_hexatope):
         """Test Linear layer with Hexatope."""
@@ -108,9 +108,9 @@ class TestLinearReach:
         result = linear_reach.linear_hexatope_exact(layer, [hexatope], NodeInputs(), RuleOptions())[0]
 
         # Identity should preserve bounds
-        result_lb, result_ub = result.get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, lb, atol=1e-5)
-        np.testing.assert_allclose(result_ub, ub, atol=1e-5)
+        result_lb, result_ub = result.bounds()
+        np.testing.assert_allclose(result_lb, lb.reshape(-1), atol=1e-5)
+        np.testing.assert_allclose(result_ub, ub.reshape(-1), atol=1e-5)
 
     def test_linear_hexatope_dimension_change(self):
         """Test Linear layer with Hexatope changing dimensions."""
@@ -128,9 +128,9 @@ class TestLinearReach:
         result = linear_reach.linear_hexatope_exact(layer, [hexatope], NodeInputs(), RuleOptions())[0]
 
         assert result.dim == 2
-        result_lb, result_ub = result.get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, np.array([[0.0], [1.0]]), atol=1e-5)
-        np.testing.assert_allclose(result_ub, np.array([[1.0], [2.0]]), atol=1e-5)
+        result_lb, result_ub = result.bounds()
+        np.testing.assert_allclose(result_lb, np.array([0.0, 1.0]), atol=1e-5)
+        np.testing.assert_allclose(result_ub, np.array([1.0, 2.0]), atol=1e-5)
 
     def test_linear_octatope(self, simple_octatope):
         """Test Linear layer with Octatope."""
@@ -157,9 +157,9 @@ class TestLinearReach:
         result = linear_reach.linear_octatope_exact(layer, [octatope], NodeInputs(), RuleOptions())[0]
 
         # Identity should preserve bounds
-        result_lb, result_ub = result.get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, lb, atol=1e-5)
-        np.testing.assert_allclose(result_ub, ub, atol=1e-5)
+        result_lb, result_ub = result.bounds()
+        np.testing.assert_allclose(result_lb, lb.reshape(-1), atol=1e-5)
+        np.testing.assert_allclose(result_ub, ub.reshape(-1), atol=1e-5)
 
     def test_linear_octatope_dimension_change(self):
         """Test Linear layer with Octatope changing dimensions."""
@@ -177,9 +177,9 @@ class TestLinearReach:
         result = linear_reach.linear_octatope_exact(layer, [octatope], NodeInputs(), RuleOptions())[0]
 
         assert result.dim == 2
-        result_lb, result_ub = result.get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, np.array([[0.0], [1.0]]), atol=1e-5)
-        np.testing.assert_allclose(result_ub, np.array([[1.0], [2.0]]), atol=1e-5)
+        result_lb, result_ub = result.bounds()
+        np.testing.assert_allclose(result_lb, np.array([0.0, 1.0]), atol=1e-5)
+        np.testing.assert_allclose(result_ub, np.array([1.0, 2.0]), atol=1e-5)
 
     def test_linear_octatope_with_bias(self):
         """Test Linear layer with Octatope including bias translation."""
@@ -195,9 +195,9 @@ class TestLinearReach:
         result = linear_reach.linear_octatope_exact(layer, [octatope], NodeInputs(), RuleOptions())[0]
 
         # Expected: [0, 1] + [1, 2] = [1, 2] to [2, 3]
-        result_lb, result_ub = result.get_bounds(solver='lp')
-        np.testing.assert_allclose(result_lb, np.array([[1.0], [2.0]]), atol=1e-5)
-        np.testing.assert_allclose(result_ub, np.array([[2.0], [3.0]]), atol=1e-5)
+        result_lb, result_ub = result.bounds()
+        np.testing.assert_allclose(result_lb, np.array([1.0, 2.0]), atol=1e-5)
+        np.testing.assert_allclose(result_ub, np.array([2.0, 3.0]), atol=1e-5)
 
     @pytest.mark.parametrize("rule,kind,image,features", [
         pytest.param(rule, kind, image, features,

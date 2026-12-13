@@ -86,7 +86,7 @@ def test_star_zono_imagestar_are_float64_close():
         xc = x.reshape(-1, 1)
         for s in (Star.from_bounds(xc, xc), Zono(xc, np.zeros((3, 0)))):
             out = reach_pytorch_model(flat, s, method='approx')[0]
-            lb, ub = out.get_bounds() if isinstance(out, Zono) else out.estimate_ranges()
+            lb, ub = out.bounds() if isinstance(out, Zono) else out.estimate_bounds()
             assert _worst_miss(lb, ub, y) < 1e-12, type(s).__name__
 
         # A 3x3 conv on a 3x3 image is one dot product per output channel.
@@ -97,7 +97,7 @@ def test_star_zono_imagestar_are_float64_close():
                                   height=3, width=3, num_channels=1)
         out = reach_pytorch_model(model, S, method='approx')[0]
         y = _exact_affine_bn(conv.weight, conv.bias, bn2, img.reshape(-1))
-        assert _worst_miss(*out.estimate_ranges(), y) < 1e-12
+        assert _worst_miss(*out.estimate_bounds(), y) < 1e-12
 
 
 def test_box_contains_a_pruned_neurons_real_output():

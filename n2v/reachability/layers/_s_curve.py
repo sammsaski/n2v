@@ -209,13 +209,12 @@ def _relaxed_star(I: Star, curve: SCurve, lp_solver: str) -> Star:
 def _ranges(I: Star, lp_solver: str) -> Tuple[np.ndarray, np.ndarray]:
     """[l, u] per entry: LP ranges of the stored star, padded outward, then
     widened by the rounding radius, so that they hold every exact input."""
-    lb_est, ub_est = I.estimate_ranges()
-    lb_est, ub_est = lb_est.reshape(-1), ub_est.reshape(-1)
+    lb_est, ub_est = I._stored_estimate()
     solver = _bound_lp_solver(lp_solver)
     l = np.empty(I.dim)
     u = np.empty(I.dim)
     for i in range(I.dim):
-        low, high = I.get_range(i, solver)
+        low, high = I._stored_range(i, solver)
         l[i] = lb_est[i] if low is None else low
         u[i] = ub_est[i] if high is None else high
     l, u = _outward_lp_ranges(l, u, I.V)

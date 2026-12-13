@@ -59,7 +59,7 @@ def test_forced_neurons_are_pinned_exactly(decisions, lo, hi):
     assert not empty
     assert unstable == []
     assert out.nVar == s.nVar
-    olb, oub = out.get_ranges()
+    olb, oub = out._stored_ranges()
     # sound with no inward slack; exact up to rounding-sized outward padding
     olb, oub = float(np.ravel(olb)[0]), float(np.ravel(oub)[0])
     assert lo - 1e-12 <= olb <= lo, olb

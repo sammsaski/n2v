@@ -1577,11 +1577,10 @@ def test_maxpool_exact_rule_called_on_an_image_star_given_by_rows(name):
     _mp_check_exact(out, pieces, f"exact MaxPool2d {name} called on rows only")
 
 
-@pytest.mark.parametrize("ranges_first", [False, True], ids=["rows", "rows-after-get_ranges"])
-def test_maxpool_approx_rule_called_on_an_image_star_given_by_rows(ranges_first):
+def test_maxpool_approx_rule_called_on_an_image_star_given_by_rows():
     """Soundness test. The approx rule called directly on the two-variable
     ImageStar of case k2-s1x2 whose polygon is given by rows only, with no
-    predicate bounds, once as built and once after ``get_ranges()``: no NaN
+    predicate bounds: no NaN
     or inf in any array of the result, and every vertex of every exact piece
     (rationals) is a member of the returned set with zero slack. Catches
     window bounds read from a cache the set does not hold (a crash), the
@@ -1591,9 +1590,7 @@ def test_maxpool_approx_rule_called_on_an_image_star_given_by_rows(ranges_first)
     out_chw = _mp_out_chw(layer, chw)
     pieces = _mp_exact_pieces(chw, centre, gen, groups, out_chw)
     star = _mp_low_star(chw, centre, gen, bounds="none")
-    if ranges_first:
-        star.get_ranges()
-    what = f"approx MaxPool2d k2-s1x2 called on rows only ({'after' if ranges_first else 'without'} get_ranges)"
+    what = "approx MaxPool2d k2-s1x2 called on rows only"
     out = maxpool2d_star_approx(layer, [star], NodeInputs(), RuleOptions())
     for s in out:
         arrays = [s.V, s.C, s.d] + [b for b in (s.predicate_lb, s.predicate_ub) if b is not None]

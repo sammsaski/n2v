@@ -304,7 +304,7 @@ _TINY_ROW = (np.array([[0.0, 0.0, 0.0, -1.0]]), np.array([-0.125]))
 _CUTS = ((-1.0, -0.625), (-0.625, -0.125), (-0.125, 1.0))
 # The Zono version of _MIXED: the wide crossing neuron is -1 + 2 a0, on
 # [-3, 1] with slope 1/4 (the narrow one has slope 3/4). One generator per
-# crossing neuron keeps ``Zono.get_bounds`` exact, so the slope, error term
+# crossing neuron keeps ``Zono.bounds`` exact, so the slope, error term
 # and scaled row are exact in float64. The Zono cuts keep every slope a power
 # of two: neuron 0 is inactive on the first two parts and has slope 1/2 on
 # the third, where neuron 2 has an upper bound of exactly 0.
@@ -706,9 +706,9 @@ def test_relu_star_ignores_an_inexact_solver_choice(inexact_scs, method, opts):
 def lp_fails(monkeypatch):
     """Every Star range LP returns no optimum (a solver failure or a false
     'infeasible'); the certified emptiness check still works."""
-    monkeypatch.setattr(Star, "get_range", lambda self, i, s=None: (None, None))
-    monkeypatch.setattr(Star, "get_max", lambda self, i, s=None: None)
-    monkeypatch.setattr(Star, "get_min", lambda self, i, s=None: None)
+    monkeypatch.setattr(Star, "_stored_range", lambda self, i, s=None: (None, None))
+    monkeypatch.setattr(Star, "_stored_max", lambda self, i, s=None: None)
+    monkeypatch.setattr(Star, "_stored_min", lambda self, i, s=None: None)
 
 
 @pytest.fixture

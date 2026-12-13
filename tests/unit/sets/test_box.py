@@ -42,27 +42,12 @@ class TestBox:
         assert result.dim == 2
         assert np.all(result.lb <= result.ub)
 
-    def test_get_bounds(self, simple_box):
+    def test_bounds(self, simple_box):
         """Test bounds computation."""
-        lb, ub = simple_box.get_range()
+        lb, ub = simple_box.bounds()
 
-        np.testing.assert_array_equal(lb, simple_box.lb)
-        np.testing.assert_array_equal(ub, simple_box.ub)
-
-    def test_get_ranges(self, simple_box):
-        """Test get_ranges() for API consistency with Star."""
-        lb, ub = simple_box.get_ranges()
-
-        np.testing.assert_array_equal(lb, simple_box.lb)
-        np.testing.assert_array_equal(ub, simple_box.ub)
-
-    def test_get_ranges_matches_estimate_ranges(self, simple_box):
-        """Test that get_ranges() and estimate_ranges() return same values for Box."""
-        lb_get, ub_get = simple_box.get_ranges()
-        lb_est, ub_est = simple_box.estimate_ranges()
-
-        np.testing.assert_array_equal(lb_get, lb_est)
-        np.testing.assert_array_equal(ub_get, ub_est)
+        np.testing.assert_array_equal(lb, simple_box.lb.reshape(-1))
+        np.testing.assert_array_equal(ub, simple_box.ub.reshape(-1))
 
     def test_contains_point(self, simple_box):
         """Test point containment."""
@@ -376,9 +361,9 @@ class TestBox:
         star = box.to_star()
 
         # Star should represent same region
-        star_lb, star_ub = star.get_ranges()
-        np.testing.assert_array_almost_equal(star_lb, lb, decimal=5)
-        np.testing.assert_array_almost_equal(star_ub, ub, decimal=5)
+        star_lb, star_ub = star.bounds()
+        np.testing.assert_array_almost_equal(star_lb, lb.reshape(-1), decimal=5)
+        np.testing.assert_array_almost_equal(star_ub, ub.reshape(-1), decimal=5)
 
     # ========================================================================
     # Sampling Tests
@@ -554,14 +539,11 @@ class TestBoxSharedMethods:
         assert box.shape == (3,) and box.dim == 3
 
     def test_bounds_are_new_flat_vectors(self, box):
-        """bounds() and estimate_bounds() give flat vectors, the three older
-        names give columns, and writing onto any of them leaves the box as it
-        was."""
-        for query, shape in ((box.bounds, (3,)), (box.estimate_bounds, (3,)),
-                             (box.get_range, (3, 1)), (box.get_ranges, (3, 1)),
-                             (box.estimate_ranges, (3, 1))):
+        """bounds() and estimate_bounds() give flat vectors, and writing onto
+        them leaves the box as it was."""
+        for query in (box.bounds, box.estimate_bounds):
             lb, ub = query()
-            assert lb.shape == shape and ub.shape == shape
+            assert lb.shape == (3,) and ub.shape == (3,)
             assert lb.ravel().tolist() == [-1.0, 0.5, 2.0]
             assert ub.ravel().tolist() == [1.0, 0.5, 4.0]
             lb[...] = 9.0

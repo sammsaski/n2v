@@ -104,7 +104,7 @@ def av_envelope_star(
     a_ub = np.asarray(a_ub, dtype=np.float64).reshape(H, M, K)
     if np.any(a_lb < -1e-12):
         raise ValueError("av_envelope_star requires a_lb >= 0 (softmax invariant)")
-    vlo, vhi = (b.reshape(H, K, D) for b in v_star.estimate_ranges())
+    vlo, vhi = (b.reshape(H, K, D) for b in v_star._stored_estimate())
     n_old = v_star.nVar
     cV = v_star.V[:, 0].reshape(H, K, D)
     GV = v_star.V[:, 1:].reshape(H, K, D, n_old)
@@ -237,8 +237,8 @@ class ViTReacher:
         cs = conv2d_star_exact(self.m.projection, [ist], NodeInputs(), RuleOptions())[0]
         star = cs.to_star()
         if self.set_type is Box:
-            lb, ub = star.estimate_ranges()   # exact interval (input box -> affine conv)
-            return Box(lb.reshape(-1), ub.reshape(-1)), cs.height, cs.width, cs.num_channels
+            lb, ub = star._stored_estimate()   # exact interval (input box -> affine conv)
+            return Box(lb, ub), cs.height, cs.width, cs.num_channels
         return star, cs.height, cs.width, cs.num_channels
 
     # ---- ViT blocks ----
@@ -254,7 +254,7 @@ class ViTReacher:
         S = self._bilinear(qp, kT, (H, L, D), (H, D, L), scale=scale)   # (H,L,L)
         A = self._softmax(S, (H, L, L), axis=-1)
         if self.set_type is Star and self.mode.startswith("symbolic"):
-            a_lb, a_ub = (b.reshape(H, L, L) for b in A.estimate_ranges())
+            a_lb, a_ub = (b.reshape(H, L, L) for b in A._stored_estimate())
             O = av_envelope_star(a_lb, a_ub, vp, H, L, L, D)
         else:
             O = self._bilinear(A, vp, (H, L, L), (H, L, D))
@@ -315,11 +315,11 @@ class ViTReacher:
             if isinstance(ms, Box):
                 mlb = float(np.asarray(ms.lb).reshape(-1)[0])
             elif isinstance(ms, Star) and margin_mode == "lp":
-                mlb = ms.get_min(0, lp_solver=lp_solver)
+                mlb = ms._stored_min(0, lp_solver=lp_solver)
             elif isinstance(ms, Star):
-                lb, _ = ms.estimate_ranges(); mlb = float(lb.reshape(-1)[0])
+                mlb = float(ms._stored_estimate()[0][0])
             else:  # Zono
-                lb, _ = ms.get_bounds(); mlb = float(np.asarray(lb).reshape(-1)[0])
+                mlb = float(ms._stored_bounds()[0][0])
             res[i] = float(mlb) if mlb is not None else None
         return res
 

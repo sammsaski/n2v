@@ -53,7 +53,7 @@ class TestConvTranspose2dStar:
 
         out = reach_layer(layer, [_point_imagestar(vec, C, H, W)],
                           'approx')[0]
-        lo, hi = out.get_ranges()
+        lo, hi = out.bounds()
         lo = np.asarray(lo).flatten()
         hi = np.asarray(hi).flatten()
         expected = _torch_hwc(layer, vec, C, H, W)
@@ -72,7 +72,7 @@ class TestConvTranspose2dStar:
         s = ImageStar.from_bounds(img_lb, img_ub, height=H, width=W,
                                   num_channels=C)
         out = reach_layer(layer, [s], 'approx')[0]
-        lo, hi = out.get_ranges()
+        lo, hi = out.bounds()
         lo = np.asarray(lo).flatten()
         hi = np.asarray(hi).flatten()
 
@@ -98,7 +98,7 @@ class TestConvTranspose2dZono:
         img = vec.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
         z = ImageZono(img, np.zeros((C * H * W, 0)), H, W, C)
         out = reach_layer(layer, [z], 'approx')[0]
-        lo, hi = out.get_ranges()
+        lo, hi = out.bounds()
         expected = _torch_hwc(layer, vec, C, H, W)
         np.testing.assert_allclose(np.asarray(lo).flatten(), expected,
                                    atol=1e-5)

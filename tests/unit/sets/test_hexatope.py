@@ -24,9 +24,9 @@ class TestHexatope:
         pytest.assert_hexatope_valid(hexatope)
 
         # Check bounds are preserved
-        computed_lb, computed_ub = hexatope.get_ranges(solver='lp')
-        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = hexatope.bounds()
+        np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub.reshape(-1), atol=1e-6)
 
     def test_affine_map(self, simple_hexatope):
         """Test affine transformation."""
@@ -40,20 +40,20 @@ class TestHexatope:
         assert result.nVar == simple_hexatope.nVar
         pytest.assert_hexatope_valid(result)
 
-    def test_estimate_ranges(self, simple_hexatope):
+    def test_estimate_bounds(self, simple_hexatope):
         """Test range estimation."""
-        lb, ub = simple_hexatope.estimate_ranges()
+        lb, ub = simple_hexatope.estimate_bounds()
 
-        assert lb.shape == (simple_hexatope.dim, 1)
-        assert ub.shape == (simple_hexatope.dim, 1)
+        assert lb.shape == (simple_hexatope.dim,)
+        assert ub.shape == (simple_hexatope.dim,)
         assert np.all(lb <= ub)
 
-    def test_get_bounds(self, simple_hexatope):
+    def test_bounds(self, simple_hexatope):
         """Test bounds computation."""
-        lb, ub = simple_hexatope.get_bounds(solver='lp')
+        lb, ub = simple_hexatope.bounds()
 
-        assert lb.shape == (simple_hexatope.dim, 1)
-        assert ub.shape == (simple_hexatope.dim, 1)
+        assert lb.shape == (simple_hexatope.dim,)
+        assert ub.shape == (simple_hexatope.dim,)
         assert np.all(lb <= ub)
 
     def test_identity_transformation(self):
@@ -67,9 +67,9 @@ class TestHexatope:
         b = np.zeros((2, 1))
         result = hexatope.affine_map(W, b)
 
-        result_lb, result_ub = result.estimate_ranges()
-        np.testing.assert_allclose(result_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(result_ub, ub, atol=1e-6)
+        result_lb, result_ub = result.estimate_bounds()
+        np.testing.assert_allclose(result_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(result_ub, ub.reshape(-1), atol=1e-6)
 
     def test_translation(self):
         """Test pure translation."""
@@ -82,12 +82,12 @@ class TestHexatope:
         b = np.array([[2.0], [3.0]])
         result = hexatope.affine_map(W, b)
 
-        result_lb, result_ub = result.estimate_ranges()
+        result_lb, result_ub = result.estimate_bounds()
         expected_lb = np.array([[2.0], [3.0]])
         expected_ub = np.array([[3.0], [4.0]])
 
-        np.testing.assert_allclose(result_lb, expected_lb, atol=1e-6)
-        np.testing.assert_allclose(result_ub, expected_ub, atol=1e-6)
+        np.testing.assert_allclose(result_lb, expected_lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(result_ub, expected_ub.reshape(-1), atol=1e-6)
 
     def test_scaling(self):
         """Test scaling transformation."""
@@ -99,12 +99,12 @@ class TestHexatope:
         W = np.eye(2) * 2
         result = hexatope.affine_map(W)
 
-        result_lb, result_ub = result.estimate_ranges()
+        result_lb, result_ub = result.estimate_bounds()
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[2.0], [2.0]])
 
-        np.testing.assert_allclose(result_lb, expected_lb, atol=1e-6)
-        np.testing.assert_allclose(result_ub, expected_ub, atol=1e-6)
+        np.testing.assert_allclose(result_lb, expected_lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(result_ub, expected_ub.reshape(-1), atol=1e-6)
 
     def test_dimension_reduction(self):
         """Test dimension reduction."""
@@ -118,7 +118,7 @@ class TestHexatope:
         result = hexatope.affine_map(W)
 
         assert result.dim == 2
-        result_lb, result_ub = result.estimate_ranges()
+        result_lb, result_ub = result.estimate_bounds()
 
         # First dimension: [0, 1]
         # Second dimension: [0, 2] (sum of two [0, 1] ranges)
@@ -143,7 +143,7 @@ class TestHexatope:
 
     def test_hexatope_to_box_conversion(self, simple_hexatope):
         """Test conversion to Box."""
-        box = simple_hexatope.get_box()
+        box = Box(*simple_hexatope.bounds())
 
         assert box.dim == simple_hexatope.dim
         assert np.all(box.lb <= box.ub)
@@ -156,10 +156,10 @@ class TestHexatope:
         ub = np.array([[1.0], [2.0]])
         hexatope = Hexatope.from_bounds(lb, ub)
 
-        lb_computed, ub_computed = hexatope.get_bounds(solver='lp')
+        lb_computed, ub_computed = hexatope.bounds()
 
-        assert np.allclose(lb_computed, lb, atol=1e-6)
-        assert np.allclose(ub_computed, ub, atol=1e-6)
+        assert np.allclose(lb_computed, lb.reshape(-1), atol=1e-6)
+        assert np.allclose(ub_computed, ub.reshape(-1), atol=1e-6)
 
     def test_exact_affine_transformed(self):
         """Test exact bounds after affine transformation."""
@@ -171,13 +171,13 @@ class TestHexatope:
         W = np.eye(2) * 2
         hexatope_transformed = hexatope.affine_map(W)
 
-        lb_computed, ub_computed = hexatope_transformed.get_bounds(solver='lp')
+        lb_computed, ub_computed = hexatope_transformed.bounds()
 
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[2.0], [2.0]])
 
-        assert np.allclose(lb_computed, expected_lb, atol=1e-6)
-        assert np.allclose(ub_computed, expected_ub, atol=1e-6)
+        assert np.allclose(lb_computed, expected_lb.reshape(-1), atol=1e-6)
+        assert np.allclose(ub_computed, expected_ub.reshape(-1), atol=1e-6)
 
     def test_exact_dimension_reduction(self):
         """Test exact bounds after dimension reduction."""
@@ -190,13 +190,13 @@ class TestHexatope:
                       [0.0, 1.0, 1.0]])
         hexatope_projected = hexatope.affine_map(W)
 
-        lb_computed, ub_computed = hexatope_projected.get_bounds(solver='lp')
+        lb_computed, ub_computed = hexatope_projected.bounds()
 
         expected_lb = np.array([[0.0], [0.0]])
         expected_ub = np.array([[1.0], [2.0]])
 
-        assert np.allclose(lb_computed, expected_lb, atol=1e-6)
-        assert np.allclose(ub_computed, expected_ub, atol=1e-6)
+        assert np.allclose(lb_computed, expected_lb.reshape(-1), atol=1e-6)
+        assert np.allclose(ub_computed, expected_ub.reshape(-1), atol=1e-6)
 
     def test_exact_vs_estimate(self):
         """Verify exact bounds are tighter or equal to estimates."""
@@ -209,8 +209,8 @@ class TestHexatope:
                       [0.0, 1.0, 0.5]])
         hexatope_transformed = hexatope.affine_map(W)
 
-        lb_exact, ub_exact = hexatope_transformed.get_bounds(solver='lp')
-        lb_estimate, ub_estimate = hexatope_transformed.estimate_ranges()
+        lb_exact, ub_exact = hexatope_transformed.bounds()
+        lb_estimate, ub_estimate = hexatope_transformed.estimate_bounds()
 
         # Exact should be contained in estimate
         assert np.all(lb_exact >= lb_estimate - 1e-6)
@@ -314,32 +314,14 @@ class TestHexatope:
     # MCF vs LP Solver Comparison Tests
     # ========================================================================
 
-    def test_get_range_mcf_vs_lp(self):
-        """Test that MCF and LP solvers give same results."""
-        lb = np.array([[0.0], [0.0]])
-        ub = np.array([[1.0], [1.0]])
-        hexatope = Hexatope.from_bounds(lb, ub)
-
-        # Get range using both methods
-        lb_mcf, ub_mcf = hexatope.get_range(0, solver='mcf')
-        lb_lp, ub_lp = hexatope.get_range(0, solver='lp')
-
-        # Check both returned valid results
-        assert lb_mcf is not None and ub_mcf is not None
-        assert lb_lp is not None and ub_lp is not None
-
-        # Results should be very close
-        np.testing.assert_allclose(lb_mcf, lb_lp, atol=1e-5)
-        np.testing.assert_allclose(ub_mcf, ub_lp, atol=1e-5)
-
-    def test_get_bounds_mcf_vs_lp(self):
+    def test_stored_ranges_mcf_vs_lp(self):
         """Test that MCF and LP solvers give same bounds."""
         lb = np.array([[0.0], [0.0], [0.0]])
         ub = np.array([[1.0], [2.0], [3.0]])
         hexatope = Hexatope.from_bounds(lb, ub)
 
-        bounds_mcf = hexatope.get_bounds(solver='mcf')
-        bounds_lp = hexatope.get_bounds(solver='lp')
+        bounds_mcf = hexatope._stored_ranges('mcf')
+        bounds_lp = hexatope.bounds()
 
         np.testing.assert_allclose(bounds_mcf[0], bounds_lp[0], atol=1e-5)
         np.testing.assert_allclose(bounds_mcf[1], bounds_lp[1], atol=1e-5)
@@ -376,9 +358,9 @@ class TestHexatope:
         assert hexatope.dim == 1
         assert hexatope.nVar == 1
 
-        computed_lb, computed_ub = hexatope.get_bounds(solver='lp')
-        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = hexatope.bounds()
+        np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub.reshape(-1), atol=1e-6)
 
     def test_from_bounds_mismatched_dimensions(self):
         """Test that mismatched dimensions raise error."""
@@ -416,14 +398,6 @@ class TestHexatope:
         point_boundary = np.array([[1.0], [1.0]])
         assert hexatope.contains(point_boundary)
 
-    def test_get_range_invalid_index(self):
-        """Test that invalid index raises error."""
-        hexatope = Hexatope.from_bounds(np.array([[0.0], [0.0]]),
-                                        np.array([[1.0], [1.0]]))
-
-        with pytest.raises((IndexError, ValueError)):
-            hexatope.get_range(5, solver='lp')
-
     def test_intersect_half_space_basic(self):
         """Test half-space intersection."""
         lb = np.array([[0.0], [0.0]])
@@ -441,7 +415,7 @@ class TestHexatope:
         pytest.assert_hexatope_valid(result)
 
         # Bounds should be constrained
-        result_lb, result_ub = result.get_bounds(solver='lp')
+        result_lb, result_ub = result.bounds()
         assert result_ub[0] <= 0.5 + 1e-5
 
     def test_to_star_conversion(self):
@@ -453,8 +427,8 @@ class TestHexatope:
         star = hexatope.to_star()
 
         # Star should represent similar region
-        star_lb, star_ub = star.get_ranges()
-        hex_lb, hex_ub = hexatope.get_bounds(solver='lp')
+        star_lb, star_ub = star.bounds()
+        hex_lb, hex_ub = hexatope.bounds()
 
         # Bounds should be close (Star may be looser)
         np.testing.assert_allclose(star_lb, hex_lb, atol=1e-3)
@@ -471,9 +445,9 @@ class TestHexatope:
         hexatope = Hexatope.from_bounds(lb, ub)
 
         # Should handle large values
-        computed_lb, computed_ub = hexatope.get_bounds(solver='lp')
-        assert np.all(computed_lb >= lb - 1e-3)
-        assert np.all(computed_ub <= ub + 1e-3)
+        computed_lb, computed_ub = hexatope.bounds()
+        assert np.all(computed_lb >= lb.reshape(-1) - 1e-3)
+        assert np.all(computed_ub <= ub.reshape(-1) + 1e-3)
 
     def test_small_bounds(self):
         """Test with very small bound ranges."""
@@ -482,9 +456,9 @@ class TestHexatope:
         hexatope = Hexatope.from_bounds(lb, ub)
 
         # Should handle small values
-        computed_lb, computed_ub = hexatope.get_bounds(solver='lp')
+        computed_lb, computed_ub = hexatope.bounds()
         assert np.all(computed_lb >= -1e-5)
-        assert np.all(computed_ub <= ub + 1e-5)
+        assert np.all(computed_ub <= ub.reshape(-1) + 1e-5)
 
     def test_negative_bounds(self):
         """Test with negative bounds."""
@@ -492,9 +466,9 @@ class TestHexatope:
         ub = np.array([[-1.0], [0.0]])
         hexatope = Hexatope.from_bounds(lb, ub)
 
-        computed_lb, computed_ub = hexatope.get_bounds(solver='lp')
-        np.testing.assert_allclose(computed_lb, lb, atol=1e-6)
-        np.testing.assert_allclose(computed_ub, ub, atol=1e-6)
+        computed_lb, computed_ub = hexatope.bounds()
+        np.testing.assert_allclose(computed_lb, lb.reshape(-1), atol=1e-6)
+        np.testing.assert_allclose(computed_ub, ub.reshape(-1), atol=1e-6)
 
     # ========================================================================
     # The stored form of a set built from bounds
@@ -560,7 +534,7 @@ class TestHexatope:
             f"Expected center {expected_center}, got {H2.center}"
 
         # Verify the transformed box has correct bounds [1, 3]
-        min_val, max_val = H2.get_range(0, solver='lp')
+        min_val, max_val = tuple(b[0] for b in H2.bounds())
         assert np.isclose(min_val, 1.0, atol=1e-4), \
             f"Expected min=1.0, got {min_val}"
         assert np.isclose(max_val, 3.0, atol=1e-4), \
@@ -750,7 +724,7 @@ class TestHexatope:
         assert hex_result.contains(np.array([1.4, 0.9]))
 
         # Verify optimization respects constraints
-        lb_result, ub_result = hex_result.get_ranges(solver='lp')
+        lb_result, ub_result = hex_result.bounds()
 
         # Upper bounds should be at most [1.5, 1.0] (with some tolerance for over-approximation)
         # Due to bounding box over-approximation, these may be slightly larger
@@ -793,8 +767,8 @@ class TestHexatope:
         assert result_multi.contains(test_point) == result_seq.contains(test_point)
 
         # Both should give similar bounds (may differ due to over-approximation order)
-        lb_multi, ub_multi = result_multi.get_ranges(solver='lp')
-        lb_seq, ub_seq = result_seq.get_ranges(solver='lp')
+        lb_multi, ub_multi = result_multi.bounds()
+        lb_seq, ub_seq = result_seq.bounds()
 
         # Should be similar (within reasonable tolerance for over-approximation)
         # Main thing is that both are tightened from original [2, 2]
@@ -891,8 +865,8 @@ class TestMCFDemandBalancing:
         b = np.array([0.0, 0.0])
         h2 = h.affine_map(W, b)
 
-        lb_mcf, ub_mcf = h2.get_ranges(solver='mcf')
-        lb_lp, ub_lp = h2.get_ranges(solver='lp')
+        lb_mcf, ub_mcf = h2._stored_ranges('mcf')
+        lb_lp, ub_lp = h2.bounds()
 
         assert np.allclose(lb_mcf, lb_lp, atol=1e-4), \
             f"MCF lb={lb_mcf.flatten()} vs LP lb={lb_lp.flatten()}"

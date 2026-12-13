@@ -93,18 +93,18 @@ def test_fixed_phase_inactive_zeroes_neuron():
     # [-1, 0]); the output star is the point {0}.
     S_inact, meta_inact = relaxed_reach(S_in, layers, fixed={key: Phase.INACTIVE})
     assert meta_inact == []
-    lo, hi = S_inact.get_ranges()
-    assert lo[0, 0] == pytest.approx(0.0, abs=1e-9)
-    assert hi[0, 0] == pytest.approx(0.0, abs=1e-9)
+    lo, hi = S_inact._stored_ranges()
+    assert lo[0] == pytest.approx(0.0, abs=1e-9)
+    assert hi[0] == pytest.approx(0.0, abs=1e-9)
 
     # ACTIVE: identity output, but the predicate is restricted to the active
     # subregion x_hat >= 0 (x in [0, 1]); so the exact output range is [0, 1],
     # NOT [-1, 1]. (Fixing a phase adds the phase constraint, like the exact split.)
     S_act, meta_act = relaxed_reach(S_in, layers, fixed={key: Phase.ACTIVE})
     assert meta_act == []
-    lo, hi = S_act.get_ranges()
-    assert lo[0, 0] == pytest.approx(0.0, abs=1e-9)
-    assert hi[0, 0] == pytest.approx(1.0, abs=1e-9)
+    lo, hi = S_act._stored_ranges()
+    assert lo[0] == pytest.approx(0.0, abs=1e-9)
+    assert hi[0] == pytest.approx(1.0, abs=1e-9)
 
 
 def test_extract_layers_rejects_unsupported():
@@ -259,9 +259,9 @@ def test_conv_layer_reach_is_sound_and_decides():
     inside = out.contains(_forward(m, X))
     assert np.all(inside), f"{(~inside).sum()}/300 exact outputs outside"
 
-    lo, hi = out.get_ranges()
-    unsat = LinearSpec([[1.0, 0.0]], [float(lo[0, 0]) - 10.0])
-    sat = LinearSpec([[1.0, 0.0]], [float(hi[0, 0]) + 10.0])
+    lo, hi = out.bounds()
+    unsat = LinearSpec([[1.0, 0.0]], [float(lo[0]) - 10.0])
+    sat = LinearSpec([[1.0, 0.0]], [float(hi[0]) + 10.0])
     assert verify_refine(S_in, m, unsat, **CPU_CONFIG).status == Status.UNSAT
     res = verify_refine(S_in, m, sat, **CPU_CONFIG)
     assert res.status == Status.SAT
@@ -300,7 +300,7 @@ def test_conv_net_behind_a_flat_input_wrapper():
     _assert_honest_ce(res, flat, sat, lb, ub)
 
     out, _ = relaxed_reach(S_in, layers)
-    lo, hi = (float(v) for v in out.get_range(0))
+    lo, hi = (float(b[0]) for b in out.bounds())
     unsat = LinearSpec([[1.0]], [lo - 0.1 * (hi - lo)])
     res = verify_refine(S_in, flat, unsat, layers=layers, **CPU_CONFIG)
     assert res.status == Status.UNSAT

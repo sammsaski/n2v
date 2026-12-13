@@ -150,7 +150,7 @@ class TestEndToEndWorkflow:
         assert pbox.coverage == 0.95  # 1 - epsilon
 
         # Check bounds make sense
-        lb, ub = pbox.get_range()
+        lb, ub = pbox.bounds()
         assert np.all(ub >= lb)
 
     def test_probabilistic_then_deterministic_comparison(self):
