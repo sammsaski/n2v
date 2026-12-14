@@ -297,6 +297,26 @@ def _proven_empty(C, d, lb, ub, lp_solver) -> bool:
     return not lpsolver.check_feasibility(A=C, b=d, lb=box_lb, ub=box_ub)
 
 
+def has_checked_point(C, d, lb, ub) -> bool:
+    """Whether a point of `{a : C a <= d, lb <= a <= ub}` is found and checked.
+
+    The point is the one an LP places as far inside the rows as it can
+    (`_central_point`), moved into the box. It counts only when every row
+    holds at it with the rounding of the row sums accounted for
+    (`_loosened` moves no right-hand side). True is a proof that the set
+    has a point. False says nothing: a set that is thin or that has points
+    on its border alone gives no point that can be checked.
+    """
+    if np.any(lb > ub) or np.isnan(lb).any() or np.isnan(ub).any():
+        return False
+    x = _central_point(C, d, lb, ub) if C.shape[0] else None
+    if x is None:
+        x = np.clip(np.zeros(lb.size), lb, ub)
+    if not np.all(np.isfinite(x)):
+        return False
+    return not C.shape[0] or bool(np.array_equal(_loosened(C, d, x), d))
+
+
 def _refuted_exactly(C, d, lb, ub) -> bool:
     """Whether the solver's dual ray refutes `{a : C a <= d, lb <= a <= ub}`
     in exact arithmetic.

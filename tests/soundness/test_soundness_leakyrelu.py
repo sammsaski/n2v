@@ -57,7 +57,6 @@ from tests.cell_support import (assert_covered, flat_set, image_set,
                                 image_split_cover, reach_model,
                                 reach_one_layer, replay_onnx, replay_torch,
                                 samples, save_onnx, split_cover)
-from tests.known_bugs import known_bug
 from torch.nn import functional
 
 # Dyadic slopes: 0 (ReLU), a slope in (0, 1), 1 (identity), a slope above 1
@@ -492,21 +491,12 @@ def test_leakyrelu_with_no_crossing_neuron_holds_the_exact_image(
         _assert_no_point_without_preimage(pieces, out, what)
 
 
-_BAND_NOT_EXACT = known_bug(
-    18, "exact LeakyReLU answers a neuron whose LP range ends within the 1e-7 "
-        "pad of 0 with one star and a band variable of width (1 - slope) "
-        "times the pad; the interval bounds of a Star are padded outward, so "
-        "every neuron whose true range ends exactly at 0 (behind a binding "
-        "row, or in a child of an earlier split) takes that path, and the "
-        "exact method returns points no input reaches")
-
-
 @pytest.mark.parametrize("family,slope", [
     pytest.param("coupled Star", g, id=f"coupled Star-{g}")
     for g in (0.0, 0.25, 2.0, -0.5)] + [
     pytest.param("Star with no predicate bounds", 0.25,
                  id="Star with no predicate bounds-0.25"),
-    pytest.param("Star with a binding row", 0.25, marks=_BAND_NOT_EXACT,
+    pytest.param("Star with a binding row", 0.25,
                  id="Star with a binding row-0.25"),
 ])
 def test_leakyrelu_exact_on_a_coupled_star_is_exact(family, slope):
@@ -514,10 +504,12 @@ def test_leakyrelu_exact_on_a_coupled_star_is_exact(family, slope):
     vertex of every returned star has a preimage (DESIGN principle 4: exact
     up to float64 rounding). The coupled Star, whose ranges end away from 0
     in every child, passes, with and without predicate bounds; the Star with
-    a binding row (entry 2 has true minimum exactly 0, so its LP minimum is
-    within the pad of 0 and the one-star band answer is taken) does not
-    today. Its two halves (entry 0 ends at 0 in each) take the same branch
-    and are checked for soundness only, in the cell above. Catches a split
+    a binding row has entry 2 with true minimum exactly 0, which the proven
+    LP minimum reaches to within the error of its proof, so the entry keeps
+    its active phase in one star. Its two halves (entry 0 ends at 0 in each)
+    take the same branch and are checked for soundness only, in the cell
+    above. Catches a neuron whose range a row ends at 0 answered with a
+    band variable, whose star holds points no input reaches, a split
     child that is wider than its activation pattern (a cut row dropped or
     with the wrong sign) and a slope applied to a neuron the child has on
     the other side."""
@@ -707,18 +699,16 @@ def test_leakyrelu_exact_on_a_neuron_within_the_lp_pad_is_sound(case, slope):
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param(c, marks=_BAND_NOT_EXACT) if c == "max in the pad" else c
-    for c in _THIN_CASES if c.startswith("thin") or c == "max in the pad"])
+    c for c in _THIN_CASES if c.startswith("thin") or c == "max in the pad"])
 def test_leakyrelu_exact_on_a_neuron_within_the_lp_pad_is_exact(case):
     """The other direction of the cell above: method='exact' promises the
     exact image up to float64 rounding (DESIGN principle 4), so every
-    vertex of every returned set must have a preimage. The four "thin"
-    cases pass (a split child whose side is empty has no vertex; a certified
-    side keeps one exact phase); the band case "max in the pad" does not
-    today. The band of "min in the pad" is the other branch of the band
-    answer, whose expected failure is
-    ``test_leakyrelu_exact_on_a_coupled_star_is_exact[Star with a binding
-    row-0.25]``."""
+    vertex of every returned set must have a preimage. In the four "thin"
+    cases a split child whose side is empty has no vertex, and a certified
+    side keeps one exact phase. In "max in the pad" the proven maximum,
+    1e-8, lies within the LP pad of 0 and far outside the error of its
+    proof, so the neuron is split. Catches a neuron with a proven range
+    across 0 answered with one star and a band variable."""
     slope = 0.25
     star = _thin_neuron_star(case)
     layer = nn.LeakyReLU(negative_slope=slope)
@@ -755,18 +745,15 @@ def _near_the_image(piece, y, width):
                                   "max in the pad, no predicate bounds"])
 def test_leakyrelu_exact_band_of_a_neuron_within_the_lp_pad_is_as_documented(
         case, slope):
-    """Exact LeakyReLU answers a neuron whose LP maximum (or minimum) lies
-    within the LP pad of 0 with one star and a band variable, which the
-    library documents (DESIGN section 18; the strict exactness cells above
-    mark it as not exact, an open owner question). The documented promise
-    still holds and is checked here: every vertex of every returned set is
-    within |1 - slope| 2e-7 (1 + 2^-20) of a value of the network at an
-    input, in every coordinate, in fractions. Both branches of the band
-    answer (row scaled, band (1 - slope) [0, max]; row kept, band
-    (1 - slope) [0, -min]), a Star without predicate bounds (the band's
-    bounds are then constraint rows) and a slope above 1, where the band is
-    negative. Catches a band wider than documented, which the soundness
-    cells pass and the marked exactness cells cannot see."""
+    """Exact LeakyReLU may answer a neuron whose LP maximum (or minimum)
+    lies within the LP pad of 0 and is not proven with one star and a band
+    variable, which the library documents. The documented promise is
+    checked here, whichever answer the rule gives: every vertex of every
+    returned set is within |1 - slope| 2e-7 (1 + 2^-20) of a value of the
+    network at an input, in every coordinate, in fractions. A maximum and a
+    minimum in the pad, a Star without predicate bounds and a slope above
+    1, where the band is negative. Catches an answer wider than
+    documented, which the soundness cells pass."""
     star = _thin_neuron_star(case)
     layer = nn.LeakyReLU(negative_slope=slope)
     what = f"exact LeakyReLU({slope}), entry 0 {case}"
@@ -783,20 +770,26 @@ def test_leakyrelu_exact_band_of_a_neuron_within_the_lp_pad_is_as_documented(
                     f"network")
 
 
-def test_leakyrelu_exact_band_answer_carries_the_rounding_of_its_scaled_entry():
+@pytest.mark.parametrize("answer", ["band variable", "split"])
+def test_leakyrelu_exact_band_answer_carries_the_rounding_of_its_scaled_entry(answer, monkeypatch):
     """Soundness test of the exact Star rule: entry 0 is `c + v a` with
     c = -0.4055277205191854 and v = 0.4055277777675653, entry 1 is `2 + a`,
     `a` in [-1, 1], slope 0.1. The maximum of entry 0, about 5.7e-8, lies
-    within the LP pad of 0, so the rule answers with one star in which entry
-    0 is scaled by the slope and gets a band variable. The products by 0.1
-    round, so the exact output at `a` = -1, at the kink and at 1 must be in
-    a returned set widened by its rounding radius, decided in fractions with
-    no other slack. Catches a band star that leaves the rounding of those
-    products out of the radius of the scaled entry."""
+    within the LP pad of 0. Where the rule has no proven maximum (it is made
+    unavailable here) it answers with one star in which entry 0 is scaled by
+    the slope and gets a band variable, and with the proven maximum it
+    splits the neuron, and scales entry 0 in one of the two stars. The
+    products by 0.1 round, so the exact output at `a` = -1, at the kink and
+    at 1 must be in a returned set widened by its rounding radius, decided
+    in fractions with no other slack. Catches a star that leaves the
+    rounding of those products out of the radius of the scaled entry."""
     c, v = -0.4055277205191854, 0.4055277777675653
     star = Star(np.array([[c, v], [2.0, 1.0]]), np.zeros((0, 1)), np.zeros((0, 1)),
                 -np.ones((1, 1)), np.ones((1, 1)))
+    if answer == "band variable":
+        monkeypatch.setattr(Star, "_stored_proven_bound", lambda self, index, minimize, lp_solver=None: None)
     out = reach_layer(nn.LeakyReLU(0.1), [star], "exact")
+    assert len(out) == (1 if answer == "band variable" else 2), f"{len(out)} sets for the answer '{answer}'"
     kink = -Fraction(c) / Fraction(v)
     points = [(a, 2 + a) for a in (Fraction(-1), kink, Fraction(1))]
     missed = _pinned_misses(out, 0.1, lambda a: Fraction(c) + Fraction(v) * a, points)
@@ -1520,8 +1513,6 @@ def test_leakyrelu_on_a_box_with_an_infinite_bound_holds_its_image(slope):
     assert not bad, (
         f"{what}: {len(bad)} coordinates whose image is not inside the "
         f"returned interval, (index, image, returned): {bad}")
-
-
 
 
 @pytest.mark.parametrize("kind", [

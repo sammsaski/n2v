@@ -10,9 +10,7 @@ distance of the float64 scale and shift from the real-number s and t, which
 _fold_with_bounds bounds per channel.
 
 Users: the table of rules (n2v/reachability/registry.py), with one rule for
-each of the seven set types, and the graph walk's handler of a flat set with
-a tensor shape (n2v/nn/reach.py), which reads _get_bn_params, _bn_fold_mag
-and _batchnorm_single_box.
+each of the seven set types.
 """
 
 import torch.nn as nn
@@ -23,7 +21,7 @@ from n2v.errors import ModelError
 from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.utils.ns_certificate import (_ETA, _add_dir, _div_dir, _mul_dir, _widen_sum)
+from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
 from n2v.reachability.layers._parameters import float64_params
 from n2v.reachability.layers._scale_shift import scaled_box, scaled_star, scaled_zono
 from n2v.reachability.rule import NodeInputs, RuleOptions
@@ -94,18 +92,6 @@ def _fold(mean: np.ndarray, var: np.ndarray, gamma: np.ndarray, beta: np.ndarray
     return scale, shift
 
 
-def _get_bn_params(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d]) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    The scale and the shift of the layer per channel, computed in float64
-    with no bound on their rounding (_fold). The graph walk's handler of a
-    flat set with a tensor shape reads them.
-
-    Raises:
-        The refusals of _parameters.
-    """
-    return _fold(*_parameters(layer))
-
-
 def _fold_with_bounds(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d]) -> Tuple[np.ndarray, ...]:
     """
     The float64 scale and shift of every channel (_fold) and two bounds,
@@ -165,11 +151,19 @@ def _channels(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d], s, node: NodeInputs,
     BatchNorm1d or (0, C, H, W) under BatchNorm2d, which torch answers.
 
     Raises:
-        ModelError: An image set whose channel count is not the layer's
-            feature count, or a flat set that none of these readings fits.
+        ModelError: An image set under BatchNorm1d, an image set whose
+            channel count is not the layer's feature count, or a flat set
+            that none of these readings fits.
     """
     name = f"{type(layer).__name__}({features})"
     if isinstance(s, (ImageStar, ImageZono)):
+        if isinstance(layer, nn.BatchNorm1d):
+            # An image set stands for a tensor (1, C, H, W), which torch's
+            # BatchNorm1d refuses.
+            raise ModelError(
+                f"{name} on an image set of {s.num_channels} channels "
+                f"(height {s.height}, width {s.width}): BatchNorm1d takes a "
+                f"tensor of rank 2 or 3, and an image is a tensor of rank 4")
         if s.num_channels != features:
             raise ModelError(
                 f"{name} on an image set of {s.num_channels} channels "
@@ -219,33 +213,6 @@ def _with_fold_error(mapped: Union[Hexatope, Octatope], source: Union[Hexatope, 
     rows = mapped.dcs if isinstance(mapped, Hexatope) else mapped.utvpi
     return type(mapped)._trusted(mapped.center, mapped.generators, rows, rounding_radius=radius,
                                  variable_box=mapped._variable_box)
-
-
-def _bn_fold_mag(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d],
-                 scale: np.ndarray) -> np.ndarray:
-    """Per-feature magnitude ``|beta| + |scale * mean|`` of the terms folded
-    into the BatchNorm shift, for the rounding bound of
-    :func:`_batchnorm_single_box`.
-
-    It is 0 exactly where both folded terms are exact zeros of the
-    real-number layer (``beta = 0``, and ``mean = 0`` or ``gamma = 0``), and
-    at least the smallest subnormal elsewhere. That floor adds nothing to
-    the bound in float64 (the bound multiplies it by a relative error); the
-    margin for a product that underflowed comes from the count of products
-    in _batchnorm_single_box. Nothing here bounds an underflow of the scale
-    itself.
-
-    Args:
-        layer: PyTorch BatchNorm layer (eval mode)
-        scale: The folded scale from :func:`_get_bn_params`
-
-    Returns:
-        1D array of shape ``(num_features,)``
-    """
-    mu, _, gamma, beta, _ = _parameters(layer)
-    mag = np.abs(beta) + np.abs(scale * mu)
-    exact_zero = (beta == 0.0) & ((mu == 0.0) | (gamma == 0.0))
-    return np.where(exact_zero, 0.0, np.maximum(mag, _ETA))
 
 
 def batchnorm_star_exact(
@@ -384,68 +351,6 @@ def batchnorm_box_exact(
     """
     fold = _fold_with_bounds(layer)
     return [scaled_box(box, *_per_entry(layer, box, node, fold)) for box in sets]
-
-
-def _batchnorm_single_box(
-    box: Box,
-    scale: np.ndarray,
-    shift: np.ndarray,
-    fold_mag: np.ndarray,
-) -> Box:
-    """
-    Apply BatchNorm to a single Box.
-
-    For each dimension i:
-        new_lb[i] = scale[i] * box.lb[i] + shift[i]  if scale[i] >= 0
-                   = scale[i] * box.ub[i] + shift[i]  if scale[i] < 0
-        new_ub[i] = scale[i] * box.ub[i] + shift[i]  if scale[i] >= 0
-                   = scale[i] * box.lb[i] + shift[i]  if scale[i] < 0
-
-    The bounds are rounded outward by a bound on the rounding of the map
-    and of the folded scale and shift, relative to the magnitudes of their
-    terms; it does not cover a scale that underflows. The graph walk's
-    handler of a flat set with a tensor shape calls it.
-
-    Args:
-        box: Input Box
-        scale: Per-feature scale factors (dim,)
-        shift: Per-feature shift values (dim,)
-        fold_mag: Per-feature ``|beta| + |scale * mean|``, the magnitude of
-            the terms folded into ``shift``, 0 only where those terms are
-            exact zeros (:func:`_bn_fold_mag`). ``|shift|`` would not do:
-            the rounding of ``beta - scale * mean`` scales with the terms,
-            not with their difference.
-
-    Returns:
-        Output Box
-    """
-    scale_col = scale.reshape(-1, 1)  # (dim, 1)
-    shift_col = shift.reshape(-1, 1)  # (dim, 1)
-
-    # Compute both products
-    prod_lb = scale_col * box.lb  # (dim, 1)
-    prod_ub = scale_col * box.ub  # (dim, 1)
-
-    # Element-wise min/max to handle negative scales
-    new_lb = np.minimum(prod_lb, prod_ub) + shift_col
-    new_ub = np.maximum(prod_lb, prod_ub) + shift_col
-
-    # Rounding: gamma_8 over the magnitudes of every term covers the
-    # add/sqrt/divide of the scale, the multiply/subtract of the shift and
-    # the two roundings of the map. Each direction is charged for the input
-    # endpoint it uses, so an infinite endpoint on one side leaves the other
-    # bound finite, and a bound whose terms are all exact zeros stays exact.
-    fold_col = np.asarray(fold_mag, dtype=np.float64).reshape(-1, 1)
-    x_lo = np.where(scale_col >= 0, box.lb, box.ub)   # endpoint of the min
-    x_hi = np.where(scale_col >= 0, box.ub, box.lb)   # endpoint of the max
-    mag_lo = np.abs(scale_col) * np.abs(x_lo) + fold_col
-    mag_hi = np.abs(scale_col) * np.abs(x_hi) + fold_col
-    count_lo = np.where((x_lo == 0) & (fold_col == 0), 0, 6)
-    count_hi = np.where((x_hi == 0) & (fold_col == 0), 0, 6)
-    new_lb = _widen_sum(new_lb, new_lb, mag_lo, count_lo)[0]
-    new_ub = _widen_sum(new_ub, new_ub, mag_hi, count_hi)[1]
-
-    return Box(new_lb, new_ub)
 
 
 def batchnorm_hexatope_exact(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d], sets: List[Hexatope],

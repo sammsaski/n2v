@@ -185,7 +185,7 @@ _BN_FLAT_KINDS = ("Box", "Star", "Zono", "Hexatope", "Octatope")
 
 def _bn1d_cells():
     """Every input shape with the mixed parameters; affine=False changes only
-    the fold of ``_get_bn_params``, which every lane shares, so it runs on the
+    the fold of the scale and the shift, which every lane shares, so it runs on the
     box of each set type."""
     cells = []
     for params in _BN1D_PARAMS:

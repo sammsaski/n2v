@@ -48,6 +48,7 @@ from n2v.reachability.layers._phases import (
     phase_range,
     phase_sliver_star,
     thin_neuron_side,
+    within_proof_error,
 )
 from n2v.sets._rounding import radius_after_scaling
 from n2v.utils.ns_certificate import (_add_dir, _div_dir, _mul_dir, outward_center_radius,
@@ -95,10 +96,14 @@ def leakyrelu_star_exact(
     and one at or above 0 is kept; a neuron whose range crosses 0 splits the
     star into the part where it is at most 0, scaled, and the part where it
     is at least 0. In real arithmetic the union of the returned stars is the
-    image. In floating point a neuron whose LP range ends within its pad of
-    0 is kept in one star with a new variable over a band (`_step_leakyrelu`),
-    so the result can hold points within |1 - gamma| times that end of the
-    image. A piece is dropped only where it is proven empty.
+    image. In floating point an LP range can end at 0 with a bound just past
+    0. An end that is proven within the error of its proof of 0 is taken as
+    0, and what that can move an output, |1 - gamma| times that end, goes
+    into the rounding radius of the entry (`_step_leakyrelu`). Where an end
+    within its LP pad of 0 has no proof, the neuron is kept in one star with
+    a new variable over a band, and the result can then hold points within
+    |1 - gamma| times that end of the image. A piece is dropped only where
+    it is proven empty.
 
     Args:
         layer: The LeakyReLU module. Its negative_slope is the slope gamma
@@ -198,15 +203,29 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, own: np.ndarray,
     outward by its LP pad (`phase_range`); a star is dropped only when it is
     proven empty. A range at or above 0 keeps `I`, one at or below 0 scales
     the entry by gamma, and one that crosses 0 splits `I` into two stars by
-    the rows x <= 0 (scaled) and x >= 0. When one end lies within its pad of
-    0 and the other does not, the side of that end is not certain, and the
-    neuron is kept in one star with a new variable t (`phase_sliver_star`):
-    f(x) = gamma x + t with t in (1 - gamma) [0, xmax] for a maximum within
-    its pad, f(x) = x + t with t in (1 - gamma) [0, -xmin] for a minimum
-    within its pad. That star can hold points within |1 - gamma| times that
-    end of the image: this band is what exact means here in floating point,
-    and it is sized by the LP pad. A range with both ends within their pads
-    is split, unless one side is proven empty (`thin_neuron_side`).
+    the rows x <= 0 (scaled) and x >= 0.
+
+    When one end lies within its pad of 0 and the other does not, the padded
+    range does not say on which side of 0 that end is, and the proven bound
+    of that end is asked for (`Star._stored_proven_bound`):
+
+    - proven on the side of the other end, the neuron has one phase;
+    - proven within the error of its proof of 0 (`within_proof_error`), the
+      end may be 0 itself, as where a row of the star ends the range at 0.
+      The neuron keeps the phase of its other end in one star, and
+      |1 - gamma| times the proven end, which bounds what the other phase
+      could move an output, is added to the rounding radius of the entry
+      (`_with_band_in_radius`);
+    - proven further across 0, the star is split;
+    - with no proof, the neuron is kept in one star with a new variable t
+      (`phase_sliver_star`): f(x) = gamma x + t with t in
+      (1 - gamma) [0, xmax] for a maximum within its pad, f(x) = x + t with
+      t in (1 - gamma) [0, -xmin] for a minimum within its pad. That star
+      can hold points within |1 - gamma| times that end of the image, a
+      band sized by the LP pad.
+
+    A range with both ends within their pads is split, unless one side is
+    proven empty (`thin_neuron_side`).
 
     `own` is the rounding of the product by gamma per entry
     (`_scaling_rounding`), added to the radius of an entry the step scales.
@@ -240,38 +259,65 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, own: np.ndarray,
         return [_scale_rows(I, [index], gamma, own)]
 
     elif max_in_band and not min_in_band:
-        # Raw max within its pad of 0: gamma*x + t, t in (1-gamma)*[0, xmax]
-        count("n_resolved", 1)
-        sliver = phase_sliver_star(I, index, gamma, (1.0 - gamma) * xmax)
-        return [_with_radius_of(sliver, I, [index], own)]
+        # Raw max within its pad of 0
+        end = I._stored_proven_bound(index, False, lp_solver)
+        if end is None:
+            # gamma*x + t, t in (1-gamma)*[0, xmax]
+            count("n_resolved", 1)
+            sliver = phase_sliver_star(I, index, gamma, (1.0 - gamma) * xmax)
+            return [_with_radius_of(sliver, I, [index], own)]
+        if end <= 0 or within_proof_error(end, xmin):
+            count("n_resolved", 1)
+            scaled = _scale_rows(I, [index], gamma, own)
+            return [scaled if end <= 0 else _with_band_in_radius(scaled, index, gamma, end)]
 
     elif min_in_band and not max_in_band:
-        # Raw min within its pad of 0: x + t, t in (1-gamma)*[0, -xmin]
-        count("n_resolved", 1)
-        sliver = phase_sliver_star(I, index, 1.0, (1.0 - gamma) * (-xmin))
-        return [_with_radius_of(sliver, I, [], own)]
+        # Raw min within its pad of 0
+        end = I._stored_proven_bound(index, True, lp_solver)
+        if end is None:
+            # x + t, t in (1-gamma)*[0, -xmin]
+            count("n_resolved", 1)
+            sliver = phase_sliver_star(I, index, 1.0, (1.0 - gamma) * (-xmin))
+            return [_with_radius_of(sliver, I, [], own)]
+        if end >= 0 or within_proof_error(end, xmax):
+            count("n_resolved", 1)
+            return [I if end >= 0 else _with_band_in_radius(I, index, gamma, -end)]
 
-    else:
-        # Split into two cases
-        count("n_split", 1)
-        c = I.V[index, 0]
-        V_row = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
+    # Split into two cases
+    count("n_split", 1)
+    c = I.V[index, 0]
+    V_row = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
 
-        # Case 1: x[index] < 0 (inactive) — add constraint V*alpha <= -c, scale by gamma
-        new_C1 = np.vstack([I.C, V_row])
-        new_d1 = np.vstack([I.d, -c * np.ones((1, 1))])
-        scaled = _scale_rows(I, [index], gamma, own)
+    # Case 1: x[index] < 0 (inactive) — add constraint V*alpha <= -c, scale by gamma
+    new_C1 = np.vstack([I.C, V_row])
+    new_d1 = np.vstack([I.d, -c * np.ones((1, 1))])
+    scaled = _scale_rows(I, [index], gamma, own)
 
-        S1 = Star._trusted(scaled.V, new_C1, new_d1, I.predicate_lb, I.predicate_ub,
-                           rounding_radius=scaled.rounding_radius)
+    S1 = Star._trusted(scaled.V, new_C1, new_d1, I.predicate_lb, I.predicate_ub,
+                       rounding_radius=scaled.rounding_radius)
 
-        # Case 2: x[index] >= 0 (active) — add constraint -V*alpha <= c, keep V
-        new_C2 = np.vstack([I.C, -V_row])
-        new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
-        S2 = Star._trusted(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub,
-                           rounding_radius=I.rounding_radius)
+    # Case 2: x[index] >= 0 (active) — add constraint -V*alpha <= c, keep V
+    new_C2 = np.vstack([I.C, -V_row])
+    new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
+    S2 = Star._trusted(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub,
+                       rounding_radius=I.rounding_radius)
 
-        return [S1, S2]
+    return [S1, S2]
+
+
+def _with_band_in_radius(star: Star, index: int, gamma: float, width: float) -> Star:
+    """`star` with |1 - gamma| * `width` added to the rounding radius of the
+    entry `index`, rounded upward.
+
+    The entry was given one phase over its whole range although an end of
+    the range may lie `width` on the other side of 0. The two phases differ
+    by |1 - gamma| |x| at x, so no output is further from the star than
+    that product."""
+    band = np.nextafter(abs(1.0 - gamma) * width * (1.0 + 2.0 ** -50), np.inf)
+    radius = star.rounding_radius.copy()
+    radius[index] = _add_dir(radius[index:index + 1], np.array([band]), 1.0)[0]
+    return Star._trusted(star.V, star.C, star.d, star.predicate_lb, star.predicate_ub,
+                         rounding_radius=radius)
 
 
 def _scale_rows(I: Star, rows, gamma: float, own: np.ndarray) -> Star:

@@ -18,7 +18,7 @@ import torch.nn as nn
 
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.reachability.layers.reshape import reshape_sets as _handle_reshape
+from n2v.reachability.layers.reshape import reshape_sets
 from n2v.reachability.rule import NodeInputs
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
@@ -179,7 +179,7 @@ class TestPipelineSoundness:
     def _reach(self, conv, gemm, img):
         z = reach_layer(conv, [img], 'approx')
         z = reach_layer(OnnxTranspose(perm=[0, 2, 3, 1]), z, 'approx')
-        z = _handle_reshape(z, (1, 3 * H * W))
+        z = reshape_sets(z, (1, 3 * H * W))
         return reach_layer(gemm, z, 'approx')[0]
 
     def test_degenerate_exactness(self):

@@ -1,5 +1,6 @@
-"""Soundness cells for ONNX Slice and tensor indexing (``n2v/nn/reach.py``:
-``_handle_onnx_slice``, ``_select_rows``, `_image_from_index_tensor`).
+"""Soundness cells for ONNX Slice and tensor indexing
+(`n2v/reachability/layers/slice.py`, with `select_entries` and
+`image_from_index_tensor` of `_layout.py`).
 
 How a Slice is answered
 -----------------------

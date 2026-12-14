@@ -13,8 +13,8 @@ set's rounding radius), bound them with `correlated_row_softmax_bounds`
 rounded outward, and return one Box, Zono or Star (on new predicate
 variables, `Star.fresh_from_bounds`) per input set.
 
-The graph walker's Softmax handler (`_handle_softmax_flat` in
-`n2v/nn/reach.py`) calls the rules with the tracked tensor shape and axis:
+The graph walk hands the rules the tracked tensor shape and the axis of
+the node:
 ONNX Softmax at opset 13 (one axis) and at opset 11 (the flattened tail from
 the axis), and `nn.Softmax` in a traced torch model. `reach_layer` with
 `nn.Softmax` calls them on a flat set without a shape

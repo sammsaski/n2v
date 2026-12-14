@@ -160,12 +160,16 @@ def _holds_at(sets, alpha0, y):
     variable 0 is ``alpha0``? Exact. The inputs that use it are stars on one
     predicate variable, which every rule keeps as variable 0; pinning it ties
     an output to its input point, so a neuron given the wrong phase shows
-    although its own interval still covers the value."""
+    although its own interval still covers the value. The set is the stored
+    set widened by its rounding radius, as `R.member` reads every computed
+    set."""
     for s in sets:
-        c, G, C, d, lb, ub = R.star(s)
+        computed = R.star(s)
+        c, G, C, d, lb, ub = computed
         lb, ub = list(lb), list(ub)
         lb[0] = ub[0] = F(alpha0)
-        if R.member((c, G, C, d, lb, ub), [F(v) for v in y]):
+        pinned = R.ComputedSet((c, G, C, d, lb, ub), computed.radius)
+        if R.member(pinned, [F(v) for v in y]):
             return True
     return False
 
@@ -707,7 +711,8 @@ def test_exact_relu_keeps_a_neuron_whose_max_is_inside_the_solver_shortfall(inex
     T = Xc.affine_map(W, b2)
     true_max = T._stored_max(0, "highs")
     assert true_max == pytest.approx(inexact_scs / 2, abs=1e-8)
-    assert T._stored_max(0, "SCS") < 0         # the inexact solver calls it inactive
+    inexact_max = T.V[0, 0] + T._solve_lp(T.V[0, 1:].reshape(-1, 1), minimize=False, lp_solver="SCS")
+    assert inexact_max < 0                     # the inexact solver calls it inactive
     outs = relu_star_exact(None, [T], NodeInputs(), RuleOptions(lp_solver="SCS", parallel=False))
     # The reference: the input point where neuron 0 is largest, found by
     # scipy's HiGHS on the input's own rows (no n2v call), and the true

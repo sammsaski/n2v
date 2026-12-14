@@ -1,5 +1,6 @@
 """Soundness cells for ONNX Gather with constant indices: the row selection
-of ``_handle_onnx_gather`` and ``_select_rows`` in ``n2v/nn/reach.py``.
+of the Gather rules (`n2v/reachability/layers/gather.py`) and
+`select_entries`.
 
 A Gather with constant indices selects entries of a tensor: output entry k is
 input entry p[k], for an index array p that the walker computes from the

@@ -42,6 +42,7 @@ logged at DEBUG on the logger n2v.lp.
 
 import logging
 import warnings
+from fractions import Fraction
 from typing import (Any, Dict, List, Literal, NamedTuple, Optional, Sequence,
                     Tuple)
 
@@ -54,6 +55,7 @@ from n2v.config import HIGHS_SOLVERS, resolve_lp_solver
 # Profiler hook (no-op when profiling is disabled)
 from n2v.profiling import count
 from n2v.utils.ns_certificate import (
+    _add_dir_scalar,
     exact_float64,
     ns_bound,
     ns_bounds_population,
@@ -862,6 +864,7 @@ def lp_bounds(
     minimize_flags: Optional[Sequence[bool]] = None,
     lp_solver: Optional[str] = None,
     constants: Optional[Sequence[float]] = None,
+    margin: bool = True,
 ) -> List[LPBound]:
     """Bounds on ``constants[i] + objectives[i]'x`` over the set
     ``{x : A x <= b, lb <= x <= ub}``: the query for every LP optimum that
@@ -893,6 +896,11 @@ def lp_bounds(
             n2v.set_lp_solver.
         constants: One constant per objective, added to its optimum.
             ``None`` adds nothing.
+        margin: False leaves the safety margin out: the constant is added
+            to the optimum with outward rounding and nothing else is added.
+            Such a bound holds the exact optimum where it is proven; where
+            it is not, it is the solver's value, and the caller adds a
+            margin of its own.
 
     Returns:
         One ``LPBound`` per objective, in the order given.
@@ -926,9 +934,82 @@ def lp_bounds(
     else:
         optima = _optima_scipy(objectives, A, b, lb, ub, minimize_flags,
                                solver)
-    return [_as_bound(f, constant, do_min, optimum)
+    return [_as_bound(f, constant, do_min, optimum, margin)
             for f, constant, do_min, optimum
             in zip(objectives, constants, minimize_flags, optima)]
+
+
+def _exact_dual_bound(
+    f: np.ndarray,
+    A: Optional[np.ndarray] = None,
+    b: Optional[np.ndarray] = None,
+    lb: Optional[np.ndarray] = None,
+    ub: Optional[np.ndarray] = None,
+    minimize: bool = True,
+) -> Optional[Fraction]:
+    """A bound on the minimum (or the maximum) of `f'x` over
+    `{x : A x <= b, lb <= x <= ub}` in exact arithmetic, or None.
+
+    One HiGHS solve gives multipliers `y >= 0` of the rows. Weak duality
+    holds for any such multipliers: every point of the set has
+    `f'x <= y'b + sum_j max(r_j lb_j, r_j ub_j)` with `r = f - A'y`, and
+    the mirror image for a minimum. The sums are taken in fractions, each
+    float read as the rational it is, so the bound has no rounding in it.
+    Where the multipliers are the exact ones of the LP it is the optimum
+    itself. `lp_bounds` proves its bounds in float64 and moves them
+    outward by a bound on the rounding, so it cannot show that an optimum
+    is exactly 0. This function can, and that is what it is for: the side
+    of 0 of a neuron whose range ends at 0.
+
+    Args:
+        f: The objective, shape `(n,)`.
+        A, b: The rows `A x <= b`, shapes `(m, n)` and `(m,)`.
+        lb, ub: The box, shape `(n,)`; `None` for no bound on that side.
+        minimize: True for a bound at or below the minimum, False for one
+            at or above the maximum.
+
+    Returns:
+        The bound, or None where the solve has no optimum or no multipliers,
+        where highspy is not installed, and where the bound needs an end of
+        the box that is infinite.
+    """
+    f = _checked_objective(f)
+    n = f.size
+    A, b = _rows_or_none(A, b)
+    lb, ub = _bound_or_none(lb), _bound_or_none(ub)
+    if not _HAS_HIGHSPY:
+        return None
+    system = _scaled_system(n, A, b, None, None, lb, ub,
+                            _HIGHS_SMALL_MATRIX_VALUE)
+    h = _highs_model(n, system)
+    count("n_lp_solves", 1)
+    if _run_highs(h, n, f, minimize) != highspy.HighsModelStatus.kOptimal:
+        return None
+    y = None
+    if A is not None:
+        y = _highs_row_multipliers(h, system.row_scale, minimize)
+        if y is None:
+            return None
+        y = np.where(np.isfinite(y), np.maximum(y, 0.0), 0.0)
+    # The multipliers are those of a maximization: of f'x, or of (-f)'x.
+    goal = [Fraction(float(v)) for v in (-f if minimize else f)]
+    total = Fraction(0)
+    reduced = goal
+    if y is not None:
+        used = [(i, Fraction(float(y[i]))) for i in np.flatnonzero(y)]
+        total = sum((weight * Fraction(float(b[i])) for i, weight in used),
+                    Fraction(0))
+        reduced = [goal[j] - sum((weight * Fraction(float(A[i, j]))
+                                  for i, weight in used if A[i, j]), Fraction(0))
+                   for j in range(n)]
+    for j, entry in enumerate(reduced):
+        if entry == 0:
+            continue
+        end = system.ub[j] if entry > 0 else system.lb[j]
+        if not np.isfinite(end):
+            return None
+        total += entry * Fraction(float(end))
+    return -total if minimize else total
 
 
 # One optimum of a batch: the value (None unless the status is 'optimal'),
@@ -937,16 +1018,19 @@ _Optimum = Tuple[Optional[float], LPStatus, bool]
 
 
 def _as_bound(f: np.ndarray, constant: float, minimize: bool,
-              optimum: _Optimum) -> LPBound:
+              optimum: _Optimum, margin: bool = True) -> LPBound:
     """The optimum of ``f'x`` as the bound on ``constant + f'x`` that
     ``lp_bounds`` returns. Where the sum or its margin overflows, the bound
     is the infinity on the outward side, which claims nothing, and it is
-    not proven."""
+    not proven. Without the margin the sum is rounded outward."""
     value, status, proven = optimum
     if status != 'optimal':
         return LPBound(None, status, False)
     if not f.any():
         return LPBound(float(constant), status, True)
+    if not margin:
+        bound = _add_dir_scalar(value, constant, -1.0 if minimize else 1.0)
+        return LPBound(bound, status, proven and bool(np.isfinite(bound)))
     # Python floats: an overflow gives an infinity, and the margin of an
     # infinity gives one or NaN, without a warning.
     value = float(constant) + float(value)

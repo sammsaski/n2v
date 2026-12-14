@@ -9,12 +9,13 @@ use them.
 """
 
 import logging
+from fractions import Fraction
 from typing import Optional
 
 import numpy as np
 
 from n2v.sets import Star
-from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _lp_pad
+from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _exact_dual_bound, _lp_pad
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,50 @@ def _certified_empty(I: Star, lp_solver: Optional[str]) -> bool:
     except LPFailure as e:
         logger.debug(f'emptiness check undecided ({e}); keeping the star')
         return False
+
+
+# A proven end of a range that is closer to 0 than this fraction of the other
+# end lies within the error of its proof: the proof of the LP layer matches
+# the optimum of a well-conditioned LP to about 1e-11 of its numbers.
+_PROOF_ERROR = 1e-9
+
+
+def within_proof_error(near: float, far: float) -> bool:
+    """Whether the proven end `near` of a range lies within the error of its
+    proof of 0, measured against the other end `far` (_PROOF_ERROR). Such an
+    end may be 0 itself."""
+    return bool(np.isfinite(far) and abs(near) <= _PROOF_ERROR * abs(far))
+
+
+def within_pad_of_zero(end: float) -> bool:
+    """Whether the padded end `end` of a range (`phase_range`) lies within
+    twice its LP pad of 0: the LP optimum behind it can then be 0 itself, or
+    on the other side of 0."""
+    return bool(abs(end) <= 2.0 * _lp_pad(end))
+
+
+def proven_on_side(star: Star, index: int, side: int) -> bool:
+    """Whether entry `index` of every stored point of `star` is at or above
+    0 (`side` +1) or at or below 0 (`side` -1), proven in exact arithmetic
+    (`lpsolver._exact_dual_bound`). False means that no proof was found.
+
+    A bound that the LP layer proves in float64 is rounded outward, so it
+    cannot show that a range ends at 0 itself. This proof can, where the
+    solver's multipliers are the exact ones: for a range that a row of the
+    star ends at 0. It reads the stored arrays of `star`, not its rounding
+    radius.
+    """
+    if star.num_generators == 0:
+        c = float(star.V[index, 0])
+        return c >= 0 if side == 1 else c <= 0
+    rows = star.C if star.C.shape[0] else None
+    rhs = star.d.reshape(-1) if star.C.shape[0] else None
+    bound = _exact_dual_bound(star.V[index, 1:], rows, rhs, star.predicate_lb, star.predicate_ub,
+                              minimize=side == 1)
+    if bound is None:
+        return False
+    end = Fraction(float(star.V[index, 0])) + bound
+    return end >= 0 if side == 1 else end <= 0
 
 
 def phase_range(I: Star, index: int, lp_solver: Optional[str]):

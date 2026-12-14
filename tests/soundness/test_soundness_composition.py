@@ -1,14 +1,14 @@
 """Soundness cells for layers in combination: the places where two layers
 that are each sound alone can be unsound together.
 
-The component is the code between the layers in ``n2v/nn/reach.py``: the
-joins of two operands (``_add_sets``, ``_mul_sets`` with
-``_mul_stars_mccormick``, ``_div_sets`` with ``_div_stars_mccormick``,
-``_concat_sets``, ``_handle_bilinear_matmul``), what they share
-(``_coerce_set_types``, ``_same_predicate_system``, ``_join_predicates``,
-``_join_star_systems``, ``_pair_set_lists``, the predicate tags of
+The component is the code between the layers, in ``n2v/nn/reach.py`` and
+`n2v/reachability/layers/`: the joins of two operands (`sum_sets`,
+`product_sets` with `mccormick_product`, `quotient_sets` with
+`mccormick_quotient`, `concat_pieces`, the MatMul rules of two computed
+sets), what they share (`coerce_set_types`, `same_predicate_system`,
+`join_star_systems`, ``_pair_set_lists``, the predicate tags of
 ``Star.fresh_from_bounds``) and the tensor shapes that travel beside the set
-(``_propagate_shapes`` and the graph handlers that read them). The
+(``_propagate_shapes`` and the rules that read them). The
 argument "every layer is sound, so the network is" needs three things the
 walk does not give: only the set travels from layer to layer, every layer
 meets every kind of set an earlier layer hands it, and the network is a

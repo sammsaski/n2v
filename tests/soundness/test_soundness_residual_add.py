@@ -3,8 +3,8 @@ model whose forward adds or subtracts two branches, and the ONNX layer
 handed to ``reach_layer`` on its own.
 
 The sum or difference of two computed sets is answered only in the graph
-walk of an ONNX model (case 1 of ``_handle_onnx_binary_op`` in
-``n2v/nn/reach.py``; its cells are in ``test_soundness_set_arith_cells.py``).
+walk of an ONNX model (the Add and Sub rules for two computed sets; their
+cells are in ``test_soundness_set_arith_cells.py``).
 The other two entry routes of the same rows are checked here:
 
 - a torch model traced by ``torch.fx`` (``reach_pytorch_model`` and

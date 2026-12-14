@@ -7,7 +7,7 @@ the method in the table of rules (n2v.reachability.registry).
 """
 
 from dataclasses import replace
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 import torch.nn as nn
@@ -108,23 +108,46 @@ def _check_layer(layer: nn.Module) -> None:
             f"the rule models; call .eval() on the network first")
 
 
+def with_finite_predicate_box(s: Union[Star, ImageStar], lp_solver) -> Tuple[Union[Star, ImageStar], bool]:
+    """The star over a finite predicate box, or the report that it is proven
+    empty, as its method with_finite_predicate_box answers.
+
+    A star that is left out as empty turns into a proof of the property, so
+    the report is not taken alone: where a point of the star is found and
+    checked, the report is wrong and the call refuses.
+
+    Raises:
+        ValueError: The star has no proven finite predicate box, or it is
+            reported empty and a point of it is found.
+    """
+    finite, empty = s.with_finite_predicate_box(lp_solver=lp_solver)
+    if empty:
+        flat = s.to_star() if isinstance(s, ImageStar) else s
+        if flat._has_checked_point():
+            raise ValueError(
+                "A star was reported empty, and a point of it satisfies every row and bound")
+    return finite, empty
+
+
 def with_finite_predicate_boxes(input_sets: List, lp_solver) -> Tuple[List, List[int]]:
-    """The stars of the list, each over a finite predicate box; a star proven
-    empty is left out. A star whose box is finite is kept as it is, with no
-    LP; the sets of the other classes are returned as they are.
+    """The stars of the list, each over a finite predicate box
+    (with_finite_predicate_box); a star proven empty is left out. A star
+    whose box is finite is kept as it is, with no LP; the sets of the other
+    classes are returned as they are.
 
     Returns:
         The sets, and the place each of them had in input_sets.
 
     Raises:
-        ValueError: A star has no proven finite predicate box.
+        ValueError: A star has no proven finite predicate box, or it is
+            reported empty and a point of it is found.
     """
     out, kept = [], []
     for place, s in enumerate(input_sets):
         if isinstance(s, (Star, ImageStar)) and not (
                 s.predicate_lb is not None and s.predicate_ub is not None
                 and np.isfinite(s.predicate_lb).all() and np.isfinite(s.predicate_ub).all()):
-            s, empty = s.with_finite_predicate_box(lp_solver=lp_solver)
+            s, empty = with_finite_predicate_box(s, lp_solver)
             if empty:
                 continue
         out.append(s)

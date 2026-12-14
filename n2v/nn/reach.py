@@ -28,7 +28,8 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
-from n2v.nn.layer_ops.dispatcher import reach_layer, rule_name, with_finite_predicate_boxes
+from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
+                                         with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
 from n2v.utils.model_preprocessing import refuse_training_mode
 
@@ -505,8 +506,7 @@ def reach_pytorch_model(
         # bounds over the full polytope (a sound no-op for finite boxes); an
         # infeasible input set reaches nothing. Runs after the config is
         # unpacked so the caller's LP solver is used.
-        input_set, _empty = input_set.with_finite_predicate_box(
-            lp_solver=kwargs.get('lp_solver'))
+        input_set, _empty = with_finite_predicate_box(input_set, kwargs.get('lp_solver'))
         if _empty:
             record.result = _run_result([], record)
             logger.info(record.result)

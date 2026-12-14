@@ -1213,7 +1213,7 @@ class TestStar:
         for i in range(star_t.dim):
             lb_seq[i], ub_seq[i] = star_t._stored_range(i)
 
-        # Batch via _stored_ranges (uses _stored_ranges_batch)
+        # Batch via _stored_ranges
         lb_batch, ub_batch = star_t._stored_ranges(parallel=False)
 
         np.testing.assert_allclose(lb_batch, lb_seq.reshape(-1), atol=1e-6)

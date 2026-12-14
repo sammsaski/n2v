@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 
 from n2v.nn.reach import _reshape_feeds_spatial
-from n2v.reachability.layers.reshape import reshape_sets as _handle_reshape
+from n2v.reachability.layers.reshape import reshape_sets
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
@@ -37,7 +37,7 @@ class TestLayoutPin:
         """ImageStar center at (h, w, c) must equal flat entry
         c*H*W + h*W + w (ONNX CHW order)."""
         star = _arange_star()
-        out = _handle_reshape([star], (1, C, H, W))[0]  # leading batch dim
+        out = reshape_sets([star], (1, C, H, W))[0]  # leading batch dim
         assert isinstance(out, ImageStar)
         assert (out.height, out.width, out.num_channels) == (H, W, C)
         for h in range(H):
@@ -51,26 +51,26 @@ class TestLayoutPin:
         rng = np.random.default_rng(0)
         lb = rng.normal(size=N)
         star = Star.from_bounds(lb, lb + 1.0)
-        img = _handle_reshape([star], (1, C, H, W))[0]
-        back = _handle_reshape([img], (1, N))[0]
+        img = reshape_sets([star], (1, C, H, W))[0]
+        back = reshape_sets([img], (1, N))[0]
         assert isinstance(back, Star) and not isinstance(back, ImageStar)
         np.testing.assert_array_equal(back.V, star.V)
         np.testing.assert_array_equal(back.C, star.C)
 
     def test_minus_one_target(self):
         star = _arange_star()
-        out = _handle_reshape([star], (-1, C, H, W))[0]
+        out = reshape_sets([star], (-1, C, H, W))[0]
         assert isinstance(out, ImageStar)
 
     def test_flat_target_stays_flat(self):
         star = _arange_star()
-        out = _handle_reshape([star], (1, N))[0]
+        out = reshape_sets([star], (1, N))[0]
         assert isinstance(out, Star) and not isinstance(out, ImageStar)
 
     def test_size_mismatch_raises(self):
         star = _arange_star()
         with pytest.raises(ValueError):
-            _handle_reshape([star], (1, C, H, W + 1))
+            reshape_sets([star], (1, C, H, W + 1))
 
 
 class TestPipelineSoundness:
@@ -91,7 +91,7 @@ class TestPipelineSoundness:
 
     def _reach(self, gemm, conv, relu, star):
         z = reach_layer(gemm, [star], 'approx')
-        z = _handle_reshape(z, (-1, C, H, W))
+        z = reshape_sets(z, (-1, C, H, W))
         z = reach_layer(conv, z, 'approx')
         return reach_layer(relu, z, 'approx')[0]
 

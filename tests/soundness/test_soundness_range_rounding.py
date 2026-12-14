@@ -76,7 +76,7 @@ from n2v.utils.model_loader import load_onnx
 from n2v.utils.verify_specification import verify_specification
 from tests._oracles import interval_proof as proof
 from tests._oracles import rational
-from tests.known_bugs import flow_path_bug, known_bug
+from tests.known_bugs import flow_path_bug
 
 F = Fraction
 TINY = 2.0 ** -60
@@ -297,9 +297,8 @@ _IMAGE_QUERIES = {
 # The LP cells of the one-ulp families: one per line of library arithmetic
 # that adds the centre, on the family where a sum rounded to nearest shows
 # on every IEEE machine (centre 1, generator 2**-60): bounds(), which adds
-# the centre inside the LP layer, Star._stored_ranges_batch (_stored_ranges
-# and parallel=False), Star._stored_range (and
-# _stored_ranges_threaded, which calls it), Star._stored_min and Star._stored_max. The
+# the centre inside the LP layer, Star._stored_ranges on its batch and its
+# parallel path, Star._stored_range, Star._stored_min and Star._stored_max. The
 # queries of an ImageStar are answered by its flat star and reach the same
 # lines. The random families keep their interval queries only; their LP
 # queries ran the same lines.
@@ -1235,35 +1234,17 @@ def _image_solver_queries(s, solver):
                                                  for i in range(s.dim)]))
 
 
-_RAW_SOLVER_OPTIMUM = known_bug(
-    17, "on a Star or ImageStar without a finite predicate box the range "
-        "queries (_stored_ranges, _stored_range, _stored_min, _stored_max) "
-        "return the caller's solver's optimum plus the "
-        "centre with no certificate and no pad: HiGHS ends one unit in the "
-        "last place inside the exact range, SCS, CLARABEL and OSQP by up to "
-        "the whole range width")
-_CVXPY_OPTIMUM_WITH_A_BOX = known_bug(
-    17, "with a finite predicate box only the HiGHS solvers' optima are "
-        "certified and pushed outward; with lp_solver set to a CVXPY solver "
-        "(SCS, CLARABEL, OSQP) the range queries return its optimum as it "
-        "comes, inside the exact range by up to 3.8 on the column-scaled "
-        "family")
-
-
-# The marked cells, one per branch of the LP layer that returns an optimum
-# with no certificate (the Star cells run the batch of _stored_ranges and _stored_range
-# and the single LPs of _stored_min and _stored_max): the highspy branch
-# (None; 'highs' takes the same one), the scipy branch ('highs-ds';
-# 'highs-ipm' the same) and the CVXPY branch (SCS, CLARABEL and OSQP share
-# ``_solve_lp_cvxpy``), each with no predicate box and with an infinite one,
-# and the CVXPY branch with a finite box, which is never certified. The
-# ImageStar queries forward to the same branches: one marked cell. The other
-# marked cells were removed as excess expected failures.
-_SOLVER_MARKED = {("Star", "none", None), ("Star", "none", "highs-ds"),
-                  ("Star", "none", "SCS"), ("Star", "infinite", None),
-                  ("Star", "infinite", "highs-ds"),
-                  ("Star", "infinite", "CLARABEL"), ("Star", "finite", "SCS"),
-                  ("ImageStar", "none", None)}
+# The cells without a finite predicate box, and those of a CVXPY solver with
+# one: one per solver route the caller can name (the highspy route, None and
+# 'highs'; the scipy route, 'highs-ds' and 'highs-ipm'; a CVXPY solver, which
+# the range queries replace by HiGHS), each with no predicate box and with
+# an infinite one, and a CVXPY solver with a finite box. The ImageStar
+# queries are answered by the flat star: one cell.
+_SOLVER_CELLS_KEPT = {("Star", "none", None), ("Star", "none", "highs-ds"),
+                      ("Star", "none", "SCS"), ("Star", "infinite", None),
+                      ("Star", "infinite", "highs-ds"),
+                      ("Star", "infinite", "CLARABEL"),
+                      ("Star", "finite", "SCS"), ("ImageStar", "none", None)}
 
 
 def _solver_cells():
@@ -1271,15 +1252,10 @@ def _solver_cells():
     for set_kind in ("Star", "ImageStar"):
         for box in ("none", "infinite", "finite"):
             for solver in _HIGHS_SOLVERS + _CVXPY_SOLVERS:
-                if box != "finite":
-                    marks = _RAW_SOLVER_OPTIMUM
-                elif solver in _CVXPY_SOLVERS:
-                    marks = _CVXPY_OPTIMUM_WITH_A_BOX
-                else:
-                    marks = ()
-                if marks and (set_kind, box, solver) not in _SOLVER_MARKED:
+                every = box == "finite" and solver not in _CVXPY_SOLVERS
+                if not every and (set_kind, box, solver) not in _SOLVER_CELLS_KEPT:
                     continue
-                cells.append(pytest.param(set_kind, box, solver, marks=marks,
+                cells.append(pytest.param(set_kind, box, solver,
                                           id=f"{set_kind}-{box}-{solver}"))
     return cells
 
@@ -1288,15 +1264,15 @@ def _solver_cells():
 def test_a_range_query_with_each_solver_holds_the_exact_range(set_kind, box,
                                                               solver):
     """Catches a range query that returns a solver optimum with no
-    certificate and no pad (registry SET-6: without a finite predicate box,
-    and with a finite box and a CVXPY solver), the certificate of the HiGHS
-    solvers dropped on a finite box, a solver name read as another, and an
-    ImageStar query that reads its pixels in the wrong order. Every bound of
-    every query must hold the exact range (vertices of the predicate
-    polytope in rationals), on two seeds of the well-scaled and the
-    column-scaled families. A refusal (``NotImplementedError`` or
-    ``ValueError``) keeps the promise. The neighbours: a finite predicate box
-    with each HiGHS solver, on both set types."""
+    certificate and no pad (without a finite predicate box, where HiGHS ends
+    one unit in the last place inside the exact range, and with a CVXPY
+    solver, whose optimum lies up to 3.8 inside on the column-scaled
+    family), the certificate of the HiGHS solvers dropped on a finite box, a
+    solver name read as another, and an ImageStar query that reads its
+    pixels in the wrong order. Every bound of every query must hold the
+    exact range (vertices of the predicate polytope in rationals), on two
+    seeds of the well-scaled and the column-scaled families. A refusal
+    (``NotImplementedError`` or ``ValueError``) keeps the promise."""
     if solver in _CVXPY_SOLVERS and solver not in cvxpy.installed_solvers():
         pytest.skip(f"cvxpy has no {solver}")
     queries = (_star_solver_queries if set_kind == "Star"

@@ -1,10 +1,11 @@
 """Soundness cells for ONNX Add, Sub, Mul and Div with one constant operand.
 
-The code under test is case 2 of ``_handle_onnx_binary_op`` in
-``n2v/nn/reach.py`` (a computed set and a parameter, in either order, with
-ONNX broadcasting through the recorded tensor shape, the row expansion of a
-broadcast that adds entries, and the tile fallback when no shape is
-recorded), ``_mul_sets_by_constant`` and ``_div_sets_by_constant``, for
+The code under test is the rules of Add, Sub, Mul and Div for a computed
+set and a parameter (`add.py`, `sub.py`, `mul.py` and `div.py` in
+`n2v/reachability/layers/`, with `_elementwise.py`: the two operands in
+either order, ONNX broadcasting through the recorded tensor shape, the row
+expansion of a broadcast that adds entries, and the tile fallback when no
+shape is recorded), for
 Star, Zono, Box, Hexatope, Octatope, ImageStar and ImageZono. Every model is
 an ONNX graph built with ``cell_support.save_onnx`` and loaded with
 ``load_onnx``; every set goes through the model entry point. A torch model

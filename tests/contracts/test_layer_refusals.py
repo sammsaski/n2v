@@ -36,12 +36,7 @@ is traced through the onnx2torch modules (Transpose, ReduceSum, Squeeze,
 Unsqueeze) into ``call_function`` and ``call_method`` nodes that the graph
 walk refuses for any axis, so the layer's own rule would never run.
 
-One defect of today's library is marked here:
-
-- AFFINE-5 (PLAN step 7): BatchNorm1d with as many features as channels
-  answers where torch refuses: a ``DID_NOT_RAISE`` marker.
-
-Refused today with ``ValueError``:
+Refused with ``ValueError``:
 Conv2d and ConvTranspose2d with a channel mismatch ("Input has 2
 channels"), ReduceSum over axis 4 ("axis 4 is out of range"), BatchNorm1d(24)
 and BatchNorm2d with 3, 4 or 1 features (`ModelError`, a `ValueError`:
@@ -49,9 +44,10 @@ the feature count is not the channel count). Refused with
 ``NotImplementedError``: every Conv1d and every Linear on an image set (no
 rule of either takes one), Upsample linear and trilinear, Softmax(dim=4),
 Transpose with a rank-3 perm, every Squeeze and Unsqueeze on an image set.
-The passing neighbours of the marker are those refusals (same builder, same
-torch decision) and the legal BatchNorm2d(2), which both answer and whose
-result holds every torch output.
+BatchNorm1d with as many features as channels is refused with `ModelError`
+as well: torch refuses the (1, C, H, W) tensor an image set stands for. The
+legal BatchNorm2d(2) is answered by torch and by the library, and its result
+holds every torch output.
 
 One configuration per code path of the kernel: Conv1d keeps a square map
 and a map that changes the entry count (each refused on both image sets,
@@ -74,17 +70,10 @@ from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
 from tests.cell_support import (assert_covered, constrained_image_star,
                                 image_set, pixel_box, reach_model,
                                 reach_one_layer, replay_torch, samples)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 _C, _H, _W = 2, 3, 4
 _TENSOR = (1, _C, _H, _W)
 _REFUSALS = (NotImplementedError, ValueError)
-
-_AFFINE_5 = ("answers when handed directly to an image set, where torch "
-             "refuses the (1, C, H, W) tensor the set stands for; the answer "
-             "is the image of another function (registry AFFINE-5)")
-_BATCHNORM1D = known_bug(7, "BatchNorm1d " + _AFFINE_5 + "; the result keeps "
-                         "the input's image shape", raises=DID_NOT_RAISE)
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +152,7 @@ _LAYERS = {
     "Linear(7,3)": (_linear(7, 3), _same(None)),
     # BatchNorm1d: torch wants a rank-2 or rank-3 input.
     "BatchNorm1d(24)": (_batchnorm(nn.BatchNorm1d, 24), _same(None)),
-    "BatchNorm1d(2)": (_batchnorm(nn.BatchNorm1d, 2), _same(_BATCHNORM1D)),
+    "BatchNorm1d(2)": (_batchnorm(nn.BatchNorm1d, 2), _same(None)),
     # BatchNorm2d: as many features as channels, or torch refuses.
     "BatchNorm2d(3)": (_batchnorm(nn.BatchNorm2d, 3), _same(None)),
     "BatchNorm2d(4)": (_batchnorm(nn.BatchNorm2d, 4), _same(None)),

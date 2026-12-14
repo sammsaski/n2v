@@ -16,10 +16,10 @@ What the file covers. Softmax reaches n2v in two ways.
   failure).
 - A Softmax node of a model (ONNX Softmax of opset 13, ONNX Softmax of
   opset 11, ``nn.Softmax`` in a traced torch model) on a flat set whose
-  tensor shape is known goes to ``_handle_softmax_flat`` in
-  ``n2v/nn/reach.py``. It bounds a softmax over one axis (opset 13 and
-  torch) or over the flattened tail from the axis on (opset 11 and earlier)
-  with the same rules, given the tensor shape and the axis.
+  tensor shape is known is answered by the same rules, which read the
+  tensor shape and the axis from the node. They bound a softmax over one
+  axis (opset 13 and torch) or over the flattened tail from the axis on
+  (opset 11 and earlier).
   Cells: shapes (1, 6), (1, 2, 3), (1, 3, 2) and (1, 2, 3, 2); the last
   axis, an earlier one, the batch axis, negative axes and the default axis
   of each opset (every case on a Star, the cases that reach another line of
@@ -395,7 +395,7 @@ def test_softmax_layer_between_two_linear_layers(kind, parts, entry):
     """Linear, Softmax, Linear as one torch model, through the dispatcher
     (which walks the `nn.Sequential` and runs the Softmax rule on a set
     without a tensor shape) and through the model entry (which traces the
-    model and sends the Softmax to `_handle_softmax_flat`). The logits share
+    model and hands the Softmax rule the tensor shape). The logits share
     the input's predicate variables, and the second Linear consumes the
     Softmax result.
     Catches a Softmax result that the next layer cannot hold the outputs in
@@ -729,7 +729,7 @@ def test_softmax_rule_on_an_empty_star_returns_one_set(box, ranges):
 
 
 # --------------------------------------------------------------------------- #
-# The graph operation: _handle_softmax_flat                                     #
+# The graph operation: Softmax with a tensor shape                              #
 # --------------------------------------------------------------------------- #
 def _softmax_graph(tmp_path, shape, axis, opset, op="Softmax",
                    name="softmax"):

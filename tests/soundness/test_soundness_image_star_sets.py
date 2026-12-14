@@ -60,7 +60,6 @@ from tests._oracles.membership import LP_TOL, distance
 from tests.cell_support import (assert_covered, hwc_index, image_set,
                                 pixel_box, reach_model, reach_one_layer,
                                 replay_torch, samples)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 from tests.soundness.test_soundness_star_sets import (
     LP_REL, MARGIN_REL, TIGHT_REL, Exact, _cut_slack, assert_encloses, assert_holds_exact,
     assert_inside_cut, assert_no_extra, assert_replay, exact_sum, membership,
@@ -245,19 +244,14 @@ def test_constructor_refuses_a_basis_that_contradicts_its_shape():
     assert not answered, f"answered instead of refused: {answered}"
 
 
-@known_bug(7, "ImageStar.__init__ checks the row count of d against C only "
-              "when C has entries: with C omitted (or empty) and d given, the "
-              "right-hand sides are kept with no row to bind and are ignored "
-              "by every consumer, so a d that empties the set is dropped "
-              "silently where an input that cannot be read is to be refused",
-           raises=DID_NOT_RAISE)
 def test_constructor_refuses_right_hand_sides_without_rows():
     """An image star with three predicate variables, C omitted and d = [-1]
     cannot be read: there is no row for the right-hand side, so it must be
     refused with ValueError, as a mismatch of C's and d's row counts is when
-    C has rows (the passing neighbour in
+    C has rows (the neighbour in
     :func:`test_constructor_refuses_a_basis_that_contradicts_its_shape`).
-    Today the d is stored and ignored, and is_empty answers False."""
+    Catches a d that is stored with no row to bind and ignored, so that
+    is_empty answers False."""
     C, H, W = SHAPES["tall"]
     c, G = _basis(SHAPES["tall"], 0)
     V = np.hstack([c[:, None], G])
@@ -483,16 +477,13 @@ def _poisoning(real, poison, mode):
 @pytest.mark.parametrize("name", ["rows-wide", "offset-box-tall"])
 def test_stored_ranges_falls_back_to_an_enclosure_when_an_lp_fails(
         name, path, mode, monkeypatch):
-    """When the LP of some pixels returns no optimum on the batch path
-    (the fallback of `Star._stored_ranges_batch`, which answers for the
-    image star), or raises in a worker of the parallel path (the `except`
-    of `Star._stored_ranges_parallel`), `_stored_ranges` must still contain the exact
+    """When the LP of some pixels returns no optimum on the batch path, or
+    raises on a thread of the parallel path (`Star._stored_ranges`, which
+    answers for the image star), `_stored_ranges` must still contain the exact
     range of those pixels (the fallback to ``_stored_estimate``), and keep the
     others exact. The failure is injected for flat indices 4 and 17 only.
     Catches a fallback that returns the lower bound twice, writes to the
-    wrong pixel, or leaves the pixel at [0, 0]. An LP without an optimum on
-    the parallel path is the defect marked in
-    :func:`test_stored_ranges_of_an_unbounded_image_star_is_no_finite_bound`."""
+    wrong pixel, or leaves the pixel at [0, 0]."""
     import n2v.sets.star as star_module
     kind, shape_name = name.rsplit("-", 1)
     exact, image = low_rank(kind, shape_name)

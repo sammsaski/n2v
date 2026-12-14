@@ -43,7 +43,7 @@ pytestmark = pytest.mark.skipif(
 # Reduce nodes through ``reach_layer``, which a flat set without its tensor
 # shape makes the rule refuse; and the chains Conv, Reduce, Conv and
 # Mul, Add, Reduce, Mul, Add through ``reach_pytorch_model`` for image sets
-# and for flat sets with a known tensor shape (``_handle_onnx_reduce_flat``).
+# and for flat sets with a known tensor shape (`_reduce_flat_set`).
 # For flat sets also: the model routes without ``input_shape`` (shape
 # tracked, and no shape tracked: the rule refuses named axes), a model whose
 # shape record is lost to another node, the torch
@@ -1225,7 +1225,7 @@ def test_reduce_of_a_flat_set_with_a_known_shape_is_sound(tmp_path, kind, spec,
                                                           data):
     """Mul, Add, Reduce, Mul, Add on a flat set standing for a (1, 3, 4) tensor,
     with ``input_shape``: the model entry builds the reduction matrix from the
-    tracked shape (``_handle_onnx_reduce_flat``). Over one axis, both axes, a
+    tracked shape (`_reduce_flat_set`). Over one axis, both axes, a
     negative axis, the batch axis, no axes, and no axes with
     ``noop_with_empty_axes``, on a box straddling zero, above zero (where a
     mean divided by the wrong count misses: the divisor taken from the

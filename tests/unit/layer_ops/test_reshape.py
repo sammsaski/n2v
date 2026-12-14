@@ -5,7 +5,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono
-from n2v.reachability.layers.reshape import reshape_sets as _handle_reshape
+from n2v.reachability.layers.reshape import reshape_sets
 
 
 class TestReshapeImageStar:
@@ -18,7 +18,7 @@ class TestReshapeImageStar:
         img_star = ImageStar.from_bounds(lb, ub, shape=(3, 3, 2))
 
         # Target shape (1, -1) means flatten (batch=1, rest flat)
-        result = _handle_reshape([img_star], (1, -1))
+        result = reshape_sets([img_star], (1, -1))
 
         assert len(result) == 1
         out = result[0]
@@ -34,7 +34,7 @@ class TestReshapeImageStar:
         img_star = ImageStar.from_bounds(lb, ub, shape=(1, 1, 4))
 
         # Reshape to (1, 4) — flatten spatial dims
-        result = _handle_reshape([img_star], (1, 4))
+        result = reshape_sets([img_star], (1, 4))
 
         assert len(result) == 1
         out = result[0]
@@ -46,7 +46,7 @@ class TestReshapeImageStar:
         ub = np.array([[[5.0, 6.0], [7.0, 8.0]]])
         img_star = ImageStar.from_bounds(lb, ub, shape=(1, 2, 2))
 
-        result = _handle_reshape([img_star], (1, -1))
+        result = reshape_sets([img_star], (1, -1))
 
         assert len(result) == 1
         out = result[0]
@@ -66,7 +66,7 @@ class TestReshapeImageZono:
         ub = np.ones((3, 3, 2))
         img_zono = ImageZono.from_bounds(lb, ub, shape=(3, 3, 2))
 
-        result = _handle_reshape([img_zono], (1, -1))
+        result = reshape_sets([img_zono], (1, -1))
 
         assert len(result) == 1
         out = result[0]
@@ -80,7 +80,7 @@ class TestReshapeImageZono:
         ub = np.ones((2, 2, 1))
         img_zono = ImageZono.from_bounds(lb, ub, shape=(2, 2, 1))
 
-        result = _handle_reshape([img_zono], (1, -1))
+        result = reshape_sets([img_zono], (1, -1))
 
         out = result[0]
         lb_out, ub_out = out.bounds()
@@ -100,7 +100,7 @@ class TestReshapePlainStar:
         pred_ub = np.array([[1.0]])
         star = Star(V, C, d, pred_lb, pred_ub)
 
-        result = _handle_reshape([star], (1, 4))
+        result = reshape_sets([star], (1, 4))
 
         assert len(result) == 1
         assert result[0].dim == 4

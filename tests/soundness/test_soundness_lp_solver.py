@@ -853,7 +853,9 @@ def test_a_row_too_wide_for_the_solver_is_not_answered_without_a_box():
     """With no finite box nothing can check a solve of the system that HiGHS
     sees, which is not the system given. Every HiGHS route must give no value
     and no verdict: single solves, batches, the careful re-solve and its
-    wrapper. The Star over the same rows claims no finite range, and the step
+    wrapper. The Star over the same rows claims no upper bound of x0, the
+    one bound that needs the wide row, and its other bounds, which the rows
+    with a single entry state (x0 >= 0, x1 = 0), hold those values. The step
     that makes its box finite refuses. Catches an LP solved without its
     dropped entry and answered as if it were the LP given."""
     A, b = _TOO_WIDE_A, _TOO_WIDE_B
@@ -876,7 +878,8 @@ def test_a_row_too_wide_for_the_solver_is_not_answered_without_a_box():
     star = Star(np.hstack([np.zeros((2, 1)), np.eye(2)]), A, b.reshape(-1, 1))
     for solver in (None, "highs-ds"):
         lo, hi = star._stored_ranges(lp_solver=solver)
-        assert np.all(lo == -np.inf) and np.all(hi == np.inf), (solver, lo, hi)
+        assert hi[0] == np.inf, (solver, lo, hi)
+        assert np.all(lo <= 0) and hi[1] >= 0, (solver, lo, hi)
     with pytest.raises(ValueError, match="no trustworthy finite predicate box"):
         star.with_finite_predicate_box()
 

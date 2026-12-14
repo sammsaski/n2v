@@ -63,7 +63,6 @@ from tests.cell_support import (N_SAMPLES, assert_covered, flat_set,
                                 image_set, image_split_cover, reach_model,
                                 reach_one_layer, replay_onnx, replay_torch,
                                 samples, save_onnx, split_cover)
-from tests.known_bugs import known_bug
 
 # Coordinates: crossing, lower bound exactly 0, upper bound exactly 0, the
 # point 0, a nonzero point, negative, positive. The values 0 are where the
@@ -81,7 +80,6 @@ _N = 32
 
 def _sign_layer():
     return OnnxFunction("Sign")
-
 
 
 # --------------------------------------------------------------------------- #
@@ -290,7 +288,6 @@ def _assert_no_point_without_preimage(pieces, sets, what):
                     f"{what}: returned set {k} of {len(sets)} holds the point "
                     f"{[float(v) for v in y]} between two of its vertices, "
                     f"which no input reaches")
-
 
 
 def _grid(k, steps=5):
@@ -507,34 +504,24 @@ def test_sign_with_another_lp_solver_holds_the_exact_image(request,
         _assert_holds_exact_image(pieces, out, what)
 
 
-_SPLIT_ON_THE_FACE = known_bug(
-    18, "exact Sign splits a neuron whose true range ends exactly at 0 (the "
-        "LP range, padded outward, reaches past 0) into a -1 or +1 child "
-        "that holds only the face x = 0, where the sign is 0, so the exact "
-        "method returns sign vectors that no input has (ACT-9)")
-
-
 @pytest.mark.parametrize("family", [
     "coupled Star",
     "two halves of a split",
     "Star with no predicate bounds",
-    pytest.param("Star whose entry 0 has true minimum 0",
-                 marks=_SPLIT_ON_THE_FACE),
-    pytest.param("Star whose entry 0 has true maximum 0",
-                 marks=_SPLIT_ON_THE_FACE),
+    "Star whose entry 0 has true minimum 0",
+    "Star whose entry 0 has true maximum 0",
 ])
 def test_sign_exact_on_a_coupled_star_is_exact(family):
     """method='exact' promises the exact image up to float64 rounding
     (DESIGN principle 4): every vertex of every returned star has a
     preimage. The coupled Star, the two halves and the coupled Star with no
-    predicate bounds pass (in the halves the spurious +1 child on the cut
-    face x1 = 0 is matched by the other half, so the union is still exact).
-    Where a binding row makes a neuron's true minimum exactly 0 while its
-    interval bound is past 0, the split step makes a -1 child on the face
-    x = 0 alone, whose output no input has; with the true maximum exactly 0
-    the +1 child (the other branch of the split step). Catches a child kept
-    for a side the input does not reach, and an output sign fixed for the
-    wrong child."""
+    predicate bounds (in the halves the spurious +1 child on the cut
+    face x1 = 0 is matched by the other half, so the union is still exact),
+    and two Stars in which a binding row makes a neuron's true minimum (or
+    maximum) exactly 0 while its interval bound is past 0: a -1 child (or a
+    +1 child) there would be the face x = 0 alone, whose output no input
+    has. Catches a child kept for a side the input does not reach, and an
+    output sign fixed for the wrong child."""
     sets, _ = _family(family)
     what = f"exact Sign on {family}"
     out = reach_one_layer(_sign_layer(), sets, "exact", what)
@@ -600,7 +587,6 @@ def test_a_function_node_other_than_sign_is_refused_by_the_sign_router(kind):
     with pytest.raises(NotImplementedError):
         reach_layer(OnnxFunction("Abs"), [flat_set(kind, _LO, _HI)],
                     "approx")
-
 
 
 # Entry 0 crosses 0, entry 1 is positive: the image is {-1, 0, 1} x {1}.

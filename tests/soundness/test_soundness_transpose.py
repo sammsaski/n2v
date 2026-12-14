@@ -608,7 +608,7 @@ def test_transpose_of_a_flat_set_with_a_known_shape_is_sound(tmp_path, kind,
                                                              shape, perm):
     """Mul, Add, Transpose, Mul, Add on a flat set with ``input_shape``: the
     model entry knows the tensor shape and permutes the rows exactly
-    (``_handle_onnx_transpose_flat``; with no perm attribute the network
+    (`_flat_order` of the Transpose rules; with no perm attribute the network
     reverses all axes). The box is scaled by 8 and has one coordinate of
     zero width. Catches a row permutation built from the inverse perm (the
     rotation 0312), from the wrong shape, or not applied, for each of the

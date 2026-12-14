@@ -1,19 +1,19 @@
 """Soundness cells for ONNX Add, Sub, Mul and Div between two computed sets,
 and for Concat of operands with different predicate systems.
 
-The code under test is case 1 of ``_handle_onnx_binary_op`` in
-``n2v/nn/reach.py`` (both operands are computed sets; ONNX broadcasting
-between their tensor shapes by row selection) and what it calls:
-``_add_sets``; ``_mul_sets`` with ``_mul_boxes``, ``_mul_zonos`` and the
-McCormick product ``_mul_stars_mccormick``; ``_div_sets`` with the Box
-interval quotient and the McCormick quotient ``_div_stars_mccormick`` (both
-McCormick kernels with their operand ranges ``_mccormick_operand_ranges``
-and the ``lp_solver`` option); the
-joining of predicate systems (``_same_predicate_system``,
-``_join_predicates``, ``_join_star_systems``, the last one also for Concat);
+The code under test is the rules of Add, Sub, Mul and Div for two computed
+sets (`add.py`, `sub.py`, `mul.py` and `div.py` in
+`n2v/reachability/layers/`; ONNX broadcasting between their tensor shapes
+by row selection) and what they call: `sum_sets`; `product_sets` with
+`product_of_boxes`, `product_of_zonos` and the McCormick product
+`mccormick_product`; `quotient_sets` with the Box interval quotient and the
+McCormick quotient `mccormick_quotient` (both McCormick kernels with their
+operand ranges ``_mccormick_operand_ranges`` and the ``lp_solver`` option);
+the joining of predicate systems (`same_predicate_system`,
+`join_star_systems`, the last one also for Concat);
 the pairing of operand lists after an exact split (``_pair_set_lists``,
 ``_lineage_groups``); and the coercion of an image set and a flat set
-(``_coerce_set_types``). Set types: Star (plain, and with a binding row that
+(`coerce_set_types`). Set types: Star (plain, and with a binding row that
 is not a box row), Zono, Box, ImageStar (also one given by its rows alone,
 with no predicate box), ImageZono; Hexatope and Octatope are refused. The
 other entry routes of Add and Sub (a torch model, ``reach_layer`` on the

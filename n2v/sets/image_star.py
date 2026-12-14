@@ -87,37 +87,36 @@ class ImageStar(ReachableSet):
                 or the shapes do not fit each other.
         """
         V = float64_copy("V", V, finite=True)
-        C = np.zeros((0, 0)) if C is None else float64_copy("C", C, finite=True)
-        d = np.zeros((0, 1)) if d is None else float64_copy("d", d)
-
-        # Ensure d is column vector
-        if d.ndim == 1:
-            d = d.reshape(-1, 1)
-
         if V.ndim != 4:
             raise ValueError(
                 "V must have the shape (height, width, num_channels, 1 + num_generators), "
                 f"got {V.shape}")
         n = V.shape[3] - 1
+        C = np.zeros((0, n)) if C is None else float64_copy("C", C, finite=True)
+        d = np.zeros((0, 1)) if d is None else float64_copy("d", d)
 
-        # Validate constraint dimensions
-        nC = C.shape[0] if C.size > 0 else 0
-        mC = C.shape[1] if C.size > 0 else n
-        nd = d.shape[0] if d.size > 0 else 0
-
-        if C.size > 0 and mC != n:
-            raise ValueError(
-                f"C has {mC} columns but V implies {n} predicate variables"
-            )
-        if C.size > 0 and nC != nd:
-            raise ValueError(
-                f"C has {nC} rows but d has {nd} rows"
-            )
-
-        # No constraint rows (C omitted or empty): store a (0, nVar) matrix so
-        # rows can be stacked onto it (same rule as Star).
+        # No constraint rows (C omitted or empty): store a (0, n) matrix so
+        # rows can be stacked onto it, and d as a column (same rules as Star).
         if C.size == 0 and (C.ndim != 2 or C.shape[0] == 0):
             C = np.zeros((0, n))
+        if d.size == 0:
+            d = np.zeros((0, 1))
+        elif d.ndim == 1:
+            d = d.reshape(-1, 1)
+
+        if C.ndim != 2:
+            raise ValueError(f"C must be a matrix of {n} columns, got shape {C.shape}")
+        if C.shape[1] != n:
+            raise ValueError(
+                f"C has {C.shape[1]} columns but V implies {n} predicate variables"
+            )
+        if d.ndim != 2 or d.shape[1] != 1:
+            raise ValueError(f"d must have one column, got shape {d.shape}")
+        # A right-hand side needs its row, also where C has no row at all.
+        if C.shape[0] != d.shape[0]:
+            raise ValueError(
+                f"C has {C.shape[0]} rows but d has {d.shape[0]} rows"
+            )
 
         # Handle predicate bounds
         if predicate_lb is not None:

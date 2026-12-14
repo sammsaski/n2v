@@ -2,10 +2,11 @@
 Soundness cells for ONNX Reshape and the torch tensor methods ``view``,
 ``reshape`` and ``flatten`` as graph nodes.
 
-The walker's Reshape rules (``_handle_reshape``, ``_resolve_shape``,
-``_reshape_imagestar``, ``_reshape_imagezono``, ``_reshape_star``,
-``_reshape_zono``, ``_reshape_box``, the keep-flat decision
-``_reshape_feeds_spatial``) and the torch nodes that reach them (``x.view``,
+The Reshape rules (`reshape_sets` in `n2v/reachability/layers/reshape.py`,
+with `resolve_shape`, `reshape_image_star`, `reshape_image_zono`,
+`reshape_flat_star`, `reshape_flat_zono` and `reshape_box` of `_layout.py`,
+and the keep-flat decision ``_reshape_feeds_spatial`` of the walker) and
+the torch nodes that reach them (``x.view``,
 ``x.reshape``, ``x.flatten``, ``torch.flatten``), through the model entry
 ``reach_pytorch_model``: an ONNX file loaded by ``load_onnx`` and a torch model
 traced by torch.fx. A direct ``reach_layer`` call with the ``OnnxReshape``
@@ -25,7 +26,7 @@ of a Star with three predicate variables, both directions.
 
 Several input sets are never handed to one ``reach_pytorch_model`` call
 (``reach_model`` reaches each set on its own), so the loop of
-``_handle_reshape`` over several sets is reached only after an exact split
+`reshape_sets` over several sets is reached only after an exact split
 earlier in the graph: the exact cells put a ReLU in front of a Reshape.
 """
 
@@ -771,7 +772,7 @@ def test_exact_reshape_of_the_pieces_of_an_exact_split_is_the_exact_image(
     ImageStar of the same tensor, ``x0 + E a`` with three predicate
     variables, scaled by 8, two entries crossing zero and the others stable:
     the ReLU splits the set into four pieces, so both Reshapes receive
-    several sets (the only way a public entry hands ``_handle_reshape`` more
+    several sets (the only way a public entry hands `reshape_sets` more
     than one set). Both directions against the exact image in rationals.
     Catches a Reshape that passes on fewer sets than it is given (an early
     return in its loop, a rule applied to the first set only) and the layout

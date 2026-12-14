@@ -7,7 +7,7 @@ from n2v.sets.image_zono import ImageZono
 
 
 class TestZonoBiasAdd:
-    """Test bias addition for Zono sets in _handle_onnx_binary_op."""
+    """Test bias addition for Zono sets by the Add rule."""
 
     def test_positive_bias_shifts_center(self, simple_zono):
         """Adding a positive bias should shift the center without affecting generators."""
@@ -64,7 +64,7 @@ class TestZonoBiasAdd:
 
 
 class TestBoxBiasAdd:
-    """Test bias addition for Box sets in _handle_onnx_binary_op."""
+    """Test bias addition for Box sets by the Add rule."""
 
     def test_positive_bias_shifts_bounds(self, simple_box):
         """Adding a positive bias should shift both lb and ub."""

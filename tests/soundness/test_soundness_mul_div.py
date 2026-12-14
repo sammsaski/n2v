@@ -3,8 +3,8 @@ model whose forward multiplies or divides two branches, and the ONNX layer
 handed to ``reach_layer`` on its own.
 
 The product or quotient of two computed sets is answered only in the graph
-walk of an ONNX model (case 1 of ``_handle_onnx_binary_op`` in
-``n2v/nn/reach.py``, with ``_mul_sets`` and ``_div_sets``; its cells are in
+walk of an ONNX model (the Mul and Div rules for two computed sets, with
+`product_sets` and `quotient_sets`; their cells are in
 ``test_soundness_set_arith_cells.py``). The other two entry routes of the
 same rows are checked here:
 

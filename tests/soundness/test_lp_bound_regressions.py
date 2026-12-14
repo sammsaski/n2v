@@ -282,7 +282,8 @@ def test_mccormick_with_an_inexact_solver_is_not_a_false_unsat(inexact_scs):
     x = Star(V, S.C, S.d, S.predicate_lb, S.predicate_ub).affine_map(P)
     true_max = x._stored_max(0, "highs")
     assert true_max == pytest.approx(inexact_scs / 2, abs=1e-8)
-    assert x._stored_max(0, "SCS") < 0                     # the inexact solver's range excludes it
+    inexact_max = x.V[0, 0] + x._solve_lp(x.V[0, 1:].reshape(-1, 1), minimize=False, lp_solver="SCS")
+    assert inexact_max < 0                                 # the inexact solver's optimum excludes it
     y = Star.from_bounds(np.array([[1.0]]), np.array([[1.001]]))
     unsafe = HalfSpace(np.array([[-1.0]]), np.array([[-true_max / 2]]))
     Z = _mul_sets([x], [y], "SCS")

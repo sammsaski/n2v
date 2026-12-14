@@ -18,7 +18,7 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 
 from n2v.sets._membership import independent_generators, points_as_rows, proven_outside
-from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows,
+from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows, has_checked_point,
                                      finite_predicate_box)
 from n2v.sets._rounding import (AffineMapRounding, abs_times, abs_times_stacked,
                                 radius_after_sum, sum_rounding_error, widened)
@@ -27,7 +27,7 @@ from n2v.sets.volume import VolumeEstimate, star_volume
 
 # Import utility modules
 from n2v.utils import lpsolver
-from n2v.utils.lpsolver import (LPBound, LPFailure, solve_lp, check_feasibility, solve_lp_batch,
+from n2v.utils.lpsolver import (LPBound, LPFailure, lp_bounds, solve_lp, check_feasibility, solve_lp_batch,
                                  _bound_lp_solver, _outward_lp_ranges)
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
 from n2v.utils.ns_certificate import (_add_dir, _add_dir_scalar, outward_center_radius,
@@ -816,10 +816,85 @@ class Star(ReachableSet):
     # rule decides on the stored values and carries the rounding radius
     # itself. bounds() and estimate_bounds() are the queries of the set.
 
+    def _stored_optima(self, entries, minimize_flags,
+                       lp_solver: Optional[str] = None) -> List[Optional[float]]:
+        """
+        One LP optimum per pair of an entry of the stored arrays and a side:
+        the minimum of entries[k] where minimize_flags[k] is True, else its
+        maximum, with the center added. None where the LP has no optimum
+        that counts.
+
+        The LPs run on HiGHS whatever lp_solver names (_bound_lp_solver): the
+        optimum of a CVXPY solver can lie inside the range. They run over a
+        finite predicate box, the star's own or the one that _box_for_bounds
+        proves, where the LP layer moves each optimum outward to a proven
+        bound (solve_lp_batch). Where no finite box can be proven, an
+        optimum counts only with its proof (lp_bounds), because a solver can
+        report an optimum for an LP that has none there.
+
+        A value holds neither the rounding radius nor a safety margin: the
+        caller pads it (lpsolver._lp_pad).
+        """
+        entries = np.asarray(entries, dtype=np.intp).reshape(-1)
+        flags = [bool(flag) for flag in minimize_flags]
+        if self.num_generators == 0:
+            if self._is_cut_off_point():
+                return [None] * entries.size
+            return [self.V[i, 0] for i in entries]
+        solver = _bound_lp_solver(lp_solver)
+        objectives = [self.V[i, 1:] for i in entries]
+        boxed = self
+        if not self._has_finite_predicate_box():
+            lb, ub, has_finite_box, empty = self._box_for_bounds(solver)
+            if empty:
+                return [None] * entries.size
+            boxed = None
+            if has_finite_box:
+                boxed = Star._trusted(self.V, self.C, self.d, lb.reshape(-1, 1), ub.reshape(-1, 1),
+                                      rounding_radius=self.rounding_radius)
+        if boxed is None:
+            sides = lp_bounds(objectives, self.C if self.C.shape[0] else None,
+                              self.d.reshape(-1) if self.C.shape[0] else None, lb, ub, flags,
+                              lp_solver=solver, margin=False)
+            optima = [side.value if side.proven else None for side in sides]
+        elif entries.size == 1:
+            # One LP: the single solve
+            optima = [boxed._solve_lp(objectives[0].reshape(-1, 1), minimize=flags[0], lp_solver=solver)]
+        else:
+            optima = boxed._solve_lp_batch(objectives, flags, solver)
+        # SOUNDNESS: the sum with the center is rounded outward. Rounded to
+        # nearest it can land inside the exact range.
+        return [None if value is None
+                else np.float64(_add_dir_scalar(value, self.V[i, 0], -1.0 if minimize else 1.0))
+                for value, i, minimize in zip(optima, entries, flags)]
+
+    def _stored_proven_bound(self, index: int, minimize: bool,
+                             lp_solver: Optional[str] = None) -> Optional[float]:
+        """
+        The LP minimum (or maximum) of one entry of the stored arrays as a
+        proven bound, or None where the LP layer proves none.
+
+        _stored_range returns the solver's optimum, and its caller pads it. A
+        rule that must know on which side of 0 an entry stays, closer than
+        the pad, asks here: the value is at or below the minimum (at or
+        above the maximum) of the stored entry with no margin added, and it
+        does not hold the rounding radius.
+        """
+        if self.num_generators == 0:
+            return None if self._is_cut_off_point() else self.V[index, 0]
+        solver = _bound_lp_solver(lp_solver)
+        lb, ub, _, empty = self._box_for_bounds(solver)
+        if empty:
+            return None
+        side = lp_bounds([self.V[index, 1:]], self.C if self.C.shape[0] else None,
+                         self.d.reshape(-1) if self.C.shape[0] else None, lb, ub, [minimize],
+                         lp_solver=solver, constants=[self.V[index, 0]], margin=False)[0]
+        return np.float64(side.value) if side.proven else None
+
     def _stored_range(self, index: int,
                       lp_solver: Optional[str] = None) -> Tuple[Optional[float], Optional[float]]:
         """
-        The LP range of one entry of the stored arrays.
+        The LP range of one entry of the stored arrays (_stored_optima).
 
         The range does not hold the rounding radius, and it carries no safety
         margin: the caller pads it (lpsolver._lp_pad).
@@ -829,30 +904,12 @@ class Star(ReachableSet):
             lp_solver: LP solver to use
 
         Returns:
-            (min, max), or (None, None) when an LP has no optimum
+            (min, max); None for a side whose LP has no optimum
         """
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
-
-        if self.num_generators == 0:
-            if self._is_cut_off_point():
-                return None, None
-            return self.V[index, 0], self.V[index, 0]
-
-        solver = resolve_lp_solver(lp_solver)
-        f = self.V[index, 1:].flatten()
-        results = self._solve_lp_batch(
-            [f, f], [True, False], solver,
-        )
-
-        xmin_val, xmax_val = results[0], results[1]
-        if xmin_val is None or xmax_val is None:
-            return None, None
-
-        # SOUNDNESS: the sum with the center is rounded outward. Rounded to
-        # nearest it can land inside the exact range.
-        return (np.float64(_add_dir_scalar(xmin_val, self.V[index, 0], -1.0)),
-                np.float64(_add_dir_scalar(xmax_val, self.V[index, 0], 1.0)))
+        low, high = self._stored_optima([index, index], [True, False], lp_solver)
+        return low, high
 
     def _stored_min(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
@@ -868,18 +925,7 @@ class Star(ReachableSet):
         """
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
-
-        solver = resolve_lp_solver(lp_solver)
-        # Define LP: min f^T * alpha subject to C * alpha <= d
-        f = self.V[index, 1:].reshape(-1, 1)
-
-        xmin = self._solve_lp(f, minimize=True, lp_solver=solver)
-
-        if xmin is None:
-            return None
-
-        # Add the center, rounded outward (see _stored_range)
-        return np.float64(_add_dir_scalar(xmin, self.V[index, 0], -1.0))
+        return self._stored_optima([index], [True], lp_solver)[0]
 
     def _stored_max(self, index: int, lp_solver: Optional[str] = None) -> Optional[float]:
         """
@@ -895,25 +941,14 @@ class Star(ReachableSet):
         """
         if index < 0 or index >= self.dim:
             raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
-
-        solver = resolve_lp_solver(lp_solver)
-        # Define LP: max f^T * alpha subject to C * alpha <= d
-        f = self.V[index, 1:].reshape(-1, 1)
-
-        xmax = self._solve_lp(f, minimize=False, lp_solver=solver)
-
-        if xmax is None:
-            return None
-
-        # Add the center, rounded outward (see _stored_range)
-        return np.float64(_add_dir_scalar(xmax, self.V[index, 0], 1.0))
+        return self._stored_optima([index], [False], lp_solver)[0]
 
     def _stored_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
                        n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
         """
         The LP range of every entry of the stored arrays (see _stored_range).
-        An entry whose LP has no optimum gets the interval estimate
-        (_stored_estimate).
+        A side whose LP has no optimum gets the interval estimate of that
+        side (_stored_estimate).
 
         Args:
             lp_solver: LP solver to use
@@ -924,93 +959,50 @@ class Star(ReachableSet):
         Returns:
             (lb, ub): two new vectors of dim entries.
         """
-        solver = resolve_lp_solver(lp_solver)
+        solver = _bound_lp_solver(lp_solver)
         if parallel is None:
             use_parallel = should_use_parallel(self.dim)
         else:
             use_parallel = parallel and self.dim > 1
-
         if n_workers is None:
             n_workers = get_n_workers(self.dim)
 
+        # The box is made finite once, for every entry.
+        star = self
+        if self.num_generators and not self._has_finite_predicate_box():
+            lb, ub, has_finite_box, empty = self._box_for_bounds(solver)
+            if has_finite_box and not empty:
+                star = Star._trusted(self.V, self.C, self.d, lb.reshape(-1, 1), ub.reshape(-1, 1),
+                                     rounding_radius=self.rounding_radius)
+
         if use_parallel:
-            return self._stored_ranges_threaded(solver, n_workers)
+            sides = star._stored_optima_threaded(solver, n_workers)
+        else:
+            # One batch for all entries: the model is built once
+            sides = star._stored_optima(np.repeat(np.arange(self.dim), 2), [True, False] * self.dim, solver)
+        lb = np.array([np.nan if value is None else value for value in sides[0::2]], dtype=np.float64)
+        ub = np.array([np.nan if value is None else value for value in sides[1::2]], dtype=np.float64)
+        failed = np.flatnonzero(np.isnan(lb) | np.isnan(ub))
+        if failed.size:
+            # No optimum on a side of these entries: the interval estimate of that side
+            estimate_lb, estimate_ub = self._stored_estimate(failed)
+            lb[failed] = np.where(np.isnan(lb[failed]), estimate_lb, lb[failed])
+            ub[failed] = np.where(np.isnan(ub[failed]), estimate_ub, ub[failed])
+        return lb, ub
 
-        # One solve_lp_batch call for all entries
-        return self._stored_ranges_batch(solver)
-
-    def _stored_ranges_threaded(self, lp_solver: Optional[str] = None,
-                                n_workers: int = 4) -> Tuple[np.ndarray, np.ndarray]:
-        """_stored_ranges with one task per entry on a thread pool (an LP
-        solve releases the interpreter lock)."""
-        lb = np.zeros(self.dim)
-        ub = np.zeros(self.dim)
-
-        def compute_range(i):
-            """The range of entry i; (None, None) when its solve raises."""
+    def _stored_optima_threaded(self, lp_solver: str, n_workers: int) -> List[Optional[float]]:
+        """The minimum and the maximum of every entry (_stored_optima), one
+        task per entry on a thread pool (an LP solve releases the
+        interpreter lock). An entry whose solve raises has no optimum."""
+        def both_sides(i):
             try:
-                return i, self._stored_range(i, lp_solver)
+                return self._stored_optima([i, i], [True, False], lp_solver)
             except Exception:
-                return i, (None, None)
+                return [None, None]
 
         with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            futures = [executor.submit(compute_range, i) for i in range(self.dim)]
-
-            failed = []
-            for future in futures:
-                i, (lb_i, ub_i) = future.result()
-                if lb_i is not None and ub_i is not None:
-                    lb[i] = lb_i
-                    ub[i] = ub_i
-                else:
-                    failed.append(i)
-
-        if failed:
-            # No optimum for these entries: the interval estimate
-            lb[failed], ub[failed] = self._stored_estimate(failed)
-
-        return lb, ub
-
-    def _stored_ranges_batch(
-        self, lp_solver: Optional[str] = None,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """_stored_ranges with all 2 * dim objectives in one solve_lp_batch
-        call, which builds the HiGHS model once."""
-        if self.num_generators == 0:
-            center = self.V[:, 0]
-            return center.copy(), center.copy()
-
-        # Build all objectives: min and max for each dimension
-        objectives = []
-        minimize_flags = []
-        for i in range(self.dim):
-            f = self.V[i, 1:].flatten()
-            objectives.extend([f, f])
-            minimize_flags.extend([True, False])
-
-        results = self._solve_lp_batch(
-            objectives, minimize_flags, lp_solver,
-        )
-
-        lb = np.zeros(self.dim)
-        ub = np.zeros(self.dim)
-
-        failed = []
-        for i in range(self.dim):
-            xmin_val = results[2 * i]
-            xmax_val = results[2 * i + 1]
-            if xmin_val is None or xmax_val is None:
-                failed.append(i)
-            else:
-                # The center is added with outward rounding (see _stored_range)
-                lb[i] = _add_dir_scalar(xmin_val, self.V[i, 0], -1.0)
-                ub[i] = _add_dir_scalar(xmax_val, self.V[i, 0], 1.0)
-
-        if failed:
-            # No optimum for these entries: the interval estimate
-            lb[failed], ub[failed] = self._stored_estimate(failed)
-
-        return lb, ub
+            pairs = list(executor.map(both_sides, range(self.dim)))
+        return [value for pair in pairs for value in pair]
 
     def _stored_estimate(self, rows=None) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -1220,6 +1212,18 @@ class Star(ReachableSet):
                 return True
         return not check_feasibility(A=A, b=b, lb=star.predicate_lb, ub=star.predicate_ub,
                                      lp_solver=solver)
+
+    def _has_checked_point(self) -> bool:
+        """Whether a point of the predicate system is found and checked
+        (_predicate_box.has_checked_point). True proves that the star is not
+        empty, and False says nothing. The walk asks it where a star is
+        reported empty: a report next to a point of the set is wrong."""
+        n = self.num_generators
+        if n == 0:
+            return not self._is_cut_off_point()
+        lb = np.full(n, -np.inf) if self.predicate_lb is None else self.predicate_lb.reshape(-1)
+        ub = np.full(n, np.inf) if self.predicate_ub is None else self.predicate_ub.reshape(-1)
+        return has_checked_point(self.C, self.d.reshape(-1), lb, ub)
 
     def _is_cut_off_point(self) -> bool:
         """Whether a star with no predicate variable is empty.

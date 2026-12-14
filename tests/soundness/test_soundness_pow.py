@@ -1,11 +1,11 @@
 """Soundness cells for ONNX Pow with a constant exponent.
 
-What the file covers. Pow is reached only through the graph walker:
-``_handle_onnx_pow`` in ``n2v/nn/reach.py`` reads the exponent from the
-graph, answers exponent 1 with its input sets and exponent 0 with the
-constant 1 (stars only), refuses an exponent that is not a non-negative whole
-number, a non-uniform exponent and a computed exponent, and passes the whole
-list of input sets to ``pow_star_approx``, ``pow_zono_approx`` or ``pow_box_exact``
+What the file covers. Pow is reached only through the graph walker: a Pow
+rule reads the exponent from the graph node (`_node_exponent`), answers
+exponent 1 with its input sets and exponent 0 with the constant 1 (stars
+only), refuses an exponent that is not a non-negative whole number, a
+non-uniform exponent and a computed exponent, and takes the whole list of
+input sets: ``pow_star_approx``, ``pow_zono_approx`` or ``pow_box_exact``
 (``n2v/nn/layer_ops/pow_reach.py``) by set type. ``reach_layer`` with the
 ``OnnxPow`` module refuses every set type (the exponent is on the graph
 node), and a torch model's ``x ** 2`` or ``torch.pow`` is refused by the

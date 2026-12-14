@@ -76,7 +76,6 @@ from tests.cell_support import (FLAT_KINDS, IMAGE_KINDS, assert_covered,
                                 flat_set, image_set, pixel_box, reach_model,
                                 reach_one_layer, replay_onnx, replay_torch,
                                 samples, save_onnx, split_cover)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 ROUTED = ("Sign", "Tanh", "Sin", "Cos", "Sigmoid")
 UNKNOWN = ("Abs", "Acos", "Asin", "Atan", "Exp", "Log", "Tan")
@@ -364,21 +363,9 @@ def test_unknown_function_node_in_a_model_is_refused(tmp_path, name, kind):
 
 
 # --------------------------------------------------------------------------- #
-# Known defects of the routing                                                  #
+# The exact method on a set type without an exact rule                          #
 # --------------------------------------------------------------------------- #
-_EXACT_ANSWERED = known_bug(
-    18, "reach_layer with method='exact' on a Box: the Sin and Cos, Tanh and "
-        "Sigmoid branches of the Box lane do not read the method and return "
-        "the interval rule under the name exact, although these functions "
-        "have no exact rule on any set type (REACH-4); the model entry "
-        "refuses exact on a Box before the walk (REACH-8, the Box lane)",
-    raises=DID_NOT_RAISE)
-
-
 @pytest.mark.parametrize("name,kind", [
-    pytest.param("Sin", "Box", marks=_EXACT_ANSWERED),
-    pytest.param("Tanh", "Box", marks=_EXACT_ANSWERED),
-    pytest.param("Sigmoid", "Box", marks=_EXACT_ANSWERED),
     ("Abs", "Zono"),
     ("Abs", "Box"),
     ("Sin", "Hexatope"),
@@ -386,21 +373,15 @@ _EXACT_ANSWERED = known_bug(
 def test_function_node_layer_under_exact_without_an_exact_rule_is_refused(
         name, kind):
     """``method='exact'`` through ``reach_layer`` on a set type with no exact
-    rule for the node must be refused, as the model entry refuses it before
-    the walk (the chain cells ``[Sign-Zono-exact-one set]`` and the like).
-    Sin and Cos (one branch), Tanh and Sigmoid are answered by the Box lane
-    with the interval rule; none of them has an exact rule on any set type
-    (REACH-4), so ``exact`` must be refused whatever the input. The Zono
-    branches are marked in the kernels' files
-    (``test_trig_exact_on_a_zono_is_refused``,
+    rule for the node must be refused: a node without a kernel on the Zono
+    and Box lanes, and Sin on a Hexatope. Sin, Tanh and Sigmoid on a Box are
+    not cells here: the image of a box under a function applied entry by
+    entry is a box, their Box rules are registered as exact, and the
+    kernels' files test them as the image. The Zono branches are tested in
+    the kernels' files (``test_trig_exact_on_a_zono_is_refused``,
     ``test_tanh_exact_on_a_zono_is_refused``,
     ``test_sigmoid_exact_on_a_zono_is_refused``; an ImageZono takes the Zono
-    branch), and both Sign branches, whose interval [-1, 1] holds values no
-    input reaches, in ``test_soundness_sign.py``
-    (``test_sign_exact_on_a_zono_or_a_box_refuses_or_is_the_image``).
-    Neighbours that pass today with the same assertion: a node without a
-    kernel on the Zono and Box lanes, and Sin on a Hexatope. The call goes
-    to ``reach_layer`` directly, so the marker absorbs only the missing
-    refusal."""
+    branch), and both Sign branches in ``test_soundness_sign.py``
+    (``test_sign_exact_on_a_zono_or_a_box_refuses_or_is_the_image``)."""
     with pytest.raises(NotImplementedError):
         reach_layer(_layer(name), [flat_set(kind, _LO, _HI)], "exact")

@@ -1,5 +1,6 @@
 """Soundness cells for ONNX MatMul with one constant operand
-(``_handle_onnx_matmul`` in ``n2v/nn/reach.py``), through the model entry
+(`_matmul_by_constant` in `n2v/nn/layer_ops/bilinear_matmul_reach.py`),
+through the model entry
 point ``reach_pytorch_model``.
 
 What the cells cover. The constant on the right of the data (``x @ W``) and on

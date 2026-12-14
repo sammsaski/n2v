@@ -1,10 +1,9 @@
 """Soundness of the MatMul of two computed sets (the bilinear reach).
 
 A MatMul whose two operands both depend on the input (the attention
-products Q @ K^T and A @ V) is answered by the graph handler
-``_handle_bilinear_matmul`` (``n2v/nn/reach.py``), which pairs the operand
-pieces and calls one of the three kernels of
-``n2v/nn/layer_ops/bilinear_matmul_reach.py``: each concretises both
+products Q @ K^T and A @ V) is answered by the MatMul rules of
+``n2v/nn/layer_ops/bilinear_matmul_reach.py``. The graph walk pairs the
+operand pieces, and one of the three kernels answers: each concretises both
 operands to per-entry intervals, multiplies them with an outward interval
 matmul and re-encodes the product as a box over new variables. Every
 result must hold every true output.

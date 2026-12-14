@@ -1,6 +1,7 @@
 """Soundness cells for ONNX Split: the walker's Split and getitem branches
-in ``n2v/nn/reach.py`` (``_handle_graphmodule``), ``_handle_onnx_split``,
-the split selection and the row selection ``_select_rows``.
+in ``n2v/nn/reach.py`` (``_handle_graphmodule``), the Split rules
+(`n2v/reachability/layers/split.py`), the split selection and the row
+selection `select_entries`.
 
 The rows. Through an ONNX file, Split answers on a Star and an ImageStar
 under ``approx`` and ``exact`` and on a Zono, an ImageZono and a Box under

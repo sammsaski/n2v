@@ -17,7 +17,7 @@ from typing import List, Optional
 
 from n2v.sets import Box, ImageStar, ImageZono, Star, Zono
 from n2v.sets._rounding import widened
-from n2v.reachability.layers._phases import phase_range
+from n2v.reachability.layers._phases import phase_range, proven_on_side, within_pad_of_zero
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.utils.ns_certificate import _add_dir
 
@@ -128,10 +128,12 @@ def sign_star_exact(
     Every entry whose sign the bounds leave open splits each piece into
     x <= 0 (output -1), x = 0 (output 0) and x >= 0 (output +1), so one input
     star may give several output stars, each with a constant output. The
-    outputs hold the image, and are the image except where a piece meets
-    x = 0 only on its face: the piece x <= 0 (or x >= 0) is then not empty,
-    and its constant -1 (or +1) is kept though no input has it. An ImageStar
-    is reached flat and every piece returned in its shape.
+    outputs hold the image. A piece x <= 0 (or x >= 0) that meets x = 0 only
+    on its face would keep a constant -1 (or +1) that no input has, so it is
+    left out where exact arithmetic proves that the entry is never below 0
+    (or above 0) on the star (`_step_sign`). Where a range ends at 0 and no
+    such proof is found, the piece stays. An ImageStar is reached flat and
+    every piece returned in its shape.
 
     Args:
         layer: Not read.
@@ -382,12 +384,24 @@ def _step_sign(
     decide the sign; otherwise the children x <= 0 (-1), x = 0 (0) and
     x >= 0 (+1) that the bounds allow, each over the rows of `I` and the
     radius of `I`. An empty list only when `I` is certified empty.
+
+    A range that ends at 0 itself has a padded bound just past 0, and the
+    child on that side would be the face x = 0 with a sign that no input
+    has. Where a bound lies within its LP pad of 0 and the entry has no
+    rounding radius, exact arithmetic is asked whether the entry stays on
+    one side (`proven_on_side`). On a proof the bound is 0 and that child
+    is not made.
     """
     rng = _widened_phase_range(I, index, lp_solver)
     if rng is None:
         return []
     lo = np.fmax(rng[0], bound_lo)
     hi = np.fmin(rng[1], bound_hi)
+    if I.rounding_radius[index] == 0:
+        if lo < 0 and within_pad_of_zero(lo) and proven_on_side(I, index, 1):
+            lo = 0.0
+        elif hi > 0 and within_pad_of_zero(hi) and proven_on_side(I, index, -1):
+            hi = 0.0
 
     def _with(star, value):
         new_signs = signs.copy()

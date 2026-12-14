@@ -110,8 +110,6 @@ def test_reach_layer_refuses_an_empty_list_of_input_sets():
 
 
 @pytest.mark.parametrize("method", ["exact", "approx"])
-@known_bug(16, "reach returns no sets on the finitizer's emptiness report "
-               "without confirming it")
 def test_reach_never_returns_nothing_for_a_feasible_input(monkeypatch, method):
     """The input star is feasible and the predicate-box finitizer is made to
     report it empty. Reach may refuse, or carry on with the star; it must not
@@ -125,7 +123,7 @@ def test_reach_never_returns_nothing_for_a_feasible_input(monkeypatch, method):
     test at the level of the sentence.
 
     The method of the star is replaced; a replacement that is never called
-    stops the test as broken, outside the marker."""
+    stops the test as broken."""
     calls = []
 
     def reports_empty(star, *, lp_solver=None):

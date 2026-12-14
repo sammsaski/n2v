@@ -9,8 +9,8 @@ refusal of centres whose difference overflows); the range queries
 each when an LP gives no optimum), ``_stored_min``, ``_stored_max``, ``bounds`` and
 ``_stored_estimate`` (all rows and chosen rows), with their refusal of an index
 outside the star, every HiGHS value and spelling of ``lp_solver`` (handed to
-every LP; the CVXPY solvers stop inside the range and are marked in
-``test_soundness_range_rounding.py``, registry SET-6), the global solver
+every LP; a CVXPY solver is replaced by HiGHS and has its cells in
+``test_soundness_range_rounding.py``), the global solver
 setting, stored state bounds that are stale, a star unbounded in one
 direction, an empty point star, constant entries, and the approx and exact
 ReLU that read them through ``reach_layer`` and the model entry;
@@ -78,7 +78,6 @@ from tests._oracles.membership import rows as stored_rows
 from tests.cell_support import (assert_covered, flat_box, image_set,
                                 image_split_cover, pixel_box, reach_model,
                                 reach_one_layer, replay_torch, samples)
-from tests.known_bugs import known_bug
 
 INF = float("inf")
 LP_REL = 1e-12        # pad of the LP range queries (float64 class)
@@ -1006,29 +1005,20 @@ def test_range_queries_of_a_star_unbounded_below_give_no_finite_minimum():
             f"{query}: upper bounds {hi.tolist()} below the maxima 1 and 7/4")
 
 
-_UNBOUNDED_FALLBACK = (
-    "on a star unbounded below, _stored_range returns (None, None) although the "
-    "maximum exists, and _stored_ranges replaces the whole entry by its interval "
-    "estimate, so the documented exact range has an infinite upper bound "
-    "where the maximum is finite")
-
-
 @pytest.mark.parametrize("query", [
     "_stored_max",
     "bounds()",
-    pytest.param("_stored_ranges(parallel=False)", marks=known_bug(
-        18, f"{_UNBOUNDED_FALLBACK} (batch path)")),
-    pytest.param("_stored_ranges(parallel=True)", marks=known_bug(
-        18, f"{_UNBOUNDED_FALLBACK} (parallel path)")),
+    "_stored_ranges(parallel=False)",
+    "_stored_ranges(parallel=True)",
 ])
 def test_range_queries_of_a_star_unbounded_below_keep_its_finite_maximum(
         query):
     """``_stored_ranges`` is documented as the exact range of every entry. On the
     star of :func:`_unbounded_below` the maxima 1 and 7/4 are attained, so
     the upper bounds are those maxima (within the LP error of the exactness
-    checks above). ``_stored_max`` is the passing neighbour on the same star.
-    Catches a query that throws away the decided side of an entry when the
-    other side has no optimum."""
+    checks above). Catches a query that throws away the decided side of an
+    entry when the other side has no optimum, and puts the interval estimate
+    of the whole entry in its place."""
     star = _unbounded_below()
     if query == "_stored_max":
         hi = [star._stored_max(i) for i in range(2)]
@@ -1174,11 +1164,10 @@ def test_lp_range_query_with_each_highs_solver_is_the_exact_range(
     HiGHS value of ``lp_solver`` returns the exact range (pad 1e-12, LP error
     1e-9 relative, as above), and every LP it solves is given the solver the
     caller named: each call of ``solve_lp`` and ``solve_lp_batch`` is
-    recorded. The stars: binding rows over a finite box (the certified
-    path) and a box open on one side (no certificate). The CVXPY solvers stop
-    inside the range and are marked in ``test_soundness_range_rounding.py``
-    (registry SET-6). Catches a query that drops the caller's solver on one
-    path (``bounds``, the batch path, a worker of the parallel path) and
+    recorded. The stars: binding rows over a finite box and a box open on
+    one side. A CVXPY solver is replaced by HiGHS and has its cells in
+    ``test_soundness_range_rounding.py``. Catches a query that drops the
+    caller's solver on one path (``bounds``, the batch path, a worker of the parallel path) and
     solves with the global default instead."""
     import n2v.sets.star as star_module
     seen = []
