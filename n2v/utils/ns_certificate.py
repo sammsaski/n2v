@@ -569,14 +569,16 @@ def outward_spec_rows(H, g, V, pred_lb=None, pred_ub=None):
     term is the absolute error of products that underflow (see ``_ETA``),
     which the relative term does not bound: with subnormal products it
     rounds to zero, and a touching set was then declared disjoint. The
-    ``|alpha|_max`` parts need a finite predicate box and are omitted when
-    none is given or one of its ends is infinite (best effort: still the
-    rounding of the constant part).
+    ``|alpha|_max`` parts are charged for each predicate variable whose two
+    bounds are finite. The rounding of a coefficient of a variable with no
+    finite bound cannot be charged to the right-hand side, so a row with a
+    nonzero product on such a variable gets the right-hand side ``+inf``.
 
     The right-hand side is never NaN. One that cannot be computed (an
-    overflow, a NaN or ``+inf`` in ``g``) is ``+inf``: the row then holds
-    everywhere, which claims nothing. A row with ``g = -inf``, which no
-    point satisfies, keeps ``-inf``.
+    overflow, a NaN or ``+inf`` in ``g``, or the row over an unbounded
+    variable above) is ``+inf``: the row then holds everywhere, which
+    claims nothing. A row with ``g = -inf``, which no point satisfies,
+    keeps ``-inf``.
     """
     H = exact_float64("H", H)
     g = exact_float64("g", g).reshape(-1)
@@ -599,14 +601,21 @@ def _spec_rows(H, g, V, pred_lb, pred_ub):
     # product is off by up to eta/2 absolutely, and the H V' part is scaled
     # by |alpha| <= |alpha|_max.
     reach = 0.0
-    if pred_lb is not None and pred_ub is not None and Vg.shape[1]:
-        absmax = np.maximum(np.abs(exact_float64("pred_lb", pred_lb).ravel()),
-                            np.abs(exact_float64("pred_ub", pred_ub).ravel()))
-        if np.all(np.isfinite(absmax)):
-            magnitude = magnitude + (absH @ np.abs(Vg)) @ absmax
-            reach = float(np.sum(absmax))
+    unbounded = np.zeros(H.shape[0], dtype=bool)
+    if Vg.shape[1]:
+        products = absH @ np.abs(Vg)
+        if pred_lb is None or pred_ub is None:
+            absmax = np.full(Vg.shape[1], np.inf)
+        else:
+            absmax = np.maximum(np.abs(exact_float64("pred_lb", pred_lb).ravel()),
+                                np.abs(exact_float64("pred_ub", pred_ub).ravel()))
+        finite = np.isfinite(absmax)
+        magnitude = magnitude + products[:, finite] @ absmax[finite]
+        reach = float(np.sum(absmax[finite]))
+        unbounded = np.any(products[:, ~finite] != 0.0, axis=1)
     k_ops = V.shape[0] + Vg.shape[1] + 2
-    return H_alpha, rhs + stored_row_slack(magnitude, k_ops, k_ops, reach)
+    rhs = rhs + stored_row_slack(magnitude, k_ops, k_ops, reach)
+    return H_alpha, np.where(unbounded, np.inf, rhs)
 
 
 def _one_block(n: int, name_A: str, name_b: str, A, b, y):

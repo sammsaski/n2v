@@ -10,6 +10,7 @@ strip_final_softmax.
 """
 
 import copy
+import itertools
 
 import torch
 import torch.fx
@@ -33,6 +34,13 @@ except Exception:  # pragma: no cover - onnx2torch is optional here
 # The layers whose forward reads the training flag.
 _MODE_DEPENDENT_LAYERS = (
     nn.modules.dropout._DropoutNd, nn.modules.batchnorm._BatchNorm, OnnxDropoutDynamic)
+
+
+def model_number_type(model: nn.Module) -> torch.dtype:
+    """The number type a model runs in: the type of its first floating
+    parameter or buffer, float32 for a model with none."""
+    tensors = itertools.chain(model.parameters(), model.buffers())
+    return next((t.dtype for t in tensors if t.is_floating_point()), torch.float32)
 
 
 def refuse_training_mode(model: nn.Module) -> None:

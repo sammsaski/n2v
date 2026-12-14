@@ -900,7 +900,8 @@ def test_the_nonlinear_search_draws_at_least_2000_samples(
     import n2v.utils.verify_nonlinear as vn
     seen = []
 
-    def spy(model, lb, ub, prop, input_shape, *, n_samples, seed, forward):
+    def spy(model, lb, ub, prop, input_shape, *, n_samples, seed, forward,
+            box):
         seen.append(n_samples)
         return None
     monkeypatch.setattr(vn, "falsify_nonlinear", spy)
@@ -1068,8 +1069,7 @@ def test_a_vit_stage_that_fails_proves_nothing(tmp_path, monkeypatch, broken):
 
 def _spec_v2_box(path, lb, ub, in_dims, out_dims, outputs):
     """A VNN-LIB 2.0 spec with the box ``[lb, ub]`` over X (row-major over
-    ``in_dims``, one bound per entry) and ``outputs`` as separate asserts,
-    which the parser reads as separate AND'ed groups."""
+    ``in_dims``, one bound per entry) and ``outputs`` as separate asserts."""
     asserts = []
     for k, idx in enumerate(np.ndindex(*in_dims)):
         name = "X[" + ",".join(map(str, idx)) + "]"
@@ -1080,21 +1080,23 @@ def _spec_v2_box(path, lb, ub, in_dims, out_dims, outputs):
 
 def test_a_vit_region_is_safe_when_any_of_its_and_groups_is_unreachable(
         tmp_path, monkeypatch):
-    """VNN-LIB 2.0 with two output asserts, two AND'ed groups: ``Y_0 >= t0``
-    with t0 one below the box minimum of y_0 (met everywhere) and then
-    ``Y_1 >= t1`` with t1 one above the box maximum of y_1 (met nowhere).
-    The unsafe region is their conjunction, so no input reaches it and the
-    bound proves the second group unreachable: ``unsat``. Catches a ViT
-    stage that bounds only the first AND group (the instance is then
-    written unknown)."""
+    """VNN-LIB 2.0 with two output asserts that are each an ``or``, two
+    AND'ed groups: ``Y_0 >= t0`` or ``Y_0 >= t0 - 1`` with t0 one below the
+    box minimum of y_0 (met everywhere) and then ``Y_1 >= t1`` or
+    ``Y_1 >= t1 + 1`` with t1 one above the box maximum of y_1 (met
+    nowhere). The unsafe region is their conjunction, so no input reaches it
+    and the bound proves the second group unreachable: ``unsat``. Catches a
+    ViT stage that bounds only the first AND group (the instance is then
+    written unknown). Each assert is an ``or`` because the reader stacks
+    asserts of one comparison into one group."""
     onnx_p, A, c, centre = _vit_instance(tmp_path, monkeypatch)
     lb, ub = centre - 1 / 64, centre + 1 / 64
     low0 = float(A[0] @ centre + c[0] - np.abs(A[0]).sum() / 64)
     top1 = float(A[1] @ centre + c[1] + np.abs(A[1]).sum() / 64)
     spec = _spec_v2_box(tmp_path / "s.vnnlib", lb, ub, [1, 3, 32, 32], [1, 2],
-                        [f"(>= Y[0,0] {low0 - 1.0!r})",
-                         f"(>= Y[0,1] {top1 + 1.0!r})"])
-    groups = R._extract_halfspace_groups(R.load_vnnlib(spec)["pairs"][0]["prop"])
+                        [f"(or (>= Y[0,0] {low0 - 1.0!r}) (>= Y[0,0] {low0 - 2.0!r}))",
+                         f"(or (>= Y[0,1] {top1 + 1.0!r}) (>= Y[0,1] {top1 + 2.0!r}))"])
+    groups = R.unsafe_groups(R.load_vnnlib(spec)["pairs"][0]["prop"])
     if len(groups) != 2:
         pytest.fail(f"the spec was read as {len(groups)} AND group(s)")
     assert R.verify_instance(onnx_p, spec, "vit_demo",

@@ -33,7 +33,7 @@ from tests._oracles.membership import rows
 from tests.cell_support import (assert_covered, constrained_star, flat_set,
                                 hwc_index, image_set, replay_torch, samples,
                                 save_onnx, split_cover)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.known_bugs import known_bug
 
 
 # --------------------------------------------------------------------------- #
@@ -80,12 +80,8 @@ _RELATIONAL = {
     "reachable": _relational_spec([0, 0], [1, 1], _EQUAL, [[0, -1]], [-0.6]),
 }
 _UNREACHABLE = [
-    pytest.param("box", marks=known_bug(
-        6, "the relational sampler sets a coupled input from the coupling "
-           "alone, outside that input's own box")),
-    pytest.param("coupling", marks=known_bug(
-        6, "the relational sampler falls back to the box's lower bound when "
-           "box and coupling leave it no interval, violating the coupling")),
+    pytest.param("box"),
+    pytest.param("coupling"),
 ]
 
 
@@ -214,9 +210,6 @@ _SATURATED = {
     "Tanh": (nn.Tanh, proof.TANH, 20.0, 40.0),
     "Sigmoid": (nn.Sigmoid, proof.SIGMOID, 40.0, 80.0),
 }
-_CONSTANT_NEURON_IS_A_POINT = known_bug(
-    7, "a neuron whose input is one value gets f of it as float64 computes "
-       "it: 1.0 here, which the next layer maps to the point 0")
 
 
 @pytest.mark.parametrize("activation", sorted(_SATURATED))
@@ -224,8 +217,8 @@ _CONSTANT_NEURON_IS_A_POINT = known_bug(
     ("range", "Star"),
     ("range", "Zono"),
     ("range", "Box"),
-    pytest.param("point", "Star", marks=_CONSTANT_NEURON_IS_A_POINT),
-    pytest.param("point", "Zono", marks=_CONSTANT_NEURON_IS_A_POINT),
+    ("point", "Star"),
+    ("point", "Zono"),
     ("point", "Box"),
 ])
 def test_unsat_after_a_saturated_activation_is_not_decided_by_rounding(
@@ -252,19 +245,8 @@ def test_unsat_after_a_saturated_activation_is_not_decided_by_rounding(
         f"inside the unsafe region y <= {g}")
 
 
-_AFFINE_MAP_ROUNDED_TO_NEAREST = known_bug(
-    "7b",
-    "the affine map of a Star and of a Zono is computed by round-to-nearest "
-    "with no error term, so a Star or Zono UNSAT holds only beyond the "
-    "rounding radius of DESIGN section 1, not for the real-valued network; "
-    "with the error term carried to the final check an exact output in the "
-    "unsafe region, as here, can no longer be answered UNSAT")
-
-
 @pytest.mark.parametrize("kind", [
-    pytest.param("Star", marks=_AFFINE_MAP_ROUNDED_TO_NEAREST),
-    pytest.param("Zono", marks=_AFFINE_MAP_ROUNDED_TO_NEAREST),
-    "Box",
+    "Star", "Zono", "Box",
 ])
 def test_unsat_after_an_affine_map_is_not_decided_by_rounding(kind):
     """No activation at all: y = 2**58 * (w * x) + b at the one input x = 0.7,
@@ -314,12 +296,11 @@ def test_unsat_after_an_affine_map_is_not_decided_by_rounding(kind):
 # coordinate and its kernels are sound for the stored set). An UNSAT then
 # proves that no input has an exact output y with G y <= g - |G| delta.
 #
-# The tests below check that claim and nothing more. They pass on lanes that
-# are NOT exact for the real-valued network: the strict expected failures of
-# ``test_unsat_after_an_affine_map_is_not_decided_by_rounding`` show an exact
-# output in the unsafe region answered UNSAT. Carrying delta to the final
-# check is PLAN step 7b. True outputs are exact fractions of the stored
-# numbers, never n2v and never a float32 forward pass (owner decision 2).
+# The tests below check that claim and nothing more. The final check carries
+# delta too: ``test_unsat_after_an_affine_map_is_not_decided_by_rounding``
+# shows an exact output in the unsafe region that is not answered UNSAT. True
+# outputs are exact fractions of the stored numbers, never n2v and never a
+# float32 forward pass (owner decision 2).
 _U = Fraction(1, 2 ** 53)
 _ETA = Fraction(1, 2 ** 1074)
 
@@ -1228,17 +1209,8 @@ def test_a_wide_box_is_checked_row_by_row_against_its_own_thresholds():
     assert verify_specification([box], HalfSpace(G, g)).verdict == "UNSAT"
 
 
-_SPEC_WIDTH_NOT_CHECKED_ON_A_BOX = known_bug(
-    6, "the Box path of verify_specification broadcasts a property whose "
-       "width differs from the box's (one column over two outputs, or "
-       "several columns over one) instead of refusing it, and can answer "
-       "UNSAT: a "
-       "one-column 'y0 <= 1/2' over y0 in [0, 1], y1 in [5, 6] is answered "
-       "UNSAT although y = (0, 5) is in it", raises=DID_NOT_RAISE)
-
-
 @pytest.mark.parametrize("kind,outputs,width", [
-    pytest.param("Box", 2, 1, marks=_SPEC_WIDTH_NOT_CHECKED_ON_A_BOX,
+    pytest.param("Box", 2, 1,
                  id="Box-of-2-property-of-1"),
     pytest.param("Box", 2, 3, id="Box-of-2-property-of-3"),
     pytest.param("Star", 2, 1, id="Star-of-2-property-of-1"),
@@ -1315,13 +1287,6 @@ def _rows_only_family(count=64, seed=0):
         yield star, HalfSpace(h.reshape(1, -1), np.array([[g]])), A
 
 
-@known_bug(17, "on a Star with no finite predicate box (constraint rows "
-               "only) the spec row pulled back to the predicate variables, h "
-               "V', is rounded to nearest and moved outward only by the "
-               "rounding of h c and g, not of h V' times the variables' "
-               "magnitude; the emptiness LP then certifies a star that meets "
-               "the unsafe region as disjoint: UNSAT although a member is in "
-               "it (9 of these 64 cases today)")
 def test_a_star_given_by_rows_only_is_not_unsat_when_a_member_is_unsafe():
     """64 stars of the family of ``_rows_only_family``, each with an exact
     member in the unsafe region (checked in fractions on the stored rows),

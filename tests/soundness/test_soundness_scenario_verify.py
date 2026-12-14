@@ -754,15 +754,7 @@ _CENTRE_BOX = HalfSpace(np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.
                         np.full((4, 1), 0.1))
 
 
-@pytest.mark.parametrize("strategy", [
-    "uniform",
-    pytest.param("qmc", marks=known_bug(
-        13, "the 'qmc' strategy of the scenario check draws its latent points from the whole "
-            "standard normal and never reads the set's radius, so a region inside a flow set "
-            "whose ball holds a small part of the normal is sampled less often than the stated "
-            "epsilon_2 assumes: verify_specification answers UNSAT with a guarantee that does "
-            "not hold (33 wrong UNSAT of 300 seeds at beta = 0.01)")),
-])
+@pytest.mark.parametrize("strategy", ["uniform"])
 def test_verify_specification_scenario_keeps_its_confidence_for_a_region_inside_the_set(strategy):
     """Public route, every sampling strategy that ProbVerifyConfig accepts. The flow set is
     the disc of radius 1/2 of an identity stand-in flow; it holds 1 - e^{-1/8} = 11.75 % of

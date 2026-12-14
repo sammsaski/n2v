@@ -27,7 +27,6 @@ from n2v.sets import Box, ImageStar, ImageZono, Star
 from n2v.sets.halfspace import HalfSpace
 from n2v.utils.lpsolver import LPFailure
 from n2v.utils.verify_specification import verify_specification
-from tests.known_bugs import known_bug
 
 
 def _exact_box_min(row, lb, ub):
@@ -146,7 +145,9 @@ def test_lp_failure_in_one_group_keeps_other_groups(monkeypatch, caplog):
     failing = {id(_Y0_LE_HALF)}
 
     def flaky(S, hs):
-        if id(hs) in failing:
+        # With both groups failing, the union of the two (one stacked
+        # half-space of two rows) fails as well.
+        if id(hs) in failing or (len(failing) == 2 and hs.G.shape[0] == 2):
             raise LPFailure("simulated solver failure")
         return real(S, hs)
 
@@ -425,10 +426,6 @@ def test_distribute_keeps_the_unsafe_region_point_by_point(groups):
     assert not wrong, f"classified otherwise than the input at {wrong[:5]}"
 
 
-@known_bug(6, "distribute_and_of_or_of_and returns [[]], the empty unsafe "
-              "region, for an input with no group, whose meaning (an AND of "
-              "nothing) is the whole output space; it neither refuses the "
-              "input nor returns that region (no library code calls it today)")
 def test_distribute_of_no_group_is_refused_or_the_whole_space():
     from n2v.utils.verify_specification import distribute_and_of_or_of_and
     try:

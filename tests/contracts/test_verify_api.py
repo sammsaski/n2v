@@ -45,7 +45,7 @@ from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_star, flat_box,
                                 flat_set, replay_onnx, replay_torch, samples,
                                 save_onnx)
-from tests.known_bugs import DID_NOT_RAISE, known_bug
+from tests.known_bugs import known_bug
 
 
 def _unit_star(n=1):
@@ -72,8 +72,6 @@ def _affine(weight, bias=None, dtype=torch.float64):
     pytest.param({"Hg": []}, id="dict-with-empty-Hg"),
     pytest.param([{"Hg": []}], id="group-with-empty-Hg"),
 ])
-@known_bug(6, "an unsafe region given as an empty list of half-spaces is "
-              "answered UNSAT instead of refused", raises=DID_NOT_RAISE)
 def test_empty_unsafe_region_is_refused(spec):
     """No half-space means no statement of what is unsafe. Every reach set is
     'disjoint' from nothing, which today reads as a proof."""
@@ -98,8 +96,6 @@ def test_unsafe_region_with_no_rows_is_never_unsat():
 _UNSAFE = HalfSpace(np.array([[1.0]]), np.array([[5.0]]))       # y <= 5
 
 
-@known_bug(16, "a bare empty list of reach sets carries no emptiness "
-               "certificate, yet it is answered UNSAT", raises=DID_NOT_RAISE)
 def test_empty_list_of_reach_sets_is_refused():
     """Replaces ``test_verify_specification.py::test_empty_reach_set``, which
     asserted the UNSAT. A kernel that loses every set by mistake would turn
@@ -520,9 +516,6 @@ def _identity_reach(input_set):
         input_set, method="approx")
 
 
-@known_bug(16, "verify_nonlinear_reach answers UNSAT for a bare empty list of "
-               "reach sets, which carries no emptiness certificate",
-           raises=DID_NOT_RAISE)
 def test_nonlinear_verify_refuses_an_empty_list_of_reach_sets(tmp_path):
     """``verify_nonlinear_reach([], ...)``: the only caller (the competition
     runner) passes the result of ``NeuralNetwork.reach`` on a box, which is
@@ -596,9 +589,6 @@ _UNIT_BOX = (np.zeros(2), np.ones(2))
 _Y0_AT_LEAST_HALF = HalfSpace(np.array([[-1.0, 0.0]]), np.array([[-0.5]]))
 
 
-@known_bug(16, "verify_bab reads a bare empty list of reach sets from its "
-               "reach_fn as a proved subdomain and answers VERIFIED",
-           raises=DID_NOT_RAISE)
 def test_bab_refuses_an_empty_list_of_reach_sets():
     """``verify_bab`` with a ``reach_fn`` that returns [] (the subdomain check
     ``_default_bound_fn`` reads it through ``verify_specification``).
@@ -775,8 +765,6 @@ def test_printing_a_network_lists_its_layers_with_their_references():
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("method", ["random", "pgd", "random+pgd", "apgd",
                                     "square"])
-@known_bug(5, "every attack builds float32 tensors, so a float64 model fails "
-              "with a dtype mismatch", raises=RuntimeError)
 def test_falsify_finds_a_counterexample_on_a_float64_model(method):
     """y0 = x0 + x1 / 2 on the unit box; unsafe is y0 >= 0.5, which holds on
     more than half of the box, so every attack finds a point. The only other
@@ -1088,8 +1076,6 @@ def _onnx_reshape_tail(tmp_path):
          "S": np.array([1, 2, 2], dtype=np.int64)}, name="reshape_tail"))
 
 
-
-
 @pytest.mark.parametrize("make,in_shape,may_refuse", [
     pytest.param(lambda tmp: nn.Sequential(
         nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2), nn.Sigmoid()),
@@ -1301,8 +1287,6 @@ def test_reach_hands_input_shape_on_to_the_model_entry(tmp_path):
         method="approx", input_shape=(2, 3))
     assert_covered(sets, replay_onnx(path, samples(lo, hi), [1, 2, 3]),
                    "x - ReduceMean(x, axis 1) with input_shape (2, 3)")
-
-
 
 
 def _star_of_the_box():

@@ -23,7 +23,6 @@ import pytest
 
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.vnnlib2 import evaluate_nonlinear, load_vnnlib_v2
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 # =========================================================================== #
@@ -466,6 +465,25 @@ _CASES = {
           "(assert (< Y[0,1] 0.75))\n",
         _grid((-1.25, -1.0, 0.5, 0.75), (-0.75, -0.5, -0.25, 0.5, 0.75)),
         _grid((0.0, 0.25, 0.5), (0.5, 0.75, 1.0))),
+    # Two combined asserts: both hold, so the one region carries the input bound and the output row of each.
+    "two-combined-asserts": _Case(
+        _header() + _B01
+        + "(assert (or (and (<= X[0,0] 0.5) (>= Y[0,0] 0.5))))\n(assert (or (and (>= X[0,1] 0.5) (<= Y[0,1] 0.25))))\n",
+        _grid((-0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25), (-0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25)),
+        _grid((0.25, 0.5, 0.75), (0.0, 0.25, 0.5))),
+    # A combined assert beside an input-only 'or': each region of the 'or' carries the combined assert.
+    "combined-beside-an-input-or": _Case(
+        _header() + _B01
+        + "(assert (or (<= X[0,0] 0.25) (>= X[0,0] 0.75)))\n(assert (or (and (<= X[0,1] 0.5) (>= Y[0,0] 0.5))))\n",
+        _grid((-0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25), (-0.25, 0.0, 0.5, 0.75, 1.0, 1.25)),
+        _grid((0.25, 0.5, 0.75), (0.0,))),
+    # Two input-only 'or's: the regions are every pair of one alternative of each, four boxes.
+    "two-input-ors": _Case(
+        _header() + _B01
+        + "(assert (or (<= X[0,0] 0.25) (>= X[0,0] 0.75)))\n(assert (or (<= X[0,1] 0.25) (>= X[0,1] 0.75)))\n"
+          "(assert (>= Y[0,0] 0.5))\n",
+        _grid((-0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25), (-0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25)),
+        _grid((0.25, 0.5, 0.75), (0.0,))),
     # A combined 'and' of two 'or's (nesting depth three): four (region, rows) pairs.
     "combined-and-of-ors": _Case(
         _header()
@@ -525,18 +543,7 @@ def test_file_read_by_load_vnnlib_v2_itself_is_read_as_the_text_states(tmp_path,
 # Refused: forms outside the linear fragment                                   #
 # =========================================================================== #
 _O = "(assert (>= Y[0,0] 0.5))\n"
-_NEW_CRASH = ("a malformed 2.0 arithmetic term ({form}) crashes the reader with {exc} instead of being "
-              "refused with ValueError")
 _REFUSED = {
-    # The linear lowering handles one combined input and output assert; a second one would be dropped.
-    "two-combined-asserts": _header() + _B01
-    + "(assert (or (and (<= X[0,0] 0.5) (>= Y[0,0] 0.5))))\n(assert (or (and (>= X[0,1] 0.5) (<= Y[0,1] 0.25))))\n",
-    # A combined assert beside an input-only 'or': the 'or' regions would be dropped.
-    "combined-beside-an-input-or": _header() + _B01
-    + "(assert (or (<= X[0,0] 0.25) (>= X[0,0] 0.75)))\n(assert (or (and (<= X[0,1] 0.5) (>= Y[0,0] 0.5))))\n",
-    # Two input-only 'or's: the regions are their intersection, which the lowering does not build.
-    "two-input-ors": _header() + _B01
-    + "(assert (or (<= X[0,0] 0.25) (>= X[0,0] 0.75)))\n(assert (or (<= X[0,1] 0.25) (>= X[0,1] 0.75)))\n" + _O,
     # An input constraint over two inputs is not a box bound.
     "input-sum-of-two-inputs": _header() + _B01 + "(assert (<= (+ X[0,0] X[0,1]) 1.0))\n" + _O,
     "input-compared-with-an-input": _header() + _B01 + "(assert (<= X[0,0] X[0,1]))\n" + _O,
@@ -566,24 +573,15 @@ _REFUSED = {
     + "(assert (>= X[0,0] 0.0))\n(assert (<= X[0,0] 1.0))\n(assert (>= X[0,1] 0.0))\n" + _O,
     # Malformed arithmetic.
     "difference-of-nothing": pytest.param(
-        _header() + _B01 + "(assert (<= (-) Y[0,0]))\n",
-        marks=known_bug(23, _NEW_CRASH.format(form="(-)", exc="IndexError"), raises=IndexError)),
+        _header() + _B01 + "(assert (<= (-) Y[0,0]))\n"),
     "quotient-of-one-term": pytest.param(
-        _header() + _B01 + "(assert (<= (/ Y[0,0]) 0.5))\n",
-        marks=known_bug(23, _NEW_CRASH.format(form="(/ Y[0,0])", exc="IndexError"), raises=IndexError)),
+        _header() + _B01 + "(assert (<= (/ Y[0,0]) 0.5))\n"),
     "quotient-by-zero": pytest.param(
-        _header() + _B01 + "(assert (<= (/ Y[0,0] 0.0) 0.5))\n",
-        marks=known_bug(23, _NEW_CRASH.format(form="(/ Y[0,0] 0.0)", exc="ZeroDivisionError"),
-                        raises=ZeroDivisionError)),
+        _header() + _B01 + "(assert (<= (/ Y[0,0] 0.0) 0.5))\n"),
     # Names the language does not have: 'nan' is neither a number of the language nor a declared name
     # (the official parser reports an undeclared variable); Python's float() reads it.
     "nan-read-as-a-number": pytest.param(
-        _header() + _B01 + "(assert (>= Y[0,0] nan))\n",
-        marks=known_bug(6, "a 2.0 atom that is neither a declared name nor a number of the language "
-                           "(nan, inf, 1_0) is read by Python's float() instead of refused: (>= Y nan) "
-                           "is stored as a row whose right-hand side is nan, and the file is verified "
-                           "instead of refused",
-                        raises=DID_NOT_RAISE)),
+        _header() + _B01 + "(assert (>= Y[0,0] nan))\n"),
 }
 
 
@@ -595,10 +593,6 @@ def test_form_outside_the_linear_fragment_is_refused(tmp_path, text):
         load_vnnlib(_write(tmp_path, text))
 
 
-@known_bug(6, "a 2.0 assert written '( assert ...)', with a space after its parenthesis, is dropped without "
-              "a message (the reader looks for the text '(assert'), instead of being read as the assert it "
-              "is as an s-expression or refused (the official parser rejects it): the stored unsafe region "
-              "leaves out its rows (invalid SAT kind)")
 def test_assert_with_a_space_after_its_parenthesis_is_read_or_refused(tmp_path):
     """``( assert F)`` is the s-expression ``(assert F)`` with a space after the parenthesis; the official grammar rejects the space. Either reading keeps the promise: the parse means what the reference reads (an assert), or the file is refused with ``ValueError``. Dropping it silently reads a weaker file: here the output row y1 <= 0.25 is lost and outputs with y1 above 0.25 are accepted."""
     body = _header() + _B01 + "( assert (<= Y[0,1] 0.25))\n" + _O
@@ -611,10 +605,6 @@ def test_assert_with_a_space_after_its_parenthesis_is_read_or_refused(tmp_path):
                                                                                  (0.0, 0.25, 0.5))])
 
 
-@known_bug(6, "a 2.0 division of three operands in a linear text is lowered on its first two operands only: "
-              "(>= (/ Y[0,0] 0.5 0.5) 3.0) is stored as the row y >= 1.5 where the text, read left to right "
-              "like the n-ary '-', says y >= 0.75, so the counterexamples with y in [0.75, 1.5) are left out "
-              "of the unsafe region, a false UNSAT kind (registry row SPEC-38)")
 def test_division_of_three_operands_is_read_left_to_right_or_refused(tmp_path):
     """``(/ a b c)`` read left to right, as the reader reads the n-ary ``-``, is ``(a / b) / c``. The reference of this file gives a division of three operands no meaning, so the truth is computed here in fractions. Either the file is refused with ``ValueError``, or its parse accepts exactly the outputs with ``(y / 0.5) / 0.5 >= 3``, at outputs on and on both sides of 0.75 and of 1.5 (the bound of a reading that drops the third operand). Catches a third operand that is dropped, and one applied as a factor."""
     body = _header(outputs=(("Y", "[1,1]"),)) + _B01 + "(assert (>= (/ Y[0,0] 0.5 0.5) 3.0))\n"
@@ -634,9 +624,6 @@ def test_division_of_three_operands_is_read_left_to_right_or_refused(tmp_path):
     assert not wrong, f"(output, is it a counterexample of the text) where the parse says the opposite: {wrong}"
 
 
-@known_bug(6, "SPEC-21 by the one-index route: a single index into a 2.0 tensor of rank above one is read "
-              "as a flat index with no check against the tensor's size, so A[2] of a [1,2] tensor names "
-              "B[0,0] of the next tensor and the bound lands there without a message", raises=DID_NOT_RAISE)
 def test_one_index_beyond_its_tensor_is_refused(tmp_path):
     """``A[2]`` of a [1, 2] tensor names no entry (the official parser rejects it); the reader must refuse it with ``ValueError``. Today ``_ravel`` passes a single index through unchecked and the resolver adds A's offset, so the bound is stored on ``B[0,0]``, an entry the text never bounds that way. The full-rank route (``X[0,2]`` of a [2,2] tensor) is marked in ``tests/contracts/test_specs.py``."""
     text = (_header(inputs=(("A", "[1,2]"), ("B", "[1,2]")), outputs=(("Y", "[1,1]"),))
@@ -670,10 +657,10 @@ _TWO_TENSOR_BOX = ("(assert (>= A[0] 0.0))\n(assert (<= A[0] 1.0))\n(assert (>= 
 def test_tensor_metadata_names_each_tensor_with_its_joint_offset(tmp_path, body):
     """``input_tensors`` and ``output_tensors`` list every declared tensor in declaration order with its shape, its joint offset and its size, written here by hand: A [2] at 0, B [1,2] at 2; Z [1,2] at 0, the rank-0 S at 2. The runner reads them to tell a multi-input specification from a single-input one, and a caller splits a joint vector back into tensors with them. Catches an offset recorded after it is advanced (each tensor's end instead of its start), a wrong size or shape, and metadata missing from the combined lowering."""
     result = load_vnnlib(_write(tmp_path, _TWO_TENSORS + body))
-    assert result["input_tensors"] == [{"name": "A", "shape": (2,), "offset": 0, "size": 2},
-                                       {"name": "B", "shape": (1, 2), "offset": 2, "size": 2}]
-    assert result["output_tensors"] == [{"name": "Z", "shape": (1, 2), "offset": 0, "size": 2},
-                                        {"name": "S", "shape": (), "offset": 2, "size": 1}]
+    assert result["input_tensors"] == [{"name": "A", "shape": (2,), "dtype": "float32", "offset": 0, "size": 2},
+                                       {"name": "B", "shape": (1, 2), "dtype": "float32", "offset": 2, "size": 2}]
+    assert result["output_tensors"] == [{"name": "Z", "shape": (1, 2), "dtype": "float32", "offset": 0, "size": 2},
+                                        {"name": "S", "shape": (), "dtype": "float32", "offset": 2, "size": 1}]
 
 
 # =========================================================================== #
@@ -797,10 +784,6 @@ def test_kept_assertions_reject_what_the_float32_checker_rejects(tmp_path, name)
 # =========================================================================== #
 # The top-level 'prop' of a combined file                                      #
 # =========================================================================== #
-@known_bug(6, "SPEC-11 by the 2.0 route: a combined input and output file (paired) still carries a top-level "
-              "'prop' with one group per disjunct; read as one specification over a region it is the "
-              "conjunction of every disjunct's rows (empty here: a false UNSAT), and read paired (region i "
-              "with entry i) it leaves out the separate output asserts (an invalid SAT)")
 def test_combined_file_has_no_top_level_prop_that_misstates_it(tmp_path):
     """``load_vnnlib`` documents ``prop`` as the output property to verify, and for a paired parse ``_build_pairs`` documents region i with entry i of ``prop``. A combined 2.0 file has a correct ``pairs``, but its top-level ``prop`` (one group per disjunct, without the separate output asserts) misstates the file under either reading. The promise: the top-level ``prop`` is absent, or both readings keep every counterexample and accept no rejected point."""
     case = _CASES["combined-or-with-separate-asserts"]

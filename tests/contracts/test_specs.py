@@ -48,8 +48,6 @@ from n2v.sets.star import Star
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.verify_specification import verify_specification
 from n2v.utils.vnnlib2 import evaluate_nonlinear
-from tests.known_bugs import known_bug
-from tests.known_bugs import DID_NOT_RAISE
 from tests.differential import naive_eval
 from tests.differential.point_agreement import pairs_satisfied
 
@@ -92,8 +90,6 @@ _POINTS = [(x, y) for x in (0.125, 0.375, 0.625, 0.875) for y in (0.5, 0.95)]
 # --------------------------------------------------------------------------- #
 # VNN-LIB 1.0, one assert per line                                              #
 # --------------------------------------------------------------------------- #
-@known_bug(6, "a 1.0 input bound written after an output assert is parsed as "
-              "an output row: the unsafe region comes out empty (false UNSAT)")
 def test_v1_input_bound_after_an_output_assert_is_an_input_bound(tmp_path):
     body = ("(assert (>= X_0 0.0))\n"
             "(assert (<= X_0 1.0))\n"
@@ -106,9 +102,6 @@ def test_v1_input_bound_after_an_output_assert_is_an_input_bound(tmp_path):
     assert np.asarray(result["ub"]).tolist() == [0.5]
 
 
-@known_bug(6, "a 1.0 single-line strict '>' on an input is stored as an "
-              "upper bound: the input region is the complement of the stated "
-              "one (false UNSAT)")
 def test_v1_strict_lower_bound_is_a_lower_bound(tmp_path):
     body = ("(assert (>= X_0 0.0))\n"
             "(assert (<= X_0 1.0))\n"
@@ -136,9 +129,6 @@ def test_v1_strict_upper_bound_is_an_upper_bound(tmp_path):
                  "(assert (<= X_0 1.0))\n"
                  "(assert (>= Y_0 0.9))\n", id="lower"),
 ])
-@known_bug(6, "a 1.0 input bound stated twice keeps the last value instead "
-              "of the tighter one: points outside the stated region are "
-              "accepted as counterexamples (invalid SAT)")
 def test_v1_repeated_input_bound_keeps_the_tighter_value(tmp_path, body):
     result = _parse(tmp_path, body)
     assert _disagreements(result, body, _POINTS) == []
@@ -193,9 +183,6 @@ def test_paired_file_pairs_each_region_with_its_own_unsafe_region(tmp_path):
     assert _disagreements(result, _PAIRED, points) == []
 
 
-@known_bug(6, "a paired file still carries a top-level 'prop' listing every "
-              "region's unsafe set; read as one specification it is their "
-              "conjunction, which is empty here (false UNSAT)")
 def test_paired_file_has_no_top_level_prop(tmp_path):
     """The per-region reading lives in ``pairs``. A top-level ``prop`` would
     be read by ``verify_specification`` as the AND of its entries, here
@@ -506,70 +493,6 @@ _X2, _Y2 = "X[0,0]", "Y[0,0]"
 _B2 = f"(assert (>= {_X2} 0.0))\n(assert (<= {_X2} 1.0))\n"
 _O2 = f"(assert (>= {_Y2} 0.875))\n"
 
-_SPEC2 = known_bug(
-    6, "a 1.0 input bound written after an input-only (or ...) assert, or "
-       "after an input line whose text (a trailing comment included) "
-       "contains the letters 'or' anywhere (here inside 'for'), is parsed as "
-       "an output row: an upper bound read so makes the unsafe region empty "
-       "or smaller (false UNSAT), a lower bound or a second input-only "
-       "(or ...) leaves the input region wider than stated (invalid SAT)")
-_SPEC5 = known_bug(
-    6, "the 1.0 parser stores a strict comparison as the closed one and "
-       "keeps no source assertion, so a point exactly on a strict input or "
-       "output bound is accepted although the file rejects it (invalid SAT)")
-_SPEC6 = known_bug(
-    6, "a 1.0 input line is read by its last comparison only: a top-level "
-       "(assert (and ...)) over inputs keeps only its last atom, and of two "
-       "asserts written on one line the first is lost; the stored region is "
-       "wider than the stated one (invalid SAT)")
-_SPEC7 = known_bug(
-    6, "a 1.0 assert with no '<' or '>' in it ((= X_i c), (distinct X_i c), "
-       "or (= Y_j c) before the first output inequality) is dropped without "
-       "a message: the stored region is wider than the stated one "
-       "(invalid SAT)")
-_SPEC9 = known_bug(
-    6, "a 2.0 (!= X c) on an input is stored as a one-sided bound with no "
-       "source assertion kept: the stored region leaves out one side of the "
-       "stated one (false UNSAT) and takes in x = c (invalid SAT)")
-_SPEC10 = known_bug(
-    6, "a 2.0 input bound with constant arithmetic ((* a X), (+ X b)) is "
-       "solved for X with round to nearest and can be stored inward: "
-       "(<= (* 0.1 X) 0.3) gives the upper bound 2.9999999999999996 and "
-       "leaves out x = 3.0 (false UNSAT kind)")
-_OUTPUT_ROW_ROUNDED = known_bug(
-    6, "a 2.0 output comparison with a non-unit coefficient is stored with "
-       "its constants rounded to nearest and nothing outward: "
-       "(<= (* 0.1 Y) 0.3) becomes 0.1 y <= 0.3 in float64, which leaves "
-       "out y = 3.0 (false UNSAT kind)")
-_ASSERT_BEFORE_OUTPUT_DECLARATIONS = known_bug(
-    6, "a 1.0 assert written before the output declarations is dropped "
-       "without a message: the stored region is wider than the stated one "
-       "(invalid SAT)")
-_AFTER_COMBINED = known_bug(
-    6, "a 1.0 assert written after a combined input/output (or ...) assert "
-       "is misread: an output assert replaces the regions and their paired "
-       "output rows by the declared box and itself, and an input bound is "
-       "dropped; the stored region is wider than the stated one "
-       "(invalid SAT)")
-_SAME_OUTPUT_TWICE = known_bug(
-    6, "a 1.0 output comparison of an output with itself, (<= Y_0 Y_0) or "
-       "(>= Y_0 Y_0), is stored as y0 >= 0 or y0 <= 0 instead of a row that "
-       "always holds: the unsafe region leaves out half the outputs "
-       "(false UNSAT)")
-_SAME_OUTPUT_TWICE_IN_OR = known_bug(
-    6, "inside an output-only (or ...) or (or (and ...)) assert of 1.0, an "
-       "output compared with itself, (<= Y_0 Y_0), is stored as the "
-       "disjunct y0 >= 0 instead of one that always holds (the same "
-       "overwrite in _process_constraint, reached through _process_or and "
-       "_process_and): the unsafe region leaves out outputs (false UNSAT)")
-_OUTPUT_ATOM_READ_AS_INPUT = known_bug(
-    6, "a 1.0 top-level (assert (and ...)) on one line that mixes an input "
-       "and an output comparison is read as an input bound by its last "
-       "comparison, and an output name there is read as the input of the "
-       "same index: (and (<= X_0 0.5) (>= Y_0 0.875)) is stored as "
-       "x >= 0.875 with no output row, so counterexamples are left out "
-       "(false UNSAT) and rejected points are accepted (invalid SAT)")
-
 
 def _scaled_input(lhs, op, c, q, mark=None):
     """A 2.0 input bound ``(op lhs c)`` whose exact solution for X is ``q``,
@@ -636,81 +559,69 @@ _F = Fraction
 _CASES = {
     # ---- VNN-LIB 1.0 -------------------------------------------------------
     "v1-box": _Case("1.0", _B1 + _O1),
-    "v1-strict-lt": _Case("1.0", _B1 + "(assert (< X_0 0.75))\n" + _O1,
-                          sat_mark=_SPEC5, may_refuse=True),
+    "v1-strict-lt": _Case("1.0", _B1 + "(assert (< X_0 0.75))\n" + _O1, may_refuse=True),
     "v1-strict-gt-in-or": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (> X_0 0.25) "
-               "(<= X_0 1.0))))\n" + _O1,
-        sat_mark=_SPEC5, may_refuse=True),
+               "(<= X_0 1.0))))\n" + _O1, may_refuse=True),
     "v1-strict-lt-in-or": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (< X_0 0.75) "
-               "(<= X_0 1.0))))\n" + _O1,
-        sat_mark=_SPEC5, may_refuse=True),
-    "v1-strict-gt-output": _Case("1.0", _B1 + "(assert (> Y_0 0.875))\n",
-                                 sat_mark=_SPEC5, may_refuse=True),
-    "v1-strict-lt-output": _Case("1.0", _B1 + "(assert (< Y_0 0.875))\n",
-                                 sat_mark=_SPEC5, may_refuse=True),
+               "(<= X_0 1.0))))\n" + _O1, may_refuse=True),
+    "v1-strict-gt-output": _Case("1.0", _B1 + "(assert (> Y_0 0.875))\n", may_refuse=True),
+    "v1-strict-lt-output": _Case("1.0", _B1 + "(assert (< Y_0 0.875))\n", may_refuse=True),
     "v1-strict-output-in-paired-or": _Case(
-        "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 1.0) (> Y_0 0.875))))\n",
-        sat_mark=_SPEC5, may_refuse=True),
+        "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 1.0) (> Y_0 0.875))))\n", may_refuse=True),
     "v1-and-tighter-last": _Case(
         "1.0", _B1 + "(assert (and (<= X_0 1.0) (<= X_0 0.5)))\n" + _O1),
     "v1-and-tighter-first": _Case(
-        "1.0", _B1 + "(assert (and (<= X_0 0.5) (<= X_0 1.0)))\n" + _O1,
-        sat_mark=_SPEC6),
+        "1.0", _B1 + "(assert (and (<= X_0 0.5) (<= X_0 1.0)))\n" + _O1),
     "v1-and-lower-last": _Case(
-        "1.0", _B1 + "(assert (and (<= X_0 0.5) (>= X_0 0.25)))\n" + _O1,
-        sat_mark=_SPEC6),
+        "1.0", _B1 + "(assert (and (<= X_0 0.5) (>= X_0 0.25)))\n" + _O1),
     "v1-and-three-atoms": _Case(
         "1.0", _B1 + "(assert (and (>= X_0 0.25) (<= X_0 0.75) "
-                     "(<= X_0 0.5)))\n" + _O1,
-        sat_mark=_SPEC6),
+                     "(<= X_0 0.5)))\n" + _O1),
     "v1-and-two-variables": _Case(
         "1.0", (_B1 + "(assert (>= X_1 0.0))\n(assert (<= X_1 1.0))\n"
                 "(assert (and (<= X_0 0.5) (>= X_1 0.5)))\n" + _O1),
-        n_in=2, xs=(0.0, 0.25, 0.5, 0.75, 1.0), sat_mark=_SPEC6),
+        n_in=2, xs=(0.0, 0.25, 0.5, 0.75, 1.0)),
     "v1-repeated-bound-in-one-and-group": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 0.5) (<= X_0 1.0))))\n"
                + _O1),
     "v1-or-regions": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 0.25)) "
                "(and (>= X_0 0.75) (<= X_0 1.0))))\n" + _O1),
-    "v1-equality-input": _Case("1.0", _B1 + "(assert (= X_0 0.5))\n" + _O1,
-                               sat_mark=_SPEC7, may_refuse=True),
+    "v1-equality-input": _Case("1.0", _B1 + "(assert (= X_0 0.5))\n" + _O1, may_refuse=True),
     "v1-distinct-input": _Case(
-        "1.0", _B1 + "(assert (distinct X_0 0.5))\n" + _O1, sat_mark=_SPEC7,
+        "1.0", _B1 + "(assert (distinct X_0 0.5))\n" + _O1,
         may_refuse=True),
     "v1-equality-output-before-inequality": _Case(
-        "1.0", _B1 + "(assert (= Y_0 0.875))\n" + _O1, sat_mark=_SPEC7,
+        "1.0", _B1 + "(assert (= Y_0 0.875))\n" + _O1,
         may_refuse=True),
     "v1-equality-output-after-inequality": _Case(
         "1.0", _B1 + _O1 + "(assert (= Y_0 0.9375))\n", may_refuse=True),
     "v1-upper-bound-after-input-or": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 1.0))))\n"
-               "(assert (<= X_0 0.5))\n" + _O1, region_mark=_SPEC2),
+               "(assert (<= X_0 0.5))\n" + _O1),
     "v1-lower-bound-after-input-or": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 1.0))))\n"
-               "(assert (>= X_0 0.5))\n" + _O1, sat_mark=_SPEC2),
+               "(assert (>= X_0 0.5))\n" + _O1),
     "v1-second-input-or": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 1.0))))\n"
                "(assert (or (and (>= X_0 0.0) (<= X_0 0.5)) "
-               "(and (>= X_0 0.75) (<= X_0 1.0))))\n" + _O1,
-        region_mark=_SPEC2, sat_mark=_SPEC2),
+               "(and (>= X_0 0.75) (<= X_0 1.0))))\n" + _O1),
     "v1-upper-bound-after-a-comment-with-or": _Case(
         "1.0", "(assert (>= X_0 0.0))\n"
                "(assert (<= X_0 1.0)) ; upper bound for x\n"
-               "(assert (<= X_0 0.5))\n" + _O1, region_mark=_SPEC2),
+               "(assert (<= X_0 0.5))\n" + _O1),
     "v1-lower-bound-after-a-comment-with-or": _Case(
         "1.0", "(assert (>= X_0 0.0))\n"
                "(assert (<= X_0 1.0)) ; upper bound for x\n"
-               "(assert (>= X_0 0.5))\n" + _O1, sat_mark=_SPEC2),
+               "(assert (>= X_0 0.5))\n" + _O1),
     "v1-bound-after-a-comment": _Case(
         "1.0", "(assert (>= X_0 0.0))\n"
                "(assert (<= X_0 1.0)) ; upper bound\n"
                "(assert (<= X_0 0.5))\n(assert (>= X_0 0.25))\n" + _O1),
     "v1-two-asserts-on-one-line": _Case(
-        "1.0", _B1 + "(assert (<= X_0 0.5)) (assert (>= X_0 0.25))\n" + _O1,
-        sat_mark=_SPEC6),
+        "1.0", _B1 + "(assert (<= X_0 0.5)) (assert (>= X_0 0.25))\n" + _O1),
     "v1-paired-or": _Case(
         "1.0", _B1 + "(assert (or (and (<= X_0 0.5) (>= Y_0 0.875)) "
                      "(and (>= X_0 0.75) (<= Y_0 0.25))))\n",
@@ -730,25 +641,22 @@ _CASES = {
         "1.0", _B1 + "(assert (or (and (<= X_0 0.5) (>= Y_0 0.875)) "
                      "(and (>= X_0 0.75) (<= Y_0 0.25))))\n"
                      "(assert (>= Y_0 0.5))\n",
-        ys=(0.125, 0.25, 0.5, 0.875, 1.0, 1.125), sat_mark=_AFTER_COMBINED,
+        ys=(0.125, 0.25, 0.5, 0.875, 1.0, 1.125),
         may_refuse=True),
     "v1-input-bound-after-paired-or": _Case(
         "1.0", _B1 + "(assert (or (and (<= X_0 0.5) (>= Y_0 0.875)) "
                      "(and (>= X_0 0.75) (<= Y_0 0.25))))\n"
                      "(assert (>= X_0 0.25))\n",
-        ys=(0.125, 0.25, 0.5, 0.875, 1.0, 1.125), sat_mark=_AFTER_COMBINED,
+        ys=(0.125, 0.25, 0.5, 0.875, 1.0, 1.125),
         may_refuse=True),
     "v1-output-y0-le-y0": _Case("1.0", _B1 + "(assert (<= Y_0 Y_0))\n",
-                                ys=(-0.5, 0.0, 0.5),
-                                region_mark=_SAME_OUTPUT_TWICE),
+                                ys=(-0.5, 0.0, 0.5)),
     "v1-output-y0-ge-y0": _Case("1.0", _B1 + "(assert (>= Y_0 Y_0))\n",
-                                ys=(-0.5, 0.0, 0.5),
-                                region_mark=_SAME_OUTPUT_TWICE),
+                                ys=(-0.5, 0.0, 0.5)),
     "v1-bound-before-output-declarations": _Case(
         "1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 1.0))))\n" + _O1,
         header="(declare-const X_0 Real)\n(assert (<= X_0 0.5))\n"
-               "(declare-const Y_0 Real)\n",
-        sat_mark=_ASSERT_BEFORE_OUTPUT_DECLARATIONS, may_refuse=True),
+               "(declare-const Y_0 Real)\n", may_refuse=True),
     "v1-scientific-notation": _Case(
         "1.0", "(assert (>= X_0 0.0))\n(assert (<= X_0 5e-1))\n" + _O1),
     "v1-negative-literal": _Case(
@@ -781,12 +689,10 @@ _CASES = {
         ys=(-0.75, 0.0, 0.25, 0.5, 0.75)),
     "v1-output-or-with-y0-vs-y0": _Case(
         "1.0", _B1 + "(assert (or (<= Y_0 Y_0) (>= Y_1 0.875)))\n",
-        n_out=2, ys=(-0.5, 0.0, 0.5, 0.875, 1.0),
-        region_mark=_SAME_OUTPUT_TWICE_IN_OR),
+        n_out=2, ys=(-0.5, 0.0, 0.5, 0.875, 1.0)),
     "v1-output-or-of-and-with-y0-vs-y0": _Case(
         "1.0", _B1 + "(assert (or (and (<= Y_0 Y_0)) (and (>= Y_1 0.875))))\n",
-        n_out=2, ys=(-0.5, 0.0, 0.5, 0.875, 1.0),
-        region_mark=_SAME_OUTPUT_TWICE_IN_OR),
+        n_out=2, ys=(-0.5, 0.0, 0.5, 0.875, 1.0)),
     # The combined reader adds the two coefficients, so the always-true row
     # is stored right there: the passing neighbour of the two cases above.
     "v1-paired-or-with-y0-vs-y0": _Case(
@@ -821,9 +727,7 @@ _CASES = {
         n_in=2, xs=(-0.125, 0.0, 0.375, 0.5, 0.625, 1.0, 1.125)),
     "v1-mixed-and-with-an-output-row": _Case(
         "1.0", _B1 + "(assert (and (<= X_0 0.5) (>= Y_0 0.875)))\n"
-                     "(assert (<= Y_0 0.9375))\n",
-        region_mark=_OUTPUT_ATOM_READ_AS_INPUT,
-        sat_mark=_OUTPUT_ATOM_READ_AS_INPUT, may_refuse=True),
+                     "(assert (<= Y_0 0.9375))\n", may_refuse=True),
     # Variable names with two-digit indices, single-line and inside blocks,
     # on inputs and on outputs (12 of each): checked one coordinate at a time.
     "v1-two-digit-input-index": _Case(
@@ -891,36 +795,32 @@ _CASES = {
                f"(and (>= {_X2} 0.75) (<= {_Y2} 0.25))))\n",
         ys=(0.125, 0.25, 0.5, 0.875, 1.0, 1.125)),
     "v2-disequality": _Case(
-        "2.0", _B2 + f"(assert (!= {_X2} 0.5))\n" + _O2,
-        region_mark=_SPEC9, sat_mark=_SPEC9, may_refuse=True),
+        "2.0", _B2 + f"(assert (!= {_X2} 0.5))\n" + _O2, may_refuse=True),
     "v2-disequality-number-first": _Case(
-        "2.0", _B2 + f"(assert (!= 0.5 {_X2}))\n" + _O2,
-        region_mark=_SPEC9, sat_mark=_SPEC9, may_refuse=True),
+        "2.0", _B2 + f"(assert (!= 0.5 {_X2}))\n" + _O2, may_refuse=True),
     "v2-disequality-in-or": _Case(
         "2.0", f"(assert (or (and (>= {_X2} 0.0) (<= {_X2} 1.0) "
-               f"(!= {_X2} 0.5))))\n" + _O2,
-        region_mark=_SPEC9, sat_mark=_SPEC9, may_refuse=True),
+               f"(!= {_X2} 0.5))))\n" + _O2, may_refuse=True),
     "v2-disequality-in-paired-or": _Case(
         "2.0", f"(assert (or (and (>= {_X2} 0.0) (<= {_X2} 1.0) "
-               f"(!= {_X2} 0.5) (>= {_Y2} 0.875))))\n",
-        region_mark=_SPEC9, sat_mark=_SPEC9, may_refuse=True),
+               f"(!= {_X2} 0.5) (>= {_Y2} 0.875))))\n", may_refuse=True),
     # Constant arithmetic in an input bound: the exact solution for X is a
     # float64 number, and the stored bound must not exclude it. The pairs
     # marked are those the parser rounds inward today.
     "v2-scaled-0.1x-le-0.3": _scaled_input(f"(* 0.1 {_X2})", "<=", "0.3",
-                                           _F(3), _SPEC10),
+                                           _F(3), None),
     "v2-scaled-0.1x-le-0.7": _scaled_input(f"(* 0.1 {_X2})", "<=", "0.7",
-                                           _F(7), _SPEC10),
+                                           _F(7), None),
     "v2-scaled-0.2x-le-0.6": _scaled_input(f"(* 0.2 {_X2})", "<=", "0.6",
-                                           _F(3), _SPEC10),
+                                           _F(3), None),
     "v2-scaled-1.1x-le-3.3": _scaled_input(f"(* 1.1 {_X2})", "<=", "3.3",
-                                           _F(3), _SPEC10),
+                                           _F(3), None),
     "v2-scaled-0.7x-ge-2.1": _scaled_input(f"(* 0.7 {_X2})", ">=", "2.1",
-                                           _F(3), _SPEC10),
+                                           _F(3), None),
     "v2-shifted-x+0.2-le-0.3": _scaled_input(f"(+ {_X2} 0.2)", "<=", "0.3",
-                                             _F(1, 10), _SPEC10),
+                                             _F(1, 10), None),
     "v2-shifted-0.2-x-le-0.3": _scaled_input(f"(- 0.2 {_X2})", "<=", "0.3",
-                                             _F(-1, 10), _SPEC10),
+                                             _F(-1, 10), None),
     "v2-scaled-0.3x-le-0.9": _scaled_input(f"(* 0.3 {_X2})", "<=", "0.9",
                                            _F(3)),
     "v2-scaled-0.1x-ge-0.3": _scaled_input(f"(* 0.1 {_X2})", ">=", "0.3",
@@ -935,11 +835,11 @@ _CASES = {
     "v2-shifted-x+0.1-le-0.3": _scaled_input(f"(+ {_X2} 0.1)", "<=", "0.3",
                                              _F(1, 5)),
     "v2-output-0.1y-le-0.3": _scaled_output(f"(* 0.1 {_Y2})", "<=", "0.3",
-                                            _F(3), _OUTPUT_ROW_ROUNDED),
+                                            _F(3), None),
     "v2-output-0.2y-le-0.6": _scaled_output(f"(* 0.2 {_Y2})", "<=", "0.6",
-                                            _F(3), _OUTPUT_ROW_ROUNDED),
+                                            _F(3), None),
     "v2-output-0.7y-ge-2.1": _scaled_output(f"(* 0.7 {_Y2})", ">=", "2.1",
-                                            _F(3), _OUTPUT_ROW_ROUNDED),
+                                            _F(3), None),
     "v2-output-0.3y-le-0.9": _scaled_output(f"(* 0.3 {_Y2})", "<=", "0.9",
                                             _F(3)),
     "v2-output-2y-le-1": _scaled_output(f"(* 2.0 {_Y2})", "<=", "1.0",
@@ -1028,46 +928,6 @@ def test_parse_accepts_no_point_the_text_rejects(tmp_path, case):
 # --------------------------------------------------------------------------- #
 # Read or refused: forms the 1.0 parser does not handle                        #
 # --------------------------------------------------------------------------- #
-_SPEC8 = known_bug(
-    6, "a 1.0 comparison with the number first, (<= 0.0 X_0), crashes with "
-       "IndexError instead of being read or refused with ValueError",
-    raises=IndexError)
-_SPEC8_OPERAND_FORM = known_bug(
-    6, "the 1.0 parser crashes with IndexError on a comparison whose operand "
-       "is not a plain variable or number ((- 0.5) as the number, a product "
-       "(* 2.0 Y_0)) instead of reading it or refusing with ValueError",
-    raises=IndexError)
-_SPEC8_IN_A_BLOCK = known_bug(
-    6, "a number written (- 0.5) inside a 1.0 (or (and ...)) block crashes "
-       "with TypeError (float() of a list in _apply_block_atom) instead of "
-       "being read or refused with ValueError", raises=TypeError)
-_SPEC19_UNDECLARED = known_bug(
-    6, "a 1.0 comparison that names a variable beyond the declared count "
-       "(X_3 or Y_3 with one of each declared) crashes with IndexError from "
-       "inside the parser instead of being refused with ValueError",
-    raises=IndexError)
-_SPEC19_IN_A_BLOCK = known_bug(
-    6, "a 1.0 name beyond the declared count inside an (or (and ...)) block "
-       "(X_3 on an input, Y_3 on an output, one of each declared) crashes "
-       "with IndexError in _apply_block_atom instead of being refused with "
-       "ValueError", raises=IndexError)
-_SPEC19_NEGATIVE_INDEX = known_bug(
-    6, "a 1.0 name with a negative number is not refused: X_-1 is read as "
-       "the last declared input (with two inputs, (<= X_-1 0.5) bounds X_1) "
-       "and Y_-1 inside an (or (and ...)) block as the last declared output",
-    raises=DID_NOT_RAISE)
-_NOT_OR_UNKNOWN_OPERATOR_ON_AN_INPUT = known_bug(
-    6, "a 1.0 input assert with an operator VNN-LIB does not define, "
-       "(not (<= X_0 0.5)) or (=> X_0 0.5), is not refused: its last "
-       "comparison is read as an upper bound, so (not (<= X_0 0.5)) is stored "
-       "as x <= 0.5, the complement of its meaning in SMT-LIB (false UNSAT "
-       "for a file meant that way); on an output both are refused",
-    raises=DID_NOT_RAISE)
-_V1_OUTPUT_OR_CRASH = known_bug(
-    6, "a 1.0 output assert followed by an output (or ...) assert, or a "
-       "one-disjunct (or ...) followed by another output assert, crashes with "
-       "AttributeError instead of being read as their conjunction or refused "
-       "with ValueError", raises=AttributeError)
 
 
 def _read_or_refused_cases():
@@ -1082,12 +942,12 @@ def _read_or_refused_cases():
             out.append(pytest.param(
                 _Case("1.0", _B1 + f"(assert ({op} 0.25 X_0))\n" + _O1,
                       may_refuse=True),
-                id=f"v1-number-first-{op}-input", marks=_SPEC8))
+                id=f"v1-number-first-{op}-input"))
         if op == "<=":
             out.append(pytest.param(
                 _Case("1.0", _B1 + f"(assert ({op} 0.875 Y_0))\n",
                       may_refuse=True),
-                id=f"v1-number-first-{op}-output", marks=_SPEC8))
+                id=f"v1-number-first-{op}-output"))
         out.append(pytest.param(
             _Case("2.0", _B2 + f"(assert ({op} 0.25 {_X2}))\n" + _O2),
             id=f"v2-number-first-{op}-input"))
@@ -1098,16 +958,14 @@ def _read_or_refused_cases():
         pytest.param(_Case("1.0", "(assert (>= X_0 (- 0.5)))\n"
                                   "(assert (<= X_0 1.0))\n" + _O1,
                            extra_x=(-0.75, -0.5, -0.25), may_refuse=True),
-                     id="v1-negative-number-in-parentheses",
-                     marks=_SPEC8_OPERAND_FORM),
+                     id="v1-negative-number-in-parentheses"),
         pytest.param(_Case("1.0", "(assert (or (and (>= X_0 (- 0.5)) "
                                   "(<= X_0 1.0))))\n" + _O1,
                            extra_x=(-0.75, -0.5, -0.25), may_refuse=True),
-                     id="v1-negative-number-in-parentheses-in-an-or-block",
-                     marks=_SPEC8_IN_A_BLOCK),
+                     id="v1-negative-number-in-parentheses-in-an-or-block"),
         pytest.param(_Case("1.0", _B1 + "(assert (<= (* 2.0 Y_0) 1.0))\n",
                            ys=(0.25, 0.5, 0.625), may_refuse=True),
-                     id="v1-scaled-output", marks=_SPEC8_OPERAND_FORM),
+                     id="v1-scaled-output"),
         pytest.param(_Case("2.0", _B2 + f"(assert (<= (* 2.0 {_Y2}) 1.0))\n",
                            ys=(0.25, 0.5, 0.625)),
                      id="v2-scaled-output"),
@@ -1116,12 +974,11 @@ def _read_or_refused_cases():
                                   "(>= Y_0 0.9375)))\n",
                            ys=(0.25, 0.5, 0.625, 0.75, 0.9375, 1.0),
                            may_refuse=True),
-                     id="v1-output-row-then-or", marks=_V1_OUTPUT_OR_CRASH),
+                     id="v1-output-row-then-or"),
         pytest.param(_Case("1.0", _B1 + "(assert (or (and (>= Y_0 0.5))))\n"
                                   "(assert (<= Y_0 0.9375))\n",
                            ys=(0.25, 0.5, 0.75, 0.9375, 1.0), may_refuse=True),
-                     id="v1-one-disjunct-or-then-row",
-                     marks=_V1_OUTPUT_OR_CRASH),
+                     id="v1-one-disjunct-or-then-row"),
         pytest.param(_Case("2.0", _B2 + f"(assert (>= {_Y2} 0.5))\n"
                                   f"(assert (or (<= {_Y2} 0.625) "
                                   f"(>= {_Y2} 0.9375)))\n",
@@ -1198,46 +1055,36 @@ _V2_SQUARE_BOX = "".join(f"(assert (>= X[{i},{j}] 0.0))\n"
 
 @pytest.mark.parametrize("text", [
     pytest.param(_v1_header() + _B1 + "(assert (<= X_3 0.5))\n" + _O1,
-                 id="v1-input-beyond-the-declared", marks=_SPEC19_UNDECLARED),
+                 id="v1-input-beyond-the-declared"),
     pytest.param(_v1_header() + _B1 + "(assert (>= Y_3 0.875))\n",
-                 id="v1-output-beyond-the-declared", marks=_SPEC19_UNDECLARED),
+                 id="v1-output-beyond-the-declared"),
     pytest.param(_v1_header() + "(assert (or (and (>= X_0 0.0) (<= X_0 1.0) "
                  "(<= X_3 0.5))))\n" + _O1,
-                 id="v1-input-beyond-the-declared-in-an-or-block",
-                 marks=_SPEC19_IN_A_BLOCK),
+                 id="v1-input-beyond-the-declared-in-an-or-block"),
     pytest.param(_v1_header() + _B1 + "(assert (or (and (<= X_0 0.5) "
                  "(>= Y_3 0.875))))\n",
-                 id="v1-output-beyond-the-declared-in-a-paired-or",
-                 marks=_SPEC19_IN_A_BLOCK),
+                 id="v1-output-beyond-the-declared-in-a-paired-or"),
     pytest.param(_v1_header(2) + _B1 + "(assert (>= X_1 0.0))\n"
                  "(assert (<= X_1 1.0))\n(assert (<= X_-1 0.5))\n" + _O1,
-                 id="v1-negative-input-index", marks=_SPEC19_NEGATIVE_INDEX),
+                 id="v1-negative-input-index"),
     pytest.param(_v1_header(1, 2) + _B1 + "(assert (or (and (<= X_0 0.5) "
                  "(>= Y_-1 0.875))))\n",
-                 id="v1-negative-output-index-in-a-paired-or",
-                 marks=_SPEC19_NEGATIVE_INDEX),
+                 id="v1-negative-output-index-in-a-paired-or"),
     pytest.param(_v1_header() + _B1 + "(assert (not (<= X_0 0.5)))\n" + _O1,
-                 id="v1-not-on-an-input",
-                 marks=_NOT_OR_UNKNOWN_OPERATOR_ON_AN_INPUT),
+                 id="v1-not-on-an-input"),
     pytest.param(_v1_header() + _B1 + "(assert (=> X_0 0.5))\n" + _O1,
-                 id="v1-unknown-operator-on-an-input",
-                 marks=_NOT_OR_UNKNOWN_OPERATOR_ON_AN_INPUT),
+                 id="v1-unknown-operator-on-an-input"),
     pytest.param(_v1_header() + _B1 + "(assert (not (<= Y_0 0.5)))\n",
                  id="v1-not-on-an-output"),
     pytest.param(_v1_header() + _B1 + "(assert (=> Y_0 0.5))\n",
                  id="v1-unknown-operator-on-an-output"),
     pytest.param(_v2_header() + _B2 + "(assert (<= X[0,5] 0.5))\n" + _O2,
-                 id="v2-input-index-beyond-the-tensor",
-                 marks=known_bug(6, _V2_INDEX_UNCHECKED, raises=IndexError)),
+                 id="v2-input-index-beyond-the-tensor"),
     pytest.param(_V2_SQUARE + _V2_SQUARE_BOX + "(assert (<= X[0,2] 0.5))\n"
                  "(assert (>= Y[0,0] 0.875))\n",
-                 id="v2-input-index-beyond-its-axis",
-                 marks=known_bug(6, _V2_INDEX_UNCHECKED,
-                                 raises=DID_NOT_RAISE)),
+                 id="v2-input-index-beyond-its-axis"),
     pytest.param(_V2_SQUARE + _V2_SQUARE_BOX + "(assert (>= Y[0,2] 0.875))\n",
-                 id="v2-output-index-beyond-its-axis",
-                 marks=known_bug(6, _V2_INDEX_UNCHECKED,
-                                 raises=DID_NOT_RAISE)),
+                 id="v2-output-index-beyond-its-axis"),
     pytest.param(_v2_header() + _B2 + "(assert (<= Z[0,0] 0.5))\n" + _O2,
                  id="v2-undeclared-tensor"),
     pytest.param(_v2_header() + _B2 + "(assert (<= X[0,0,0] 0.5))\n" + _O2,
@@ -1405,18 +1252,6 @@ def test_comparison_of_an_input_with_an_output_is_refused(tmp_path, text):
         _load(tmp_path, text)
 
 
-_COMMENT_AFTER_AN_OUTPUT_ASSERT = known_bug(
-    6, "a 1.0 output assert followed by a trailing comment, "
-       "(assert (>= Y_0 0.875)) ; unsafe, is refused with ValueError: the "
-       "comment is not removed and the output reader meets it as an unknown "
-       "statement, so a legal file gets no verdict", raises=ValueError)
-_COMMENT_WITH_A_PARENTHESIS = known_bug(
-    6, "a 1.0 input bound followed by a trailing comment that holds a "
-       "parenthesis, (assert (<= X_0 1.0)) ; (inclusive), crashes with "
-       "IndexError: the bound is read from the text after the last '(' of "
-       "the line, which is the comment", raises=IndexError)
-
-
 @pytest.mark.parametrize("case", [
     pytest.param(_Case("1.0", "(assert (>= X_0 0.0)) ; lower bound\n"
                               "(assert (<= X_0 1.0))\n" + _O1),
@@ -1429,12 +1264,10 @@ _COMMENT_WITH_A_PARENTHESIS = known_bug(
                               "(>= Y_0 0.875)))) ; one pair\n"),
                  id="after-a-combined-assert"),
     pytest.param(_Case("1.0", _B1 + "(assert (>= Y_0 0.875)) ; unsafe\n"),
-                 id="after-an-output-assert",
-                 marks=_COMMENT_AFTER_AN_OUTPUT_ASSERT),
+                 id="after-an-output-assert"),
     pytest.param(_Case("1.0", "(assert (>= X_0 0.0))\n(assert (<= X_0 1.0)) "
                               "; (inclusive)\n" + _O1),
-                 id="with-a-parenthesis-after-an-input-bound",
-                 marks=_COMMENT_WITH_A_PARENTHESIS),
+                 id="with-a-parenthesis-after-an-input-bound"),
 ])
 def test_v1_trailing_comment_is_not_part_of_the_statement(tmp_path, case):
     """A comment runs from ``;`` to the end of the line and has no meaning
@@ -1457,14 +1290,7 @@ def test_v1_trailing_comment_is_not_part_of_the_statement(tmp_path, case):
 
 @pytest.mark.parametrize("text", [
     pytest.param(_v1_header() + _B1 + "(assert (or (<= Y_0 0.25) "
-                 "(>= Y_0 0.875)\n", id="v1",
-                 marks=known_bug(
-                     6, "a 1.0 file that ends before its last assert is "
-                        "closed is read without a message (the statement is "
-                        "merged up to the end of the file and read as far as "
-                        "it goes), where a refusal with ValueError is due: a "
-                        "file cut short is verified as the part that is left",
-                     raises=DID_NOT_RAISE)),
+                 "(>= Y_0 0.875)\n", id="v1"),
     pytest.param(_v2_header() + _B2 + f"(assert (or (<= {_Y2} 0.25) "
                  f"(>= {_Y2} 0.875)\n", id="v2"),
 ])
@@ -1490,11 +1316,11 @@ def _line(weight, bias):
 
 _E2E = {
     "v2-disequality-number-first-y=x": (
-        _CASES["v2-disequality-number-first"], (1.0, 0.0), _SPEC9),
-    "v2-disequality-y=1-x": (_CASES["v2-disequality"], (-1.0, 1.0), _SPEC9),
+        _CASES["v2-disequality-number-first"], (1.0, 0.0), None),
+    "v2-disequality-y=1-x": (_CASES["v2-disequality"], (-1.0, 1.0), None),
     "v2-disequality-y=x": (_CASES["v2-disequality"], (1.0, 0.0), None),
     "v1-upper-bound-after-input-or-y=1-x": (
-        _CASES["v1-upper-bound-after-input-or"], (-1.0, 1.0), _SPEC2),
+        _CASES["v1-upper-bound-after-input-or"], (-1.0, 1.0), None),
     "v1-input-or-y=1-x": (
         _Case("1.0", "(assert (or (and (>= X_0 0.0) (<= X_0 1.0))))\n" + _O1),
         (-1.0, 1.0), None),
@@ -1502,10 +1328,10 @@ _E2E = {
     # x >= 0.875, where y >= 1.375 lies above the row y <= 0.9375.
     "v1-mixed-and-y=x+0.5": (
         _CASES["v1-mixed-and-with-an-output-row"], (1.0, 0.5),
-        _OUTPUT_ATOM_READ_AS_INPUT),
+        None),
     # Every output is unsafe; the parse keeps y >= 0, and y = x - 2 < 0.
     "v1-output-y0-le-y0-y=x-2": (
-        _CASES["v1-output-y0-le-y0"], (1.0, -2.0), _SAME_OUTPUT_TWICE),
+        _CASES["v1-output-y0-le-y0"], (1.0, -2.0), None),
 }
 
 

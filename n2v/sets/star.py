@@ -497,6 +497,9 @@ class Star(ReachableSet):
         point of the star that satisfies them. A star with a rounding radius
         r is cut by H x <= g + |H| r: a point of the exact set that satisfies
         the rows can sit r away from its stored point (n2v.sets._rounding).
+        The outward rounding needs a bound on every predicate variable, so a
+        star whose predicate box is not finite gets its proven finite box
+        first (`with_finite_predicate_box`), which the result keeps.
 
         Args:
             H: Half-space matrix, (rows, dim), or one row of dim entries
@@ -507,8 +510,9 @@ class Star(ReachableSet):
             this star.
 
         Raises:
-            ValueError: H does not have dim columns, or g does not have one
-                entry per row of H.
+            ValueError: H does not have dim columns, g does not have one
+                entry per row of H, or the star has no proven finite
+                predicate box.
         """
         H = np.atleast_2d(np.asarray(H, dtype=np.float64))
         g = np.asarray(g, dtype=np.float64).reshape(-1, 1)
@@ -517,18 +521,23 @@ class Star(ReachableSet):
                 f"H must be a matrix with {self.dim} columns, got an array of shape {H.shape}")
         if H.shape[0] != g.shape[0]:
             raise ValueError(f"H has {H.shape[0]} rows but g has {g.shape[0]} entries")
-        if np.any(self.rounding_radius):
-            g = _add_dir(g, abs_times(H, self.rounding_radius).reshape(-1, 1), 1.0)
+        star = self
+        if not self._has_finite_predicate_box():
+            star, empty = self.with_finite_predicate_box()
+            if empty:
+                return self
+        if np.any(star.rounding_radius):
+            g = _add_dir(g, abs_times(H, star.rounding_radius).reshape(-1, 1), 1.0)
         # SOUNDNESS: these rows are rounded products; the bound is inflated
         # outward so the intersection CONTAINS the true one -- a set touching
         # the halfspace at exact margin 0 must not round into "empty" (a
         # rigorous emptiness certificate would then prove the wrong system).
-        H_alpha, g_alpha = outward_spec_rows(H, g, self.V,
-                                             self.predicate_lb, self.predicate_ub)
-        new_C = np.vstack([self.C, H_alpha])
-        new_d = np.vstack([self.d, g_alpha.reshape(-1, 1)])
-        return Star._trusted(self.V, new_C, new_d, self.predicate_lb, self.predicate_ub,
-                             rounding_radius=self.rounding_radius)
+        H_alpha, g_alpha = outward_spec_rows(H, g, star.V,
+                                             star.predicate_lb, star.predicate_ub)
+        new_C = np.vstack([star.C, H_alpha])
+        new_d = np.vstack([star.d, g_alpha.reshape(-1, 1)])
+        return Star._trusted(star.V, new_C, new_d, star.predicate_lb, star.predicate_ub,
+                             rounding_radius=star.rounding_radius)
 
     def convex_hull(self, other: 'Star') -> 'Star':
         """

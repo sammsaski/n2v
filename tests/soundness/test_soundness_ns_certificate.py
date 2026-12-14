@@ -1441,7 +1441,9 @@ def test_outward_spec_rows_keep_every_point_of_the_unsafe_region():
     (the centre term subtracted, not added), specs that touch the set at a
     corner (g is the rounded value of H y there, so the slack must be added
     to the right-hand side), with and without the predicate box handed in
-    (without it only the centre point a = 0 is promised), rows that nearly
+    (without it the rounding of ``H V'`` cannot be charged, so a row that
+    reads a predicate variable must claim nothing: a right-hand side of
+    ``+inf``), rows that nearly
     cancel at the touching point (where only the rounding of H V' over the
     predicate box covers the pulled-back row), and a star with no predicate
     variables."""
@@ -1467,8 +1469,12 @@ def test_outward_spec_rows_keep_every_point_of_the_unsafe_region():
         for with_box in (True, False):
             Ha, rhs = (outward_spec_rows(H, g, V, plb, pub) if with_box
                        else outward_spec_rows(H, g, V))
-            check = pts if with_box else [[F(0)] * nv]
-            for a in check:
+            if not with_box:
+                reads = np.any((np.abs(H) @ np.abs(V[:, 1:])) != 0.0, axis=1)
+                if not np.all(rhs[reads] == np.inf):
+                    bad.append((t, "a finite right-hand side with no box"))
+                continue
+            for a in pts:
                 hy = Hy(a)
                 for r in range(k):
                     if hy[r] <= q(g[r]):

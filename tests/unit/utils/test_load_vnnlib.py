@@ -8,8 +8,7 @@ import tempfile
 import os
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.sets import HalfSpace
-from n2v.utils.vnnlib2 import VNNLibParseError, evaluate_nonlinear
-from tests.known_bugs import known_bug
+from n2v.utils.vnnlib2 import evaluate_nonlinear
 
 
 class TestLoadVNNLib:
@@ -324,11 +323,6 @@ class TestFormatDispatch:
         assert np.asarray(group["Hg"].G).tolist() == [[-1.0]]
         assert np.asarray(group["Hg"].g).ravel().tolist() == [-0.875]
 
-    @known_bug(6, "a 1.0 file whose comment holds the text 'vnnlib-version' "
-                  "or 'declare-network' is handed to the 2.0 reader, which "
-                  "refuses it (no declare-input): the version is detected by "
-                  "searching the raw text, comments included, so a legal "
-                  "1.0 file gets no verdict", raises=VNNLibParseError)
     def test_v1_file_whose_comment_names_a_2_0_keyword_is_read_by_the_1_0_reader(
             self, tmp_path):
         """A comment has no meaning; the reader is chosen by what the file

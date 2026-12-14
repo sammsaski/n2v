@@ -49,7 +49,6 @@ import torch
 from n2v.nn.relational import verify_relational
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.vnnlib2 import evaluate_nonlinear, load_vnnlib_v2
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 # =========================================================================== #
@@ -257,14 +256,16 @@ def _q(value):
     return value if math.isinf(value) else Fraction(value)
 
 
-def _rows_hold(G, g, point):
+def _rows_hold(G, g, point, strict=None):
+    """Every row holds at the point, exactly. A row that the parse marks
+    strict (``HalfSpace.strict``) must hold strictly."""
     G = np.asarray(G, dtype=np.float64)
     g = np.asarray(g, dtype=np.float64).ravel()
     pq = [Fraction(v) for v in point]
     for i in range(G.shape[0]):
         lhs = sum((Fraction(float(G[i, j])) * pq[j]
                    for j in range(G.shape[1]) if G[i, j] != 0.0), Fraction(0))
-        if lhs > _q(g[i]):
+        if lhs > _q(g[i]) or (strict is not None and strict[i] and lhs == _q(g[i])):
             return False
     return True
 
@@ -278,7 +279,7 @@ def _in_property(prop, y):
     """``y`` in every group's union of polytopes ``G y <= g``."""
     for group in prop:
         hss = group["Hg"] if isinstance(group["Hg"], list) else [group["Hg"]]
-        if not any(_rows_hold(h.G, h.g, y) for h in hss):
+        if not any(_rows_hold(h.G, h.g, y, h.strict) for h in hss):
             return False
     return True
 
@@ -448,13 +449,6 @@ def _coupling_with_tenth(op):
         extra_x=tuple(extra))
 
 
-_RELATIONAL_STRICT = known_bug(
-    6, "a relational 2.0 spec keeps no source assertions for the witness "
-       "check: a strict comparison (on the outputs or in an input coupling) "
-       "is stored as the closed row, so the parsed region accepts a point on "
-       "the strict boundary that the text rejects")
-
-
 def _split_asserts(case):
     """The text's input-only and output-only asserts. A relational text that
     mixes the two in one assert is outside these cells (it must be refused,
@@ -488,7 +482,8 @@ def _relational_disagreements(tmp_path, case):
     for x in case.x_points():
         values = dict(zip(case.inputs, x))
         p = _in_box(parsed["lb"], parsed["ub"], x) and (
-            coupling is None or _rows_hold(coupling.G, coupling.g, x))
+            coupling is None or _rows_hold(coupling.G, coupling.g, x,
+                                           coupling.strict))
         t = text.accepts(values, asserts=ins)
         if p != t:
             out.append(("input", x, p, t))
@@ -503,16 +498,8 @@ def _relational_disagreements(tmp_path, case):
 
 @pytest.mark.parametrize("case", [
     *[pytest.param(c, id=k) for k, c in _REL.items()],
-    pytest.param(_REL_NEQ_INPUT, id="neq-on-one-input", marks=known_bug(
-        6, "registry SPEC-9 on the relational route: (!= XF c) on an input "
-           "is stored as the lower bound c, so the joint inputs below c are "
-           "left out of the region (false UNSAT)")),
-    pytest.param(_coupling_with_tenth(">="), id="coupling-ge-tenth",
-                 marks=known_bug(
-        6, "a relational coupling row with a constant that is not a binary "
-           "fraction is stored rounded to nearest with nothing moved outward: "
-           "(>= XG (+ XF 0.1)) gives xf - xg <= -fl(0.1), which leaves out "
-           "xf = 2^-60, xg = fl(0.1), a joint input the text allows")),
+    pytest.param(_REL_NEQ_INPUT, id="neq-on-one-input"),
+    pytest.param(_coupling_with_tenth(">="), id="coupling-ge-tenth"),
     pytest.param(_coupling_with_tenth("<="), id="coupling-le-tenth"),
 ])
 def test_relational_parse_keeps_every_counterexample_of_the_text(
@@ -532,8 +519,7 @@ def test_relational_parse_keeps_every_counterexample_of_the_text(
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param(c, id=k, marks=_RELATIONAL_STRICT if k.startswith("strict")
-                 else ()) for k, c in _REL.items()])
+    pytest.param(c, id=k) for k, c in _REL.items()])
 def test_relational_parse_accepts_nothing_the_text_rejects(tmp_path, case):
     """No joint input outside the text's region and no joint output outside
     its unsafe property is accepted by the parse. Catches an equality coupling
@@ -798,10 +784,6 @@ _NL3_FIRST = (_NL3_HEADER + "(assert (and (>= X[0,0] -1) (<= X[0,0] 1)))\n"
               "(assert (<= (* Y[0,0] Y[0,1]) 4))\n")
 _NL3_AXES = {"X[0,0]": (0.0,), "Y[0,0]": (-0.5, 0.5, 1.0),
              "Y[0,1]": (0.25, 0.5, 1.0), "Y[0,2]": (-0.5, 0.25, 0.5, 1.0)}
-_NOT_CHECKED = (
-    "a nonlinear 2.0 assertion is not checked for its form: _resolve_ast "
-    "accepts {what} and evaluate_ast {how}; the linear lowering refuses the "
-    "same text when this assert comes first")
 
 
 @pytest.mark.parametrize("case", [
@@ -811,23 +793,12 @@ _NOT_CHECKED = (
                      _xy(yv=(-1.0, 0.5, 1.0, 2.0))), id="binary-division"),
     pytest.param(_Nl(_NL3_FIRST + "(assert (<= Y[0,0] Y[0,1] Y[0,2]))\n",
                      _NL3_AXES, n_in=1),
-                 id="chained-comparison", marks=known_bug(
-        6, _NOT_CHECKED.format(
-            what="a comparison with three operands",
-            how="reads only the first two, so a point the text rejects is "
-                "accepted as a counterexample"))),
+                 id="chained-comparison"),
     pytest.param(_Nl(_NL3_FIRST + "(assert (<= (/ Y[0,0] Y[0,1] Y[0,2]) "
                      "1))\n", _NL3_AXES, n_in=1),
-                 id="division-of-three-operands", marks=known_bug(
-        6, _NOT_CHECKED.format(
-            what="a division with three operands",
-            how="divides the first by the second only, so a point the text "
-                "rejects is accepted as a counterexample"))),
+                 id="division-of-three-operands"),
     pytest.param(_Nl(_NL_FIRST + "(assert (<= Y[0,0]))\n", _xy()),
-                 id="comparison-with-one-operand", marks=known_bug(
-        6, _NOT_CHECKED.format(
-            what="a comparison with one operand",
-            how="crashes with IndexError on it"), raises=IndexError)),
+                 id="comparison-with-one-operand"),
 ])
 def test_nonlinear_form_is_read_exactly_or_refused(tmp_path, case):
     """A form the reference knows either raises ``ValueError`` at load or is
@@ -860,12 +831,7 @@ def test_nonlinear_form_is_read_exactly_or_refused(tmp_path, case):
     pytest.param(_NL_FIRST + "(assert ())\n", id="empty-clause"),
     pytest.param(_NL_FIRST + "(assert (=> (<= Y[0,0] 0) (<= Y[0,1] 0)))\n",
                  id="operator-outside-the-language"),
-    pytest.param(_NL_FIRST + "(assert Y[0,0])\n", id="number-as-a-formula",
-                 marks=known_bug(6, _NOT_CHECKED.format(
-                     what="a variable where a formula is due",
-                     how="takes the variable's value as true when it is not "
-                         "zero, so a malformed spec is answered"),
-                     raises=DID_NOT_RAISE)),
+    pytest.param(_NL_FIRST + "(assert Y[0,0])\n", id="number-as-a-formula"),
 ])
 def test_nonlinear_text_without_meaning_is_refused(tmp_path, text):
     """An assertion with no meaning, after a nonlinear assert (so that the
@@ -902,11 +868,7 @@ _ORDINARY = ((0.0, 0.0, 0.0, 0.0), (0.0, 0.5, 0.25, -0.5), (0.5, 1.0, 0.0, 0.0))
     pytest.param(_NL_Y3 + "(assert (<= (- Y[0,0] Y[0,1] Y[0,2]) "
                  "0.999999940395355224609375))\n",
                  ((0.0, 1.0, 2.0**-25, 2.0**-25),) + _ORDINARY,
-                 id="difference-of-three", marks=known_bug(
-        6, "evaluate_ast in float32 computes (- a b c) as a - (b + c), not "
-           "left to right as documented: at y = (1, 2^-25, 2^-25) it gives "
-           "1 - 2^-24 <= c where the checker's (1 - 2^-25) - 2^-25 is 1 > c, "
-           "so the witness check accepts a point the checker rejects")),
+                 id="difference-of-three"),
 ])
 def test_float32_check_evaluates_as_the_checker_does(tmp_path, text, points):
     """``evaluate_nonlinear(..., dtype=np.float32)`` evaluates as the VNN-COMP
@@ -960,11 +922,7 @@ _PRODUCT = "(assert (<= (* Y[0,0] Y[0,1]) 0.5))\n"
                      "(<= X[0,0] 1.5)))\n(assert (!= X[0,0] 0.5))\n"
                      "(assert (and (>= X[0,1] -2) (<= X[0,1] 2)))\n"
                      + _PRODUCT, _BOX_AXES),
-                 None, id="disequality-on-one-input", marks=known_bug(
-        6, "registry SPEC-9 on the nonlinear route: (!= X c) on an input "
-           "gives the box the lower bound c, so the inputs below c of real "
-           "counterexamples lie outside the box the runner reaches over "
-           "(false UNSAT)")),
+                 None, id="disequality-on-one-input"),
 ])
 def test_nonlinear_input_box_holds_every_counterexample_input(
         tmp_path, case, stated):
@@ -1006,7 +964,7 @@ def _witness_check(parsed, x, y):
     (box, then every group's rows, decided exactly) and, when the parse keeps
     source assertions, accepted by them in float64 and in float32, as the
     runner's final SAT gate checks them (``_keep_assertions_for_sat_checks``
-    and ``_witness_satisfies_spec``)."""
+    and ``check_witness``)."""
     if not any(_in_box(pair["lb"], pair["ub"], x)
                and _in_property(pair["prop"], y) for pair in parsed["pairs"]):
         return False

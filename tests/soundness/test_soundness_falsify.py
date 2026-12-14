@@ -2,8 +2,8 @@
 
 Component: ``n2v/utils/falsify.py``, the public ``falsify`` with its final
 check of a counterexample, the random falsifier ``_falsify_random``, the
-property readers ``_extract_halfspace_groups`` and
-``_output_satisfies_property``, and ``_detect_model_device``. The attacks
+property readers ``unsafe_groups`` and
+``in_unsafe_region``, and ``_detect_model_device``. The attacks
 (PGD, APGD, Square and their
 cascades) are tested elsewhere; here they only produce the points that the
 final check must judge.
@@ -39,13 +39,11 @@ from n2v.sets import HalfSpace, Star
 from n2v.utils import falsify
 from n2v.utils.verify_specification import verify_specification
 from tests.cell_support import pixel_box, replay_torch
-from tests.known_bugs import known_bug
 
 # a plain ``import n2v.utils.falsify`` resolves to the re-exported function
 fz = importlib.import_module("n2v.utils.falsify")
 
-# Every method name falsify accepts except the AutoAttack scaffold, which
-# needs a package that is not installed.
+# Every method name falsify accepts.
 METHODS = ["random", "pgd", "apgd", "square", "strong", "random+pgd",
            "random+pgd+apgd", "random+square", "random+apgd"]
 
@@ -138,8 +136,9 @@ def _assert_real(model, lb, ub, groups, result, cex, what):
 # the box [l0, a] x [b, u1] meets only at its corner (a, b). "rounded": a = 0.3
 # and b = 0.7 are no float32 numbers; float32(0.3) lies above 0.3 and
 # float32(0.7) below 0.7, so the float32 attacks reach the corner from outside
-# the user's box. "dyadic": the corner is exact, the output lies exactly on
-# the boundary of the closed region.
+# the user's box, and no float32 point of the box is unsafe. "dyadic": the
+# corner is exact, the output lies exactly on the boundary of the closed
+# region.
 _CORNERS = {
     "rounded": (np.array([0.0, 0.7]), np.array([0.3, 1.0])),
     "dyadic": (np.array([-1.0, -1.5]), np.array([1.25, 2.0])),
@@ -152,13 +151,21 @@ def test_a_box_that_touches_the_unsafe_region_in_one_corner(corner, method):
     """The only counterexample is the corner. Catches a final check that does
     not snap the attack's float32 point into the float64 box at either end
     (or returns the unsnapped point), and a check that reads the closed
-    region as open (strict comparison) and so misses the exact corner."""
+    region as open (strict comparison) and so misses the exact corner.
+
+    The rounded corner is a counterexample under the box rule 'input_type'
+    only, where the bounds are compared in float32. Under the default rule
+    the point that is fed must lie in the box as written, and the float32
+    model has no unsafe point there: the answer is ``(2, None)``."""
     lb, ub = _CORNERS[corner]
     a, b = ub[0], lb[1]
     model = _linear([[2.0, 0.0], [0.0, 0.5]])
     spec = ([[-1.0, 0.0], [0.0, 1.0]], [-2.0 * a, b / 2.0])
+    if corner == "rounded":
+        assert falsify(model, lb, ub, _hs(spec), method=method, seed=0,
+                       **BUDGET) == (2, None)
     result, cex = falsify(model, lb, ub, _hs(spec), method=method, seed=0,
-                          **BUDGET)
+                          box="input_type", **BUDGET)
     _assert_real(model, lb, ub, [[spec]], result, cex, f"{corner}/{method}")
     assert np.array_equal(np.asarray(cex[0], dtype=np.float64).reshape(-1),
                           np.array([a, b]))
@@ -499,10 +506,6 @@ def test_every_accepted_form_is_read_as_its_text_states_by_falsify_and_verify_sp
 # --------------------------------------------------------------------------- #
 # The size guard of the final check                                            #
 # --------------------------------------------------------------------------- #
-@known_bug(19, "falsify's final check hands back, unclipped and unchecked, "
-               "a point whose size differs from the box's (no attack returns "
-               "one today), so the last check of every witness is skipped "
-               "exactly where a point cannot be read as an input")
 def test_final_check_refuses_a_point_that_does_not_fit_the_box(monkeypatch):
     """The attack reports a point of three entries for a box of two, with a
     claimed output in the unsafe region y >= 9; y = x0 + x1 <= 2 on [0, 1]^2,

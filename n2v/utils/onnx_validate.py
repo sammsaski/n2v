@@ -20,6 +20,9 @@ rather than emit a witness that would score −150.
 import numpy as np
 import onnxruntime as ort
 
+from n2v.specs.types import in_unsafe_region
+from n2v.utils.vnnlib2 import evaluate_nonlinear
+
 # The numpy type of each floating input type an ONNX model can declare.
 _INPUT_TYPES = {'tensor(float)': np.float32, 'tensor(double)': np.float64,
                 'tensor(float16)': np.float16}
@@ -40,41 +43,49 @@ def _input_type(inp) -> type:
 
 
 def onnx_forward(onnx_path: str, x_flat) -> np.ndarray:
-    """Run ``x_flat`` (flat, in ONNX input-variable order) through the raw ONNX
-    in onnxruntime; return the output flattened. Reshapes ``x_flat`` to the
-    model's declared input shape (dynamic/batch dims coerced to 1).
+    """Run `x_flat` (flat, in ONNX input-variable order over every input
+    tensor) through the raw ONNX in onnxruntime and return the flat output
+    as float64.
 
-    For a single witness re-check. For many forwards over one model (a sampling
-    search), build a reusable session once via :func:`make_onnx_forward`."""
-    so = ort.SessionOptions()
-    so.intra_op_num_threads = 1
-    sess = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
-    inp = sess.get_inputs()[0]
-    x = np.asarray(x_flat, dtype=_input_type(inp)).reshape(_concrete_input_shape(inp))
-    out = sess.run(None, {inp.name: x})[0]
-    return np.asarray(out).reshape(-1)
+    For a single replay. For many forwards over one model (a sampling
+    search), build the session once with `make_onnx_forward`."""
+    return make_onnx_forward(onnx_path)(np.asarray(x_flat, dtype=np.float64).reshape(1, -1))[0]
 
 
 def make_onnx_forward(onnx_path: str):
-    """Build a reusable BATCHED onnxruntime forward over one model, backed by a
-    single CPU ``InferenceSession`` (the backend VNN-COMP 2026 replays against).
+    """Build a reusable batched onnxruntime forward over one model, backed by
+    a single CPU `InferenceSession` (the backend VNN-COMP 2026 replays
+    against).
 
-    The returned callable maps ``X`` of shape ``(N, d)`` (each row a flat input
+    The returned callable maps `X` of shape `(N, d)` (each row a flat input
     in ONNX input-variable order, concatenated across all input tensors) to
-    ``(N, out)`` (flat outputs concatenated across all output tensors, matching
-    the joint flat indexing the VNNLIB resolver uses). A 1-D ``(d,)`` input is
-    accepted and treated as a single row. When the model's batch dim is dynamic
-    it runs the whole batch in ONE ``sess.run`` call; otherwise it loops rows
-    over the single cached session (still far cheaper than rebuilding a session
-    per sample as :func:`onnx_forward` would)."""
+    the `(N, out)` float64 array of the flat outputs. A 1-D `(d,)` input is
+    one row. Each input tensor is fed its slice in the type the file
+    declares, and the callable's attribute `input_type` is that numpy type.
+    When the model's batch dim is dynamic the whole batch runs in one
+    `sess.run` call, otherwise the rows run one by one on the one session.
+
+    Raises:
+        ValueError: The file has several output tensors (a property's rows
+            index one output, and nothing binds its names to the file's),
+            its inputs are of different types, or of a type that is no
+            float64, float32 or float16.
+    """
     so = ort.SessionOptions()
     so.intra_op_num_threads = 1
     sess = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
     inps = sess.get_inputs()
+    outputs = [o.name for o in sess.get_outputs()]
+    if len(outputs) != 1:
+        raise ValueError(f"{onnx_path} has the output tensors {outputs}, a replay reads a file "
+                         f"with one output tensor")
     shapes = [_concrete_input_shape(i) for i in inps]
     sizes = [int(np.prod(s)) for s in shapes]
     names = [i.name for i in inps]
     types = [_input_type(i) for i in inps]
+    if len(set(types)) != 1:
+        raise ValueError(f"the inputs of {onnx_path} are of the types "
+                         f"{[t.__name__ for t in types]}, a replay reads a file with one input type")
     # True batching is available only for a single input whose leading dim is
     # dynamic (not a fixed positive int).
     can_batch = (len(inps) == 1 and len(inps[0].shape) >= 1
@@ -82,11 +93,10 @@ def make_onnx_forward(onnx_path: str):
 
     def _row(xrow):
         feeds, off = {}, 0
-        for nm, s, sz, tp in zip(names, shapes, sizes, types):
-            feeds[nm] = xrow[off:off + sz].astype(tp).reshape(s)
+        for nm, s, sz in zip(names, shapes, sizes):
+            feeds[nm] = xrow[off:off + sz].astype(types[0]).reshape(s)
             off += sz
-        outs = sess.run(None, feeds)
-        return np.concatenate([np.asarray(o, dtype=np.float64).ravel() for o in outs])
+        return np.asarray(sess.run(None, feeds)[0], dtype=np.float64).ravel()
 
     def forward(X):
         X = np.asarray(X, dtype=np.float64)
@@ -95,35 +105,86 @@ def make_onnx_forward(onnx_path: str):
         N = X.shape[0]
         if can_batch and N > 1:
             batched = X.astype(types[0]).reshape([N] + shapes[0][1:])
-            outs = sess.run(None, {names[0]: batched})
-            return np.concatenate(
-                [np.asarray(o, dtype=np.float64).reshape(N, -1) for o in outs], axis=1)
+            out = sess.run(None, {names[0]: batched})[0]
+            return np.asarray(out, dtype=np.float64).reshape(N, -1)
         return np.stack([_row(X[i]) for i in range(N)], axis=0)
 
+    forward.input_type = types[0]
     return forward
 
 
-def in_unsafe_region(y, groups, tol: float = 0.0) -> bool:
-    """AND-of-OR unsafe-region membership for output ``y`` (``G @ y <= g + tol``).
+def check_witness(forward, x, lb, ub, groups=None, *, assertions=None,
+                  input_type: type = np.float32, box: str = 'as_written'):
+    """The one test that accepts a counterexample.
 
-    ``groups`` is the ``List[List[HalfSpace]]`` produced by
-    ``_extract_halfspace_groups``: AND across groups, OR within a group, and all
-    rows of a halfspace must hold. The default tolerance is 0, the output
-    tolerance of the VNN-COMP 2026 grader; a tolerance above 0 is a named
-    argument of the caller. An empty list of groups names no region and is
-    refused.
+    The candidate is clipped into the box, written in the network's input
+    type and replayed once by `forward`, which runs the network as it was
+    given. It is accepted when the point that was fed lies in the box, the
+    output is finite and lies in the unsafe set at tolerance 0 (strict
+    rows strictly), and the kept assertions hold.
+
+    Args:
+        forward: Maps the flat input, in the input type, to the output.
+        x: The candidate, of any shape with the box's count of entries.
+        lb: The lower bounds of the input box as the property states them.
+        ub: The upper bounds.
+        groups: The unsafe set as `unsafe_groups` returns it. None for a
+            property that is stated by its assertions alone.
+        assertions: The reader's result where it kept the assertions of
+            the property text (a strict comparison, arithmetic). They are
+            evaluated at the fed point and its output in float64, and in
+            float32 too for a network whose input is not float64.
+        input_type: The numpy type of the network's input.
+        box: 'as_written': the fed point must lie in [lb, ub], and a
+            coordinate that the rounding to the input type takes out of
+            the box is moved one step of that type back in. 'input_type':
+            the bounds are rounded to the input type before the
+            comparison, which is how the VNN-COMP 2026 checker compares
+            them.
+
+    Returns:
+        `(x, y)` as flat float64 arrays for an accepted candidate, None
+        otherwise. `x` is a point of [lb, ub] whose rounding to the input
+        type is the point that was fed: the fed point itself under
+        'as_written', the clipped candidate under 'input_type'. `y` is
+        the output at the fed point.
+
+    Raises:
+        ValueError: Neither `groups` nor `assertions` is given, the
+            candidate has another count of entries than the box, or `box`
+            is another word.
     """
-    if len(groups) == 0:
-        raise ValueError("in_unsafe_region: an empty list of groups names no region")
-    y = np.asarray(y, dtype=np.float64).reshape(-1, 1)
-    for group in groups:                       # AND across groups
-        hit = False
-        for hs in group:                       # OR within a group
-            G = np.asarray(hs.G, dtype=np.float64)
-            g = np.asarray(hs.g, dtype=np.float64).reshape(-1, 1)
-            if bool(np.all(G @ y <= g + tol)):
-                hit = True
-                break
-        if not hit:
-            return False
-    return True
+    if box not in ('as_written', 'input_type'):
+        raise ValueError(f"box must be 'as_written' or 'input_type', got {box!r}")
+    if groups is None and assertions is None:
+        raise ValueError("check_witness needs groups or assertions to test the output against")
+    lb = np.asarray(lb, dtype=np.float64).reshape(-1)
+    ub = np.asarray(ub, dtype=np.float64).reshape(-1)
+    x = np.asarray(x, dtype=np.float64).reshape(-1)
+    if not x.size == lb.size == ub.size:
+        raise ValueError(f"the candidate has {x.size} entries, the box has {lb.size} and {ub.size}")
+    with np.errstate(invalid='ignore', over='ignore'):
+        x = np.clip(x, lb, ub)
+        fed = x.astype(input_type)
+        if box == 'as_written':
+            low, high = fed < lb, fed > ub
+            fed[low] = np.nextafter(fed[low], input_type(np.inf))
+            fed[high] = np.nextafter(fed[high], input_type(-np.inf))
+            inside = (fed >= lb) & (fed <= ub)
+        else:
+            inside = (fed >= lb.astype(input_type)) & (fed <= ub.astype(input_type))
+    if not np.all(inside):
+        return None       # a NaN, or no value of the input type inside the box
+    y = np.asarray(forward(fed), dtype=np.float64).reshape(-1)
+    if box == 'as_written':
+        x = fed.astype(np.float64)
+    if not np.all(np.isfinite(y)):
+        return None
+    if groups is not None and not in_unsafe_region(y, groups):
+        return None
+    if assertions is not None:
+        if not evaluate_nonlinear(assertions, x, y):
+            return None
+        if input_type is not np.float64 and not evaluate_nonlinear(assertions, x, y, dtype=np.float32):
+            return None
+    return x, y

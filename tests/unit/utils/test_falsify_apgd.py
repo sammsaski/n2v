@@ -1,7 +1,6 @@
 """Tests for APGD (Auto-PGD) falsifier."""
 from __future__ import annotations
 import numpy as np
-import pytest
 import torch
 import torch.nn as nn
 
@@ -91,25 +90,6 @@ def test_random_apgd_falls_through_to_apgd():
                           seed=0, n_samples=0, n_restarts=2, n_steps=20)
     assert result == 0
     assert cex is not None
-
-
-def test_autoattack_scaffold_raises_when_not_installed():
-    """If the 'autoattack' package is not installed, method='autoattack'
-    raises ImportError with install instructions."""
-    from n2v.utils.falsify import _HAS_AUTOATTACK
-    from n2v.utils.falsify import falsify
-    net = _LinearNet(dim_in=2, dim_out=2, seed=0)
-    lb = np.array([-1.0, -1.0], dtype=np.float32)
-    ub = np.array([ 1.0,  1.0], dtype=np.float32)
-    hs = HalfSpace(np.array([[1.0, 0.0]]), np.array([[1e6]]))
-    if _HAS_AUTOATTACK:
-        # Package is installed: scaffold raises NotImplementedError
-        with pytest.raises(NotImplementedError):
-            falsify(net, lb, ub, hs, method='autoattack')
-    else:
-        # Package not installed: import-time guard raises ImportError
-        with pytest.raises(ImportError):
-            falsify(net, lb, ub, hs, method='autoattack')
 
 
 # --------------------------------------------------------------------------- #

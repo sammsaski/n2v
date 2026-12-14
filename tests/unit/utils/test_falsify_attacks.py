@@ -1,9 +1,9 @@
 """The attacks behind ``falsify`` and their dispatch: PGD, the method names of
-``_falsify_impl`` (single attacks and cascades), the AutoAttack scaffold, and
-the promises every attack (PGD, APGD, Square) keeps alike.
+``_falsify_impl`` (single attacks and cascades), and the promises every
+attack (PGD, APGD, Square) keeps alike.
 
-Component: ``n2v/utils/falsify.py::_falsify_impl``, ``_falsify_pgd``,
-``_falsify_autoattack``, and the shared regimes of ``_falsify_apgd`` and
+Component: ``n2v/utils/falsify.py::_falsify_impl``, ``_falsify_pgd``, and
+the shared regimes of ``_falsify_apgd`` and
 ``_falsify_square`` (APGD and Square have their own files,
 ``test_falsify_apgd.py`` and ``test_falsify_square.py``).
 
@@ -39,7 +39,6 @@ import torch.nn as nn
 
 from n2v.sets import HalfSpace
 from n2v.utils import falsify
-from tests.known_bugs import known_bug
 
 # ``import n2v.utils.falsify`` resolves to the re-exported function
 fz = importlib.import_module("n2v.utils.falsify")
@@ -134,13 +133,13 @@ def _assert_is_the_top_corner(result, cex):
 # --------------------------------------------------------------------------- #
 # Budgets of the legs when nothing is found: the sampler evaluates n_samples
 # points in one batch; PGD evaluates one point per step and checks the point
-# its last step reaches, n_restarts * (n_steps + 1); APGD evaluates one point
-# per step and has no check after its last step, n_restarts * n_steps; Square
-# evaluates exactly n_iters points (the start point and clamped batches).
+# its last step reaches, n_restarts * (n_steps + 1); APGD does the same;
+# Square evaluates exactly n_iters points (the start point and clamped
+# batches).
 _N_SAMPLES, _N_RESTARTS, _N_STEPS, _N_ITERS, _BATCH = 7, 2, 3, 40, 16
 _LEG_ROWS = {"random": _N_SAMPLES,
              "pgd": _N_RESTARTS * (_N_STEPS + 1),
-             "apgd": _N_RESTARTS * _N_STEPS,
+             "apgd": _N_RESTARTS * (_N_STEPS + 1),
              "square": _N_ITERS}
 _LEGS = {"random": ["random"], "pgd": ["pgd"], "apgd": ["apgd"],
          "square": ["square"], "random+pgd": ["random", "pgd"],
@@ -285,25 +284,6 @@ def test_an_unknown_method_name_is_refused(name):
                 method=name, seed=0, n_samples=5)
 
 
-@pytest.mark.parametrize("installed, refusal", [
-    pytest.param(True, NotImplementedError, id="package-installed"),
-    pytest.param(False, ImportError, id="package-missing"),
-])
-def test_autoattack_refuses_whether_or_not_its_package_is_installed(
-        monkeypatch, installed, refusal):
-    """'autoattack' is a scaffold: with the package it refuses with
-    NotImplementedError (the loss is not wired), without it with ImportError
-    and install instructions. Both branches are reached by setting the
-    module's flag, whatever this environment has installed. Catches a
-    scaffold that answers (2, None) as if it had searched (half of this box
-    is unsafe) and swapped branches."""
-    monkeypatch.setattr(fz, "_HAS_AUTOATTACK", installed)
-    unsafe = HalfSpace(np.array([[-1.0, 0.0]]), np.array([[-0.5]]))
-    with pytest.raises(refusal):
-        falsify(_linear([[1.0, 0.0], [0.0, 1.0]], [0.0, 0.0]), np.zeros(2),
-                np.ones(2), unsafe, method="autoattack", seed=0)
-
-
 # --------------------------------------------------------------------------- #
 # Every attack                                                                  #
 # --------------------------------------------------------------------------- #
@@ -382,16 +362,8 @@ class _TwoOutputs(nn.Module):
         return torch.cat([a, -a], dim=1) if self.joint else [a, -a]
 
 
-_TWO_OUTPUTS = known_bug(
-    19, "the attacks read the model's output as one tensor, so a model with "
-        "two output tensors (load_onnx returns them as a list) makes PGD, "
-        "APGD and Square crash with AttributeError instead of searching the "
-        "joint output or refusing the model (registry VERDICT-10, found in the "
-        "sampler)", raises=AttributeError)
-
-
 @pytest.mark.parametrize("method, joint", [
-    *[pytest.param(m, False, id=f"{m}-two-output-tensors", marks=_TWO_OUTPUTS)
+    *[pytest.param(m, False, id=f"{m}-two-output-tensors")
       for m in ATTACKS],
     *[pytest.param(m, True, id=f"{m}-one-joint-output-tensor")
       for m in ATTACKS]])
@@ -423,9 +395,9 @@ def test_attack_searches_the_joint_output_of_a_model_with_two_outputs(
 
 
 # The documented defaults: PGD 10 restarts of 50 steps, each restart ending
-# with a check of the point its last step reaches; APGD 10 restarts of 50
-# steps; Square n_iters = 8000 evaluations in forwards of at most 256 rows.
-_DEFAULT_ROWS = {"pgd": 10 * (50 + 1), "apgd": 10 * 50, "square": 8000}
+# with a check of the point its last step reaches; APGD the same; Square
+# n_iters = 8000 evaluations in forwards of at most 256 rows.
+_DEFAULT_ROWS = {"pgd": 10 * (50 + 1), "apgd": 10 * (50 + 1), "square": 8000}
 
 
 @pytest.mark.parametrize("method", ATTACKS)
@@ -505,14 +477,8 @@ def test_attack_refuses_an_empty_or_misshapen_box(method):
                 batch=4)
 
 
-_INFINITE_BOUND = known_bug(
-    23, "a box with an infinite bound makes the attack's start-point sampler "
-        "raise OverflowError ('Range exceeds valid bounds') instead of a "
-        "refusal or an answer (registry VERDICT-8)", raises=OverflowError)
-
-
 @pytest.mark.parametrize("method, x0_low", [
-    *[pytest.param(m, -np.inf, id=m, marks=_INFINITE_BOUND) for m in ATTACKS],
+    *[pytest.param(m, -np.inf, id=m) for m in ATTACKS],
     *[pytest.param(m, -2.0 ** 20, id=f"{m}-wide-finite-bound")
       for m in ATTACKS]])
 def test_attack_on_an_unbounded_box_is_refused_or_answered(method, x0_low):
@@ -538,27 +504,13 @@ def test_attack_on_an_unbounded_box_is_refused_or_answered(method, x0_low):
         assert (result, cex) == (2, None)
 
 
-_NO_HALF_SPACE_CRASH = known_bug(
-    6, "a property with no half-space must be refused with ValueError "
-       "(registry VERDICT-7, after registry SPEC-12); PGD and APGD instead crash "
-       "with RuntimeError, calling backward on the constant loss of the "
-       "empty group", raises=RuntimeError)
-_NO_ROWS_CRASH = known_bug(
-    23, "PGD and APGD take the max over the rows of a half-space with a torch "
-        "reduction that fails on a half-space without rows (an AND of "
-        "nothing, met by every output) and crash with RuntimeError instead "
-        "of answering SAT or refusing the property", raises=RuntimeError)
-
-
 @pytest.mark.parametrize("method, prop, every_point_unsafe", [
-    pytest.param(m, p, e, id=f"{m}-{pid}",
-                 marks=mark if m != "square" else ())
+    pytest.param(m, p, e, id=f"{m}-{pid}")
     for m in ATTACKS
-    for pid, p, e, mark in [
-        ("no-half-space", [], False, _NO_HALF_SPACE_CRASH),
+    for pid, p, e in [
+        ("no-half-space", [], False),
         ("half-space-without-rows",
-         HalfSpace(np.zeros((0, 2)), np.zeros((0, 1))), True,
-         _NO_ROWS_CRASH)]])
+         HalfSpace(np.zeros((0, 2)), np.zeros((0, 1))), True)]])
 def test_attack_on_a_property_without_rows_is_refused_or_answered(
         method, prop, every_point_unsafe):
     """An OR of no half-space states nothing about what is unsafe: refused

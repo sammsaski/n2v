@@ -47,7 +47,6 @@ from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational
 from tests._oracles.membership import uncovered
 from tests.cell_support import replay_onnx, replay_torch, save_onnx
-from tests.known_bugs import known_bug
 
 INF = np.inf
 
@@ -455,12 +454,7 @@ class TestRelationalSoundness:
 
     @pytest.mark.parametrize("name", [
         "onnx-gemm-equal", "inequality-offset", "one-allowed-pair",
-        pytest.param("non-dyadic-equality", marks=known_bug(
-            6, "the coupled dims' predicate bounds are LP optima stored in "
-               "round to nearest with no outward pad: for 3 C == A with "
-               "A in [-1, 1] the bounds of C are fl(-1/3) > -1/3 and "
-               "fl(1/3) < 1/3, so the joint input star leaves out the "
-               "allowed pairs (-1, -1/3) and (1, 1/3)"))])
+        pytest.param("non-dyadic-equality")])
     def test_joint_input_star_holds_exactly_the_allowed_pairs(self, name):
         """``build_joint_input_star`` is the allowed set exactly: every vertex
         of the allowed polytope (box and coupling rows of the spec, in
@@ -475,7 +469,7 @@ class TestRelationalSoundness:
             _, _, (sizes, lb, ub, coupling), _, _ = _instance(name)
             spec = _spec(sizes, lb, ub, coupling, [([[1] + [0] * (
                 sizes[2] + sizes[3] - 1)], [-9])])
-        S = build_joint_input_star(spec)
+        S, _ = build_joint_input_star(spec)
         A, b = _allowed_rows(spec)
         computed = rational.star(S)
         member = rational.Membership(computed)
@@ -677,17 +671,7 @@ class TestRelationalVerdicts:
     @pytest.mark.parametrize("name", [
         "output-order", "g-own-input", "two-groups", "two-rows",
         "first-g-coordinate",
-        pytest.param("coupling-over-f-inputs", marks=known_bug(
-            6, "SPEC-13, second code path: the relational sampler draws f's "
-               "inputs from their box alone and never applies a coupling row "
-               "over f's inputs only (A0 <= A1 - 0.5), so solve_relational "
-               "answers sat with a witness outside the query")),
-        pytest.param("non-dyadic-equality", marks=known_bug(
-            6, "SPEC-13, third code path: an equality coupling with a "
-               "non-dyadic coefficient (3 C == A) sets C = fl(A / 3), which "
-               "breaks the equality in exact arithmetic, and the candidate "
-               "is not checked, so the witness is outside the query by a "
-               "rounding error"))])
+        "coupling-over-f-inputs", "non-dyadic-equality"])
     def test_falsifier_returns_only_counterexamples(self, name):
         """Every pair ``falsify_relational`` returns, and every 'sat' witness
         of ``solve_relational``, is in both boxes, keeps every coupling row
@@ -806,10 +790,6 @@ class TestRelationalVerdicts:
             assert verdict == "sat", verdict
             assert verify_relational(f, g, spec).verdict != "UNSAT"
 
-    @known_bug(5, "the relational falsifier feeds float32 tensors to the "
-                  "models, so solve_relational on a float64 torch model "
-                  "raises RuntimeError (dtype mismatch) instead of answering",
-               raises=RuntimeError)
     def test_float64_models_are_answered(self):
         """``solve_relational`` on float64 models answers like on float32
         ones: here every pair is unsafe, so 'sat' with a valid witness."""
@@ -861,9 +841,6 @@ class TestRelationalRefusals:
         with pytest.raises(expected):
             verify_relational(ident, ident, spec, method=method, **options)
 
-    @known_bug(23, "a relational spec with three networks is reached for the "
-                   "first two only and fails inside numpy (ValueError from "
-                   "matmul) instead of being refused", raises=ValueError)
     def test_spec_with_three_networks_is_refused(self):
         """The engine joins two networks; a third must be refused, not
         dropped."""
@@ -878,6 +855,21 @@ class TestRelationalRefusals:
                                           np.array([[-5.0]]))}]}
         with pytest.raises(NotImplementedError):
             verify_relational(ident, ident, spec)
+
+    def test_models_whose_output_sizes_are_not_the_declared_ones_are_refused(self):
+        """The property declares two outputs per network. f has three and g
+        has one, so the total agrees and f's third output stands where
+        ``Y_g[0]`` is read. ``Y_g[0] >= Y_f[0] + 1`` holds at every input
+        (g = x + 5, f = x), so UNSAT is wrong: ``ValueError`` from the proof
+        and from the search."""
+        f = _affine([[1], [0], [0]], [0, -100, -100])
+        g = _affine([[1]], [5])
+        spec = _spec((1, 1, 2, 2), [0, -INF], [1, INF],
+                     _equal_rows(1, [(0, 0)]), [([[1, 0, -1, 0]], [-1])])
+        for call in (lambda: verify_relational(f, g, spec),
+                     lambda: falsify_relational(f, g, spec)):
+            with pytest.raises(ValueError):
+                call()
 
     def test_dim_neither_bounded_nor_coupled_is_refused(self):
         """A joint input dim with no finite bound that the coupling does not

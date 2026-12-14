@@ -18,9 +18,9 @@ Engine — self-composition (product construction) with a prefix-aligned
 predicate join:
 
   1. Build ONE joint input Star over the coupled input (x = alpha; the
-     box gives the predicate bounds, LP-tightened against the coupling so
-     equality/inequality-coupled dims become finite; the coupling is
-     carried as the star's C/d).
+     box gives the predicate bounds, the coupling is carried as the star's
+     C/d, and an end of the box that is not finite is replaced by a proven
+     bound from the coupling).
   2. Slice the network sub-inputs x_f, x_g as sub-stars that SHARE the
      joint predicate vector and coupling.
   3. Reach f on x_f and g on x_g independently. When a network's reach is
@@ -49,77 +49,75 @@ which satisfies the joint constraints.
 """
 
 import logging
+from fractions import Fraction
 
 import numpy as np
-from scipy.optimize import linprog
+import torch
 
+from n2v.errors import UnsupportedError
+from n2v.results import ProvenEmpty
 from n2v.sets import Star
 from n2v.nn import NeuralNetwork
+from n2v.specs.types import in_unsafe_region, unsafe_groups
+from n2v.utils.model_preprocessing import model_number_type
+from n2v.utils.onnx_validate import check_witness
 from n2v.utils.verify_nonlinear import network_keeps_input_predicates
 from n2v.utils.verify_specification import verify_specification
 
 logger = logging.getLogger(__name__)
 
 
-def _tighten_predicate_box(lb, ub, G, h):
-    """Finite box enclosing {x : lb<=x<=ub (finite parts) and G x <= h}.
+def _two_networks(spec):
+    """The declarations of the two networks of a property."""
+    networks = spec['networks']
+    if len(networks) != 2:
+        raise UnsupportedError(
+            f"the two-network check reads a property of two networks, and this one declares "
+            f"{len(networks)}")
+    return networks
 
-    Coupled/unbounded dims (lb/ub = +/-inf) become finite through the
-    coupling. Raises if a dim stays unbounded (neither boxed nor coupled).
-    """
-    lb = np.asarray(lb, dtype=np.float64).flatten()
-    ub = np.asarray(ub, dtype=np.float64).flatten()
-    n = lb.size
-    plb, pub = lb.copy(), ub.copy()
-    bounds = [(lo if np.isfinite(lo) else None,
-               hi if np.isfinite(hi) else None) for lo, hi in zip(lb, ub)]
-    G = np.asarray(G, dtype=np.float64).reshape(-1, n) if np.asarray(G).size \
-        else np.zeros((0, n))
-    h = np.asarray(h, dtype=np.float64).flatten() if np.asarray(h).size \
-        else np.zeros(0)
-    A_ub = G if G.shape[0] else None
-    b_ub = h if G.shape[0] else None
-    for i in range(n):
-        if not np.isfinite(plb[i]):
-            c = np.zeros(n); c[i] = 1.0
-            r = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method='highs')
-            if r.success and np.isfinite(r.fun):
-                plb[i] = r.fun
-        if not np.isfinite(pub[i]):
-            c = np.zeros(n); c[i] = -1.0
-            r = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method='highs')
-            if r.success and np.isfinite(-r.fun):
-                pub[i] = -r.fun
-    if not (np.all(np.isfinite(plb)) and np.all(np.isfinite(pub))):
-        bad = np.where(~(np.isfinite(plb) & np.isfinite(pub)))[0].tolist()
+
+def _checked_output_size(network, size: int) -> None:
+    """Refuse a model whose output size is not the declared one: its outputs
+    would be read at the places of another network."""
+    if size != network['output_size']:
         raise ValueError(
-            f"joint input dims {bad} are neither bounded nor coupled to a "
-            f"bounded dim")
-    return plb, pub
+            f"the model given for network {network['name']!r} has {size} outputs and the "
+            f"property declares {network['output_size']}")
 
 
 def build_joint_input_star(spec):
-    """Joint input Star over [X_f; X_g] (x = alpha): box -> predicate
-    bounds (LP-tightened by the coupling), coupling -> C/d."""
-    lb = np.asarray(spec['lb'], dtype=np.float64).flatten()
-    ub = np.asarray(spec['ub'], dtype=np.float64).flatten()
+    """The joint input Star over [X_f; X_g], one predicate variable per
+    input entry: the box gives the predicate bounds and the coupling the
+    rows. An end of the box that is not finite is replaced by a proven bound
+    from the coupling (`Star.with_finite_predicate_box`).
+
+    Returns:
+        `(star, empty)`. `empty` is True only with a proof that no input
+        satisfies the box and the coupling, and the star is then as the
+        property states it.
+
+    Raises:
+        ValueError: An input entry is bounded neither by the box nor by the
+            coupling, or no finite bound of it could be proven.
+    """
+    lb = np.asarray(spec['lb'], dtype=np.float64).reshape(-1, 1)
+    ub = np.asarray(spec['ub'], dtype=np.float64).reshape(-1, 1)
     n = lb.size
-    coup = spec.get('input_coupling')
-    G = coup.G if coup is not None else np.zeros((0, n))
-    h = coup.g if coup is not None else np.zeros((0, 1))
-    plb, pub = _tighten_predicate_box(lb, ub, G, h)
+    coupling = spec.get('input_coupling')
+    C, d = np.zeros((0, n)), np.zeros((0, 1))
+    if coupling is not None:
+        C = np.asarray(coupling.G, dtype=np.float64).reshape(-1, n)
+        d = np.asarray(coupling.g, dtype=np.float64).reshape(-1, 1)
     V = np.hstack([np.zeros((n, 1)), np.eye(n)])            # x = alpha
-    C = np.asarray(G, dtype=np.float64).reshape(-1, n) if np.asarray(G).size \
-        else np.zeros((0, n))
-    d = np.asarray(h, dtype=np.float64).reshape(-1, 1) if np.asarray(h).size \
-        else np.zeros((0, 1))
-    return Star(V, C, d, plb.reshape(-1, 1), pub.reshape(-1, 1))
+    return Star(V, C, d, lb, ub).with_finite_predicate_box()
 
 
 def _slice_star(star, r0, r1):
     """Sub-star over rows [r0:r1) of the basis — same predicate system."""
-    return Star(star.V[r0:r1, :].copy(), star.C, star.d,
-                star.predicate_lb, star.predicate_ub)
+    return Star._trusted(star.V[r0:r1, :].copy(), star.C, star.d,
+                         star.predicate_lb, star.predicate_ub,
+                         rounding_radius=star.rounding_radius[r0:r1])
 
 
 def _prefix_matches(Y, S):
@@ -168,7 +166,8 @@ def _relational_join(Yf, Yg, S, shared_f, shared_g):
     of the joint input star ``S``. A network flagged ``shared_*`` has its
     first ``n_in`` predicates identified with ``in``; the caller must know
     its reach kept them as an aligned prefix. Every other predicate of an
-    output star is appended as that network's own."""
+    output star is appended as that network's own. The joint star keeps the
+    rounding radius of each output star for its entries."""
     n_in = S.num_generators
     for Y, shared in ((Yf, shared_f), (Yg, shared_g)):
         if shared and Y.num_generators < n_in:
@@ -200,34 +199,44 @@ def _relational_join(Yf, Yg, S, shared_f, shared_g):
     # predicate bounds: input (from S), then f_own, then g_own
     plb = np.vstack([S.predicate_lb.reshape(-1, 1), flb, glb])
     pub = np.vstack([S.predicate_ub.reshape(-1, 1), fub, gub])
-    return Star(V, C, d, plb, pub)
+    return Star._trusted(V, C, d, plb, pub, rounding_radius=np.concatenate(
+        [Yf.rounding_radius, Yg.rounding_radius]))
 
 
-def _as_single_star(reach_out, who):
-    if isinstance(reach_out, list):
-        if len(reach_out) != 1:
-            raise NotImplementedError(
-                f"relational reach expects one output star for {who}, got "
-                f"{len(reach_out)} (exact-mode splitting not yet handled)")
-        return reach_out[0]
-    return reach_out
+def _reach_star(model, network, S, method, kwargs):
+    """The one output Star of a network on its slice of the joint input
+    star, or the ProvenEmpty of the reach."""
+    start, size = network['input_offset'], network['input_size']
+    sets = NeuralNetwork(model).reach(_slice_star(S, start, start + size), method=method, **kwargs)
+    if isinstance(sets, ProvenEmpty):
+        return sets
+    if len(sets) != 1 or type(sets[0]) is not Star:
+        raise UnsupportedError(
+            f"the two-network check joins one Star per network, and the reach of "
+            f"{network['name']!r} with method={method!r} returned {len(sets)} sets. "
+            f"Use method='approx'")
+    _checked_output_size(network, sets[0].dim)
+    return sets[0]
 
 
 def relational_reach(model_f, model_g, spec, method='approx', **kwargs):
-    """Joint output Star [Y_f; Y_g] over the coupled input."""
-    S = build_joint_input_star(spec)
-    nets = spec['networks']
-    nf, ng = nets[0], nets[1]
-    xf = _slice_star(S, nf['input_offset'],
-                     nf['input_offset'] + nf['input_size'])
-    xg = _slice_star(S, ng['input_offset'],
-                     ng['input_offset'] + ng['input_size'])
-    Yf = _as_single_star(
-        NeuralNetwork(model_f).reach(
-            xf, method=method, input_shape=(nf['input_size'],), **kwargs), 'f')
-    Yg = _as_single_star(
-        NeuralNetwork(model_g).reach(
-            xg, method=method, input_shape=(ng['input_size'],), **kwargs), 'g')
+    """The joint output Star [Y_f; Y_g] over the coupled input, or a
+    ProvenEmpty where no input satisfies the box and the coupling.
+
+    Raises:
+        UnsupportedError: The property declares other than two networks, or
+            the reach of a network does not return one Star.
+        ValueError: A model's output size is not the declared one, or the
+            joint input set has no proven finite box.
+    """
+    nf, ng = _two_networks(spec)
+    S, empty = build_joint_input_star(spec)
+    if empty:
+        return ProvenEmpty()
+    Yf = _reach_star(model_f, nf, S, method, kwargs)
+    Yg = _reach_star(model_g, ng, S, method, kwargs)
+    if isinstance(Yf, ProvenEmpty) or isinstance(Yg, ProvenEmpty):
+        return ProvenEmpty()
     # Identify an output star's prefix with the input predicates only when
     # the network's kernels are known to keep it; equal bounds alone would
     # accept a star rebuilt from bounds.
@@ -245,7 +254,8 @@ def verify_relational(model_f, model_g, spec, method='approx', **kwargs):
     """Sound relational verification: UNSAT (safe) / UNKNOWN. SAT comes
     from the falsifier lane."""
     joint = relational_reach(model_f, model_g, spec, method=method, **kwargs)
-    return verify_specification([joint], spec['prop'])
+    return verify_specification(joint if isinstance(joint, ProvenEmpty) else [joint],
+                                spec['prop'])
 
 
 # ---------------------------------------------------------------------------
@@ -253,19 +263,10 @@ def verify_relational(model_f, model_g, spec, method='approx', **kwargs):
 # ---------------------------------------------------------------------------
 
 def _is_unsafe(y, prop, margin=0.0):
-    """Joint output y is in the unsafe region iff every property group is
-    hit (AND across groups); a group is hit iff any of its HalfSpaces
-    holds (OR within a group) — matching verify_specification. ``margin``
-    requires the point to be strictly inside (G y <= g - margin), so a
-    reported counterexample is a genuine violation rather than a boundary
-    artifact (the parser lowers strict ``<`` to closed ``<=``)."""
-    y = np.asarray(y, dtype=np.float64).reshape(-1, 1)
-    for grp in prop:
-        Hg = grp['Hg']
-        hss = Hg if isinstance(Hg, list) else [Hg]
-        if not any(bool(np.all(hs.G @ y <= hs.g - margin)) for hs in hss):
-            return False
-    return True
+    """Whether the joint output y is in the unsafe set of the property.
+    ``margin`` requires the point to be inside by that much
+    (G y <= g - margin)."""
+    return in_unsafe_region(y, unsafe_groups(prop), tol=-margin)
 
 
 def _sample_coupled(spec, plb, pub, rng):
@@ -297,36 +298,102 @@ def _sample_coupled(spec, plb, pub, rng):
     return x
 
 
+def _coupling_holds(coupling, x) -> bool:
+    """Whether the point satisfies every coupling row (a strict row
+    strictly), decided in exact arithmetic."""
+    if coupling is None:
+        return True
+    point = [Fraction(float(v)) for v in x]
+    for row, bound, strict in zip(coupling.G, coupling.g.ravel(), coupling.strict):
+        total = sum(Fraction(float(c)) * p for c, p in zip(row, point) if c != 0.0)
+        if total > Fraction(float(bound)) or (strict and total == Fraction(float(bound))):
+            return False
+    return True
+
+
+def _fed_shape(model, network):
+    """The shape in which one input of a network is fed to its model: the
+    shape an ONNX file declares, an open axis as 1, else one row.
+
+    Raises:
+        ValueError: The file declares another number of entries than the
+            property.
+    """
+    size = network['input_size']
+    declared = getattr(model, 'meta', {}).get('onnx_input_shape')
+    if declared is None:
+        return (1, size)
+    shape = tuple(1 if d is None else int(d) for d in declared)
+    if int(np.prod(shape)) != size:
+        raise ValueError(
+            f"the model given for network {network['name']!r} declares the input "
+            f"{tuple(declared)} and the property declares {size} entries")
+    return shape
+
+
 def falsify_relational(model_f, model_g, spec, n_samples=500, seed=42,
-                       margin=1e-6):
-    """Search for a coupled input whose joint output is strictly unsafe
-    (by ``margin``). Returns (x_joint, y_joint) on success, else None."""
-    import torch
-    S = build_joint_input_star(spec)
+                       margin=1e-6, box='as_written'):
+    """Search for a joint input of the query whose joint output is unsafe
+    by `margin`.
+
+    A candidate is drawn from the box and the coupling and run through the
+    two models in their own number type. It is returned only when
+    `check_witness` accepts it under the box rule `box` and the point that
+    was fed satisfies every coupling row in exact arithmetic. Returns
+    `(x_joint, y_joint)`, else None.
+
+    Raises:
+        UnsupportedError: The property declares other than two networks, or
+            the two models run in different number types.
+        ValueError: A model's input or output size is not the declared one,
+            or the joint input set has no proven finite box.
+    """
+    net_f, net_g = _two_networks(spec)
+    S, empty = build_joint_input_star(spec)
+    if empty:
+        return None
     plb = S.predicate_lb.flatten()
     pub = S.predicate_ub.flatten()
-    nf = spec['networks'][0]['input_size']
-    ng = spec['networks'][1]['input_size']
+    nf, ng = net_f['input_size'], net_g['input_size']
+    dtype = model_number_type(model_f)
+    if model_number_type(model_g) != dtype:
+        raise UnsupportedError(
+            f"falsify_relational needs two models of one number type, got {dtype} "
+            f"and {model_number_type(model_g)}")
+    np_type = torch.zeros((), dtype=dtype).numpy().dtype.type
+    groups = unsafe_groups(spec['prop'])
+    kept = spec if spec.get('assertions') is not None else None
+    coupling = spec.get('input_coupling')
+
+    shape_f, shape_g = _fed_shape(model_f, net_f), _fed_shape(model_g, net_g)
+
+    def forward(fed):
+        with torch.no_grad():
+            yf = model_f(torch.as_tensor(fed[:nf], dtype=dtype).reshape(shape_f))
+            yg = model_g(torch.as_tensor(fed[nf:nf + ng], dtype=dtype).reshape(shape_g))
+        _checked_output_size(net_f, yf.numel())
+        _checked_output_size(net_g, yg.numel())
+        return np.concatenate([yf.numpy().ravel(), yg.numpy().ravel()])
+
     rng = np.random.default_rng(seed)
     for _ in range(n_samples):
         x = _sample_coupled(spec, plb, pub, rng)
-        with torch.no_grad():
-            yf = model_f(torch.tensor(x[:nf], dtype=torch.float32)
-                         .reshape(1, nf)).numpy().flatten()
-            yg = model_g(torch.tensor(x[nf:nf + ng], dtype=torch.float32)
-                         .reshape(1, ng)).numpy().flatten()
-        y = np.concatenate([yf, yg])
-        if _is_unsafe(y, spec['prop'], margin=margin):
-            return x, y
+        if not _is_unsafe(forward(x.astype(np_type)), spec['prop'], margin=margin):
+            continue
+        checked = check_witness(forward, x, spec['lb'], spec['ub'], groups,
+                                assertions=kept, input_type=np_type, box=box)
+        if checked is not None and _coupling_holds(coupling, checked[0].astype(np_type)):
+            return checked
     return None
 
 
 def solve_relational(model_f, model_g, spec, method='approx',
-                     n_rand=500, seed=42, **kwargs):
+                     n_rand=500, seed=42, box='as_written', **kwargs):
     """Full relational verdict: falsify (SAT) then sound reach
-    (UNSAT/UNKNOWN). Returns (verdict, counterexample_or_None)."""
+    (UNSAT/UNKNOWN). Returns (verdict, counterexample_or_None). `box` is
+    the box rule of `check_witness` for the counterexample."""
     cex = falsify_relational(model_f, model_g, spec,
-                             n_samples=n_rand, seed=seed)
+                             n_samples=n_rand, seed=seed, box=box)
     if cex is not None:
         return 'sat', cex
     res = verify_relational(model_f, model_g, spec, method=method, **kwargs)

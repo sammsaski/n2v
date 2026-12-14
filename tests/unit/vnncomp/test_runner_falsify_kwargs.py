@@ -198,6 +198,7 @@ def test_falsify_receives_its_region_and_the_configured_budget_only(
         assert call["lb"].tolist() == lb and call["ub"].tolist() == ub
         assert call["kwargs"] == {"method": "random+square",
                                   "n_samples": per_region, "seed": 42,
+                                  "box": "input_type",
                                   "n_iters": 7, "p_init": 0.2}
 
 

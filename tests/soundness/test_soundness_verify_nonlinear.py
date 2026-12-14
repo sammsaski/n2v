@@ -60,7 +60,6 @@ from n2v.utils.verify_nonlinear import (
 from tests._oracles import rational
 from tests._oracles.membership import LP_TOL, distance
 from tests.cell_support import replay_onnx, save_onnx
-from tests.known_bugs import known_bug
 
 
 # --------------------------------------------------------------------------- #
@@ -937,11 +936,11 @@ def test_the_runner_proves_a_relation_only_the_shared_model_decides(tmp_path, ru
 # --------------------------------------------------------------------------- #
 def test_a_comparison_inside_arithmetic_is_refused(tmp_path):
     """``(+ (>= Y[0] 1.0) 2.0)`` mixes a comparison into arithmetic; the
-    parser keeps it as written and the verifier must refuse it with
-    ``ValueError`` rather than evaluate a truth value as a number."""
+    reader or the verifier must refuse it with ``ValueError`` rather than
+    evaluate a truth value as a number."""
     text = _text(_X_BOX, 8, _X_SQUARE, "(>= (+ (>= Y[0] 1.0) 2.0) 0.0)")
-    spec = _load(tmp_path, text)
     with pytest.raises(ValueError):
+        spec = _load(tmp_path, text)
         verify_nonlinear_reach([_output_star()], _input_star(spec), spec)
 
 
@@ -957,10 +956,6 @@ def test_an_assertion_that_is_not_a_comparison_or_connective_is_refused():
         verify_nonlinear_reach([_output_star()], iset, spec)
 
 
-@known_bug(23, "verify_nonlinear_reach reads a spec output index beyond the "
-               "reach set's dimension with a raw array index and crashes with "
-               "IndexError instead of refusing the mismatched spec with ValueError",
-           raises=IndexError)
 def test_a_spec_reading_an_output_the_reach_set_does_not_have_is_refused(tmp_path):
     """The text declares 9 outputs and reads Y[8]; the reach set has 8
     entries. A spec whose shape does not fit the sets is an input that cannot
@@ -972,12 +967,8 @@ def test_a_spec_reading_an_output_the_reach_set_does_not_have_is_refused(tmp_pat
 
 
 # --------------------------------------------------------------------------- #
-# Defects of today's library                                                    #
+# The reading of a division, and rounding                                       #
 # --------------------------------------------------------------------------- #
-@known_bug(6, "verify_nonlinear_reach evaluates '/' on its first two operands "
-              "only, while '+', '-' and '*' are n-ary left to right: "
-              "(/ Y0 0.5 0.5) >= 3 is read as Y0 / 0.5 >= 3 and answered UNSAT "
-              "although Y0 = 1 gives (1 / 0.5) / 0.5 = 4")
 def test_a_division_with_more_than_two_operands_is_read_left_to_right_or_refused(tmp_path):
     """The parser keeps every operand of ``(/ Y[0] 0.5 0.5)``; read left to
     right like the n-ary ``-`` the verifier implements, it is 4 Y0, which
@@ -999,11 +990,6 @@ def _three_output_text(assertion):
     return _text([(0.0, 1.0)], 3, "(>= (* X[0] X[0]) 0.0)", assertion)
 
 
-@known_bug(6, "verify_nonlinear_reach sums the interval of an affine output in "
-              "round to nearest and takes the reciprocal of the computed lower "
-              "end: a denominator whose exact range starts at 0 is computed as "
-              "starting at 2^-54, so (>= (/ 1.0 Y0) 2^60) is answered UNSAT "
-              "although every y in (0, 2^-60] is reachable")
 def test_a_denominator_whose_exact_range_starts_at_zero_is_not_decided_by_rounding(tmp_path):
     """Y0 = 1 + 2^-54 a0 + (1 - 2^-53) a1 + 2^-54 a2 over [-1, 1]^3 (dyadic,
     exact minimum 0). At a = (-1, -1 + d, -1) with d = 2^-61 / (1 - 2^-53),
@@ -1021,11 +1007,6 @@ def test_a_denominator_whose_exact_range_starts_at_zero_is_not_decided_by_roundi
     assert verify_nonlinear_reach([star], _input_star(spec), spec) != "UNSAT"
 
 
-@known_bug(6, "verify_nonlinear_reach multiplies interval ends in round to "
-              "nearest and its outward margin is relative to the final "
-              "interval: the product of three outputs 384 + 2^-45 a_i is "
-              "computed as exactly 384^3, and (>= (* Y0 Y1 Y2) K) with K the "
-              "largest float below the exact maximum is answered UNSAT")
 def test_a_product_compared_with_the_float_below_its_exact_maximum_is_not_unsat(tmp_path):
     """Y_i = 384 + 2^-45 a_i (dyadic): the interval of each rounds to the
     point 384, the product to 384^3, while the exact maximum
@@ -1064,10 +1045,73 @@ def test_an_affine_output_at_its_exact_maximum_is_kept_by_the_rounding_margin(tm
     assert verify_nonlinear_reach([star], _input_star(spec), spec) != "UNSAT"
 
 
-@known_bug(5, "falsify_nonlinear's default forward casts the candidates to "
-              "float32 and calls the model on them, so a float64 torch model "
-              "raises RuntimeError (mat1 and mat2 must have the same dtype) "
-              "instead of answering", raises=RuntimeError)
+# name: (rows of the output star over one variable in [-1, 1], the left side,
+#        a threshold a reached output meets, that output, a threshold that no
+#        output meets)
+_ROUNDED_FORMS = {
+    "sum-with-a-small-number": (
+        [[2.0 ** 40, 2.0 ** -30]],
+        f"(- (+ Y[0] {_lit(2.0 ** -14)}) Y[0])",
+        2.0 ** -15, [Fraction(2) ** 40], 1.0),
+    "sum-of-two-coefficients": (
+        [[0.0, 2.0 ** 40], [1.0, 2.0 ** -14]],
+        "(- (+ Y[0] Y[1]) Y[0])",
+        1 + 2.0 ** -15, [Fraction(2) ** 40, 1 + Fraction(1, 2 ** 14)], 2.0),
+    "division-by-a-constant": (
+        [[67108865.0, 2.0 ** -40], [22369621.666666664, 0.0]],
+        "(- (/ Y[0] 3.0) Y[1])",
+        2.0 ** -29, [Fraction(67108865), Fraction(22369621.666666664)], 1.0),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_ROUNDED_FORMS))
+def test_an_affine_value_is_not_decided_by_the_rounding_of_its_coefficients(tmp_path, name):
+    """The left side is affine in the one predicate variable, and float64
+    rounds a coefficient of it on the way: 2^40 + 2^-14 is stored as 2^40,
+    and a third of 67108865 is not a float. With the lost part left out, the
+    left side is computed below the threshold that a reached output meets.
+
+    Setup: the same sets prove the far threshold unreachable, so UNKNOWN is
+    not the answer of a set the function does not read."""
+    rows, left, met, reached, far = _ROUNDED_FORMS[name]
+    star = Star(V=np.array(rows), predicate_lb=-np.ones(1), predicate_ub=np.ones(1))
+
+    def spec_for(threshold, label):
+        text = _text([(0.0, 1.0)], len(rows), "(>= (* X[0] X[0]) 0.0)",
+                     f"(>= {left} {_lit(threshold)})")
+        return text, _load(tmp_path, text, label)
+
+    text, spec = spec_for(met, "met")
+    _, far_spec = spec_for(far, "far")
+    if not _holds(text, [0], reached):
+        pytest.fail("setup: the reached output does not satisfy the text")
+    if verify_nonlinear_reach([star], _input_star(far_spec), far_spec) != "UNSAT":
+        pytest.fail("setup: the far threshold is not proved unreachable")
+    assert verify_nonlinear_reach([star], _input_star(spec), spec) != "UNSAT"
+
+
+def test_the_rounding_radius_of_a_reach_set_is_read(tmp_path):
+    """y = 2^60 x + 0.5 at x = 1 is 2^60 + 0.5, which float64 stores as
+    2^60. The star of the affine map carries that loss as its rounding
+    radius, and ``(>= (- Y[0] 2^60) 0.25)`` holds at the exact output.
+
+    Setup: the same sets prove the threshold 2^30 unreachable."""
+    def spec_for(threshold, label):
+        text = _text([(1.0, 1.0)], 1, "(>= (* X[0] X[0]) 0.0)",
+                     f"(>= (- Y[0] {_lit(2.0 ** 60)}) {_lit(threshold)})")
+        return text, _load(tmp_path, text, label)
+
+    text, spec = spec_for(0.25, "met")
+    _, far_spec = spec_for(2.0 ** 30, "far")
+    input_set = _input_star(spec)
+    star = input_set.affine_map(np.array([[2.0 ** 60]]), np.array([0.5]))
+    if not _holds(text, [1], [Fraction(2) ** 60 + Fraction(1, 2)]):
+        pytest.fail("setup: the exact output does not satisfy the text")
+    if verify_nonlinear_reach([star], input_set, far_spec) != "UNSAT":
+        pytest.fail("setup: the far threshold is not proved unreachable")
+    assert verify_nonlinear_reach([star], input_set, spec) != "UNSAT"
+
+
 def test_falsify_answers_on_a_float64_model():
     """y = 2 x on [1, 2] as a float64 Linear; (* Y Y) >= 12.25 holds at the
     corner x = 2 (y = 4, 16 >= 12.25). The falsifier must answer, and the

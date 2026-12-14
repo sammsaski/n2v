@@ -17,7 +17,7 @@ from n2v.nn.reach import (
 )
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.utils.model_loader import load_onnx
-from n2v.utils.model_preprocessing import refuse_training_mode
+from n2v.utils.model_preprocessing import model_number_type, refuse_training_mode
 
 
 class NeuralNetwork:
@@ -168,8 +168,7 @@ class NeuralNetwork:
     def _validate_input_size(self, input_size: tuple) -> None:
         """Validate input size by running a forward pass on zeros of the
         model's own floating type."""
-        dtype = next((t.dtype for t in itertools.chain(self.model.parameters(), self.model.buffers())
-                      if t.is_floating_point()), torch.float32)   # in the model's own order
+        dtype = model_number_type(self.model)
         try:
             with torch.no_grad():
                 output = self.model(torch.zeros(1, *input_size, dtype=dtype))

@@ -140,8 +140,11 @@ class TestIsomorphic:
             G[0, i], G[0, 2 + i] = 1.0, -1.0   # y_fi - y_gi <= -0.05
             G[1, 2 + i], G[1, i] = 1.0, -1.0   # y_gi - y_fi <= -0.05
             rows_got = {tuple(r) for r in np.hstack([hs.G, hs.g]).tolist()}
-            rows_exp = {tuple(list(G[0]) + [-0.05]),
-                        tuple(list(G[1]) + [-0.05])}
+            # -1/20 is no float64 and the nearest one lies below it, so the
+            # stored right-hand side is the next float64 above.
+            rhs = np.nextafter(-0.05, 0.0)
+            rows_exp = {tuple(list(G[0]) + [rhs]),
+                        tuple(list(G[1]) + [rhs])}
             assert rows_got == rows_exp
 
 

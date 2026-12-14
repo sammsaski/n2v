@@ -59,6 +59,7 @@ MOVES = {
     "n2v.errors": "errors",
     "n2v.profiling": "_profiling",
     "n2v.results": "results",
+    "n2v.specs": "specs",
     "n2v.utils": "top",                       # the legacy facade; lazy forwards after step 24
     "n2v.utils.lpsolver": "_numerics",
     "n2v.utils.lpsolver_gpu": "_numerics",
@@ -136,8 +137,6 @@ ALLOWLIST = [
      "_check_ceil_mode_divisor shared with the AvgPool kernel; becomes a public helper of the layer registry", "step 23"),
     ("private", "n2v.utils.verify_nonlinear", "n2v.utils.vnnlib2", "eager",
      "_COMPARE, the 2.0 parser's relational-operator table, shared with the nonlinear verifier; becomes part of specs/_expressions.py", "step 10"),
-    ("private", "vnncomp/vnncomp_runner.py", "n2v.utils.falsify", "eager",
-     "_extract_halfspace_groups used by the runner; replaced by Spec.to_polytope()", "step 20"),
 ]
 
 # Cross-package import cycles that exist today at runtime, each given by

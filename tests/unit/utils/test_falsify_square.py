@@ -5,7 +5,7 @@ and the 'strong' ensemble (random -> APGD -> Square).
 The Square attack is a random-search falsifier that needs no gradients, so it
 attacks models where PGD/APGD fail because gradients vanish (e.g. Sign/binarized
 activations). Every SAT it returns is verified against the canonical
-``_output_satisfies_property`` check, so a SAT result is always sound.
+``in_unsafe_region`` check, so a SAT result is always sound.
 """
 
 from fractions import Fraction
@@ -20,10 +20,9 @@ from n2v.utils.falsify import (
     METHODS,
     _build_group_arrays,
     _batch_total_margin,
-    _extract_halfspace_groups,
-    _output_satisfies_property,
 )
 from n2v.sets import HalfSpace
+from n2v.specs import in_unsafe_region, unsafe_groups
 
 
 class _SignNet(nn.Module):
@@ -57,18 +56,18 @@ class _Recorder(nn.Module):
 
 class TestBatchTotalMargin:
     """The batched margin proxy must agree in sign with the canonical
-    ``_output_satisfies_property`` check — the soundness-critical invariant
+    ``in_unsafe_region`` check — the soundness-critical invariant
     (margin <= 0  iff  the point is in the unsafe region). Both are checked
     against the reading of the property written by hand beside each point
     (repaired 2026-11-18: the two n2v helpers were only compared with each
     other, which passes when both read the property the same wrong way)."""
 
     def _check_agreement(self, prop, outs, unsafe):
-        groups = _extract_halfspace_groups(prop)
+        groups = unsafe_groups(prop)
         garr = _build_group_arrays(groups)
         margins = _batch_total_margin(np.asarray(outs, dtype=np.float32), garr)
         for y, m, expected in zip(outs, margins, unsafe):
-            canonical = _output_satisfies_property(np.asarray(y, dtype=np.float32), groups)
+            canonical = in_unsafe_region(np.asarray(y, dtype=np.float32), groups)
             assert canonical == expected, (
                 f"canonical check reads y={y} as unsafe={canonical}, the property says {expected}")
             assert (m <= 0) == expected, (

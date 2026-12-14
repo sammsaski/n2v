@@ -6,7 +6,6 @@ import pytest
 import numpy as np
 from n2v.utils.verify_specification import verify_specification
 from n2v.sets import Star, Box, HalfSpace
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 class TestVerifySpecificationBasic:
@@ -552,22 +551,10 @@ class TestVerifySpecificationRefusals:
 
     @pytest.mark.parametrize("prop", [
         pytest.param(lambda hs: {"G": hs.G, "g": hs.g},
-                     marks=known_bug(23, "a property dict without 'Hg' crashes "
-                                         "with KeyError instead of a refusal",
-                                     raises=KeyError),
                      id="a-dict-without-Hg"),
         pytest.param(lambda hs: [1.0, 2.0],
-                     marks=known_bug(23, "a list of items that are not "
-                                         "half-spaces is taken as one OR group "
-                                         "and crashes with AttributeError when "
-                                         "the first item is checked",
-                                     raises=AttributeError),
                      id="a-list-of-numbers"),
         pytest.param(lambda hs: [hs, {"Hg": hs}],
-                     marks=known_bug(6, "a list that holds a HalfSpace and then "
-                                        "a dict is taken as one OR group and "
-                                        "answered (UNKNOWN here) instead of "
-                                        "refused", raises=DID_NOT_RAISE),
                      id="a-halfspace-then-a-dict"),
     ])
     def test_a_malformed_property_is_refused(self, prop):
@@ -585,9 +572,6 @@ class TestVerifySpecificationRefusals:
             raise
         pytest.fail("DID NOT RAISE a refusal")
 
-    @known_bug(6, "a half-space with NaN in G or g is accepted and answered "
-                  "(UNKNOWN on a Star and on a Box) instead of refused; NaN "
-                  "states no region", raises=DID_NOT_RAISE)
     def test_a_property_with_a_nan_is_refused(self):
         """NaN in a threshold: no comparison with it holds, so the property
         states no unsafe region and cannot be read. A refusal at

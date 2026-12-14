@@ -1016,12 +1016,12 @@ def test_falsify_output_check_is_zero_tolerance():
     boundary is out, for a zero and a nonzero bound and for a row whose
     coefficient is not 1. Catches any positive tolerance (the old +1e-8, a
     +1e-9 or a +1e-12) and a strict comparison."""
-    from n2v.utils.falsify import _output_satisfies_property
+    from n2v.specs import in_unsafe_region
     hs = HalfSpace(np.array([[1.0]]), np.array([[0.0]]))    # unsafe: y <= 0
-    assert _output_satisfies_property(np.array([[0.0]]), [[hs]])
-    assert _output_satisfies_property(np.array([[-1e-12]]), [[hs]])
-    assert not _output_satisfies_property(np.array([[5e-9]]), [[hs]])
-    assert not _output_satisfies_property(
+    assert in_unsafe_region(np.array([[0.0]]), [[hs]])
+    assert in_unsafe_region(np.array([[-1e-12]]), [[hs]])
+    assert not in_unsafe_region(np.array([[5e-9]]), [[hs]])
+    assert not in_unsafe_region(
         np.array([[np.nextafter(0.0, 1.0)]]), [[hs]])
     # unsafe: y <= 0.3, and -2 y <= -0.6 (y >= 0.3); 2 * 0.3 is exact
     if -2.0 * 0.3 != -0.6:
@@ -1030,8 +1030,8 @@ def test_falsify_output_check_is_zero_tolerance():
     down = HalfSpace(np.array([[-2.0]]), np.array([[-0.6]]))
     for row, past in ((up, np.nextafter(0.3, 1.0)),
                       (down, np.nextafter(0.3, 0.0))):
-        assert _output_satisfies_property(np.array([[0.3]]), [[row]])
-        assert not _output_satisfies_property(np.array([[past]]), [[row]])
+        assert in_unsafe_region(np.array([[0.3]]), [[row]])
+        assert not in_unsafe_region(np.array([[past]]), [[row]])
 
 
 # ---------------------------------------------------------------------------

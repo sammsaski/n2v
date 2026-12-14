@@ -2,7 +2,9 @@
 What a run returns.
 
 LayerRecord and RunRecord are the record of one reach run; ReachResult is
-what `n2v.reach` returns for the sound methods.
+what `n2v.reach` returns for the sound methods. VerifyResult, with its
+Counterexample and one Stage per method, is what `n2v.verify` and
+`n2v.falsify` return, and SupportReport what `n2v.check_support` returns.
 """
 
 from collections.abc import Sequence
@@ -88,6 +90,17 @@ class RunRecord:
         return '\n'.join(line for line in lines + [self.result] if line)
 
 
+class ProvenEmpty(list):
+    """The reach sets of an input set that has no point.
+
+    The walk drops a set only with a proof that it has no point. Where it
+    ends with no set, `reach_pytorch_model` and `NeuralNetwork.reach`
+    return this empty list in place of a bare one. `verify_specification`
+    answers UNSAT for it and refuses a bare empty list, which carries no
+    proof.
+    """
+
+
 class ReachResult(Sequence):
     """
     The sets of a sound reach run: their union holds every output of the
@@ -168,3 +181,95 @@ class ReachResult(Sequence):
         lows = [np.asarray(lb, dtype=np.float64).reshape(-1) for lb, _ in pairs]
         highs = [np.asarray(ub, dtype=np.float64).reshape(-1) for _, ub in pairs]
         return np.min(lows, axis=0), np.max(highs, axis=0)
+
+
+@dataclass(frozen=True, eq=False)
+class Counterexample:
+    """An input of a property's region whose output is unsafe.
+
+    Attributes:
+        x: The input, flat, in the row-major order of the model's input.
+        y: The output of the model at `x`, flat, as the model computed it
+            in its own number type at batch size 1.
+        region: The index of the input region `x` lies in; 0 for a property
+            with one region.
+    """
+    x: np.ndarray
+    y: np.ndarray
+    region: int = 0
+
+
+@dataclass(frozen=True)
+class Stage:
+    """What one method of a `verify` call did.
+
+    Attributes:
+        method: 'falsify', 'approx' or 'exact'.
+        outcome: 'SAT', 'UNSAT' or 'UNKNOWN', or 'unsupported' where the
+            method has no rule for the network or the property.
+        seconds: The time the method took.
+        note: What the outcome rests on: the regions decided, or the
+            message of the refusal.
+    """
+    method: str
+    outcome: str
+    seconds: float
+    note: str = ''
+
+
+@dataclass(frozen=True, eq=False)
+class VerifyResult:
+    """The answer of `n2v.verify` and of `n2v.falsify`.
+
+    Attributes:
+        verdict: 'SAT': the property has a counterexample, which is
+            attached. 'UNSAT': no input of any region has an unsafe output.
+            'UNKNOWN': neither was established, and `reason` says why.
+        counterexample: The counterexample of a SAT, None otherwise.
+        reason: One line: the method that decided, or why nothing did.
+        seconds: The time of the whole call, the loading of a model and of
+            a property file included.
+        stages: One record per method that ran, in order.
+    """
+    verdict: str
+    counterexample: Optional[Counterexample]
+    reason: str
+    seconds: float
+    stages: Tuple[Stage, ...] = ()
+
+    def __str__(self) -> str:
+        lines = [f"{self.verdict}: {self.reason} ({self.seconds:.2f} s)"]
+        lines += [f"  {stage.method:<8} {stage.outcome:<11} {stage.seconds:8.2f} s  {stage.note}".rstrip()
+                  for stage in self.stages]
+        return '\n'.join(lines)
+
+
+@dataclass(frozen=True)
+class SupportReport:
+    """Which rule the sound reach has for each layer of a network.
+
+    Attributes:
+        supported: Every layer has a rule of its method. It does not say
+            that a run ends in time, and a rule can still refuse the sets
+            that reach it.
+        layers: One `(reference, type, method, rule)` per layer, in the
+            order of the graph: n2v's reference of the layer (a key of
+            `layer_methods`), its type, the method asked for it, and the
+            name of the rule. The rule is None for a gap, and for a
+            function or method call that the walk answers itself.
+        gaps: One line per layer without a rule, starting with the
+            reference of the layer, with the way around it where there is
+            one.
+    """
+    supported: bool
+    layers: Tuple[Tuple[str, str, str, Optional[str]], ...]
+    gaps: Tuple[str, ...]
+
+    def __str__(self) -> str:
+        width = max([len(reference) for reference, _, _, _ in self.layers] + [3])
+        missing = {line.split(':', 1)[0] for line in self.gaps}
+        lines = [f"  {reference:<{width}}  {method:<6}  "
+                 f"{rule or ('no rule' if reference in missing else 'decided by the walk')}"
+                 for reference, _, method, rule in self.layers]
+        head = "every layer has a rule" if self.supported else f"{len(self.gaps)} layers without a rule"
+        return '\n'.join([head] + lines + list(self.gaps))

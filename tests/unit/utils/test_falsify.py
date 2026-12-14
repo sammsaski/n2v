@@ -12,7 +12,6 @@ import torch.nn as nn
 from n2v.utils import falsify
 from n2v.utils.falsify import _batch_total_margin, _build_group_arrays
 from n2v.sets import HalfSpace
-from tests.known_bugs import DID_NOT_RAISE, known_bug
 
 
 class TestFalsifyRandom:
@@ -663,20 +662,12 @@ class TestFalsifyRefusals:
             falsify(_identity(2), self._LB, self._UB, prop, seed=0,
                     n_samples=10)
 
-    @known_bug(23, "a property given as a list of groups (lists of "
-                   "HalfSpaces), the form the readers return, is taken as "
-                   "one OR group whose members are lists, and falsify "
-                   "crashes with AttributeError instead of refusing it",
-               raises=AttributeError)
     def test_property_given_as_a_list_of_groups_is_refused(self):
         """``[[hs_a, hs_b], [hs_c]]`` is not one of the accepted forms."""
         with pytest.raises((ValueError, TypeError)):
             falsify(_identity(2), self._LB, self._UB,
                     [[self._HS, self._HS], [self._HS]], seed=0, n_samples=10)
 
-    @known_bug(23, "a dict property without the key 'Hg' (for example the "
-                   "whole dict load_vnnlib returns) makes falsify crash with "
-                   "KeyError instead of refusing it", raises=KeyError)
     def test_property_dict_without_hg_is_refused(self):
         """``{'lb': ..., 'ub': ..., 'prop': ...}`` passed where its 'prop' was
         meant."""
@@ -690,10 +681,6 @@ class TestFalsifyRefusals:
         pytest.param({'Hg': []}, id="dict-with-empty-Hg"),
         pytest.param([{'Hg': []}], id="group-with-empty-Hg"),
     ])
-    @known_bug(6, "a property with no half-space (an empty list, or an "
-                  "empty 'Hg') is answered (2, None) instead of refused; "
-                  "verify_specification must refuse the same input "
-                  "(registry SPEC-12)", raises=DID_NOT_RAISE)
     def test_empty_property_is_refused(self, prop):
         """No half-space is no statement of what is unsafe (the decision of
         SPEC-12 for the verifier's reader of the same object)."""
@@ -715,10 +702,6 @@ class TestFalsifyRefusals:
             return
         assert result == (2, None)
 
-    @known_bug(23, "a box with an infinite bound makes the random "
-                   "falsifier's sampler raise OverflowError ('Range exceeds "
-                   "valid bounds') instead of a refusal or an answer",
-               raises=OverflowError)
     def test_unbounded_box_is_refused_or_answered(self):
         """x0 in [-inf, 1], x1 in [0, 1] (a VNN-LIB 2.0 input without bounds
         is read as infinite); the unsafe region y1 >= 1/2 does not need x0.
@@ -737,10 +720,6 @@ class TestFalsifyRefusals:
         else:
             assert (result, cex) == (2, None)
 
-    @known_bug(19, "falsify on a converted ONNX model with two output tensors crashes with AttributeError "
-                   "('list' object has no attribute 'detach'): the sampler calls detach() on the list of "
-                   "outputs, where a counterexample over the joint output or a refusal is due; the runner "
-                   "then answers unknown on such an instance (registry row VERDICT-10)", raises=AttributeError)
     def test_model_with_two_output_tensors_is_refused_or_answered_on_the_joint_output(self, tmp_path):
         """A = X and B = -X on the box [0, 1]^2, with the unsafe row B0 <= -1/2 on the joint output (A0, A1, B0, B1), which every input with x0 >= 1/2 meets (half of the box). Either a refusal (ValueError, NotImplementedError), or the answer SAT with an input of the box that meets the row; 64 samples miss that half with probability 2^-64."""
         from n2v.utils.model_loader import load_onnx

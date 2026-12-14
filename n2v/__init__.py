@@ -9,10 +9,16 @@ Translated from the original MATLAB NNV tool by the VeriVital research group.
 
 __version__ = "0.1.0"
 
+from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, HalfSpace, ProbabilisticBox
 from n2v.nn import NeuralNetwork, ReachConfig
 from n2v.nn.reach import reach
-from n2v.results import ReachResult
+from n2v.results import ReachResult, SupportReport, VerifyResult
+from n2v.specs import InputRegion, Spec
+from n2v.utils.falsify import FalsifyConfig
+from n2v.utils.load_vnnlib import load_vnnlib
+from n2v._api.support import check_support
+from n2v._api.verify import falsify, verify
 from n2v.probabilistic import (
     ConformalReachConfig,
     FlowReachConfig,
@@ -36,6 +42,17 @@ __all__ = [
     "Hexatope",
     "Octatope",
     "HalfSpace",
+    # Properties and verdicts
+    "verify",
+    "falsify",
+    "check_support",
+    "load_vnnlib",
+    "Spec",
+    "InputRegion",
+    "FalsifyConfig",
+    "VerifyResult",
+    "SupportReport",
+    "UnsupportedError",
     # OO reach
     "NeuralNetwork",
     "ReachConfig",

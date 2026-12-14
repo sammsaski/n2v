@@ -3,7 +3,6 @@
 import pytest
 import numpy as np
 from n2v.sets import Star, Zono, Box, HalfSpace, Hexatope, Octatope
-from tests.known_bugs import known_bug
 
 class TestHalfSpace:
     """Tests for HalfSpace."""
@@ -127,8 +126,6 @@ class TestHalfSpace:
         assert "G @ x <= g" in str_str
 
 
-
-
 class TestHalfSpaceReading:
     """HalfSpace reads exactly the region its arrays state: rows of G with
     the threshold g of the same row, over as many outputs as G has columns,
@@ -202,11 +199,6 @@ class TestHalfSpaceContainsAtTheBoundary:
         assert hs.contains(x)
         assert hs.contains(np.array([0.5, 1.0]))        # 0 <= 0.125; 1.5 = 1.5
 
-    @known_bug(15, "HalfSpace.contains adds an absolute tolerance of 1e-8 "
-                   "to g, so a point outside the half-space by less than that "
-                   "is reported inside, against its docstring 'True if G @ x "
-                   "<= g'; a witness checked with it can be one a "
-                   "zero-tolerance replay rejects")
     def test_a_point_outside_by_a_small_margin_is_outside(self):
         """y0 <= 1/2 and the point y0 = 1/2 + 2^-30 (about 9.3e-10, exactly
         representable): outside, in exact arithmetic."""

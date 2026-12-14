@@ -21,9 +21,9 @@ parsed in the format of the spec's version, its input must lie in the box at
 zero tolerance, its outputs must be the onnxruntime replay of that input, and
 the replay must violate the property, decided in exact arithmetic from the
 instance as the test wrote it down. They cover the witness writer
-(``_snap_into_box``, ``_v2_ce_meta``, ``_format_ce_v2``,
-``format_counterexample``), the sat gate (``_witness_satisfies_spec``,
-``_assertions_hold``, ``in_unsafe_region``) and the results file
+(``_v2_ce_meta``, ``_format_ce_v2``,
+``format_counterexample``), the sat gate (``check_witness`` as the runner
+calls it, ``in_unsafe_region``) and the results file
 (``write_result``), directly and through ``verify_instance``, the nonlinear
 and ViT routes and ``main``.
 """
@@ -53,6 +53,16 @@ from tests.known_bugs import known_bug  # noqa: E402
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _accepts(prop, groups, x, y):
+    """The runner's judgement of a replayed pair ``(x, y)``: ``check_witness``
+    with the competition's box rule, the box being the point itself and the
+    replay returning ``y``."""
+    x = np.asarray(x, dtype=np.float64)
+    kept = prop if prop.get("assertions") is not None else None
+    return R.check_witness(lambda fed: np.asarray(y), x, x, x, groups,
+                           assertions=kept, box='input_type') is not None
+
 
 def _v2_spec(path, inputs, outputs, asserts):
     """Write a VNNLIB 2.0 spec: ``inputs``/``outputs`` are (name, dims-string)."""
@@ -244,12 +254,12 @@ def test_strict_gate_uses_checker_float32_semantics(tmp_path):
     prop = R.load_vnnlib(_v2_spec(tmp_path / "s.vnnlib", [("X", "1, 2")],
                                   [("Y", "1, 1")],
                                   _box_asserts("X", 2) + ["(> Y[0,0] 0.1)"]))
-    groups = R._extract_halfspace_groups(prop["pairs"][0]["prop"])
+    groups = R.unsafe_groups(prop["pairs"][0]["prop"])
     x = np.array([0.5, 0.5])
     y = np.array([float(np.float32(0.1))])
     assert y[0] > 0.1                                   # float64 says unsafe
-    assert not R._witness_satisfies_spec(prop, groups, x, y)
-    assert R._witness_satisfies_spec(prop, groups, x, np.array([0.2]))
+    assert not _accepts(prop, groups, x, y)
+    assert _accepts(prop, groups, x, np.array([0.2]))
 
 
 def test_strict_input_bound_rejects_boundary_witness(tmp_path):
@@ -257,10 +267,10 @@ def test_strict_input_bound_rejects_boundary_witness(tmp_path):
         tmp_path / "s.vnnlib", [("X", "1, 2")], [("Y", "1, 1")],
         ["(> X[0,0] 0.0)", "(<= X[0,0] 1.0)"] + _box_asserts("X", 2)[2:]
         + ["(<= Y[0,0] 0.0)"]))
-    groups = R._extract_halfspace_groups(prop["pairs"][0]["prop"])
+    groups = R.unsafe_groups(prop["pairs"][0]["prop"])
     y = np.array([-1.0])
-    assert not R._witness_satisfies_spec(prop, groups, [0.0, 0.5], y)
-    assert R._witness_satisfies_spec(prop, groups, [0.25, 0.5], y)
+    assert not _accepts(prop, groups, [0.0, 0.5], y)
+    assert _accepts(prop, groups, [0.25, 0.5], y)
 
 
 # Arithmetic is evaluated by the checker in float32, one rounding per
@@ -305,7 +315,7 @@ def test_three_term_sum_checked_in_float32_is_not_sat(tmp_path, runner_env):
     res = R.verify_instance(onnx_p, spec, "sum_demo", workers=1)
     assert res["result"] == R.RESULT_UNKNOWN
     prop = R.load_vnnlib(spec)
-    groups = R._extract_halfspace_groups(prop["pairs"][0]["prop"])
+    groups = R.unsafe_groups(prop["pairs"][0]["prop"])
     assert R.in_unsafe_region(np.array(y), groups, tol=0.0)  # float64 row
     assert len(prop["assertions"]) == 5
 
@@ -324,11 +334,11 @@ def test_coefficient_checked_in_float32():
             + f"\n(assert (<= (* 0.3 Y[0,0]) {c!r}))\n")
     from n2v.utils.vnnlib2 import load_vnnlib_v2
     prop = load_vnnlib_v2("coef.vnnlib", text=text)
-    groups = R._extract_halfspace_groups(prop["prop"])
+    groups = R.unsafe_groups(prop["prop"])
     x = np.array([0.5, 0.5])
     assert R.in_unsafe_region(np.array([y]), groups, tol=0.0)
-    assert not R._witness_satisfies_spec(prop, groups, x, np.array([y]))
-    assert R._witness_satisfies_spec(prop, groups, x, np.array([1.5]))
+    assert not _accepts(prop, groups, x, np.array([y]))
+    assert _accepts(prop, groups, x, np.array([1.5]))
 
 
 def test_float32_evaluation_does_not_rely_on_numpy2_promotion():
@@ -367,6 +377,7 @@ def _vit_stubs(monkeypatch, batched_shift):
             X = np.atleast_2d(np.asarray(X, dtype=np.float64))
             y = X.sum(axis=1, keepdims=True)
             return y + batched_shift if X.shape[0] > 1 else y
+        fwd.input_type = np.float32
         return fwd
     monkeypatch.setattr(R, "make_onnx_forward", make_forward)
 
@@ -667,7 +678,7 @@ def test_nonlinear_route_writes_a_witness_the_checker_accepts(tmp_path,
                                                               runner_env):
     """``verify_nonlinear_instance`` searches and replays on onnxruntime
     (``make_onnx_forward``, one batched call over a dynamic batch dim),
-    snaps, checks ``_assertions_hold`` and writes the 2.0 witness. X [N, 2, 2]
+    snaps, checks the kept assertions and writes the 2.0 witness. X [N, 2, 2]
     flattened row-major to r, y = (r1 - r2, r0 + r3); the box makes y0 lie in
     [0.5, 1], so every point violates ``y0 * y0 >= 0.25 and y0 >= 0``.
     Catches a batched run whose rows are reshaped column-major (it computes
@@ -800,7 +811,7 @@ def test_strict_sum_true_only_in_float32_is_not_sat(tmp_path, runner_env):
 
 
 # ---------------------------------------------------------------------------
-# The ViT route snaps its batch of candidates into the float64 box
+# The ViT route writes a witness of the float64 box
 # ---------------------------------------------------------------------------
 
 def test_vit_witness_is_snapped_into_the_float64_box(monkeypatch):
@@ -821,34 +832,6 @@ def test_vit_witness_is_snapped_into_the_float64_box(monkeypatch):
     assert res["result"] == R.RESULT_SAT
     x_text, _ = _read_v1(res["counterexample"], 2, 1)
     assert [float(t) for t in x_text] == [0.1, 0.2]
-
-
-# ---------------------------------------------------------------------------
-# _snap_into_box: every coordinate onto its own float64 bound
-# ---------------------------------------------------------------------------
-
-_SNAP_LB = [0.1, -0.7, 0.30000000000000004, 2.5, -1e10, 0.0]
-_SNAP_UB = [0.1, 0.2, 0.30000000000000004, 3.75, 1e10, 0.3]
-# float32 roundings just outside, a point below, one inside, one far above
-_SNAP_X = [float(np.float32(0.1)), -0.75, float(np.float32(0.3)), 3.0, 2e10,
-           float(np.float32(0.3))]
-_SNAPPED = [0.1, -0.7, 0.30000000000000004, 3.0, 1e10, 0.3]
-
-
-@pytest.mark.parametrize("shape", [(6,), (2, 3), (3, 6)],
-                         ids=["flat", "shaped", "batch of rows"])
-def test_snap_puts_each_coordinate_on_its_own_float64_bound(shape):
-    """A flat witness, a tensor-shaped one (row-major over the box) and an
-    (N, d) batch: each coordinate is clipped to its own interval, an inside
-    value is left as it is, the result keeps the input's shape and stays
-    float64, so 0.1 and 0.30000000000000004 come back exactly. Catches a
-    snap rounded to float32, an upper or a lower side left unclipped, and a
-    batch or a shaped witness that loses its shape."""
-    rows = int(np.prod(shape)) // 6
-    x = np.array(_SNAP_X * rows).reshape(shape)
-    out = R._snap_into_box(x, _SNAP_LB, _SNAP_UB)
-    assert out.shape == x.shape and out.dtype == np.float64
-    assert out.reshape(-1).tolist() == _SNAPPED * rows
 
 
 # ---------------------------------------------------------------------------
@@ -978,10 +961,6 @@ def test_v2_witness_ignores_declarations_in_comments(tmp_path, runner_env):
     _assert_accepted(res["counterexample"], "2.0", inst, onnx_p)
 
 
-@known_bug(6, "SPEC-5: the 1.0 parser stores a strict output comparison as "
-              "the closed one and keeps no source assertion, so the runner's "
-              "sat gate accepts an output on the boundary and writes a "
-              "witness the checker rejects")
 def test_strict_output_bound_on_boundary_is_not_sat_in_a_v1_spec(tmp_path,
                                                                  runner_env):
     """The 1.0 form of ``test_strict_output_bound_on_boundary_is_not_sat``

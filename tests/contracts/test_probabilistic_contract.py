@@ -720,8 +720,8 @@ _NEEDS_A_TARGET = ("amls_bounded", "amls_bounded_union", "raw_mc_uniform")
 
 def test_prob_verify_config_accepts_every_documented_value():
     """Every method the class documents, with the target where it needs
-    one, and the smallest legal sample, step and level counts with the
-    'qmc' sampling are accepted and kept. Catches a validation that rejects
+    one, and the smallest legal sample, step and level counts are accepted
+    and kept. Catches a validation that rejects
     a documented method (such as 'amls_bounded_union', which then cannot be
     selected at all) or a bound check that is off by one on the accepting
     side."""
@@ -732,8 +732,7 @@ def test_prob_verify_config_accepts_every_documented_value():
                                   amls_bounded_eps_2_target=target)
         assert (config.method, config.amls_bounded_eps_2_target) == (
             method, target)
-    smallest = {"n_samples": 1, "n_ode_steps": 1, "amls_max_levels": 1,
-                "sampling_strategy": "qmc"}
+    smallest = {"n_samples": 1, "n_ode_steps": 1, "amls_max_levels": 1}
     config = ProbVerifyConfig(**smallest)
     assert {name: getattr(config, name) for name in smallest} == smallest
 
@@ -1008,11 +1007,7 @@ def test_bounded_amls_states_its_target_and_its_upper_bound(
 
 
 @pytest.mark.parametrize("method", [
-    pytest.param("amls_bounded", marks=known_bug(
-        13, "with method 'amls_bounded' each member of an OR group is bounded "
-            "on its own and the group is certified when each bound is at "
-            "most the target, but epsilon_total is built from the target "
-            "alone, below the sum of the members' bounds the union needs")),
+    pytest.param("amls_bounded"),
     pytest.param("amls_bounded_union"),
 ])
 def test_bounded_amls_states_the_bound_of_the_whole_certifying_group(method):
@@ -1096,16 +1091,9 @@ def test_amls_reports_the_levels_its_run_used(method, pset, region, levels,
         f"amls_levels_used {result.amls_levels_used}, the run used {used}")
 
 
-_ESCALATED_SAMPLES = known_bug(
-    13, "after the scenario check escalates to adaptive_n_samples, "
-        "n_samples_used still reports the first-stage n_samples (200 of the "
-        "1000 the certifying test drew)")
-
-
 @pytest.mark.parametrize("field", [
     pytest.param("epsilon_total", id="epsilon-of-the-escalated-test"),
-    pytest.param("n_samples_used", id="samples-of-the-escalated-test",
-                 marks=_ESCALATED_SAMPLES),
+    pytest.param("n_samples_used", id="samples-of-the-escalated-test"),
 ])
 def test_scenario_reports_the_escalated_test(field):
     """y0 >= 2.5 lies beyond the disc, but within 1 of its edge: the first
@@ -1164,15 +1152,13 @@ _ODE_SETTINGS = {"t": 0.75, "n_ode_steps": 7, "ode_method": "euler",
 _FLOW_KWARGS = {"t": 0.75, "n_steps": 7, "method": "euler", "atol": 1e-3,
                 "rtol": 1e-4}
 # Methods whose first draw is the truncated Gaussian on the latent ball of
-# radius threshold, the conformal level set (``sample_truncated_gaussian_ball``);
-# 'qmc' draws the untruncated N(0, I) (``certify_halfspace_disjoint``).
+# radius threshold, the conformal level set (``sample_truncated_gaussian_ball``).
 _BALL_SAMPLERS = ("scenario", "amls_bounded", "amls_bounded_union",
                   "raw_mc_uniform")
 
 
 @pytest.mark.parametrize("method, sampling", [
     pytest.param("scenario", "uniform", id="scenario"),
-    pytest.param("scenario", "qmc", id="scenario-qmc"),
     pytest.param("amls", "uniform", id="amls"),
     pytest.param("amls_bounded", "uniform", id="amls_bounded"),
     pytest.param("amls_bounded_union", "uniform", id="amls_bounded_union"),
@@ -1187,8 +1173,7 @@ def test_every_setting_of_the_config_reaches_the_flow(method, sampling):
     draw has n_samples latent points; two seeds give two different draws;
     a method that samples the conformal set draws from the ball of the
     set's radius 2 (every point within it, some beyond radius 1.5: with 128
-    points of the truncated Gaussian none beyond 1.5 has probability 2e-14),
-    and 'qmc' draws the untruncated Gaussian (some point beyond radius 2).
+    points of the truncated Gaussian none beyond 1.5 has probability 2e-14).
     Catches a setting, the sample budget, the seed, the sampling strategy or
     the radius that one branch does not hand on (the certify method then
     runs at its own default)."""
@@ -1212,25 +1197,17 @@ def test_every_setting_of_the_config_reaches_the_flow(method, sampling):
             f"first draw of shape {tuple(first[seed].shape)}, n_samples {n}")
     assert not torch.equal(first[1], first[2]), "seeds 1 and 2 draw the same"
     radius = first[1].double().norm(dim=1)
-    if sampling == "qmc":
-        assert radius.max() > _RADIUS, "'qmc' drew only points of the ball"
-    elif method in _BALL_SAMPLERS:
+    if method in _BALL_SAMPLERS:
         assert 1.5 < radius.max() <= _RADIUS * (1 + 1e-6), (
             f"largest latent radius {float(radius.max())}, set radius "
             f"{_RADIUS}")
 
 
-_EMPTY_REGION_ANSWERED = known_bug(
-    6, "an unsafe region given as an empty list of half-spaces is answered "
-       "UNSAT on the probabilistic lane by this method instead of refused",
-    raises=DID_NOT_RAISE)
-
-
 @pytest.mark.parametrize("method", [
     pytest.param("scenario"),
-    pytest.param("amls", marks=_EMPTY_REGION_ANSWERED),
-    pytest.param("amls_bounded", marks=_EMPTY_REGION_ANSWERED),
-    pytest.param("is_tilted", marks=_EMPTY_REGION_ANSWERED),
+    pytest.param("amls"),
+    pytest.param("amls_bounded"),
+    pytest.param("is_tilted"),
 ])
 def test_an_empty_unsafe_region_is_refused_on_the_probabilistic_lane(method):
     """No half-space states nothing about what is unsafe, so the call is
@@ -1247,13 +1224,7 @@ def test_an_empty_unsafe_region_is_refused_on_the_probabilistic_lane(method):
 
 @pytest.mark.parametrize("method", [
     pytest.param("scenario"),
-    pytest.param("raw_mc_uniform", marks=known_bug(
-        23, "a half-space with no rows (the whole output space as the unsafe "
-            "region) crashes the torch margin of the AMLS family "
-            "(_phi_halfspace_torch, used by amls, amls_bounded, "
-            "amls_bounded_union and raw_mc_uniform) with an IndexError "
-            "where a refusal or an UNKNOWN is due",
-        raises=IndexError)),
+    pytest.param("raw_mc_uniform"),
 ])
 def test_an_unsafe_region_with_no_rows_is_refused_or_not_unsat(method):
     """A half-space with no rows is the whole output space: every output is

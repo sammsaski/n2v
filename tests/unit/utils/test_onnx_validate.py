@@ -21,8 +21,8 @@ import torch.nn as nn
 from onnx import TensorProto, helper
 
 from n2v.sets import HalfSpace
-from n2v.utils.onnx_validate import (in_unsafe_region, make_onnx_forward,
-                                     onnx_forward)
+from n2v.specs import in_unsafe_region
+from n2v.utils.onnx_validate import check_witness, make_onnx_forward, onnx_forward
 
 
 @pytest.fixture(scope="module")
@@ -197,18 +197,17 @@ class TestMakeOnnxForward:
 
     @pytest.mark.parametrize("batch", [1, "N"],
                              ids=["fixed batch", "dynamic batch"])
-    def test_every_output_tensor_is_returned(self, tmp_path, batch):
+    def test_a_file_with_two_output_tensors_is_refused(self, tmp_path, batch):
         """Two outputs, the transpose Y [batch, 3, 2] and Z = -X [batch, 2, 3]:
-        each row is Y's six entries then Z's six, as the VNN-LIB resolver
-        indexes the outputs jointly. Catches a forward that keeps only the
-        first output tensor, in the row loop and in the batched call."""
-        fwd = make_onnx_forward(_transpose_net(tmp_path, batch,
-                                               negated_output=True))
-        out = fwd(_ROWS[:2])
-        assert out.shape == (2, 12)
-        for row, got in zip(_ROWS[:2], out):
-            assert got.tolist() == (_transposed(row).tolist()
-                                    + [-v for v in row])
+        a property's rows index one output and nothing binds its names to
+        the file's, so both forwards refuse the file with a ValueError that
+        names the two tensors. Catches a forward that keeps only the first
+        output tensor, or joins the two in the file's order."""
+        path = _transpose_net(tmp_path, batch, negated_output=True)
+        with pytest.raises(ValueError, match="'Y', 'Z'"):
+            make_onnx_forward(path)
+        with pytest.raises(ValueError, match="'Y', 'Z'"):
+            onnx_forward(path, _ROWS[0])
 
 
 class TestInUnsafeRegionRows:
@@ -274,3 +273,49 @@ def test_the_replay_runs_in_the_models_own_precision(tmp_path, forward, elem):
     else:
         got = make_onnx_forward(path)(np.array([x]))[0]
     assert got.tolist() == expected
+
+
+# ---------------------------------------------------------------------------
+# check_witness: the point that is fed, and the judgement of its output
+# ---------------------------------------------------------------------------
+
+def test_check_witness_feeds_a_point_of_the_box_and_judges_its_output():
+    """y = x (the forward returns what it is fed) on the box [0, 0.1] x
+    [-0.7, 0.2], whose upper corner no float32 holds: float32 rounds 0.1 and
+    0.2 up. A candidate far above the box is clipped onto each coordinate's
+    own bound. With a float64 input the corner itself is fed. With a float32
+    input the rule 'input_type' feeds the rounded corner and returns the
+    float64 corner, and the rule 'as_written' feeds the next float32 below
+    each bound, which is not in y0 >= 0.1 and is in y1 <= 0.2. Catches a clip
+    that leaves a side open, a returned point rounded to float32 under
+    'input_type', a fed point outside the box under 'as_written', and an
+    output judged with a tolerance."""
+    fed = []
+
+    def forward(x):
+        fed.append(x.copy())
+        return x.astype(np.float64)
+
+    lb, ub = [0.0, -0.7], [0.1, 0.2]
+    high = [[HalfSpace(np.array([[-1.0, 0.0]]), np.array([[-0.1]]))]]   # y0 >= 0.1
+    low = [[HalfSpace(np.array([[0.0, 1.0]]), np.array([[0.2]]))]]      # y1 <= 0.2
+    above = np.array([[5.0, 5.0]])
+    below32 = [float(np.nextafter(np.float32(v), np.float32(0.0))) for v in ub]
+
+    x, y = check_witness(forward, above, lb, ub, high, input_type=np.float64)
+    assert x.tolist() == ub and y.tolist() == ub and fed[-1].dtype == np.float64
+
+    x, y = check_witness(forward, above, lb, ub, high, box='input_type')
+    assert x.tolist() == ub and x.dtype == np.float64
+    assert fed[-1].dtype == np.float32 and fed[-1].tolist() == [float(np.float32(v)) for v in ub]
+    assert y.tolist() == [float(np.float32(v)) for v in ub]
+
+    assert check_witness(forward, above, lb, ub, high) is None
+    assert fed[-1].tolist() == below32 and below32[0] < 0.1
+    x, y = check_witness(forward, above, lb, ub, low)
+    assert x.tolist() == below32 and y.tolist() == below32
+
+    assert check_witness(forward, [-5.0, -5.0], lb, ub, high, input_type=np.float64) is None
+    assert fed[-1].tolist() == lb
+    with pytest.raises(ValueError):
+        check_witness(forward, [0.0, 0.0, 0.0], lb, ub, high)

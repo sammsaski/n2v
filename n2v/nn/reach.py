@@ -40,7 +40,7 @@ from n2v.reachability.layers._layout import entry_count
 from n2v.reachability.layers.reshape import TensorReshape
 from n2v.reachability.registry import RULES, layer_word
 from n2v.reachability.rule import NodeInputs, RuleOptions, check_relaxation
-from n2v.results import LayerRecord, ReachResult, RunRecord
+from n2v.results import LayerRecord, ProvenEmpty, ReachResult, RunRecord
 
 logger = logging.getLogger(__name__)
 
@@ -510,7 +510,7 @@ def reach_pytorch_model(
         if _empty:
             record.result = _run_result([], record)
             logger.info(record.result)
-            return []
+            return ProvenEmpty()
 
     # n2v never switches the mode of a model: a Dropout or a BatchNorm in
     # training mode is refused here, before any work.
@@ -533,7 +533,7 @@ def reach_pytorch_model(
         output_sets = _handle_graphmodule(model, [input_set], method, **kwargs)
     record.result = _run_result(output_sets, record)
     logger.info(record.result)
-    return output_sets
+    return output_sets if output_sets else ProvenEmpty()
 
 
 def trace_model(model: nn.Module) -> fx.GraphModule:
@@ -720,11 +720,22 @@ def _nodes_without_exact_rule(graph_module: fx.GraphModule, references: Dict[str
     return found
 
 
-def _resolve_layer_methods(graph_module: fx.GraphModule, references: Dict[str, Tuple[str, str]],
-                           input_set, method: str,
-                           layer_methods: Mapping[str, str]) -> Dict[str, str]:
+_SET_FAMILIES = {Star: (Star, ImageStar), ImageStar: (Star, ImageStar),
+                 Zono: (Zono, ImageZono), ImageZono: (Zono, ImageZono)}
+
+
+def set_family(set_class: type) -> Tuple[type, ...]:
+    """The classes a set of `set_class` can have on its way through a
+    network: a flat set and its image form."""
+    return _SET_FAMILIES.get(set_class, (set_class,))
+
+
+def layer_methods_and_gaps(graph_module: fx.GraphModule, references: Dict[str, Tuple[str, str]],
+                           set_class: type, method: str,
+                           layer_methods: Mapping[str, str]) -> Tuple[Dict[str, str], List[Tuple[str, str]]]:
     """
-    The method of every layer, resolved before the first layer runs.
+    The method of every layer, and the layers whose method is exact where
+    the rule is not.
 
     `method` is the method of every layer; a key of `layer_methods` that is
     a layer's reference, or else its type, replaces it. A key that is a
@@ -732,16 +743,14 @@ def _resolve_layer_methods(graph_module: fx.GraphModule, references: Dict[str, T
     is exact and whose rules for the class of the input set are all
     over-approximations is a gap, and so is a node that combines computed
     sets where its exact rule cannot answer them (_nodes_without_exact_rule).
-    Every gap is refused at once, with the line of `layer_methods` that
-    accepts the over-approximation there.
 
     Returns:
-        The method of each layer, by the name of its graph node.
+        The method of each layer, by the name of its graph node, and the
+        gaps as `(reference, type)`.
 
     Raises:
         ValueError: A key of `layer_methods` that is no reference of a layer
             of this network and no layer type.
-        UnsupportedError: A layer with no rule of its method.
     """
     known = {reference for reference, _ in references.values()} | {
         word for _, word in references.values()} | {word for word, _, _ in RULES}
@@ -751,9 +760,7 @@ def _resolve_layer_methods(graph_module: fx.GraphModule, references: Dict[str, T
             f"layer_methods names {', '.join(repr(key) for key in unknown)}, which is no "
             f"layer reference of this network and no layer type; its layers are "
             f"{', '.join(reference for reference, _ in references.values())}")
-    family = {Star: (Star, ImageStar), ImageStar: (Star, ImageStar),
-              Zono: (Zono, ImageZono), ImageZono: (Zono, ImageZono)}.get(
-                  type(input_set), (type(input_set),))
+    family = set_family(set_class)
     inexact = _nodes_without_exact_rule(graph_module, references, family == (Star, ImageStar))
     methods, gaps = {}, []
     for name, (reference, word) in references.items():
@@ -762,6 +769,24 @@ def _resolve_layer_methods(graph_module: fx.GraphModule, references: Dict[str, T
             continue
         if name in inexact or not any((word, cls, 'exact') in RULES for cls in family):
             gaps.append((reference, word))
+    return methods, gaps
+
+
+def _resolve_layer_methods(graph_module: fx.GraphModule, references: Dict[str, Tuple[str, str]],
+                           input_set, method: str,
+                           layer_methods: Mapping[str, str]) -> Dict[str, str]:
+    """
+    The method of every layer, resolved before the first layer runs
+    (layer_methods_and_gaps). Every gap is refused at once, with the line of
+    `layer_methods` that accepts the over-approximation there.
+
+    Raises:
+        ValueError: A key of `layer_methods` that is no reference of a layer
+            of this network and no layer type.
+        UnsupportedError: A layer with no rule of its method.
+    """
+    methods, gaps = layer_methods_and_gaps(
+        graph_module, references, type(input_set), method, layer_methods)
     if gaps:
         layers = [reference for reference, _ in gaps]
         types = list(dict.fromkeys(word for _, word in gaps))

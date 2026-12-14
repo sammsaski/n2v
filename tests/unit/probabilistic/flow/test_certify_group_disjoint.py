@@ -189,7 +189,7 @@ def test_group_hands_the_adaptive_keywords_to_every_member():
     assert r.disjoint is True
     assert [h.n_samples_used for h in r.per_hs_results] == [900, 100]
     assert abs(r.epsilon_2 - (math.log(1000.0) / 900 + math.log(1000.0) / 100)) <= 1e-15
-    assert r.n_samples_used == 100
+    assert r.n_samples_used == 900
 
 
 class _RecordingLatentFlow:

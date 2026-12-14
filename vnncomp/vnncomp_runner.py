@@ -60,11 +60,8 @@ from n2v.nn import NeuralNetwork  # noqa: E402
 from n2v.utils import load_vnnlib, falsify  # noqa: E402
 from n2v.utils.verify_specification import verify_specification  # noqa: E402
 from n2v.utils.model_loader import load_onnx  # noqa: E402
-from n2v.utils.onnx_validate import (  # noqa: E402
-    onnx_forward, in_unsafe_region, make_onnx_forward,
-)
-from n2v.utils.falsify import _extract_halfspace_groups  # noqa: E402
-from n2v.utils.vnnlib2 import evaluate_nonlinear  # noqa: E402
+from n2v.utils.onnx_validate import check_witness, make_onnx_forward  # noqa: E402
+from n2v.specs import in_unsafe_region, unsafe_groups  # noqa: E402
 from n2v.sets import Star  # noqa: E402
 from n2v.sets.image_star import ImageStar  # noqa: E402
 
@@ -208,25 +205,6 @@ def _falsify_model(model, input_shape, raw_dims, x_probe):
     return _PerSampleModel(model, input_shape)
 
 
-def _snap_into_box(x, lb, ub):
-    """Clip a candidate witness into the ORIGINAL float64 VNNLIB box.
-
-    Witness producers reconstruct inputs from a normalised star (c + rad*alpha)
-    or optimise in float32; both can land 1 ulp outside [lb, ub], and the
-    grader replays input membership at ZERO tolerance. The snap happens
-    BEFORE the onnxruntime re-check so the emitted (x, y) pair is consistent.
-    Accepts a flat vector, a shaped vector, or a (N, d) batch.
-    """
-    lb = np.asarray(lb, dtype=np.float64).reshape(-1)
-    ub = np.asarray(ub, dtype=np.float64).reshape(-1)
-    x = np.asarray(x, dtype=np.float64)
-    if x.size % lb.size != 0:
-        return x
-    shp = x.shape
-    xf = x.reshape(-1, lb.size)
-    return np.clip(xf, lb[None, :], ub[None, :]).reshape(shp)
-
-
 def _physical_memory_bytes():
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
@@ -347,31 +325,21 @@ def format_counterexample(input_vec, output_vec, vnnlib_path=None):
     return "(" + "\n".join(lines) + ")"
 
 
-def _assertions_hold(prop, x, y):
-    """Do the spec's own assertions hold at the witness ``(x, y)``? They are
-    evaluated in float64 and again in float32, the precision in which the
-    VNN-COMP 2026 checker evaluates the witness of a float32 network (it
-    parses the input into float32 and compares the float32 replay output with
-    NumPy's scalar promotion rules); both must hold."""
-    x = np.asarray(x, dtype=np.float64).ravel()
-    y = np.asarray(y, dtype=np.float64).ravel()
-    return (evaluate_nonlinear(prop, x, y)
-            and evaluate_nonlinear(prop, x, y, dtype=np.float32))
+def _replayed_witness(forward, prop, groups, x, lb, ub):
+    """The final SAT gate: `check_witness` with the competition's box rule.
 
-
-def _witness_satisfies_spec(prop, groups, x, y):
-    """Final SAT gate for a linear (single-network) spec: the replayed output
-    ``y`` lies in the unsafe region ``groups`` of the witness's (region, prop)
-    pair at zero tolerance. The parser lowers a strict ``<``/``>`` to the
-    closed row, and the grader evaluates arithmetic (sums, coefficients) in
-    float32, so the float64 rows can admit points the grader rejects; for
-    such specs the parser also keeps the assertions (``prop['assertions']``),
-    and they must hold at ``(x, y)`` as well (:func:`_assertions_hold`)."""
-    if not in_unsafe_region(y, groups, tol=0.0):
-        return False
-    if prop.get("assertions") is None:
-        return True
-    return _assertions_hold(prop, x, y)
+    The candidate is clipped into the float64 box, replayed on the raw ONNX
+    by `forward` (of `make_onnx_forward`) in the file's input type at batch
+    size 1, and accepted when the output lies
+    in the unsafe region `groups` of the witness's pair at zero tolerance
+    (None for a property stated by its assertions alone). The parser lowers
+    a strict `<` or `>` to the closed row, and the checker evaluates
+    arithmetic in float32, so the float64 rows can admit points the checker
+    rejects. For such properties the parser keeps the assertions, and they
+    must hold as well. Returns `(x, y)` to write, or None."""
+    kept = prop if prop.get("assertions") is not None else None
+    return check_witness(lambda fed: forward(fed.reshape(1, -1))[0], x, lb, ub, groups,
+                         assertions=kept, input_type=forward.input_type, box='input_type')
 
 
 # ---------------------------------------------------------------------------
@@ -504,7 +472,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
             res, cex = falsify(f_model, lb_s, ub_s, pair["prop"],
                                method=falsify_method,
                                n_samples=n_rand_per_pair, seed=42,
-                               **falsify_kwargs)
+                               box='input_type', **falsify_kwargs)
             if res == 0 and cex is not None:
                 # Re-execute the witness on the RAW ONNX in onnxruntime and
                 # confirm the replayed output satisfies the (unsafe) spec with
@@ -521,16 +489,16 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                 # oracle, and gating on it discards witnesses the official ONNX
                 # replay accepts (see resolved.md I-45). A strict comparison or
                 # arithmetic is checked here as the checker evaluates it
-                # (_witness_satisfies_spec), although the pair's half-spaces
+                # (_replayed_witness), although the pair's half-spaces
                 # are a float64 closure.
                 try:
-                    cx0 = _snap_into_box(cex[0], pair["lb"], pair["ub"])
-                    y_ort = onnx_forward(onnx_path, cx0)
-                    groups = _extract_halfspace_groups(pair["prop"])
-                    if _witness_satisfies_spec(prop, groups, cx0, y_ort):
+                    checked = _replayed_witness(
+                        make_onnx_forward(onnx_path), prop,
+                        unsafe_groups(pair["prop"]), cex[0], pair["lb"], pair["ub"])
+                    if checked is not None:
                         return {"result": RESULT_SAT, "time": time.time() - t0,
                                 "counterexample": format_counterexample(
-                                    cx0, y_ort, vnnlib_path)}
+                                    checked[0], checked[1], vnnlib_path)}
                     logger.warning("falsify CE rejected by onnxruntime re-check "
                                    "(onnx2torch divergence, or a strict bound "
                                    "or float32 arithmetic in the spec); "
@@ -566,17 +534,15 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                     cx = getattr(verdict, "counterexample_x", None)
                     if cx is not None:
                         try:
-                            cx = np.asarray(cx, dtype=np.float64).flatten()
-                            cx = _snap_into_box(cx, pair["lb"], pair["ub"])
-                            y_ort = onnx_forward(onnx_path, cx)
-                            groups = _extract_halfspace_groups(pair["prop"])
-                            if _witness_satisfies_spec(prop, groups, cx,
-                                                       y_ort):
+                            checked = _replayed_witness(
+                                make_onnx_forward(onnx_path), prop,
+                                unsafe_groups(pair["prop"]), cx, pair["lb"], pair["ub"])
+                            if checked is not None:
                                 return {"result": RESULT_SAT,
                                         "time": time.time() - t0,
                                         "counterexample":
                                             format_counterexample(
-                                                cx, y_ort, vnnlib_path)}
+                                                checked[0], checked[1], vnnlib_path)}
                         except Exception as e:  # noqa: BLE001
                             logger.warning("reach-SAT witness ORT re-validation "
                                            "error: %s", e)
@@ -621,7 +587,7 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
     ``sat`` only after the witness input, replayed through onnxruntime,
     still satisfies the spec (the VNN-COMP 2026 CORRECT criterion: ONNX
     CPU replay is authoritative for the output, input bounds at zero
-    tolerance; :func:`_assertions_hold` evaluates both the input
+    tolerance; :func:`_replayed_witness` evaluates both the input
     constraints on the witness and the output constraints on the replayed
     output exactly, in float64 and in the checker's float32). The replayed
     output is finite-checked first so a NaN/Inf forward can never satisfy a
@@ -655,7 +621,7 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
     # replayed through onnxruntime, still satisfies the spec — the VNN-COMP
     # 2026 CORRECT criterion (ONNX CPU replay is the output authority; the
     # input constraints, including the nonlinear ones, are checked exactly on
-    # the witness at zero tolerance by ``_assertions_hold``). We do NOT gate
+    # the witness at zero tolerance by ``_replayed_witness``). We do NOT gate
     # on a float64 re-forward: float64 is not the grader's oracle, and gating
     # on it discards witnesses the official ONNX replay accepts (resolved.md
     # I-45) — e.g. acc instances whose output saturates on the spec boundary.
@@ -668,16 +634,15 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
         # batched, handles every search forward.
         ort_forward = make_onnx_forward(onnx_path)
         x = falsify_nonlinear(model, lb, ub, prop, input_shape,
-                              n_samples=n_rand, seed=42, forward=ort_forward)
+                              n_samples=n_rand, seed=42, forward=ort_forward,
+                              box='input_type')
         if x is not None:
             try:
-                x = _snap_into_box(x, lb, ub)
-                y_ort = ort_forward(x.reshape(1, -1))[0]
-                if np.all(np.isfinite(y_ort)) and \
-                        _assertions_hold(prop, x, y_ort):
+                checked = _replayed_witness(ort_forward, prop, None, x, lb, ub)
+                if checked is not None:
                     return {"result": RESULT_SAT, "time": time.time() - t0,
                             "counterexample": format_counterexample(
-                                x, y_ort, vnnlib_path)}
+                                checked[0], checked[1], vnnlib_path)}
                 logger.warning("nonlinear CE rejected by onnxruntime re-check "
                                "(onnx2torch divergence / non-finite); not "
                                "emitting sat")
@@ -778,13 +743,12 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
     for pair in pairs:
         lb = np.asarray(pair["lb"], dtype=np.float64).reshape(-1)
         ub = np.asarray(pair["ub"], dtype=np.float64).reshape(-1)
-        groups = _extract_halfspace_groups(pair["prop"])
+        groups = unsafe_groups(pair["prop"])
         X = lb + (ub - lb) * rng.random((n_rand, lb.size))
         try:
             X = np.vstack([X] + [_vit_pgd(model, lb, ub, gp, rng) for gp in groups])
         except Exception as e:  # noqa: BLE001
             logger.debug("ViT PGD failed: %s", e)
-        X = _snap_into_box(X, lb, ub)
         # The batched run is a screen only: its rows can differ from the
         # batch-1 replay the grader performs by float reordering (up to ~2e-6
         # on ibp_3_3_8). A row within a small slack of the unsafe region is
@@ -794,12 +758,11 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
             if not in_unsafe_region(Y[i], groups, tol=_VIT_SCREEN_TOL):
                 continue
             try:
-                y1 = fwd(X[i:i + 1])[0]
-                if np.all(np.isfinite(y1)) and \
-                        _witness_satisfies_spec(prop, groups, X[i], y1):
+                checked = _replayed_witness(fwd, prop, groups, X[i], lb, ub)
+                if checked is not None:
                     return {"result": RESULT_SAT, "time": time.time() - t0,
                             "counterexample": format_counterexample(
-                                X[i], y1, vnnlib_path)}
+                                checked[0], checked[1], vnnlib_path)}
             except Exception as e:  # noqa: BLE001
                 logger.warning("ViT CE re-validation error: %s", e)
 
@@ -808,7 +771,7 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
     for pair in pairs:
         lb = np.asarray(pair["lb"], dtype=np.float64).reshape(-1)
         ub = np.asarray(pair["ub"], dtype=np.float64).reshape(-1)
-        groups = _extract_halfspace_groups(pair["prop"])
+        groups = unsafe_groups(pair["prop"])
         pair_safe = False
         for group in groups:           # AND across groups: safe if ANY is unreachable
             G = np.vstack([np.atleast_2d(h.G) for h in group])
@@ -888,7 +851,7 @@ def verify_relational_instance(onnx_arg, vnnlib_arg, category):
         n_rand = cfg.get("n_rand", 200)
         verdict, cex = solve_relational(
             models[0], models[1], spec, method="approx", n_rand=n_rand,
-            seed=42)
+            seed=42, box="input_type")
         if verdict == "sat":
             # The 2026 relational vnnlib declares PER-NETWORK variables
             # (X_f[i]/X_g[i], Y_f[i]/Y_g[i]); our flat (X_i, Y_i) witness format

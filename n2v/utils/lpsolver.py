@@ -1606,7 +1606,8 @@ def _careful_emptiness(A, b, lb, ub, tol: float = _UNCERTIFIED_ROW_SLACK):
 
 
 def confirm_infeasible(A, b, lb, ub, Aeq=None, beq=None,
-                       tol: float = _UNCERTIFIED_ROW_SLACK) -> bool:
+                       tol: float = _UNCERTIFIED_ROW_SLACK, *,
+                       proof_only: bool = False) -> bool:
     """Return True only if ``{A x <= b, Aeq x = beq, lb <= x <= ub}`` is
     infeasible ROBUSTLY. A plain 'infeasible' from the default solve is not
     evidence (presolve artefacts on tiny-scale systems, measured). Each
@@ -1649,6 +1650,8 @@ def confirm_infeasible(A, b, lb, ub, Aeq=None, beq=None,
 
     This is the single emptiness certificate used on verdict paths; an
     unconfirmed 'infeasible' is treated as "not decided" (never as empty).
+    With `proof_only=True` the answer is True only on the machine-checked
+    certificate, never on the status alone.
 
     Raises:
         TypeError, ValueError: the arrays cannot be read as a system (see
@@ -1660,6 +1663,8 @@ def confirm_infeasible(A, b, lb, ub, Aeq=None, beq=None,
     A, b, Aeq, beq, lb, ub = _checked_system(n, A, b, Aeq, beq, lb, ub)
     A, b = _stacked_rows(A, b, Aeq, beq)
     _, evidence = _careful_emptiness(A, b, lb, ub, tol)
+    if proof_only:
+        return evidence == 'certificate'
     return evidence is not None
 
 
