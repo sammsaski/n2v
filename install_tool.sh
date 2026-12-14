@@ -44,7 +44,7 @@ python3 -m pip install --upgrade pip
 
 # Core + verification dependencies.
 python3 -m pip install -r requirements.txt \
-    || python3 -m pip install numpy scipy torch cvxpy networkx torchdiffeq onnx onnxruntime
+    || python3 -m pip install numpy scipy torch cvxpy networkx torchdiffeq onnx==1.21.0 onnxruntime==1.26.0
 
 # onnx2torch is installed from the submodule (a fork), not PyPI.
 python3 -m pip install -e third_party/onnx2torch

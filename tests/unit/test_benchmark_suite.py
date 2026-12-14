@@ -1,5 +1,5 @@
 """The benchmark suite under ``benchmarks/``: instance lists, the run driver, the comparison of two
-runs and the independent witness check.
+runs, the reference answers, the plots and the independent witness check.
 
 Most tests run no verifier. The manifest tests draw from a made-up benchmark folder; the driver
 tests replace the two per-instance functions of ``benchmarks/run.py`` by stand-ins, so they
@@ -17,7 +17,8 @@ import pytest
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from benchmarks import compare, manifest, run, witness
+from benchmarks import compare, manifest, plot, run, witness
+from benchmarks.reference import build as reference
 
 CORPUS = os.environ.get(
     "N2V_VNNCOMP_BENCHMARKS",
@@ -411,13 +412,86 @@ def test_the_exit_code_is_1_only_when_something_is_wrong(tmp_path, capsys):
 
 
 # --------------------------------------------------------------------------- #
+# Reference answers and plots
+# --------------------------------------------------------------------------- #
+def _tools_dir(tmp_path, answers):
+    """A folder of published results: `answers[tool]` is a list of (name, result word, seconds),
+    written as the competition writes them, under another checkout and compressed names."""
+    for tool, rows in answers.items():
+        (tmp_path / "tools" / tool).mkdir(parents=True)
+        with open(tmp_path / "tools" / tool / "bench.csv", "w") as f:
+            for name, word, seconds in rows:
+                f.write(f"bench,vnncomp2025_benchmarks/benchmarks/bench/onnx/{name}.onnx.gz,"
+                        f"vnncomp2025_benchmarks/benchmarks/bench/vnnlib/{name}.vnnlib.gz,1.0,{word},{seconds}\n")
+    return str(tmp_path / "tools")
+
+
+def test_the_reference_answer_is_the_majority_of_the_decided_answers(tmp_path):
+    """API unit test of `reference/build.py`. Four tools on four instances: three against one is
+    the majority, two against two is contested, an instance that only timed out gets no row, and
+    one decided answer is enough. Catches a tie counted for one side, and an undecided word
+    counted as a vote."""
+    tools = _tools_dir(tmp_path, {
+        "alpha_beta_crown": [("a", "sat", 1), ("b", "sat", 1), ("c", "timeout", 9), ("d", "holds", 2)],
+        "neuralsat": [("a", "sat", 1), ("b", "unsat", 1), ("c", "unknown", 9)],
+        "nnenum": [("a", "violated", 1), ("b", "unsat", 1), ("c", "timeout", 9)],
+        "pyrat": [("a", "unsat", 1), ("b", "sat", 1), ("c", "error", 9)]})
+    out = str(tmp_path / "reference.csv")
+    assert reference.main([tools, "--out", out]) == 0
+    assert compare.load_reference(out) == {
+        ("bench", "a.onnx", "a.vnnlib"): "sat", ("bench", "b.onnx", "b.vnnlib"): "contested",
+        ("bench", "d.onnx", "d.vnnlib"): "unsat"}
+
+
+def test_a_result_that_the_reference_contradicts_is_wrong():
+    """API unit test of `compare(reference=...)`. The run decides `a` against the reference and
+    `b` with it; `c` is contested there, `d` is not decided here and `e` has no reference
+    answer. Only `a` is contradicted. Catches a contested or missing answer counted as a
+    contradiction, and a contradiction that does not make the comparison wrong."""
+    now = _run_rows(("a", "unsat", 1), ("b", "sat", 1, "yes"), ("c", "sat", 1, "yes"), ("d", "timeout", 9),
+                    ("e", "unsat", 1))
+    answers = {("bench", f"{name}.onnx", f"{name}.vnnlib"): answer
+               for name, answer in (("a", "sat"), ("b", "sat"), ("c", "contested"), ("d", "sat"))}
+    c = compare.compare(now, reference=answers)
+    assert c.contradicted == [(("bench", "onnx/a.onnx", "vnnlib/a.vnnlib"), "sat", "unsat")]
+    assert c.with_reference == 3 and c.wrong
+    assert not compare.compare(now).wrong
+
+
+def test_the_plots_and_the_summary_are_written(tmp_path):
+    """API unit test of `plot.py`. A run of four instances, one of them contradicted by the
+    reference, beside one published tool: the overall plot and the benchmark's plot are written,
+    and the summary counts the contradicted result as wrong and not as solved. Catches a wrong
+    result drawn as a solved instance."""
+    tools = _tools_dir(tmp_path, {"alpha_beta_crown": [("a", "sat", 3), ("b", "sat", 4), ("d", "unsat", 5)]})
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    with open(run_dir / "results.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=run.RESULT_COLUMNS, restval="", lineterminator="\n")
+        writer.writeheader()
+        for key, row in _run_rows(("a", "unsat", 1), ("b", "sat", 2, "yes"), ("c", "unsat", 3),
+                                  ("d", "timeout", 9)).items():
+            writer.writerow(dict(row, benchmark=key[0], onnx=key[1], vnnlib=key[2]))
+    answers = tmp_path / "reference.csv"
+    answers.write_text("benchmark,onnx,vnnlib,answer,sat,unsat\nbench,a.onnx,a.vnnlib,sat,3,1\n")
+    out = tmp_path / "out"
+    assert plot.main([str(run_dir), "--reference", str(answers), "--reference-times", tools,
+                      "--out", str(out)]) == 0
+    assert sorted(os.listdir(out / "plots")) == ["cactus_bench.png", "cactus_overall.png"]
+    total = _rows(str(out / "summary.csv"))[-1]
+    assert (total["benchmark"], total["instances"], total["wrong"]) == ("all", "4", "1")
+    assert (total["solved by n2v"], total["solved by alpha_beta_crown"]) == ("2", "3")
+
+
+# --------------------------------------------------------------------------- #
 # End to end, through the competition runner
 # --------------------------------------------------------------------------- #
 def test_a_run_through_the_real_runner_decides_and_checks_a_witness(tmp_path):
     """Two instances of y = x0 + x1 on [0, 1]^2 in a made-up benchmark folder: the unsafe region
     y >= 1.5 is reached (sat, and the witness check accepts the runner's witness), the unsafe region
-    y >= 2.5 is not (unsat). Catches a driver that no longer starts the runner, reads its result
-    file wrongly, or hands the wrong files to the witness check."""
+    y >= 2.5 is not (unsat). Each row names the stage that decided it. Catches a driver that no longer
+    starts the runner, reads its result file or its record wrongly, or hands the wrong files to the
+    witness check."""
     folder = tmp_path / "bench" / "benchmarks" / "test" / "2.0"
     os.makedirs(folder / "onnx")
     os.makedirs(folder / "vnnlib")
@@ -434,5 +508,7 @@ def test_a_run_through_the_real_runner_decides_and_checks_a_witness(tmp_path):
     assert by_spec["vnnlib/reached.vnnlib"]["result"] == "sat"
     assert by_spec["vnnlib/reached.vnnlib"]["witness_ok"] == "yes"
     assert by_spec["vnnlib/safe.vnnlib"]["result"] == "unsat"
+    assert by_spec["vnnlib/reached.vnnlib"]["decided_by"] == "falsify"
+    assert by_spec["vnnlib/safe.vnnlib"]["decided_by"] == "approx"
     assert len(os.listdir(os.path.join(out, "counterexamples"))) == 1
     assert compare.main([out]) == 0

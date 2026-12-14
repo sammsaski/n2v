@@ -20,6 +20,7 @@ Outputs in ``<out>``:
 * ``run.json``: the commit and state of the n2v tree, the library versions, the machine, the
   settings of every session of the run, and each benchmark's configuration entry by its hash;
 * ``counterexamples/``: the witness of every ``sat``;
+* `stages/`: the runner's record of each run (its `--log`): the stage that decided and one row per stage;
 * ``logs/``: the runner's output for an instance that gave no result.
 
 Usage:
@@ -62,7 +63,7 @@ RESULT_COLUMNS = [
     "timeout",                      # the time limit this run gave the instance, in seconds
     "result",                       # sat, unsat, unknown, timeout or error
     "seconds",                      # wall time of the instance's process
-    "decided_by", "reason",         # the method that decided and why; empty until the runner reports them
+    "decided_by", "reason",         # the method of the stage that decided, and one line of reason
     "witness_ok",                   # for a sat: yes or no from the witness check; empty when it claims nothing
     "witness_note",                 # the witness check's note
     "config",                       # hash of the benchmark's configuration entry; run.json holds the entry
@@ -121,8 +122,12 @@ def run_instance(inst, out_dir, workers):
     env = dict(os.environ, N2V_WORKERS=str(workers))
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         env.setdefault(name, "1")   # the runner parallelizes over LPs; nested BLAS threads would oversubscribe
+    record = _record_path(out_dir, inst)
+    os.makedirs(os.path.dirname(record), exist_ok=True)
+    if os.path.exists(record):      # of an earlier run of this instance
+        os.remove(record)
     cmd = [sys.executable, str(RUNNER), inst.benchmark, inst.onnx_arg, inst.vnnlib_path, result_file,
-           repr(inst.timeout)]
+           repr(inst.timeout), "--log", record]
     started = time.time()
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             start_new_session=True, text=True)
@@ -151,6 +156,21 @@ def run_instance(inst, out_dir, workers):
         return "error", seconds, None
     witness = "\n".join(lines[1:]) + "\n" if result == "sat" and len(lines) > 1 else None
     return result, seconds, witness
+
+
+def _record_path(out_dir, inst):
+    return os.path.join(out_dir, "stages", inst.tag + ".json")
+
+
+def _decided_by(out_dir, inst):
+    """`(decided_by, reason)` from the runner's record of the instance: the method of the stage that
+    decided, and one line of reason. Two empty strings when the runner left no record."""
+    try:
+        with open(_record_path(out_dir, inst)) as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return "", ""
+    return str(record.get("decided_by", "")), " ".join(str(record.get("reason", "")).split())
 
 
 def _kill_group(proc):
@@ -367,7 +387,7 @@ def main(argv=None, run_instance=run_instance, check_witness=check_witness):
     def one(inst):
         result, seconds, witness = run_instance(inst, out_dir, args.workers)
         ok, note = check_witness(inst, out_dir, witness) if result == "sat" else ("", "")
-        return result, seconds, ok, note
+        return result, seconds, ok, note, _decided_by(out_dir, inst)
 
     new_file = not os.path.isfile(results_csv) or os.path.getsize(results_csv) == 0
     with open(results_csv, "a", newline="") as f, ThreadPoolExecutor(max_workers=args.concurrency) as pool:
@@ -385,14 +405,14 @@ def main(argv=None, run_instance=run_instance, check_witness=check_witness):
             for future in finished:
                 inst = running.pop(future)
                 try:
-                    result, seconds, ok, note = future.result()
+                    result, seconds, ok, note, (decided_by, reason) = future.result()
                 except Exception as e:  # noqa: BLE001 - one broken instance must not end the run
-                    result, seconds, ok, note = "error", 0.0, "", ""
+                    result, seconds, ok, note, decided_by, reason = "error", 0.0, "", "", "", ""
                     _write_log(out_dir, inst, f"the driver failed: {e!r}", "")
                 writer.writerow({
                     "benchmark": inst.benchmark, "onnx": inst.onnx, "vnnlib": inst.vnnlib,
                     "timeout": f"{inst.timeout:g}", "result": result, "seconds": f"{seconds:.3f}",
-                    "decided_by": "", "reason": "", "witness_ok": ok, "witness_note": note,
+                    "decided_by": decided_by, "reason": reason, "witness_ok": ok, "witness_note": note,
                     "config": configs[inst.benchmark][0], "n2v_commit": commit, "dirty": dirty})
                 f.flush()
                 tally[result] += 1

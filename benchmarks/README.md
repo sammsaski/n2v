@@ -5,11 +5,13 @@ A suite for comparing one state of n2v with another on VNN-COMP instances: befor
 ```
 benchmarks/
 ├── run.py        run a list of instances, one process each, and record the results
-├── compare.py    compare a run with a stored baseline, instance by instance
+├── compare.py    compare a run with a stored baseline and with reference answers, instance by instance
+├── plot.py       cactus plots and a summary table of a run
 ├── witness.py    independent check of a SAT witness (onnxruntime replay, then the spec text)
 ├── manifest.py   instance lists: seeded selection, read, write
 ├── manifests/    smoke.csv (27 fixed instances) and standard.csv (3 per benchmark, seed 0)
 ├── baselines/    stored runs to compare with
+├── reference/    vnncomp2025.csv, the answers of the 2025 field, and build.py, which derives such a file
 └── vit_vnncomp2023/   a separate ViT study with its own README
 ```
 
@@ -46,13 +48,13 @@ A selection depends only on the seed and each benchmark's name, so adding a benc
   | `timeout` | the time limit of this run, in seconds |
   | `result` | `sat`, `unsat`, `unknown`, `timeout` or `error` |
   | `seconds` | wall time of the instance's process, start-up included |
-  | `decided_by`, `reason` | reserved for the method that decided; empty for now |
+  | `decided_by`, `reason` | the method of the stage that decided (`falsify`, `approx`, `exact`, `crown`; empty when none did), and one line of reason |
   | `witness_ok`, `witness_note` | the check of a `sat` witness, see below |
   | `config` | hash of the benchmark's entry in `vnncomp/benchmark_configs.py`; `run.json` holds the entry |
   | `n2v_commit`, `dirty` | the commit of the n2v tree and whether it had uncommitted changes |
 
 - `run.json`: the commit and a hash of the working tree, the library versions, the machine, and the settings of every session of the run.
-- `counterexamples/`: the witness of every `sat`. `logs/`: the runner's output for an instance that gave no result.
+- `counterexamples/`: the witness of every `sat`. `stages/`: the runner's record of each run, with one row per stage. `logs/`: the runner's output for an instance that gave no result.
 
 ## The witness check
 
@@ -69,6 +71,26 @@ python benchmarks/compare.py benchmarks/runs/smoke --baseline benchmarks/baselin
 ```
 
 The report lists flips between `sat` and `unsat`, rejected witnesses, instances lost and newly solved, instances undecided in both runs under different words, and the time ratio on the instances decided the same way in both. The exit code is 1 when there is a flip or a rejected witness.
+
+```bash
+python benchmarks/compare.py benchmarks/runs/standard --reference benchmarks/reference/vnncomp2025.csv
+```
+
+With `--reference` the report also counts the contradicted results: a `sat` or `unsat` of the run where the reference file holds the other answer. One contradicted result makes the exit code 1.
+
+## Reference answers
+
+`reference/vnncomp2025.csv` holds the answers of VNN-COMP 2025 for 3,216 instances: the consensus of alpha-beta-CROWN, NeuralSAT, nnenum and PyRAT, which is the majority of their decided answers. A tie is `contested` and contradicts nothing. An instance that none of the four decided has no row. An instance is matched by its benchmark name and its two file names, so a benchmark that 2026 renamed has no reference answer.
+
+`reference/build.py TOOLS_DIR --out FILE` writes such a file from the published results of a year, where `TOOLS_DIR` holds one folder per tool with one results file per benchmark.
+
+## Plots
+
+```bash
+python benchmarks/plot.py benchmarks/runs/standard --reference benchmarks/reference/vnncomp2025.csv
+```
+
+`plot.py` writes `plots/cactus_overall.png`, one `plots/cactus_<benchmark>.png` per benchmark with a solved instance, `SUMMARY.md` and `summary.csv` into the run folder, or into `--out`. An instance counts as solved when the run decided it, its witness was not rejected and the reference does not hold the other answer. With `--reference-times TOOLS_DIR` the plots and the table also show the tools of that folder on the instances of the run. Their times were measured on the machines of the competition, so they compare orders of magnitude and not seconds.
 
 Read the times with care. They include the start of a Python process, about 4 seconds, and they move by several percent from run to run on a busy machine. An instance that sits close to its time limit can change between `unknown` and `timeout` with no change in the code.
 

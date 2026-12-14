@@ -47,7 +47,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vn
 import vnncomp_runner as R  # noqa: E402
 from n2v.sets.halfspace import HalfSpace  # noqa: E402
 from tests.cell_support import replay_onnx  # noqa: E402
-from tests.known_bugs import known_bug  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -936,11 +935,6 @@ def test_main_writes_a_result_file_the_checker_accepts(
 # The 2.0 witness follows the declarations, not the comments
 # ---------------------------------------------------------------------------
 
-@known_bug(20, "_v2_ce_meta reads the declarations from the raw spec text, "
-               "comments included, so a commented-out (declare-input ...) adds "
-               "a witness block that the parser does not have; "
-               "format_counterexample then raises and the runner answers "
-               "unknown on an instance with a counterexample")
 def test_v2_witness_ignores_declarations_in_comments(tmp_path, runner_env):
     """The instance "pinned at 0.1" in 2.0 (its passing neighbour is
     ``test_sat_witness_replays_inside_the_box[pinned at 0.1-2.0]``) with a
@@ -959,6 +953,33 @@ def test_v2_witness_ignores_declarations_in_comments(tmp_path, runner_env):
     res = R.verify_instance(onnx_p, spec, "comment_demo", workers=1)
     assert res["result"] == R.RESULT_SAT
     _assert_accepted(res["counterexample"], "2.0", inst, onnx_p)
+
+
+def test_unsat_is_not_written_when_the_checker_accepts_a_rounded_bound(
+        tmp_path, monkeypatch):
+    """Soundness test. y = relu(2**24 * x - 1677721.5) on x in [0, 0.1], and
+    the unsafe set is `Y >= 0.12`. On the box as written y is at most 0.1.
+    The checker compares the input in float32, where the bound 0.1 is
+    0.100000001490116: it accepts that input, at which y is 0.125. So the
+    instance has a counterexample, and the proof stage alone (the search is
+    replaced by one that finds nothing) must not answer `unsat`. Catches a
+    proof over the box as written."""
+    onnx_p = _relu_net(tmp_path / "n.onnx", [16777216.0], -1677721.5)
+    spec = _v2_spec(tmp_path / "s.vnnlib", [("X", "1, 1")], [("Y", "1, 1")],
+                    ["(>= X[0,0] 0.0)", "(<= X[0,0] 0.1)", "(>= Y[0,0] 0.12)"])
+    pair = R.load_vnnlib(spec)["pairs"][0]
+    accepted = R.check_witness(
+        lambda fed: R.make_onnx_forward(onnx_p)(fed.reshape(1, -1))[0], [0.1],
+        pair["lb"], pair["ub"], R.unsafe_groups(pair["prop"]),
+        input_type=np.float32, box='input_type')
+    assert accepted is not None and accepted[1][0] == 0.125
+
+    monkeypatch.setattr(R, "get_config", lambda *a, **k: {
+        "reach_methods": [("approx", {}), ("exact", {})], "n_rand": 20,
+        "falsify_method": "random"})
+    monkeypatch.setattr(R, "falsify", lambda *a, **k: (2, None))
+    res = R.verify_instance(onnx_p, spec, "rounded_bound_demo", workers=1)
+    assert res["result"] != R.RESULT_UNSAT
 
 
 def test_strict_output_bound_on_boundary_is_not_sat_in_a_v1_spec(tmp_path,

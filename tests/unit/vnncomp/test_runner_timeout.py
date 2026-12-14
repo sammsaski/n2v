@@ -14,6 +14,7 @@ relational instance end to end (the order of its networks, where its files
 are found, the verdict it writes).
 """
 
+import ast
 import gzip
 import os
 import shutil
@@ -29,7 +30,6 @@ from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
-from tests.known_bugs import known_bug  # noqa: E402
 
 
 @pytest.fixture
@@ -64,8 +64,6 @@ def test_a_verdict_decided_in_time_is_written(monkeypatch, tmp_path, capsys,
 
 
 @pytest.mark.parametrize("verdict", [R.RESULT_UNSAT, R.RESULT_SAT])
-@known_bug(20, "the runner writes whatever verify_instance returns, with no "
-               "check of the elapsed time against the timeout")
 def test_a_verdict_decided_after_the_deadline_is_written_as_timeout(
         monkeypatch, tmp_path, capsys, alarm_restored, verdict):
     """The timeout is 0.05 s and the work takes 0.2 s. The alarm is armed for
@@ -85,15 +83,9 @@ def test_a_verdict_decided_after_the_deadline_is_written_as_timeout(
 # margin is written as ``timeout``, whether or not the alarm fired; a verdict
 # that comes back in time is written as decided. The competition harness kills
 # the process 60 s after the timeout, so timeout + 61 s is late under any
-# margin. A verdict decided a moment after the deadline (timeout + 1 s) is not
-# asserted either way here: PLAN step 20 proposes (2026-11-13) that there be
-# no margin, but the owner has left the margin open, so no number is fixed.
+# margin. The runner allows no margin: the first test above has a verdict that
+# comes 0.15 s after the deadline written as `timeout`.
 _RELATIONAL_ONNX = "[('f', 'f.onnx'), ('g', 'g.onnx')]"
-_LATE = known_bug(
-    20, "the runner writes whatever the verification returns, with no check "
-        "of the elapsed time against the timeout: a verdict decided long "
-        "after the deadline, with the alarm lost or swallowed, is written "
-        "as decided")
 _VERDICTS = [R.RESULT_UNSAT, R.RESULT_SAT, R.RESULT_UNKNOWN]
 _BRANCHES = {"single": "verify_instance",
              "relational": "verify_relational_instance"}
@@ -176,7 +168,6 @@ def test_a_verdict_decided_before_the_deadline_is_written_on_a_lost_alarm(
     pytest.param(10.0 + 61.0, id="timeout-plus-61s"),
 ])
 @pytest.mark.parametrize("verdict", _VERDICTS)
-@_LATE
 def test_a_verdict_decided_long_after_the_deadline_is_written_as_timeout(
         monkeypatch, tmp_path, capsys, lost_alarm, verdict, seconds, branch):
     """The September observation (PLAN step 20): ACAS Xu ``1_1`` with
@@ -190,7 +181,6 @@ def test_a_verdict_decided_long_after_the_deadline_is_written_as_timeout(
 
 
 @pytest.mark.parametrize("branch", _BRANCHES)
-@_LATE
 def test_a_verdict_returned_after_a_swallowed_alarm_is_written_as_timeout(
         monkeypatch, tmp_path, capsys, alarm_restored, branch):
     """Real time and the real alarm: timeout 1.0 s, and work that runs 1.3 s
@@ -474,6 +464,21 @@ def test_a_relational_instance_with_a_counterexample_is_not_written_unsat(
     and is written ``unsat``)."""
     onnx_arg, spec = _relational(tmp_path, g_bias=1.0)
     assert _main(monkeypatch, tmp_path, onnx_arg, spec) == R.RESULT_UNKNOWN
+
+
+@pytest.mark.parametrize("g_bias,expected", [(1.0, R.RESULT_UNKNOWN), (-1.0, R.RESULT_UNSAT)],
+                         ids=["counterexample", "safe"])
+def test_relational_networks_are_bound_by_their_names_not_their_order(
+        monkeypatch, tmp_path, capsys, alarm_restored, real_runs, g_bias, expected):
+    """Soundness test. The list names g before f, and each file is still the
+    network that the spec declares under its name: g = f + 1 has a
+    counterexample at every input and is not written `unsat`, and
+    g = f - 1 is proved. A runner that binds the files by their position
+    verifies the swapped pair, whose answers are the other way round:
+    `unsat` for the instance with the counterexamples."""
+    onnx_arg, spec = _relational(tmp_path, g_bias=g_bias)
+    f, g = ast.literal_eval(onnx_arg)
+    assert _main(monkeypatch, tmp_path, repr([g, f]), spec) == expected
 
 
 @pytest.mark.parametrize("layout,expected", [

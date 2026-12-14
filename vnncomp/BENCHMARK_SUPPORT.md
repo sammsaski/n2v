@@ -32,8 +32,8 @@ indicate per-benchmark tuning, not a hard limitation.
 ## Summary
 
 - **Specs: 34/34 parse** (VNNLIB 1.0, 2.0, relational, nonlinear).
-- **Models: 33/34 load** (only smart_turn fails — quantized transformer,
-  I-38). vggnet16 downloaded + loads (opset shim); vit loads (shape-fold
+- **Models: 33/34 load** (only smart_turn fails — quantized transformer).
+  vggnet16 downloaded + loads (opset shim); vit loads (shape-fold
   shim).
 - **Sound reach: ~29 benchmarks clear** (incl. both relational). The
   remaining are either perf/tuning (collins, traffic_signs, ml4acopf
@@ -92,14 +92,14 @@ not a soundness one.
 
 | Benchmark | Blocker on the bad models |
 |---|---|
-| ml4acopf_2024 | `14/118_ieee` (linear and full) work. **`300_ieee` is float32-ill-conditioned** (squares large values; ort-f32 itself is ~1.6e-2 from the true f64 answer — *not* a conversion bug, I-37). n2v's **sound reach is float64 and accurate** (matches f64 to 2e-11); only the falsification lane should validate counterexamples in f64. |
+| ml4acopf_2024 | `14/118_ieee` (linear and full) work. **`300_ieee` is float32-ill-conditioned** (squares large values; ort-f32 itself is ~1.6e-2 from the true f64 answer — *not* a conversion bug). n2v's **sound reach is float64 and accurate** (matches f64 to 2e-11); only the falsification lane should validate counterexamples in f64. |
 | collins_aerospace_benchmark | first instance runs but **perf-bound** (>150 s); Pow is supported |
 
 ## Tier 3 — load OK, reach is a fundamental frontier (not an op gap) — 4
 
 | Benchmark | Load | Reach | Blocker |
 |---|---|---|---|
-| smart_turn_multimodal_2026 | ✗ | — | **extended-track, future work** — fully QDQ-quantized transformer (199 DequantizeLinear + 119 activation-path QuantizeLinear + Erf/Sqrt/Exp); needs converters + quantize round-relaxation + nonlinear ops + transformer-scale perf. Not currently supported (I-38). |
+| smart_turn_multimodal_2026 | ✗ | — | **extended-track, future work** — fully QDQ-quantized transformer (199 DequantizeLinear + 119 activation-path QuantizeLinear + Erf/Sqrt/Exp); needs converters + quantize round-relaxation + nonlinear ops + transformer-scale perf. Not currently supported. |
 | vggnet16_2022 | ✓ | scale | model downloaded (setup.sh) + **loads** (opset-8→13 upgrade shim; forward matches ort to 9.5e-7). All ops supported (Conv/Relu/MaxPool/Gemm/Flatten/Dropout). Full sound reach is **scalability-bound** — 224×224×3 = 150k-dim input + millions of ReLU neurons; needs the perf phase (IBP-bound ReLU, sparse input sets), not an op gap. |
 | cctsdb_yolo_2023 | ✓ | frontier | **loads + forwards** (so falsification can find SAT). Sound reach blocked by the YOLO detection head's **discrete / data-dependent ops** (`ArgMax`, `ScatterND`, `Where`, `Equal`) — beyond sound set-based reach — plus piecewise-linear `Clip`/`Max`/`Min`/`Expand`. Frontier, not an op gap. |
 | vit_2023 | ✓ | frontier | **loads** now (shape-fold shim folds away `Shape`/`ConstantOfShape`; forward matches ort 9.5e-7); affine ops supported. Sound reach **infeasible with star sets** — attention has 6 `set@set` (bilinear) MatMuls; a McCormick relaxation explodes to ~80k+ predicates. Transformer-verification frontier, not an op gap. |
@@ -121,9 +121,9 @@ load-blocked). The remaining gaps split into:
      dedicated attention relaxation.
    - **cctsdb_yolo** — discrete detection-head control flow
      (`ArgMax`/`ScatterND`/`Where`/`Equal`).
-3. **Extended track** — smart_turn (quantized transformer, I-38).
+3. **Extended track** — smart_turn (quantized transformer).
 
-Note: I-37 (ml4acopf 300_ieee) is **not** a conversion bug — float32
+Note: ml4acopf 300_ieee is **not** a conversion bug — float32
 ill-conditioning; the float64 sound reach handles it correctly.
 
 ## Soundness note

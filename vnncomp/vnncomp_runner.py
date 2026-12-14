@@ -3,7 +3,7 @@
 
 Called by ``run_instance.sh`` with::
 
-    vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT
+    vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT [--log FILE]
 
 Verifies one ONNX model against one VNNLIB property (1.0 or 2.0 — the
 format is auto-detected by ``n2v.utils.load_vnnlib``) and writes the
@@ -11,7 +11,9 @@ VNN-COMP result to ``RESULTS_FILE``:
 
     sat | unsat | unknown | timeout
 
-For ``sat`` the counterexample follows on the next lines. The runner
+For `sat` the counterexample follows on the next lines. With
+`--log FILE` the record of the run is written to `FILE` as JSON: the
+result, the stage that decided it and one row per stage that ran. The runner
 self-enforces ``TIMEOUT`` (the harness applies its own hard kill at
 TIMEOUT+60). The strategy mirrors the 2025 runner: falsification first,
 then the per-benchmark reachability methods, short-circuiting on the
@@ -19,9 +21,10 @@ first definitive result.
 
 The ONNX argument is normally a single path. For the two-network
 relational benchmarks (monotonic_acasxu, isomorphic_acasxu) the harness
-passes a python list literal ``[('f', path), ('g', path)]``; these are
-verified via self-composition (sound joint reach -> UNSAT; falsification
--> SAT). The relational SAT *witness* is currently conceded to ``unknown``
+passes a python list literal `[('f', path), ('g', path)]`; each file is
+bound to the network that the property declares under that name, and the
+instance is verified via self-composition (sound joint reach -> UNSAT;
+falsification -> SAT). The relational SAT *witness* is currently conceded to `unknown`
 because the 2026 relational witness format (per-network ``X_f[i]``/``X_g[i]``
 variables) is unconfirmed -- see ``verify_relational_instance``.
 
@@ -33,7 +36,9 @@ producing a witness the official checker would reject.
 
 import ast
 import functools
+import glob
 import gzip
+import json
 import logging
 import multiprocessing
 import os
@@ -58,6 +63,7 @@ sys.path.insert(0, _HERE)
 import n2v  # noqa: E402
 from n2v.nn import NeuralNetwork  # noqa: E402
 from n2v.utils import load_vnnlib, falsify  # noqa: E402
+from n2v.utils.falsify import FalsifyConfig  # noqa: E402
 from n2v.utils.verify_specification import verify_specification  # noqa: E402
 from n2v.utils.model_loader import load_onnx  # noqa: E402
 from n2v.utils.onnx_validate import check_witness, make_onnx_forward  # noqa: E402
@@ -65,15 +71,7 @@ from n2v.specs import in_unsafe_region, unsafe_groups  # noqa: E402
 from n2v.sets import Star  # noqa: E402
 from n2v.sets.image_star import ImageStar  # noqa: E402
 
-try:
-    from benchmark_configs import get_config  # type: ignore
-except Exception:  # pragma: no cover - fallback if benchmark_configs is missing
-    def get_config(category, onnx_path=None, vnnlib_path=None):
-        return {
-            "reach_methods": [("approx", {}), ("exact", {})],
-            "n_rand": 100,
-            "falsify_method": "random+pgd",
-        }
+from benchmark_configs import get_config  # noqa: E402
 
 RESULT_SAT = "sat"
 RESULT_UNSAT = "unsat"
@@ -135,16 +133,23 @@ def _maybe_decompress(path):
     return path, False
 
 
-def _onnx_input_dims(onnx_path):
-    """Declared dims of the first true ONNX input (0 = dynamic)."""
+def _onnx_input(onnx_path):
+    """The first true input of an ONNX file: its declared dims (0 = dynamic)
+    and its numpy type."""
     import onnx
     model = onnx.load(onnx_path)
     init = {i.name for i in model.graph.initializer}
     inputs = [i for i in model.graph.input if i.name not in init]
     if not inputs:
         raise ValueError(f"no true input tensor in {onnx_path}")
-    dims = inputs[0].type.tensor_type.shape.dim
-    return tuple(d.dim_value for d in dims)
+    tensor = inputs[0].type.tensor_type
+    return (tuple(d.dim_value for d in tensor.shape.dim),
+            onnx.helper.tensor_dtype_to_np_dtype(tensor.elem_type).type)
+
+
+def _onnx_input_dims(onnx_path):
+    """Declared dims of the first true ONNX input (0 = dynamic)."""
+    return _onnx_input(onnx_path)[0]
 
 
 def _strip_batch_dim(vals):
@@ -252,6 +257,28 @@ def create_input_set(lb, ub, input_shape):
     return Star.from_bounds(lb, ub)
 
 
+def _proof_box(lb, ub, input_type):
+    """The box over which an `unsat` is proved: each end of `[lb, ub]` at
+    its rounding in the input type of the ONNX file.
+
+    The checker feeds the network values of that type and compares them with
+    the ends of the box in that type. The inputs it accepts as a
+    counterexample are therefore the values of that type between the rounded
+    ends, and a rounded end can lie outside the box as written. An entry
+    that the property fixes stays fixed, at the one value the checker
+    accepts for it. A file whose input is float64 keeps the box as written.
+    """
+    lb = np.asarray(lb, dtype=np.float64)
+    ub = np.asarray(ub, dtype=np.float64)
+    if input_type not in (np.float32, np.float16):
+        return lb, ub
+    with np.errstate(over="ignore"):
+        low = lb.astype(input_type).astype(np.float64)
+        high = ub.astype(input_type).astype(np.float64)
+    return (np.where(np.isfinite(low), low, lb),
+            np.where(np.isfinite(high), high, ub))
+
+
 def _v2_ce_meta(vnnlib_path):
     """Declared I/O tensors of a VNNLIB 2.0 spec, in declaration order, for the
     section-5.3 textual counterexample format: a list of ``(kind, name, dtype,
@@ -267,6 +294,9 @@ def _v2_ce_meta(vnnlib_path):
             txt = f.read()
     except Exception:  # noqa: BLE001
         return None
+    # A comment runs from ';' to the end of its line, and the reader of the
+    # property drops it. A declaration quoted in a comment declares nothing.
+    txt = "\n".join(line.split(";", 1)[0] for line in txt.splitlines())
     if not re.search(r"\(\s*vnnlib-version", txt):
         return None
     meta = []
@@ -347,6 +377,22 @@ def _replayed_witness(forward, prop, groups, x, lb, ub):
 # ---------------------------------------------------------------------------
 
 
+def _stage(method, outcome, began, note=""):
+    """The record of one stage of a run, a row of `--log`: the method, its
+    outcome ('SAT', 'UNSAT', 'UNKNOWN', 'unsupported' or 'error'), its
+    seconds since `began` and one line on the outcome."""
+    return {"method": method, "outcome": outcome,
+            "seconds": round(time.time() - began, 3), "note": note}
+
+
+def _answer(result, t0, stages, counterexample=None, reason=None):
+    """What a route returns: the result word, the seconds since `t0`, the
+    text of the counterexample of a `sat`, the records of the stages that
+    ran, and the reason of an answer that no stage gave."""
+    return {"result": result, "time": time.time() - t0,
+            "counterexample": counterexample, "stages": stages, "reason": reason}
+
+
 def _restores_global_config(fn):
     """Restore the settings of n2v (parallel LP, workers, LP solver) after
     `fn`.
@@ -397,6 +443,7 @@ def _reach_options(method, kwargs):
 @_restores_global_config
 def verify_instance(onnx_path, vnnlib_path, category, workers=None):
     t0 = time.time()
+    stages = []
     prop = load_vnnlib(vnnlib_path)
 
     # Multimodal / multi-input specs (e.g. smart_turn: X1 [1,80,800] + X2
@@ -411,8 +458,9 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
         logger.info("multi-input/multimodal spec (%d input tensors): sound reach "
                     "over the joint input is intractable; conceding unknown",
                     len(prop["input_tensors"]))
-        return {"result": RESULT_UNKNOWN, "time": time.time() - t0,
-                "counterexample": None}
+        return _answer(RESULT_UNKNOWN, t0, stages,
+                       reason=f"{len(prop['input_tensors'])} input tensors, and an input "
+                              f"set is built over one")
 
     # ViT (transformer self-attention): onnx2torch cannot ingest the exported
     # graph (Slice v1 + per-token BatchNorm), and a star+LP attention reach does
@@ -424,14 +472,14 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                                    category, t0, vnnlib_path, workers=workers)
 
     model = load_onnx(onnx_path)
-    raw_dims = _onnx_input_dims(onnx_path)
+    raw_dims, input_type = _onnx_input(onnx_path)
     input_shape = _strip_batch_dim(raw_dims)
 
     # Nonlinear output property (Pow/Mul over the variables): no linear
     # half-space `pairs`, so it has its own falsify -> sound-reach path.
     if prop.get("format") == "nonlinear":
         return verify_nonlinear_instance(model, onnx_path, prop, input_shape,
-                                         category, vnnlib_path, t0,
+                                         input_type, category, vnnlib_path, t0,
                                          workers=workers)
 
     # Normalized (region, prop) pairs: a counterexample exists iff SOME
@@ -456,6 +504,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
     # with 200 pairs) don't multiply the falsification cost by the region
     # count.
     n_rand_per_pair = max(20, n_rand // max(len(pairs), 1))
+    began, rejected, failed = time.time(), 0, 0
     f_model = model
     if pairs:
         try:
@@ -465,7 +514,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                  + np.asarray(pairs[0]["ub"], dtype=np.float64)) / 2)
         except Exception as e:  # noqa: BLE001
             logger.warning("falsify model probe failed: %s", e)
-    for pair in pairs:
+    for index, pair in enumerate(pairs):
         try:
             lb_s = np.asarray(pair["lb"], dtype=np.float64).reshape(input_shape)
             ub_s = np.asarray(pair["ub"], dtype=np.float64).reshape(input_shape)
@@ -487,7 +536,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                 # remaining pairs, then fall to reach. NOTE: we do not gate on a
                 # float64 re-forward — float64 is explicitly NOT the grader's
                 # oracle, and gating on it discards witnesses the official ONNX
-                # replay accepts (see resolved.md I-45). A strict comparison or
+                # replay accepts. A strict comparison or
                 # arithmetic is checked here as the checker evaluates it
                 # (_replayed_witness), although the pair's half-spaces
                 # are a float64 closure.
@@ -496,9 +545,12 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                         make_onnx_forward(onnx_path), prop,
                         unsafe_groups(pair["prop"]), cex[0], pair["lb"], pair["ub"])
                     if checked is not None:
-                        return {"result": RESULT_SAT, "time": time.time() - t0,
-                                "counterexample": format_counterexample(
-                                    checked[0], checked[1], vnnlib_path)}
+                        witness = format_counterexample(
+                            checked[0], checked[1], vnnlib_path)
+                        stages.append(_stage("falsify", "SAT", began,
+                                             f"a counterexample in region {index}"))
+                        return _answer(RESULT_SAT, t0, stages, witness)
+                    rejected += 1
                     logger.warning("falsify CE rejected by onnxruntime re-check "
                                    "(onnx2torch divergence, or a strict bound "
                                    "or float32 arithmetic in the spec); "
@@ -506,21 +558,28 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                 except Exception as e:  # noqa: BLE001
                     logger.warning("onnxruntime CE re-validation error: %s", e)
         except Exception as e:  # noqa: BLE001
+            failed += 1
             logger.warning("falsification failed: %s", e)
+    stages.append(_stage(
+        "falsify", "UNKNOWN", began,
+        f"no counterexample in {len(pairs)} regions"
+        + (f", {rejected} rejected by the replay" if rejected else "")
+        + (f", the search raised in {failed}" if failed else "")))
 
     # Stage 2: reachability methods, in configured order; each pair is
     # verified against its own prop, UNSAT only if every pair is disjoint.
+    # The input set of a pair is its proof box (_proof_box).
     net = NeuralNetwork(model)
     for method, kwargs in cfg["reach_methods"]:
-        all_unsat = True
-        for pair in pairs:
+        began, open_regions = time.time(), 0
+        outcome, note = "UNSAT", f"every region proved ({len(pairs)})"
+        for index, pair in enumerate(pairs):
             try:
-                input_set = create_input_set(pair["lb"], pair["ub"],
-                                             input_shape)
+                input_set = create_input_set(
+                    *_proof_box(pair["lb"], pair["ub"], input_type), input_shape)
                 extra = _reach_options(method, kwargs)
                 extra["input_shape"] = input_shape
-                if method != "probabilistic":
-                    extra["bounds_prepass"] = "interval"
+                extra["bounds_prepass"] = "interval"
                 reach_sets = net.reach(input_set, method=method, **extra)
                 verdict = verify_specification(reach_sets, pair["prop"])
                 if verdict.verdict == "SAT":
@@ -538,36 +597,42 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
                                 make_onnx_forward(onnx_path), prop,
                                 unsafe_groups(pair["prop"]), cx, pair["lb"], pair["ub"])
                             if checked is not None:
-                                return {"result": RESULT_SAT,
-                                        "time": time.time() - t0,
-                                        "counterexample":
-                                            format_counterexample(
-                                                checked[0], checked[1], vnnlib_path)}
+                                witness = format_counterexample(
+                                    checked[0], checked[1], vnnlib_path)
+                                stages.append(_stage(
+                                    method, "SAT", began,
+                                    f"a counterexample in region {index}"))
+                                return _answer(RESULT_SAT, t0, stages, witness)
                         except Exception as e:  # noqa: BLE001
                             logger.warning("reach-SAT witness ORT re-validation "
                                            "error: %s", e)
                     logger.warning("reach returned SAT without a validatable "
                                    "witness; conceding unknown (sat-without-"
                                    "witness is penalized)")
-                    return {"result": RESULT_UNKNOWN, "time": time.time() - t0,
-                            "counterexample": None}
+                    stages.append(_stage(
+                        method, "UNKNOWN", began,
+                        f"a counterexample in region {index} that the replay did not accept"))
+                    return _answer(RESULT_UNKNOWN, t0, stages)
                 elif verdict.verdict == "UNSAT":
                     continue
                 else:
-                    all_unsat = False
+                    outcome, open_regions = "UNKNOWN", open_regions + 1
             except NotImplementedError as e:
                 logger.warning("unsupported in %s: %s", method, e)
-                all_unsat = False
+                outcome, note = "unsupported", str(e)
                 break
             except Exception as e:  # noqa: BLE001
                 logger.warning("error in %s: %s", method, e)
-                all_unsat = False
-        if all_unsat:
-            return {"result": RESULT_UNSAT, "time": time.time() - t0,
-                    "counterexample": None}
+                outcome, note = "error", f"{type(e).__name__}: {e}"
+        if outcome == "UNKNOWN":
+            note = f"{open_regions} of {len(pairs)} regions not proved"
+        elif not pairs:
+            outcome, note = "UNKNOWN", "the property has no region"
+        stages.append(_stage(method, outcome, began, note))
+        if outcome == "UNSAT":
+            return _answer(RESULT_UNSAT, t0, stages)
 
-    return {"result": RESULT_UNKNOWN, "time": time.time() - t0,
-            "counterexample": None}
+    return _answer(RESULT_UNKNOWN, t0, stages)
 
 
 # Falsification-sample floor for nonlinear specs. The shared DEFAULT_CONFIG
@@ -578,8 +643,8 @@ _NONLINEAR_FALSIFY_SAMPLES = 2000
 
 
 @_restores_global_config
-def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
-                              vnnlib_path, t0, workers=None):
+def verify_nonlinear_instance(model, onnx_path, prop, input_shape, input_type,
+                              category, vnnlib_path, t0, workers=None):
     """Verify a ``format='nonlinear'`` single-network instance.
 
     Stage 1 (falsify): sample inputs in the box and test the resolved
@@ -591,7 +656,8 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
     constraints on the witness and the output constraints on the replayed
     output exactly, in float64 and in the checker's float32). The replayed
     output is finite-checked first so a NaN/Inf forward can never satisfy a
-    ``!=`` conjunct and emit a spurious ``sat``. Stage 2 (sound reach): propagate the box through the network and
+    `!=` conjunct and emit a spurious `sat`. Stage 2 (sound reach): propagate the proof box
+    (:func:`_proof_box`) through the network and
     evaluate the assertion conjunction over the reach set with three-valued
     affine/interval arithmetic -> ``unsat`` when provably violation-free,
     else ``unknown``.
@@ -607,8 +673,8 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
         # The best-effort box left an input dimension unbounded; a sound
         # reach needs a bounded input region, so concede unknown.
         logger.warning("nonlinear spec has unbounded input box; unknown")
-        return {"result": RESULT_UNKNOWN, "time": time.time() - t0,
-                "counterexample": None}
+        return _answer(RESULT_UNKNOWN, t0, [],
+                       reason="an input of the property has no finite bound")
 
     cfg = get_config(category, onnx_path, vnnlib_path)
     # Use the machine the same way the linear path does (parallel LP across
@@ -623,8 +689,10 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
     # input constraints, including the nonlinear ones, are checked exactly on
     # the witness at zero tolerance by ``_replayed_witness``). We do NOT gate
     # on a float64 re-forward: float64 is not the grader's oracle, and gating
-    # on it discards witnesses the official ONNX replay accepts (resolved.md
-    # I-45) — e.g. acc instances whose output saturates on the spec boundary.
+    # on it discards witnesses the official ONNX replay accepts, e.g. acc
+    # instances whose output saturates on the spec boundary.
+    stages = []
+    began, note = time.time(), "no counterexample"
     try:
         n_rand = max(int(cfg.get("n_rand", _NONLINEAR_FALSIFY_SAMPLES)),
                      _NONLINEAR_FALSIFY_SAMPLES)
@@ -640,29 +708,33 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
             try:
                 checked = _replayed_witness(ort_forward, prop, None, x, lb, ub)
                 if checked is not None:
-                    return {"result": RESULT_SAT, "time": time.time() - t0,
-                            "counterexample": format_counterexample(
-                                checked[0], checked[1], vnnlib_path)}
+                    witness = format_counterexample(
+                        checked[0], checked[1], vnnlib_path)
+                    stages.append(_stage("falsify", "SAT", began, "a counterexample"))
+                    return _answer(RESULT_SAT, t0, stages, witness)
+                note = "a counterexample that the replay did not accept"
                 logger.warning("nonlinear CE rejected by onnxruntime re-check "
                                "(onnx2torch divergence / non-finite); not "
                                "emitting sat")
             except Exception as e:  # noqa: BLE001
                 logger.warning("onnxruntime CE re-validation error: %s", e)
     except Exception as e:  # noqa: BLE001
+        note = f"the search raised {type(e).__name__}: {e}"
         logger.warning("nonlinear falsification failed: %s", e)
+    stages.append(_stage("falsify", "UNKNOWN", began, note))
 
     # Stage 2: sound reachability. Each configured sound method is tried in
     # turn; an op unsupported in one method (NotImplementedError) skips to the
     # next rather than abandoning the rest (a later method may still prove it).
     net = NeuralNetwork(model)
-    input_set = create_input_set(lb, ub, input_shape)
+    input_set = create_input_set(*_proof_box(lb, ub, input_type), input_shape)
     # A pure Linear/ReLU network keeps the input predicates as the prefix of
     # every output star, so x and y may share them (a conjunct relating x and
     # y is then decided exactly); any other network uses disjoint variables.
     shared = network_keeps_input_predicates(net)
     for method, kwargs in cfg["reach_methods"]:
-        if method == "probabilistic":
-            continue  # sound-only path for nonlinear specs
+        began = time.time()
+        outcome, note = "UNKNOWN", "the reach sets do not exclude the unsafe region"
         try:
             extra = _reach_options(method, kwargs)
             extra["input_shape"] = input_shape
@@ -671,16 +743,18 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, category,
             verdict = verify_nonlinear_reach(
                 reach_sets, input_set, prop, input_predicates_shared=shared)
             if verdict == "UNSAT":
-                return {"result": RESULT_UNSAT, "time": time.time() - t0,
-                        "counterexample": None}
+                stages.append(_stage(method, "UNSAT", began,
+                                     "every reach set is free of the unsafe region"))
+                return _answer(RESULT_UNSAT, t0, stages)
         except NotImplementedError as e:
             logger.warning("unsupported in %s: %s", method, e)
-            continue
+            outcome, note = "unsupported", str(e)
         except Exception as e:  # noqa: BLE001
             logger.warning("error in %s: %s", method, e)
+            outcome, note = "error", f"{type(e).__name__}: {e}"
+        stages.append(_stage(method, outcome, began, note))
 
-    return {"result": RESULT_UNKNOWN, "time": time.time() - t0,
-            "counterexample": None}
+    return _answer(RESULT_UNKNOWN, t0, stages)
 
 
 # Output slack for the batched ViT candidate screen (absolute, on G @ y - g).
@@ -723,7 +797,6 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
     from its unsafe region (a pair is safe iff SOME OR-group is fully
     unreachable, i.e. CROWN bounds ``G_k @ Y > g_k`` for every row). Else
     unknown (sound)."""
-    import torch
     from n2v.nn.vit_crown import load_vit_onnx, to_ops, verify_halfspace_group_safe
 
     try:
@@ -731,7 +804,8 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
         ops = to_ops(model)
     except Exception as e:  # noqa: BLE001 — unfamiliar ViT graph: concede unknown
         logger.warning("ViT reconstruction failed (%s); unknown", e)
-        return {"result": RESULT_UNKNOWN, "time": time.time() - t0, "counterexample": None}
+        return _answer(RESULT_UNKNOWN, t0, [],
+                       reason=f"the ViT was not rebuilt from the file ({type(e).__name__}: {e})")
 
     pairs = prop["pairs"]
     cfg = get_config(category, onnx_path, None)
@@ -740,7 +814,9 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
     fwd = make_onnx_forward(onnx_path)
 
     # Stage 1: falsification (counterexample search), grader-validated on raw ONNX.
-    for pair in pairs:
+    stages = []
+    began = time.time()
+    for index, pair in enumerate(pairs):
         lb = np.asarray(pair["lb"], dtype=np.float64).reshape(-1)
         ub = np.asarray(pair["ub"], dtype=np.float64).reshape(-1)
         groups = unsafe_groups(pair["prop"])
@@ -760,17 +836,22 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
             try:
                 checked = _replayed_witness(fwd, prop, groups, X[i], lb, ub)
                 if checked is not None:
-                    return {"result": RESULT_SAT, "time": time.time() - t0,
-                            "counterexample": format_counterexample(
-                                checked[0], checked[1], vnnlib_path)}
+                    witness = format_counterexample(
+                        checked[0], checked[1], vnnlib_path)
+                    stages.append(_stage("falsify", "SAT", began,
+                                         f"a counterexample in region {index}"))
+                    return _answer(RESULT_SAT, t0, stages, witness)
             except Exception as e:  # noqa: BLE001
                 logger.warning("ViT CE re-validation error: %s", e)
+    stages.append(_stage("falsify", "UNKNOWN", began,
+                         f"no counterexample in {len(pairs)} regions"))
 
-    # Stage 2: LP-free CROWN reach. UNSAT iff every pair is provably safe.
-    all_unsat = True
+    # Stage 2: LP-free CROWN reach over the proof box of each pair. UNSAT iff
+    # every pair is provably safe.
+    began, open_regions = time.time(), 0
     for pair in pairs:
-        lb = np.asarray(pair["lb"], dtype=np.float64).reshape(-1)
-        ub = np.asarray(pair["ub"], dtype=np.float64).reshape(-1)
+        lb, ub = (end.reshape(-1) for end in
+                  _proof_box(pair["lb"], pair["ub"], fwd.input_type))
         groups = unsafe_groups(pair["prop"])
         pair_safe = False
         for group in groups:           # AND across groups: safe if ANY is unreachable
@@ -786,10 +867,13 @@ def verify_vit_instance(onnx_path, prop, input_shape, category, t0,
                 pair_safe = True
                 break
         if not pair_safe:
-            all_unsat = False
-    if all_unsat:
-        return {"result": RESULT_UNSAT, "time": time.time() - t0, "counterexample": None}
-    return {"result": RESULT_UNKNOWN, "time": time.time() - t0, "counterexample": None}
+            open_regions += 1
+    if pairs and not open_regions:
+        stages.append(_stage("crown", "UNSAT", began, f"every region proved ({len(pairs)})"))
+        return _answer(RESULT_UNSAT, t0, stages)
+    stages.append(_stage("crown", "UNKNOWN", began,
+                         f"{open_regions} of {len(pairs)} regions not proved"))
+    return _answer(RESULT_UNKNOWN, t0, stages)
 
 
 def write_result(results_file, result_str, counterexample=None):
@@ -806,7 +890,6 @@ def _resolve_relational_onnx(base, rel):
     instances.csv path may not match packaging (monotonic lists
     onnx/original/X while its files are flat under onnx/), so fall back
     to a basename search under base/onnx."""
-    import glob
     for cand in (os.path.join(base, rel), os.path.join(base, rel) + ".gz"):
         if os.path.exists(cand):
             return cand
@@ -821,38 +904,42 @@ def _resolve_relational_onnx(base, rel):
 
 @_restores_global_config
 def verify_relational_instance(onnx_arg, vnnlib_arg, category):
-    """Verify a two-network relational instance via self-composition
-    (falsify -> sound joint reach)."""
-    from n2v.nn.relational import solve_relational
+    """Verify an instance of two networks: the search of a counterexample,
+    then a joint reach over the coupled inputs.
 
+    `onnx_arg` is the list `[(name, path), ...]`. Each file is the network
+    that the property declares under that name. A list whose names are not
+    the declared ones is an error, which `main` answers `unknown`.
+    """
     t0 = time.time()
-    pairs = ast.literal_eval(onnx_arg.strip())   # [('f', path), ('g', path)]
+    named = ast.literal_eval(onnx_arg.strip())   # [('f', path), ('g', path)]
     # ONNX tuple paths are relative to the benchmark version dir, which is
     # two levels up from the vnnlib (<bench>/<ver>/vnnlib/<file>).
     base = os.path.dirname(os.path.dirname(os.path.abspath(vnnlib_arg)))
-    models = []
+    models = {}
     tmps = []
-    for _role, rel in pairs[:2]:
-        p = _resolve_relational_onnx(base, rel)
-        dp, tmp = _maybe_decompress(p)
-        if tmp:
-            tmps.append(dp)
-        models.append(load_onnx(dp))
-
     vnnlib_path, vnnlib_tmp = _maybe_decompress(vnnlib_arg)
     try:
+        for name, rel in named:
+            path, tmp = _maybe_decompress(_resolve_relational_onnx(base, rel))
+            if tmp:
+                tmps.append(path)
+            models[name] = path
         spec = load_vnnlib(vnnlib_path)
         if spec.get("format") != "relational":
-            return {"result": RESULT_UNKNOWN, "counterexample": None}
+            return _answer(RESULT_UNKNOWN, t0, [],
+                           reason="a list of networks with a property of one network")
 
         n2v.set_parallel(False)
         n2v.set_lp_solver("highs")
-        cfg = get_config(category, str(pairs), vnnlib_arg)
-        n_rand = cfg.get("n_rand", 200)
-        verdict, cex = solve_relational(
-            models[0], models[1], spec, method="approx", n_rand=n_rand,
-            seed=42, box="input_type")
-        if verdict == "sat":
+        cfg = get_config(category, str(named), vnnlib_arg)
+        decided = n2v.verify(
+            models, spec, methods=(FalsifyConfig(n_samples=cfg.get("n_rand", 200)), "approx"),
+            counterexample_box="input_type", seed=42)
+        stages = [{"method": stage.method, "outcome": stage.outcome,
+                   "seconds": round(stage.seconds, 3), "note": stage.note}
+                  for stage in decided.stages]
+        if decided.verdict == "SAT":
             # The 2026 relational vnnlib declares PER-NETWORK variables
             # (X_f[i]/X_g[i], Y_f[i]/Y_g[i]); our flat (X_i, Y_i) witness format
             # does NOT match, and the relational witness syntax is unspecified in
@@ -863,12 +950,11 @@ def verify_relational_instance(onnx_arg, vnnlib_arg, category):
             # likely-rejected witness. The sound UNSAT path below is unaffected.
             logger.warning("relational counterexample found but conceded to "
                            "unknown (2026 relational witness format unconfirmed)")
-            return {"result": RESULT_UNKNOWN, "time": time.time() - t0,
-                    "counterexample": None}
-        if verdict == "unsat":
-            return {"result": RESULT_UNSAT, "time": time.time() - t0,
-                    "counterexample": None}
-        return {"result": RESULT_UNKNOWN, "counterexample": None}
+            return _answer(RESULT_UNKNOWN, t0, stages,
+                           reason="a counterexample of two networks is not written")
+        if decided.verdict == "UNSAT":
+            return _answer(RESULT_UNSAT, t0, stages)
+        return _answer(RESULT_UNKNOWN, t0, stages)
     finally:
         if vnnlib_tmp and os.path.exists(vnnlib_path):
             os.remove(vnnlib_path)
@@ -877,19 +963,72 @@ def verify_relational_instance(onnx_arg, vnnlib_arg, category):
                 os.remove(t)
 
 
+def _decided_in_time(work, timeout, what):
+    """The result of `work()`, or `timeout` when it is not decided within
+    `timeout` seconds.
+
+    The alarm ends work that runs past the deadline. An alarm can be lost:
+    raised inside native code, or caught by a broad handler of a library.
+    So the clock is read again when the work returns, and a verdict that
+    comes back after the deadline is not written. An error of the work is
+    answered `unknown`.
+    """
+    started = time.monotonic()
+    _arm_timeout(timeout)
+    try:
+        try:
+            result = work()
+        finally:
+            _disarm_timeout()
+    except _Timeout:
+        result = {"result": RESULT_TIMEOUT, "counterexample": None,
+                  "reason": "the time limit ended the run"}
+    except Exception as e:  # noqa: BLE001
+        logger.error("%s error: %s", what, e)
+        result = {"result": RESULT_UNKNOWN, "counterexample": None,
+                  "reason": f"{type(e).__name__}: {e}"}
+    if time.monotonic() - started > timeout and result["result"] != RESULT_TIMEOUT:
+        result = {"result": RESULT_TIMEOUT, "counterexample": None,
+                  "stages": result.get("stages", []),
+                  "reason": f"{result['result']} came back after the time limit"}
+    return result
+
+
+def write_log(log_file, result, seconds):
+    """Write the record of a run as JSON: the result, the seconds of the
+    run, the method of the stage that decided it (empty when none did), one
+    line of reason, and one row per stage that ran."""
+    stages = result.get("stages") or []
+    decided = result["result"] in (RESULT_SAT, RESULT_UNSAT) and bool(stages)
+    reason = result.get("reason")
+    if not reason:
+        told = stages[-1:] if decided else stages
+        reason = ", ".join(f"{stage['method']}: {stage['note'] or stage['outcome']}"
+                           for stage in told)
+    with open(log_file, "w") as f:
+        json.dump({"result": result["result"], "seconds": round(seconds, 3),
+                   "decided_by": stages[-1]["method"] if decided else "",
+                   "reason": reason, "stages": stages}, f, indent=1)
+        f.write("\n")
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-    if len(sys.argv) < 6:
-        print("usage: vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT",
-              file=sys.stderr)
+    args = sys.argv[1:]
+    log_file = None
+    if "--log" in args[:-1]:
+        at = args.index("--log")
+        log_file = args[at + 1]
+        del args[at:at + 2]
+    if len(args) < 5:
+        print("usage: vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT "
+              "[--log FILE]", file=sys.stderr)
         return 2
 
-    category = sys.argv[1]
-    onnx_arg = sys.argv[2]
-    vnnlib_arg = sys.argv[3]
-    results_file = sys.argv[4]
-    timeout = float(sys.argv[5])
+    category, onnx_arg, vnnlib_arg, results_file = args[:4]
+    timeout = float(args[4])
+    started = time.monotonic()
 
     # Two-network relational instances: ONNX is a python list literal of
     # (role, path) tuples over a coupled joint input space. Tolerate a
@@ -898,42 +1037,25 @@ def main():
     if onnx_arg.startswith('"') and onnx_arg.endswith('"'):
         onnx_arg = onnx_arg[1:-1]
     if onnx_arg.strip().startswith("["):
-        _arm_timeout(timeout)
+        result = _decided_in_time(
+            lambda: verify_relational_instance(onnx_arg, vnnlib_arg, category),
+            timeout, "relational verification")
+    else:
+        onnx_path, onnx_tmp = _maybe_decompress(onnx_arg)
+        vnnlib_path, vnnlib_tmp = _maybe_decompress(vnnlib_arg)
         try:
-            result = verify_relational_instance(onnx_arg, vnnlib_arg, category)
-        except _Timeout:
-            result = {"result": RESULT_TIMEOUT, "counterexample": None}
-        except Exception as e:  # noqa: BLE001
-            logger.error("relational verification error: %s", e)
-            result = {"result": RESULT_UNKNOWN, "counterexample": None}
+            result = _decided_in_time(
+                lambda: verify_instance(onnx_path, vnnlib_path, category),
+                timeout, "verification")
         finally:
-            _disarm_timeout()
-        write_result(results_file, result["result"],
-                     result.get("counterexample"))
-        print(result["result"])
-        if result["result"] == RESULT_SAT and result.get("counterexample"):
-            print(result["counterexample"])
-        return 0
-
-    onnx_path, onnx_tmp = _maybe_decompress(onnx_arg)
-    vnnlib_path, vnnlib_tmp = _maybe_decompress(vnnlib_arg)
-
-    _arm_timeout(timeout)
-    try:
-        result = verify_instance(onnx_path, vnnlib_path, category)
-    except _Timeout:
-        result = {"result": RESULT_TIMEOUT, "counterexample": None}
-    except Exception as e:  # noqa: BLE001
-        logger.error("verification error: %s", e)
-        result = {"result": RESULT_UNKNOWN, "counterexample": None}
-    finally:
-        _disarm_timeout()
-        if onnx_tmp and os.path.exists(onnx_path):
-            os.remove(onnx_path)
-        if vnnlib_tmp and os.path.exists(vnnlib_path):
-            os.remove(vnnlib_path)
+            if onnx_tmp and os.path.exists(onnx_path):
+                os.remove(onnx_path)
+            if vnnlib_tmp and os.path.exists(vnnlib_path):
+                os.remove(vnnlib_path)
 
     write_result(results_file, result["result"], result.get("counterexample"))
+    if log_file:
+        write_log(log_file, result, time.monotonic() - started)
     print(result["result"])
     if result["result"] == RESULT_SAT and result.get("counterexample"):
         print(result["counterexample"])

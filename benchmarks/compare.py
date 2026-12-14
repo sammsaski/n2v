@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Compare a benchmark run with a stored baseline run, instance by instance.
+"""Compare a benchmark run with a stored baseline run and with reference answers, instance by instance.
 
-Both arguments are folders written by ``benchmarks/run.py``. Instances are matched by
+The run and the baseline are folders written by `benchmarks/run.py`. Instances are matched by
 (benchmark, onnx, vnnlib). The report lists:
 
 * the result counts of both runs, and the instances only one of them holds;
 * **flips**: decided as ``sat`` in one run and ``unsat`` in the other, so one of the two is wrong;
 * **rejected witnesses**: a ``sat`` of the run whose witness the independent check refused;
+* **contradicted results**: a `sat` or `unsat` of the run where the reference file
+  (`--reference`, written by `benchmarks/reference/build.py`) holds the other answer;
 * witnesses accepted with a note: the check's two comparison rules disagree on the point
   (see ``benchmarks/witness.py``);
 * **lost** and **newly solved** instances: decided in one run and not in the other;
@@ -15,11 +17,13 @@ Both arguments are folders written by ``benchmarks/run.py``. Instances are match
 * the times of the instances decided the same way in both: the ratio run / baseline, and each
   instance whose time moved by more than ``TIME_GAP_SECONDS`` and ``TIME_GAP_SHARE`` of the baseline.
 
-The exit code is 1 when there is a flip or a rejected witness, and 0 otherwise. Without
-``--baseline`` only the run's own counts and rejected witnesses are reported.
+The exit code is 1 when there is a flip, a rejected witness or a contradicted result, and 0
+otherwise. Without `--baseline` only the run's own counts, its rejected witnesses and its
+contradicted results are reported.
 
 Usage:
     python benchmarks/compare.py benchmarks/runs/smoke --baseline benchmarks/baselines/pre-redesign/smoke
+    python benchmarks/compare.py benchmarks/runs/standard --reference benchmarks/reference/vnncomp2025.csv
 """
 import argparse
 import csv
@@ -40,6 +44,25 @@ def load(run_dir):
         return {(r["benchmark"], r["onnx"], r["vnnlib"]): r for r in csv.DictReader(f)}
 
 
+def reference_key(benchmark, onnx, vnnlib):
+    """The key of an instance in a reference file: the benchmark name, and of each file the path
+    below its last `onnx/` or `vnnlib/` folder without `.gz`. A checkout of another year, a
+    version folder and a compressed copy name the same instance. The benchmark name is kept whole:
+    a benchmark that a later year renamed is another benchmark."""
+    def below(path, folder):
+        path = path.strip().replace("\\", "/")
+        path = path[:-3] if path.endswith(".gz") else path
+        at = ("/" + path).rfind("/" + folder + "/")
+        return path if at < 0 else path[at + len(folder) + 1:]
+    return benchmark.strip(), below(onnx, "onnx"), below(vnnlib, "vnnlib")
+
+
+def load_reference(path):
+    """The answers of a reference file by `reference_key`: `sat`, `unsat` or `contested`."""
+    with open(path, newline="") as f:
+        return {(r["benchmark"], r["onnx"], r["vnnlib"]): r["answer"] for r in csv.DictReader(f)}
+
+
 @dataclass
 class Comparison:
     """What differs between a run and a baseline; every list holds instance keys or tuples that start with one."""
@@ -49,6 +72,8 @@ class Comparison:
     only_in_baseline: list = field(default_factory=list)
     flips: list = field(default_factory=list)                 # (key, baseline result, run result)
     rejected_witnesses: list = field(default_factory=list)    # (key, note)
+    contradicted: list = field(default_factory=list)          # (key, reference answer, run result)
+    with_reference: int = 0                                   # instances of the run that the reference answers
     noted_witnesses: list = field(default_factory=list)       # (key, note) of an accepted witness
     lost: list = field(default_factory=list)                  # (key, baseline result, run result)
     newly_solved: list = field(default_factory=list)          # (key, baseline result, run result)
@@ -58,11 +83,12 @@ class Comparison:
 
     @property
     def wrong(self):
-        return bool(self.flips or self.rejected_witnesses)
+        return bool(self.flips or self.rejected_witnesses or self.contradicted)
 
 
-def compare(run, baseline=None):
-    """Compare the rows of a run with those of a baseline (both as ``load`` returns them)."""
+def compare(run, baseline=None, reference=None):
+    """Compare the rows of a run with those of a baseline (both as `load` returns them) and with
+    reference answers (as `load_reference` returns them)."""
     baseline = baseline or {}
     c = Comparison(Counter(r["result"] for r in run.values()), Counter(r["result"] for r in baseline.values()))
     for key, row in sorted(run.items()):
@@ -70,6 +96,10 @@ def compare(run, baseline=None):
             c.rejected_witnesses.append((key, row.get("witness_note", "")))
         if row["result"] == "sat" and row.get("witness_ok") == "yes" and row.get("witness_note"):
             c.noted_witnesses.append((key, row["witness_note"]))
+        answer = (reference or {}).get(reference_key(*key))
+        c.with_reference += answer in DECIDED
+        if answer in DECIDED and row["result"] in DECIDED and row["result"] != answer:
+            c.contradicted.append((key, answer, row["result"]))
     if not baseline:
         return c
     c.only_in_run = sorted(set(run) - set(baseline))
@@ -104,7 +134,7 @@ def _counts(counter):
                      if counter[word]) or "no rows"
 
 
-def render(c, with_baseline):
+def render(c, with_baseline, with_reference=False):
     """The report as text."""
     lines = [f"run:      {sum(c.run_counts.values())} instances: {_counts(c.run_counts)}"]
     if with_baseline:
@@ -122,6 +152,10 @@ def render(c, with_baseline):
     lines += [f"    {_name(k)}: {note}" for k, note in c.rejected_witnesses]
     lines.append(f"sat witnesses accepted with a note (the two comparison rules disagree): {len(c.noted_witnesses)}")
     lines += [f"    {_name(k)}: {note}" for k, note in c.noted_witnesses]
+    if with_reference:
+        lines.append(f"CONTRADICTED BY THE REFERENCE (decided here, the other answer there): {len(c.contradicted)} "
+                     f"of the {c.with_reference} instances that the reference answers")
+        lines += [f"    {_name(k)}: reference {answer}, run {now}" for k, answer, now in c.contradicted]
     if with_baseline:
         if c.time_ratios:
             lines.append(f"decided the same way in both: {len(c.time_ratios)}; time ratio run / baseline: "
@@ -138,9 +172,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run", help="folder of the run to judge")
     ap.add_argument("--baseline", help="folder of the run to compare with")
+    ap.add_argument("--reference", help="file of reference answers, as benchmarks/reference/build.py writes it")
     args = ap.parse_args(argv)
-    c = compare(load(args.run), load(args.baseline) if args.baseline else None)
-    print(render(c, with_baseline=bool(args.baseline)))
+    c = compare(load(args.run), load(args.baseline) if args.baseline else None,
+                load_reference(args.reference) if args.reference else None)
+    print(render(c, with_baseline=bool(args.baseline), with_reference=bool(args.reference)))
     return 1 if c.wrong else 0
 
 
