@@ -709,3 +709,36 @@ class TestReLUStarRelaxBoundRegression:
             assert np.all(np.asarray(lo) >= -1e-8), (
                 "ReLU output admits negative values "
                 "(crossing neuron kept its identity row)")
+
+
+class TestReLUStarRelaxFailedLPRegression:
+    """Regression tests for issue #67: when a bound LP returned no optimal
+    value, the relaxed strategies used 0.0 as the bound. A failed max LP
+    then zeroed the neuron and a failed min LP kept its identity row, so
+    the output star could miss true outputs.
+    """
+
+    def _line_star(self):
+        V = np.array([[0.0, 1.0], [0.0, -1.0]])
+        C = np.zeros((1, 1))
+        d = np.ones((1, 1))
+        return Star(V, C, d, np.array([[-1.0]]), np.array([[1.0]]))
+
+    @pytest.mark.parametrize('relax_method', ['range', 'area', 'bound'])
+    def test_failed_lp_keeps_true_outputs(self, relax_method):
+        from unittest import mock
+        import n2v.sets.star as star_mod
+        from n2v.nn.layer_ops.relu_reach import relu_star_approx
+
+        def fail(*args, **kwargs):
+            return None, None, 'time_limit', {}
+
+        with mock.patch.object(star_mod, 'solve_lp', fail):
+            outs = relu_star_approx(
+                [self._line_star()], relax_factor=0.01,
+                relax_method=relax_method)
+
+        for y in (np.array([[1.0], [0.0]]), np.array([[0.0], [1.0]])):
+            assert any(o.contains(y) for o in outs), (
+                f"true output {y.ravel()} escaped '{relax_method}' reach "
+                "after a failed LP (issue #67)")

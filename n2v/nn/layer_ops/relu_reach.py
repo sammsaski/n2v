@@ -660,7 +660,7 @@ def _relu_single_star_relax_range(
     ub1 = ub[map22]
 
     # Step 5: Optimize upper bounds of selected neurons
-    xmax = _get_maxs(I, map21, lp_solver) if len(map21) > 0 else np.array([])
+    xmax = _get_maxs(I, map21, ub[map21], lp_solver) if len(map21) > 0 else np.array([])
 
     # Find neurons that are actually inactive after optimization
     map3 = np.where(xmax <= 0)[0] if len(xmax) > 0 else np.array([], dtype=int)
@@ -675,7 +675,7 @@ def _relu_single_star_relax_range(
     map6 = map21[map5] if len(map5) > 0 else np.array([], dtype=int)
     xmax1 = xmax[map5] if len(map5) > 0 else np.array([])
 
-    xmin = _get_mins(I, map6, lp_solver) if len(map6) > 0 else np.array([])
+    xmin = _get_mins(I, map6, lb[map6], lp_solver) if len(map6) > 0 else np.array([])
 
     map7 = np.where(xmin < 0)[0] if len(xmin) > 0 else np.array([], dtype=int)
     map8 = map6[map7] if len(map7) > 0 else np.array([], dtype=int)
@@ -775,7 +775,7 @@ def _relu_single_star_relax_area(
     ub1 = ub[map22]
 
     # Optimize selected neurons (same process as relax_range)
-    xmax = _get_maxs(I, map21, lp_solver) if len(map21) > 0 else np.array([])
+    xmax = _get_maxs(I, map21, ub[map21], lp_solver) if len(map21) > 0 else np.array([])
 
     map3 = np.where(xmax <= 0)[0] if len(xmax) > 0 else np.array([], dtype=int)
     map4 = map21[map3] if len(map3) > 0 else np.array([], dtype=int)
@@ -787,7 +787,7 @@ def _relu_single_star_relax_area(
     map6 = map21[map5] if len(map5) > 0 else np.array([], dtype=int)
     xmax1 = xmax[map5] if len(map5) > 0 else np.array([])
 
-    xmin = _get_mins(I, map6, lp_solver) if len(map6) > 0 else np.array([])
+    xmin = _get_mins(I, map6, lb[map6], lp_solver) if len(map6) > 0 else np.array([])
 
     map7 = np.where(xmin < 0)[0] if len(xmin) > 0 else np.array([], dtype=int)
     map8 = map6[map7] if len(map7) > 0 else np.array([], dtype=int)
@@ -891,7 +891,7 @@ def _relu_single_star_relax_bound(
 
     # Optimize upper bounds via LP for the selected neurons.
     if len(map21) > 0:
-        xmax = _get_maxs(I, map21, lp_solver)
+        xmax = _get_maxs(I, map21, ub[map21], lp_solver)
         map3 = np.where(xmax <= 0)[0]
         map4 = map21[map3] if len(map3) > 0 else np.array([], dtype=int)
     else:
@@ -909,7 +909,7 @@ def _relu_single_star_relax_bound(
 
     # Optimize lower bounds via LP for the selected neurons.
     if len(map23) > 0:
-        xmin = _get_mins(I, map23, lp_solver)
+        xmin = _get_mins(I, map23, lb[map23], lp_solver)
         map9 = np.where(xmin >= 0)[0]
         proven_active = map23[map9] if len(map9) > 0 else np.array([], dtype=int)
     else:
@@ -1038,7 +1038,12 @@ def _apply_triangle_approx_multi(
     return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub, outer_zono=None)
 
 
-def _get_maxs(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPSolver.DEFAULT) -> np.ndarray:
+def _get_maxs(
+    star: Star,
+    indices: np.ndarray,
+    fallback: np.ndarray,
+    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+) -> np.ndarray:
     """
     Get maximum values for multiple state dimensions.
 
@@ -1047,6 +1052,8 @@ def _get_maxs(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPS
     Args:
         star: Star set
         indices: Array of dimension indices
+        fallback: Sound estimated upper bounds, one per index, used when
+            the LP does not return an optimal value
         lp_solver: LP solver to use
 
     Returns:
@@ -1057,12 +1064,19 @@ def _get_maxs(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPS
 
     for i, idx in enumerate(indices):
         result = star.get_max(int(idx), lp_solver)
-        xmax[i] = result if result is not None else 0.0
+        # A failed LP gives no information; keep the estimated bound.
+        # Using 0.0 here would wrongly mark the neuron inactive/active.
+        xmax[i] = result if result is not None else fallback[i]
 
     return xmax
 
 
-def _get_mins(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPSolver.DEFAULT) -> np.ndarray:
+def _get_mins(
+    star: Star,
+    indices: np.ndarray,
+    fallback: np.ndarray,
+    lp_solver: "LPSolver | str" = LPSolver.DEFAULT,
+) -> np.ndarray:
     """
     Get minimum values for multiple state dimensions.
 
@@ -1071,6 +1085,8 @@ def _get_mins(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPS
     Args:
         star: Star set
         indices: Array of dimension indices
+        fallback: Sound estimated lower bounds, one per index, used when
+            the LP does not return an optimal value
         lp_solver: LP solver to use
 
     Returns:
@@ -1081,7 +1097,9 @@ def _get_mins(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPS
 
     for i, idx in enumerate(indices):
         result = star.get_min(int(idx), lp_solver)
-        xmin[i] = result if result is not None else 0.0
+        # A failed LP gives no information; keep the estimated bound.
+        # Using 0.0 here would wrongly mark the neuron inactive/active.
+        xmin[i] = result if result is not None else fallback[i]
 
     return xmin
 
