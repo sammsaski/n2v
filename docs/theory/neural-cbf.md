@@ -57,6 +57,33 @@ contributes one symbol $e_i \in [-1, 1]$, shared by all later uses of that unit.
 KAN layer of order 1, the edges leaving an input share the symbol. The remainder is
 multiplied by $[J]$ and vanishes with the box.
 
+**The condition as a whole.** The bounds above treat the gradient and the vector field
+separately, and their error shrinks only linearly with the box. With `bounds='crown'`,
+the default, n2v bounds the whole left-hand side of the derivative condition by one
+linear function of $x$, as bound-propagation verifiers do for the output of a network:
+
+1. *Vector field.* Interval forward differentiation of the user's NumPy function gives
+   $F(x) = F(c) + A(x - c) + e$ with $|e| = O(r^2)$ for a box of radius $r$.
+2. *Barrier and its derivative.* A CROWN backward pass runs through $h$ and through
+   $J(x)F(c)$ together. The derivative along $F(c)$ passes an activation $\sigma$ as
+   $s = \sigma'(y)\,t$, a product of two quantities that are both bounded linearly, by
+   McCormick planes and by lines around $\sigma'$. This is the symbolic derivative
+   propagation of Hu et al. (2024). The slopes of all lines are free. `slope_steps`
+   optimises them, as in alpha-CROWN.
+3. *Constraint.* The condition is only required where $h(x) \ge -\varepsilon$. With a
+   linear upper bound $\bar h$ of $h$, every $\beta \ge 0$ gives the valid bound
+
+   $$\min_{x} \; \ell(x) - \beta\,(\bar h(x) + \varepsilon),$$
+
+   where $\ell$ is the linear lower bound from steps 1 and 2. This is how beta-CROWN
+   handles split constraints. The bound is concave and piecewise linear in the single
+   multiplier $\beta$, so n2v tries every breakpoint and takes the exact maximum.
+
+For smooth barriers and dynamics, the remaining error is quadratic in $r$, so boxes can
+stay larger. The boxes that remain are split along the state whose products with the
+gradient are most uncertain. If the dynamics use a function without a derivative rule,
+such as `abs`, n2v falls back to the separate bounds.
+
 **Best input.** $\sup_u v \cdot u$ is convex and piecewise linear in $v = \nabla h \cdot g$,
 so its minimum over an interval is at an end point or at zero. n2v also tries the input
 that is best at the centre of the box, which keeps the correlation between drift and
@@ -64,3 +91,14 @@ input, and uses the better bound.
 
 **Counterexamples.** Candidate states are evaluated with ordinary automatic
 differentiation, and only a state that violates the condition there is reported.
+
+## Related work
+
+- H. Hu, Y. Yang, T. Wei, C. Liu. Verification of neural control barrier functions with
+  symbolic derivative bounds propagation. CoRL 2024.
+- N. Vertovec, F. B. Mathiesen, T. Badings, L. Laurenti, A. Abate. Scalable verification
+  of neural control barrier functions using linear bound propagation. L4DC 2026.
+- H. Zhang, J. Wu, Y. Vorobeychik, A. Clark. Exact verification of ReLU neural control
+  barrier functions. NeurIPS 2023.
+- S. Wang et al. Beta-CROWN: Efficient bound propagation with per-neuron split
+  constraints for neural network robustness verification. NeurIPS 2021.

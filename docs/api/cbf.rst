@@ -19,7 +19,7 @@ Building blocks
 ---------------
 
 .. autoclass:: n2v.cbf.NetworkEnclosure
-   :members: bounds, value, value_and_jacobian
+   :members: bounds, linear_bounds, value, value_and_jacobian
 
 .. autoclass:: n2v.cbf.Enclosure
    :no-members:

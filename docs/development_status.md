@@ -90,7 +90,7 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
 | `hybrid` | Mixed | Exact until star/time threshold, then probabilistic fallback |
 | `verify_kan` | Sound; complete for piecewise-affine KANs | Star, IBP, CROWN, alpha/beta-CROWN and MILP for Kolmogorov-Arnold networks |
-| `verify_cbf` | Sound | Neural control barrier functions (MLP or KAN) by branch and bound |
+| `verify_cbf` | Sound | Neural control barrier functions (MLP or KAN) by branch and bound with CROWN-style linear bounds |
 
 ### Falsification
 

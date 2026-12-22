@@ -2,6 +2,8 @@
 
     python examples/NeuralCBF/benchmark_cbf.py
     python examples/NeuralCBF/benchmark_cbf.py --systems van-der-pol --out r.json
+    python examples/NeuralCBF/benchmark_cbf.py --systems double-pendulum \
+        --barriers tanh silu --bounds crown interval
 
 For each plant, networks with tanh, SiLU and ReLU units and two kinds of KAN are
 fitted to the same quadratic barrier (fixed seeds) and passed to the same
@@ -10,11 +12,14 @@ fitted to the same quadratic barrier (fixed seeds) and passed to the same
 * a VERIFIED barrier is searched for violations at ``--samples`` random states,
   and any hit is reported as an error;
 * a counterexample is re-evaluated with autograd.
+
+The plant with four states takes minutes and only runs when it is named.
 """
 
 import argparse
 import json
 import time
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -62,7 +67,12 @@ def is_consistent(result, h, system, policy, alpha, initial, unsafe, samples):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--systems", nargs="+", default=list(SYSTEMS), choices=list(SYSTEMS))
+    p.add_argument("--systems", nargs="+", choices=list(SYSTEMS),
+                   default=["pendulum", "van-der-pol", "rigid-body"])
+    p.add_argument("--barriers", nargs="+", choices=list(architectures(2)),
+                   default=list(architectures(2)))
+    p.add_argument("--bounds", nargs="+", choices=["crown", "interval"],
+                   default=["crown"], help="give both to compare them")
     p.add_argument("--alpha", type=float, default=1.0)
     p.add_argument("--timeout", type=float, default=60.0, help="seconds per barrier")
     p.add_argument("--samples", type=int, default=200_000)
@@ -73,13 +83,15 @@ def main():
         system, P, K = SYSTEMS[name]()
         initial, unsafe = regions(system, P)
         modes = [("none", None)] if K is None else [("loop", controller(K)), ("best", None)]
-        print(f"\n{name} ({system.dim} states)\n  {'barrier':<10} {'input':<6} "
+        print(f"\n{name} ({system.dim} states)\n  {'barrier':<10} {'input':<6} {'bounds':<9} "
               f"{'verdict':<10} {'failed':<14} {'boxes':>8} {'time':>8}  check")
         for arch, net in architectures(system.dim).items():
+            if arch not in a.barriers:
+                continue
             h = fit_barrier(net, system, P)
-            for mode, policy in modes:
+            for (mode, policy), bounds in product(modes, a.bounds):
                 start = time.perf_counter()
-                r = verify_cbf(h, system, initial=initial, unsafe=unsafe,
+                r = verify_cbf(h, system, initial=initial, unsafe=unsafe, bounds=bounds,
                                controller=policy, alpha=a.alpha, timeout_s=a.timeout)
                 seconds = time.perf_counter() - start
                 bad = [c for c, v in r.conditions.items() if v.verdict != "VERIFIED"]
@@ -87,11 +99,13 @@ def main():
                                    a.samples)
                 boxes = sum(c.boxes for c in r.conditions.values())
                 rows.append({"system": name, "states": system.dim, "barrier": arch,
-                             "input": mode, "verdict": r.verdict, "failed": bad,
-                             "boxes": boxes, "time_s": seconds, "consistent": ok})
-                print(f"  {arch:<10} {mode:<6} {r.verdict:<10} {','.join(bad) or '-':<14} "
-                      f"{boxes:>8} {seconds:>7.2f}s  {'ok' if ok else 'INCONSISTENT'}",
-                      flush=True)
+                             "input": mode, "bounds": bounds, "verdict": r.verdict,
+                             "failed": bad, "boxes": boxes, "time_s": seconds,
+                             "derivative": r.conditions["derivative"].verdict,
+                             "consistent": ok})
+                print(f"  {arch:<10} {mode:<6} {bounds:<9} {r.verdict:<10} "
+                      f"{','.join(bad) or '-':<14} {boxes:>8} {seconds:>7.2f}s  "
+                      f"{'ok' if ok else 'INCONSISTENT'}", flush=True)
     if a.out:
         a.out.write_text(json.dumps(rows, indent=1))
     if not all(r["consistent"] for r in rows):

@@ -47,7 +47,22 @@ def rigid_body():
     return system, np.diag(J) / 2, np.eye(3)
 
 
-SYSTEMS = {"pendulum": pendulum, "van-der-pol": van_der_pol, "rigid-body": rigid_body}
+def double_pendulum():
+    """Two torque-driven pendulums joined by a spring, ``|u_i| <= 14``."""
+    b = 0.6
+    system = ControlAffineSystem(
+        lambda x: [x[1], 9.8 * np.sin(x[0]) + 2.0 * (x[2] - x[0]),
+                   x[3], 9.8 * np.sin(x[2]) + 2.0 * (x[0] - x[2])],
+        lambda x: [[0.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]],
+        lb=[-b] * 4, ub=[b] * 4, u_lb=[-14.0] * 2, u_ub=[14.0] * 2)
+    A = np.array([[0, 1, 0, 0], [7.8, 0, 2, 0], [0, 0, 0, 1], [2, 0, 7.8, 0]], float)
+    B = np.array([[0, 0], [1, 0], [0, 0], [0, 1]], float)
+    P, K = _lqr(A, B, 10 * np.eye(4), np.eye(2))
+    return system, P, K
+
+
+SYSTEMS = {"pendulum": pendulum, "van-der-pol": van_der_pol, "rigid-body": rigid_body,
+           "double-pendulum": double_pendulum}
 
 
 def architectures(n, seed=0):
@@ -74,7 +89,7 @@ def controller(K):
 def level(system, P):
     """``c`` such that ``x'Px <= c`` is the largest ellipsoid inside 80 % of the
     domain."""
-    return (0.8 * min(system.ub)) ** 2 / np.max(np.diag(np.linalg.inv(P)))
+    return np.min((0.8 * system.ub) ** 2 / np.diag(np.linalg.inv(P)))
 
 
 def regions(system, P):

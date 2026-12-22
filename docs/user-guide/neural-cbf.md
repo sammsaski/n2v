@@ -29,10 +29,10 @@ print(result.summary())
 
 ```text
 CBF verification: VERIFIED
-  initial      VERIFIED          3 boxes    0.00 s
+  initial      VERIFIED          1 boxes    0.01 s
   unsafe       VERIFIED          2 boxes    0.01 s
-  derivative   VERIFIED       1143 boxes    0.07 s
-  containment  VERIFIED         40 boxes    0.02 s
+  derivative   VERIFIED        307 boxes    0.10 s
+  containment  VERIFIED         32 boxes    0.05 s
   input        VERIFIED         19 boxes    0.01 s
 ```
 
@@ -80,6 +80,19 @@ raise an error instead of giving a wrong bound. Prefer `x[0] ** 2` to
 Barriers and controllers can use `Linear`, `ReLU`, `LeakyReLU`, `Tanh`, `Sigmoid`,
 `SiLU`, `Softplus` and `KANLinear` layers in an `nn.Sequential`.
 
+## Choosing the bounds
+
+The default, `bounds='crown'`, bounds each condition as a whole by a linear function
+of the state. `bounds='interval'` bounds the gradient and the dynamics separately. It
+is cheaper per box but needs more boxes. Both are sound and give the same answers when
+they finish. With two or three states either takes about a second. For a
+plant with four states and a controller in the loop, only the linear bounds finished
+within two minutes.
+
+`slope_steps=10` also optimises the linear bounds by gradient ascent, on the boxes
+that are still open. This saves boxes but costs time per box. On the plants in
+`examples/NeuralCBF` it did not pay off, so it is off by default.
+
 ## When the answer is UNKNOWN
 
 The search splits the domain, so its cost grows quickly with the number of
@@ -106,6 +119,8 @@ states. `reason` says what stopped it:
 ```bash
 python examples/NeuralCBF/verify_cbf.py       # KAN and tanh barriers, pendulum
 python examples/NeuralCBF/benchmark_cbf.py    # 3 plants x 5 architectures
+python examples/NeuralCBF/benchmark_cbf.py --systems double-pendulum \
+    --barriers tanh --bounds crown interval   # four states, compare the bounds
 ```
 
 See {doc}`/theory/neural-cbf` for the argument behind the conditions.
