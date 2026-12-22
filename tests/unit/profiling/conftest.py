@@ -35,18 +35,18 @@ def tiny_split_net():
 @pytest.fixture
 def lp_oracle(monkeypatch):
     """Independent ground-truth counter of LP problems solved, intercepted where
-    ``star.py`` looks up ``solve_lp_batch``. Compared against the profiler's
+    star sets look up ``solve_lp_batch``. Compared against the profiler's
     ``n_lp_solves`` so LP counts are verified, not hand-guessed."""
-    import n2v.sets.star as star_mod
+    import n2v.utils.predicate_cone as lp_mod
 
     counter = {"n": 0}
-    orig = star_mod.solve_lp_batch
+    orig = lp_mod.solve_lp_batch
 
     def wrapped(objectives, *args, **kwargs):
         counter["n"] += len(objectives)
         return orig(objectives, *args, **kwargs)
 
-    monkeypatch.setattr(star_mod, "solve_lp_batch", wrapped)
+    monkeypatch.setattr(lp_mod, "solve_lp_batch", wrapped)
     return counter
 
 
