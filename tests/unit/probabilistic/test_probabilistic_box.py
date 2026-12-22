@@ -251,7 +251,7 @@ class TestMinkowskiSum:
         # Should use conservative (worse) parameters
         assert result.m == min(pbox1.m, pbox2.m)  # 500
         assert result.ell == min(pbox1.ell, pbox2.ell)  # 490
-        assert result.epsilon == max(pbox1.epsilon, pbox2.epsilon)  # 0.02
+        assert result.epsilon == pytest.approx(pbox1.epsilon + pbox2.epsilon)  # union bound
 
 
 class TestAffineMap:

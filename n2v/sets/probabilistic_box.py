@@ -15,6 +15,18 @@ if TYPE_CHECKING:
     from n2v.sets.star import Star
 
 
+def _percent_up(p: float) -> str:
+    """Percentage that is never below ``p``, with at least two decimals."""
+    digits = 2 if p >= 1e-3 or p <= 0 else 1 - int(np.floor(np.log10(100 * p)))
+    return f"{np.ceil(100 * p * 10 ** digits - 1e-9) / 10 ** digits:.{digits}f}%"
+
+
+def _percent_down(p: float) -> str:
+    """Percentage that is never above ``p``, so that a guarantee is not overstated."""
+    up = _percent_up(1 - p)[:-1]
+    return f"{100 - float(up):.{len(up.split('.')[1])}f}%"
+
+
 class ProbabilisticBox(Box):
     """
     Hyper-rectangle with probabilistic coverage guarantee.
@@ -124,7 +136,8 @@ class ProbabilisticBox(Box):
         Compute Minkowski sum, preserving probabilistic guarantee.
 
         When adding a deterministic Box, the guarantee is preserved.
-        When adding another ProbabilisticBox, we use conservative combination.
+        When adding another ProbabilisticBox, the miscoverages and the failure
+        probabilities of the two guarantees add up.
 
         Args:
             other: Box or ProbabilisticBox of same dimension
@@ -136,13 +149,12 @@ class ProbabilisticBox(Box):
         result = super().minkowski_sum(other)
 
         if isinstance(other, ProbabilisticBox):
-            # Conservative combination: take worse parameters
-            # This is sound but may be overly conservative
+            # The two misses can be disjoint events, and so can the failures of the
+            # two guarantees, so both probabilities add up (union bound)
             new_m = min(self.m, other.m)
             new_ell = min(self.ell, other.ell)
-            new_epsilon = max(self.epsilon, other.epsilon)
-            stated = [b.confidence for b in (self, other) if b._stated_confidence is not None]
-            new_confidence = min(self.confidence, other.confidence) if stated else None
+            new_epsilon = min(self.epsilon + other.epsilon, np.nextafter(1.0, 0.0))
+            new_confidence = max(0.0, self.confidence + other.confidence - 1.0)
         else:
             # Deterministic box doesn't affect guarantee
             new_m = self.m
@@ -217,8 +229,8 @@ class ProbabilisticBox(Box):
             String describing the probabilistic guarantee
         """
         return (
-            f"With {self.confidence:.2%} confidence, "
-            f"at least {self.coverage:.2%} of outputs are contained in this set"
+            f"With {_percent_down(self.confidence)} confidence, "
+            f"at least {_percent_down(self.coverage)} of outputs are contained in this set"
         )
 
     @staticmethod
