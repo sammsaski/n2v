@@ -12,7 +12,7 @@ import torch.nn as nn
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import ReachConfig, reach
 from n2v.nncs._star_tools import enclosing_star, marked, product, proven_empty, settled, stacked
-from n2v.nncs.plants import Plant, Segment
+from n2v.nncs.plants import Plant, Segment, SetGrowthError, positive_integer
 from n2v.nncs.results import NNCSReachResult, NNCSVerifyResult, Trajectory
 from n2v.sets import Star
 from n2v.sets.base import ReachableSet
@@ -23,12 +23,6 @@ from n2v.utils.verify_specification import verify_specification
 
 def _count(n: int, what: str) -> str:
     return f"{n} {what}{'' if n == 1 else 's'}"
-
-
-def _positive_integer(name: str, value, least: int = 1) -> int:
-    if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < least:
-        raise ValueError(f"{name} must be an integer of at least {least}, got {value!r}")
-    return int(value)
 
 
 # relax_factor is the share of the neurons without a linear program and must be above 0; this one leaves none out.
@@ -108,7 +102,7 @@ class NNCS:
         Returns:
             A Trajectory; a batch of them when `x0` has two axes.
         """
-        steps = _positive_integer("steps", steps)
+        steps = positive_integer("steps", steps)
         x0 = np.asarray(x0, dtype=np.float64)
         if x0.ndim not in (1, 2) or x0.shape[-1] != self.plant.num_states:
             raise ValueError(f"The plant has {_count(self.plant.num_states, 'state')}, and x0 has the "
@@ -195,6 +189,10 @@ class NNCS:
 
         Returns:
             An NNCSReachResult.
+
+        Raises:
+            SetGrowthError: The sets of a nonlinear plant grew without bound
+                within one step.
         """
         started = time.perf_counter()
         run = self._prepare(initial_set, steps, reference, method, config, max_variables, max_sets)
@@ -224,9 +222,9 @@ class NNCS:
             reference = np.asarray(reference, dtype=np.float64).reshape(-1)
             if not np.all(np.isfinite(reference)):
                 raise ValueError("reference holds NaN or an infinite entry")
-        limits = [None if limit is None else _positive_integer(name, limit)
+        limits = [None if limit is None else positive_integer(name, limit)
                   for name, limit in (("max_variables", max_variables), ("max_sets", max_sets))]
-        return _ReachRun(self, initial, _positive_integer("steps", steps), reference, config, *limits)
+        return _ReachRun(self, initial, positive_integer("steps", steps), reference, config, *limits)
 
     # ------------------------------------------------------------------ #
     # Verification
@@ -270,8 +268,11 @@ class NNCS:
             return NNCSVerifyResult(verdict, reason, at, counterexample,
                                     None if verdict == 'SAT' else run.result(seconds), seconds)
 
-        samples = _positive_integer("samples", samples, least=0)
-        found = self._search(run, groups, samples, seed) if samples else None
+        samples = positive_integer("samples", samples, least=0)
+        try:
+            found = self._search(run, groups, samples, seed) if samples else None
+        except SetGrowthError as error:
+            return answer('UNKNOWN', str(error))
         if found is not None:
             trajectory, at = found
             return answer('SAT', f"a simulated trajectory is unsafe at time {at:g}", at, trajectory)
@@ -279,8 +280,11 @@ class NNCS:
         spec = [{'Hg': group} for group in groups]
         if not _missed(run.states[0], spec):
             return answer('UNKNOWN', "the initial set was not separated from the unsafe set", 0.0)
-        for _ in range(run.steps):
-            segments = run.advance()
+        for k in range(run.steps):
+            try:
+                segments = run.advance()
+            except SetGrowthError as error:
+                return answer('UNKNOWN', str(error), float(run.times[k]))
             for segment in segments:
                 if not _missed([segment.to_star()], spec):
                     return answer('UNKNOWN', f"the sets between time {segment.start_time:g} and "
@@ -353,7 +357,7 @@ class _ReachRun:
         self.max_variables, self.max_sets = max_variables, max_sets
         self.times = self.plant.control_period * np.arange(steps + 1)
         n, p, depth = self.plant.num_states, self.plant.num_outputs, max(system.delays)
-        self.exact = config.method == 'exact'
+        self.exact = config.method == 'exact' and self.plant.exact_step
 
         # Rows that read parts of the vector (x, history).
         size = n + p * depth

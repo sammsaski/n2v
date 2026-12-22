@@ -30,6 +30,7 @@ The times below were measured on one machine with 4 threads. Each includes about
 | [`probabilistic/conformal_reach.py`](probabilistic/conformal_reach.py) | The conformal method on a model that n2v can only call. It shows reading the probabilistic box, a check of its coverage on fresh samples, and the same method through `n2v.reach` beside the exact and the approximate method. | 8 s |
 | [`probabilistic/surrogates_and_pca.py`](probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate of the conformal method, the number of training samples, and the PCA option on a network with 100 outputs. Draws one figure. | 31 s |
 | [`control/cruise_control.py`](control/cruise_control.py) | Verify an adaptive cruise control with an ONNX controller: a proof for 5 seconds of driving, also between the samples, a trajectory that breaks the safe distance when the cars start closer, and a figure of the reachable sets over time. | 19 s |
+| [`control/pendulum.py`](control/pendulum.py) | Verify a pendulum whose dynamics are a Python function, with an ONNX controller: a proof for one second at every time, a trajectory that leaves the safe range from a larger initial set, and a figure of the sets of both states. | 12 s |
 | [`settings/solver_and_parallel.py`](settings/solver_and_parallel.py) | Choose the LP solver for the process, a block, one run or one query, worker processes for the exact method, and threads for a bounds query. | 30 s |
 | [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method. Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
 
@@ -41,6 +42,6 @@ The tutorial folder also holds the shared helpers of the steps (`tiny_network.py
 2. The tutorial, steps 1 to 4 in order, then the extended tutorials. Each script has a page in the documentation that goes through it part by part (sources in [`docs/getting-started/`](../docs/getting-started/)).
 3. `set_types/compare_set_types.py`, to choose a set type and a method.
 4. `probabilistic/conformal_reach.py`, then `probabilistic/surrogates_and_pca.py`, for models that the sound methods do not reach.
-5. `control/cruise_control.py`, for a network that steers a system.
+5. `control/cruise_control.py`, then `control/pendulum.py`, for a network that steers a system.
 6. `settings/solver_and_parallel.py`, when runs get long.
 7. `FairN2V/`, a complete study on a real dataset.

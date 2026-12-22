@@ -136,7 +136,7 @@ The two probabilistic methods are also exposed as model-agnostic free functions 
 
 ### Control Systems
 
-`n2v.nncs` verifies a neural network in a loop with a linear plant, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
+`n2v.nncs` verifies a neural network in a loop with a plant, linear or given by a Python function, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
 
 ### Falsification
 

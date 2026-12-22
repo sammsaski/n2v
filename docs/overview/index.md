@@ -43,7 +43,7 @@ Read the chapters in this order, since each one builds on the ones before it.
 | 6 | [From sets to a verdict](from-sets-to-a-verdict.md) | The check against the unsafe region and the stages of `n2v.verify`. |
 | 7 | [Falsification](falsification.md) | The search for a counterexample. |
 | 8 | [Probabilistic reachability](probabilistic-reachability.md) | A guarantee for most outputs, with coverage and confidence. |
-| 9 | [Control systems](control-systems.md) | A network in a loop with a linear plant, at the samples and between them. |
+| 9 | [Control systems](control-systems.md) | A network in a loop with a linear or nonlinear plant, at the samples and between them. |
 | 10 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
 
 All chapters use one small network wherever an example fits. It is the tiny network of the [tutorial](../getting-started/tutorial/index.md), with two inputs, three hidden ReLU neurons and two outputs, on the input box $[-1, 1]^2$.

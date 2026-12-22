@@ -74,7 +74,7 @@ A set $\hat{Y}$ that contains the set $Y$ it stands for, $\hat{Y} \supseteq Y$, 
 
 ### Plant
 
-The system that a controller acts on, given by how its state changes over time under a control. n2v takes linear plants, [`n2v.nncs.LinearODE`](#n2v.nncs.LinearODE) in continuous and [`n2v.nncs.DLinearODE`](#n2v.nncs.DLinearODE) in discrete time. See [Control systems](../overview/control-systems.md).
+The system that a controller acts on, given by how its state changes over time under a control. n2v takes linear plants, [`n2v.nncs.LinearODE`](#n2v.nncs.LinearODE) in continuous and [`n2v.nncs.DLinearODE`](#n2v.nncs.DLinearODE) in discrete time, and nonlinear ones, [`n2v.nncs.NonlinearODE`](#n2v.nncs.NonlinearODE) and [`n2v.nncs.DNonlinearODE`](#n2v.nncs.DNonlinearODE), given by a Python function. See [Control systems](../overview/control-systems.md).
 
 ### Predicate variable
 

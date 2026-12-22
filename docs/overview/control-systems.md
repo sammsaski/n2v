@@ -25,7 +25,7 @@ The state and the control depend on each other, and the next set must keep that.
 n2v keeps the dependence through the predicate variables of the star. A rule of a layer leaves the variables of its input in place and adds its own. One value $\alpha$ of the variables therefore gives both a state and its own control, and the pairs form one star
 
 $$
-\left\{ \begin{pmatrix} x \\ u \end{pmatrix} = \begin{pmatrix} c_x \\ c_u \end{pmatrix} + \begin{pmatrix} V_x \\ V_u \end{pmatrix} \alpha \ :\ C\alpha \le d \right\}.
+\left\{ \begin{pmatrix} x \ u \end{pmatrix} = \begin{pmatrix} c_x \ c_u \end{pmatrix} + \begin{pmatrix} V_x \ V_u \end{pmatrix} \alpha \ :\ C\alpha \le d \right\}.
 $$
 
 The next set is an affine map of this star, so no error is added. On the cruise control of the examples the margin to the safe distance has a width of 20.3 m after 50 steps. If the states are replaced by their box after every step, it is 29.5 m.
@@ -38,18 +38,32 @@ A set at the samples says nothing about the time between them, where a trajector
 
 Within a part, a trajectory stays near the straight line between its two ends. Its distance from that line is at most $\delta^2/8$ times the largest second derivative on the part, in every entry. The second derivative is $x'' = A(Ax + Bu + c)$, which n2v bounds over the star at the start of the part. It solves $v' = Av$, so it grows by a factor of at most $e^{|A|\delta}$ within the part. All states of the part therefore lie in the convex hull of the two sets, widened by that error. Twice as many substeps make the error four times smaller.
 
+## Nonlinear dynamics
+
+A [`NonlinearODE`](#n2v.nncs.NonlinearODE) has $x' = f(x, u)$ with a Python function $f$, and the step above needs a linear one. n2v uses conservative linearization, a method of [Reachability analysis of nonlinear systems with uncertain parameters using conservative linearization](https://doi.org/10.1109/CDC.2008.4738704) by Althoff, Stursberg and Buss (CDC 2008). For each of the `substeps` parts of a control period it does the following.
+
+1. **Find a box that no trajectory leaves during the part.** If all states at the start plus $[0, \delta]\, f(B, u)$ lie in a box $B$, then every trajectory stays in $B$ for the time $\delta$. n2v widens a first guess until this holds, and stops with an error when it never does.
+2. **Linearize at the middle of the box.** With $z = (x, u)$ and the middle $m$, Taylor's theorem gives $f(z) = f(m) + f'(m)(z - m) + \tfrac{1}{2}(z - m)^\top f''(\xi)(z - m)$ for some point $\xi$ of the box. The last term is bounded with a range of the second derivatives over the box.
+3. **Step the linear part exactly and add the error.** The linear part acts on the star of the pairs, so the state and the control stay linked. The error is bounded by $w$ in every entry and adds at most $\int_0^\delta e^{|A|s} w\,ds$ to the state, where $A$ is the part of $f'(m)$ that belongs to the state.
+
+The errors of the parts are carried along, and enter the star at the end of the control period as one new variable per state. A [`DNonlinearODE`](#n2v.nncs.DNonlinearODE) takes steps 2 and 3 once per step, without a box to find and without the exponential.
+
+The derivatives come from the function itself. n2v calls it with interval numbers that carry their first and second derivatives. This is why the function has to be written with the operations of the guide, and why the user gives no derivative.
+
+The error grows with the square of the size of the set. A set of half the width has a quarter of the error, so cutting the initial set helps more than any setting.
+
 ## Rounding
 
-The matrix exponential has no exact value in float64. n2v computes it with an error bound for every entry, and adds the effect of that bound to the set. The sets hold every state of the plant as it is given, with its float64 matrices and with the network in real arithmetic.
+The matrix exponential has no exact value in float64. n2v computes it with an error bound for every entry, and adds the effect of that bound to the set. The sets hold every state of the plant as it is given, with its float64 matrices and with the network in real arithmetic. For a nonlinear plant every interval operation rounds outward, and the functions of numpy, such as `np.sin`, are taken to have a relative error of at most $2^{-50}$.
 
 ## What a result means
 
-- `UNSAT` is a proof for all trajectories from the initial set over the given number of steps, at the samples for a `DLinearODE` and at every time for a `LinearODE`. It says nothing about later times.
+- `UNSAT` is a proof for all trajectories from the initial set over the given number of steps, at the samples for a plant in discrete time and at every time for one in continuous time. It says nothing about later times.
 - `SAT` comes from a simulation in floating-point arithmetic, with the network evaluated in its own number type. The trajectory is attached, so that it can be replayed.
 - `UNKNOWN` means that the sets touch the unsafe set. The sets of the approximate method hold more than the reachable states, so this shows nothing about the system.
 - A result is about the model of the plant. A real plant differs from its model, and the proof covers that only as far as the initial set, the reference set and the unsafe set leave room for it.
 
-With the exact method and a ReLU network the stars at the samples are the reachable set itself, as long as `reach.exact` is true. The sets between the samples are always an over-approximation.
+With the exact method, a ReLU network and a linear plant the stars at the samples are the reachable set itself, as long as `reach.exact` is true. The sets between the samples are always an over-approximation.
 
 ## In n2v
 

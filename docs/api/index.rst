@@ -45,7 +45,7 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
       :link: control-systems
       :link-type: doc
 
-      n2v.nncs: NNCS, LinearODE, DLinearODE, and the results of a closed loop
+      n2v.nncs: NNCS, the four plants, and the results of a closed loop
 
    .. grid-item-card:: Settings
       :link: settings

@@ -21,6 +21,14 @@ Plants
    :members: step
    :no-show-inheritance:
 
+.. autoclass:: n2v.nncs.NonlinearODE
+   :members: step
+   :no-show-inheritance:
+
+.. autoclass:: n2v.nncs.DNonlinearODE
+   :members: step
+   :no-show-inheritance:
+
 .. autoclass:: n2v.nncs.Plant
    :members:
    :no-show-inheritance:
@@ -40,4 +48,7 @@ Results
 
 .. autoclass:: n2v.nncs.Segment
    :members: bounds, to_star
+   :no-show-inheritance:
+
+.. autoexception:: n2v.nncs.SetGrowthError
    :no-show-inheritance:
