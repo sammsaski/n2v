@@ -42,7 +42,7 @@ def gcn_evaluate(
     W = np.asarray(W, dtype=np.float64)
 
     if X.ndim != 2:
-        raise ValueError(f"X must be 2D (N, F); got shape {X.shape}")
+        raise ValueError(f"X must be 2D (N, F), got shape {X.shape}")
     if A_norm.shape[0] != A_norm.shape[1] or A_norm.shape[0] != X.shape[0]:
         raise ValueError(f"A_norm shape {A_norm.shape} incompatible with X {X.shape}")
     if W.shape[0] != X.shape[1]:
@@ -114,10 +114,10 @@ def gcn_stack_evaluate(
     Args:
         X: Node features (N, F_in).
         A_norm: Normalized adjacency (N, N).
-        layers: Sequence of objects with attributes ``W`` and ``b`` (e.g.,
-            ``GCNLayerSpec`` from ``gnn_loader``).
+        layers: Sequence of objects with attributes `W` and `b` (e.g.,
+            `GCNLayerSpec` from `gnn_loader`).
         has_relu: If True, apply ReLU after every layer (matches the
-            MATLAB ``gnn2nnv.m`` default).
+            MATLAB `gnn2nnv.m` default).
 
     Returns:
         Output node features.

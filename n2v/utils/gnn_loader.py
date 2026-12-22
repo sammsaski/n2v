@@ -1,35 +1,35 @@
 """
 Loader for GNN checkpoints stored as MATLAB .mat files (NNV's GNN format).
 
-The same file format is consumed by NNV's ``gnn2nnv.m``, so one exported
+The same file format is consumed by NNV's `gnn2nnv.m`, so one exported
 checkpoint can be verified with both tools.  To verify a PyTorch Geometric
-model directly, use :meth:`n2v.nn.GraphNeuralNetwork.from_pyg` instead.
+model directly, use `n2v.nn.GraphNeuralNetwork.from_pyg` instead.
 
-**File schema.**  All weights are stored in NNV orientation, ``(F_in, F_out)`` (the transpose
-of ``torch.nn.Linear.weight``); biases are ``(F_out, 1)`` and optional.
+**File schema.**  All weights are stored in NNV orientation, `(F_in, F_out)` (the transpose
+of `torch.nn.Linear.weight`); biases are `(F_out, 1)` and optional.
 Layers are numbered from 1 and applied in index order.
 
-``model_type`` (string) selects the layer family:
+`model_type` (string) selects the layer family:
 
-* ``'gcn'`` -- ``best_params.mult{i}.{Weights, Bias}``; ``ANorm_g`` is the
-  dense ``(N, N)`` normalized adjacency (e.g. PyG ``gcn_norm`` with self
-  loops), oriented so that ``Y = ANorm_g @ X @ W + b``.
-* ``'sage'`` -- ``best_params.sage{i}.{NodeWeights, EdgeWeights, Bias}``
-  (root and neighbor projections); ``A_adj`` is the ``(N, N)`` aggregation
-  matrix, ``Y = X @ NodeWeights + A_adj @ X @ EdgeWeights + b``.
-* ``'gine_conv'`` (PyG ``GINEConv``) and ``'gine_pretrain'`` (Hu et al.
-  GIN with edge features) -- ``best_params.conv{i}.mlp1``, ``.mlp2`` (each
-  ``{Weights, Bias}``), the edge projection ``.edge_linear`` (gine_conv) or
-  ``.edge_proj`` (gine_pretrain) as ``(E_in, F_in)`` weights, and an optional
-  scalar ``.eps`` (gine_conv).  The graph is given by 1-indexed ``src`` /
-  ``dst`` columns ``(m, 1)``, edge features ``E_edge`` ``(m, E_in)``, and
-  optional per-edge weights ``a`` ``(m, 1)``.  For gine_pretrain the self
-  loops must be present in ``src`` / ``dst``.
+* `'gcn'` -- `best_params.mult{i}.{Weights, Bias}`; `ANorm_g` is the
+  dense `(N, N)` normalized adjacency (e.g. PyG `gcn_norm` with self
+  loops), oriented so that `Y = ANorm_g @ X @ W + b`.
+* `'sage'` -- `best_params.sage{i}.{NodeWeights, EdgeWeights, Bias}`
+  (root and neighbor projections); `A_adj` is the `(N, N)` aggregation
+  matrix, `Y = X @ NodeWeights + A_adj @ X @ EdgeWeights + b`.
+* `'gine_conv'` (PyG `GINEConv`) and `'gine_pretrain'` (Hu et al.
+  GIN with edge features) -- `best_params.conv{i}.mlp1`, `.mlp2` (each
+  `{Weights, Bias}`), the edge projection `.edge_linear` (gine_conv) or
+  `.edge_proj` (gine_pretrain) as `(E_in, F_in)` weights, and an optional
+  scalar `.eps` (gine_conv).  The graph is given by 1-indexed `src` /
+  `dst` columns `(m, 1)`, edge features `E_edge` `(m, E_in)`, and
+  optional per-edge weights `a` `(m, 1)`.  For gine_pretrain the self
+  loops must be present in `src` / `dst`.
 
-Optional fields: ``activations`` (``'none'`` disables the inter-layer ReLU
-of GCN/SAGE; default ReLU after every layer), ``X_test_g`` / ``Y_test_g`` /
-``python_predictions`` (``(k, 1)`` cell arrays of per-instance ``(N, F)``
-matrices, used for parity checks), and ``X_max`` / ``Y_max`` normalization
+Optional fields: `activations` (`'none'` disables the inter-layer ReLU
+of GCN/SAGE; default ReLU after every layer), `X_test_g` / `Y_test_g` /
+`python_predictions` (`(k, 1)` cell arrays of per-instance `(N, F)`
+matrices, used for parity checks), and `X_max` / `Y_max` normalization
 constants.
 """
 
@@ -95,13 +95,13 @@ class NormStats:
 class GNNModel:
     """Parsed GNN checkpoint with everything needed for evaluation and reach.
 
-    Fields are populated according to ``model_type``:
-        * gcn  -> ``layers`` are GCNLayerSpec, ``A_norm`` is the dense adjacency.
-        * sage -> ``layers`` are SAGELayerSpec, ``A_adj`` is the binary adjacency.
-        * gine -> ``layers`` are GINELayerSpec, ``edge_index`` / ``E`` /
-          ``edge_weights`` describe the graph.
+    Fields are populated according to `model_type`:
+        * gcn  -> `layers` are GCNLayerSpec, `A_norm` is the dense adjacency.
+        * sage -> `layers` are SAGELayerSpec, `A_adj` is the binary adjacency.
+        * gine -> `layers` are GINELayerSpec, `edge_index` / `E` /
+          `edge_weights` describe the graph.
 
-    ``gcn_layers`` and ``adjacency`` are convenience aliases so existing GCN
+    `gcn_layers` and `adjacency` are convenience aliases so existing GCN
     code keeps working unchanged.
     """
     model_type: str
@@ -178,7 +178,7 @@ def _record(struct):
 
 
 def _sorted_fields(record, prefix: str) -> List[str]:
-    """Field names of ``record`` starting with ``prefix``, ordered by index."""
+    """Field names of `record` starting with `prefix`, ordered by index."""
     names = list(record.dtype.names or [])
     return sorted(
         [n for n in names if n.startswith(prefix)],
@@ -271,7 +271,7 @@ def _edge_index_from_mat(raw) -> np.ndarray:
 def load_gnn_mat(path) -> GNNModel:
     """Load a GNN .mat checkpoint (schema in the module docstring).
 
-    Dispatches on ``model_type``; raises NotImplementedError for other types.
+    Dispatches on `model_type`; raises NotImplementedError for other types.
     """
     path = Path(path)
     if not path.exists():

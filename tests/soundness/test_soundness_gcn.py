@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
-from n2v.nn.graph_neural_network import gcn_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.gcn_reach import (
     gcn_evaluate,
     gcn_stack_evaluate,
@@ -187,7 +187,7 @@ class TestStackSoundness:
         ]
 
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-        outs = gcn_stack_reach(gs, layers, has_relu=True)
+        outs = GraphNeuralNetwork(layers, adjacency=A, has_relu=True).reach(gs)
         assert len(outs) == 1
         lb, ub = outs[0].bounds()
 
@@ -209,7 +209,8 @@ class TestIEEE24Soundness:
         model = load_gnn_mat(IEEE24_GCN_PF)
         X = model.X_test[0]
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_norm)
-        outs = gcn_stack_reach(gs, model.gcn_layers, has_relu=model.has_relu)
+        net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm, has_relu=model.has_relu)
+        outs = net.reach(gs)
         assert len(outs) == 1
         lb, ub = outs[0].bounds()
 

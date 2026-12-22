@@ -35,7 +35,7 @@ def _assert_subgraph_matches_full(net, gs, targets):
     results = net.reach_subgraph(gs, targets)
     assert all(isinstance(r, SubgraphResult) for r in results)
     for r in results:
-        slb, sub = r.target_ranges()
+        slb, sub = r.target_bounds()
         np.testing.assert_allclose(slb, flb[r.target_node], atol=1e-7)
         np.testing.assert_allclose(sub, fub[r.target_node], atol=1e-7)
     return results

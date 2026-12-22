@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
-from n2v.nn.graph_neural_network import sage_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.sage_reach import (
     sage_evaluate,
     sage_stack_evaluate,
@@ -65,7 +65,7 @@ class TestSAGEStackSoundness:
         ]
         base = rng.normal(size=(N, F))
         gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
-        out = sage_stack_reach(gs, layers, has_relu=True, A=A)[0]
+        out = GraphNeuralNetwork(layers, adjacency=A, has_relu=True).reach(gs)[0]
         lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 150):
             Y = sage_stack_evaluate(X, A, layers, has_relu=True)
@@ -80,7 +80,8 @@ class TestSAGEIEEE24Soundness:
         model = load_gnn_mat(IEEE24_SAGE_PF)
         X = model.X_test[0]
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_adj)
-        out = sage_stack_reach(gs, model.layers, has_relu=model.has_relu, A=model.A_adj)[0]
+        net = GraphNeuralNetwork(model.layers, adjacency=model.A_adj, has_relu=model.has_relu)
+        out = net.reach(gs)[0]
         lb, ub = out.bounds()
         for Xi in _samples(rng, X, eps, 60):
             Y = sage_stack_evaluate(Xi, model.A_adj, model.layers, model.has_relu)

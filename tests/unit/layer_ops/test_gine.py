@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
-from n2v.nn.graph_neural_network import gine_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.gine_reach import (
     gine_evaluate,
     gine_stack_evaluate,
@@ -165,7 +165,7 @@ def test_gine_edge_perturbation_is_sound(variant):
 
 
 @pytest.mark.parametrize("variant", ["hugine", "pyg"])
-def test_gine_stack_reach_contains_sampled_forward(variant):
+def test_gine_network_reach_contains_sampled_forward(variant):
     rng = np.random.default_rng(4)
     N, F, hidden, E_in = 5, 3, 4, 2
     edge_index = _random_graph(rng, N, 8)
@@ -178,7 +178,7 @@ def test_gine_stack_reach_contains_sampled_forward(variant):
     base = rng.normal(size=(N, F))
     eps = 0.01
     gs = GraphStar.from_bounds(base - eps, base + eps)
-    out = gine_stack_reach(gs, E, edge_index, layers, variant=variant)[0]
+    out = GraphNeuralNetwork(layers, edge_index=edge_index, E=E, gine_variant=variant).reach(gs)[0]
     olb, oub = out.bounds()
     for _ in range(80):
         Xi = base + rng.uniform(-eps, eps, size=base.shape)

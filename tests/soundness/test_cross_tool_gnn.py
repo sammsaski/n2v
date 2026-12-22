@@ -23,7 +23,7 @@ import pytest
 from scipy.io import loadmat
 
 from n2v.sets import GraphStar
-from n2v.nn.graph_neural_network import gcn_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.utils import load_gnn_mat
 from tests.fixtures.gnn import checkpoint, matlab_reference
 
@@ -82,7 +82,8 @@ def test_n2v_contains_matlab_box(cross_tool_case, reference, model):
     ii, jj, inst_idx, eps = cross_tool_case
     X = model.X_test[inst_idx - 1]      # MATLAB indices are 1-based.
     gs_in = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_norm)
-    outs = gcn_stack_reach(gs_in, model.gcn_layers, has_relu=model.has_relu)
+    net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm, has_relu=model.has_relu)
+    outs = net.reach(gs_in)
     assert len(outs) == 1
     lb_n2v, ub_n2v = outs[0].bounds()
 
@@ -118,7 +119,9 @@ def test_small_eps_tightness_matches_matlab(reference, model):
                 continue
             gs = GraphStar.from_bounds(X - float(eps), X + float(eps),
                                        adjacency=model.A_norm)
-            outs = gcn_stack_reach(gs, model.gcn_layers, has_relu=model.has_relu)
+            net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm,
+                                     has_relu=model.has_relu)
+            outs = net.reach(gs)
             lb_n2v, ub_n2v = outs[0].bounds()
             w_n2v = (ub_n2v - lb_n2v)
             w_mat = (np.asarray(reference["ub"][ii, jj], dtype=float)

@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.graph_neural_network import gine_stack_reach
 from n2v.nn.layer_ops.gine_reach import gine_stack_evaluate
 from n2v.utils import GINELayerSpec, load_gnn_mat
@@ -58,7 +59,7 @@ class TestGINESingleLayerSoundness:
                             eps=0.2 if variant == "pyg" else 0.0)
         base = rng.normal(size=(N, F_in))
         gs = GraphStar.from_bounds(base - eps, base + eps)
-        out = gine_stack_reach(gs, E, edge_index, [layer], variant=variant)[0]
+        out = GraphNeuralNetwork([layer], edge_index=edge_index, E=E, gine_variant=variant).reach(gs)[0]
         lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 120):
             Y = gine_stack_evaluate(X, E, edge_index, [layer], variant=variant)
@@ -78,7 +79,7 @@ class TestGINEStackSoundness:
         base = rng.normal(size=(N, F))
         eps = 5e-3
         gs = GraphStar.from_bounds(base - eps, base + eps)
-        out = gine_stack_reach(gs, E, edge_index, layers, variant=variant)[0]
+        out = GraphNeuralNetwork(layers, edge_index=edge_index, E=E, gine_variant=variant).reach(gs)[0]
         lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 100):
             Y = gine_stack_evaluate(X, E, edge_index, layers, variant=variant)
@@ -119,8 +120,9 @@ class TestGINEIEEE24Soundness:
         v = model.gine_variant
         X = model.X_test[0]
         gs = GraphStar.from_bounds(X - eps, X + eps)
-        out = gine_stack_reach(gs, model.E, model.edge_index, model.layers,
-                               variant=v, edge_weights=model.edge_weights)[0]
+        net = GraphNeuralNetwork(model.layers, edge_index=model.edge_index, E=model.E,
+                                 edge_weights=model.edge_weights, gine_variant=v)
+        out = net.reach(gs)[0]
         lb, ub = out.bounds()
         for Xi in _samples(rng, X, eps, 50):
             Y = gine_stack_evaluate(Xi, model.E, model.edge_index, model.layers,

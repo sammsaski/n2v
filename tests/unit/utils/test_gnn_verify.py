@@ -31,16 +31,16 @@ def test_box_violation_halfspaces_count_and_dim():
 
 def test_verify_node_bounds_holds_for_containing_box():
     gs = _box_graph_star(np.zeros((3, 2)), np.ones((3, 2)))
-    # box widened by an absolute margin must contain the set -> verified
+    # box widened by an absolute margin must contain the set -> UNSAT
     res = verify_node_bounds([gs], np.full((3, 2), -0.5), np.full((3, 2), 1.5))
-    assert res == "verified"
+    assert res == "UNSAT"
 
 
 def test_verify_node_bounds_unknown_when_box_cuts_set():
     gs = _box_graph_star(np.zeros((3, 2)), np.ones((3, 2)))
     # tightened box slices through the set -> over-approx cannot certify
     res = verify_node_bounds([gs], np.full((3, 2), 0.25), np.full((3, 2), 0.75))
-    assert res == "unknown"
+    assert res == "UNKNOWN"
 
 
 def test_verify_node_bounds_target_subset():
@@ -48,7 +48,7 @@ def test_verify_node_bounds_target_subset():
     # only constrain node 0; bound holds there even though others are unconstrained
     res = verify_node_bounds([gs], np.full((4, 2), -0.5), np.full((4, 2), 1.5),
                              target_nodes=[0])
-    assert res == "verified"
+    assert res == "UNSAT"
 
 
 def test_verify_graph_output_rejects_non_graphstar():

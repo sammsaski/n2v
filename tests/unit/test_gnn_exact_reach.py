@@ -77,38 +77,25 @@ def test_exact_hull_within_approx(kind):
 
 
 @pytest.mark.parametrize("kind", ["gcn", "sage"])
-@pytest.mark.parametrize("opts", [{"method": "exact"},
-                                  {"method": "approx", "relax_factor": 0.0}])
-def test_verify_exact_no_false_verified(kind, opts):
-    """A spec fitted to one exact piece is violated by real outputs -> never 'verified'."""
+def test_verify_exact_no_false_verified(kind):
+    """A spec fitted to one exact piece is violated by real outputs -> never UNSAT."""
     net, gs, base = _toy(kind)
-    # relax_factor=0 yields the exact pieces too (and predates method='exact')
-    lb0, ub0 = net.reach(gs, relax_factor=0.0)[0].bounds()
+    lb0, ub0 = net.reach(gs, method="exact")[0].bounds()
     spec_lb, spec_ub = lb0 - 1e-6, ub0 + 1e-6        # strictly contains piece 0
     Y = _samples(net, base)
     assert np.any((Y < spec_lb) | (Y > spec_ub))       # spec really is violated
 
-    res = net.verify(gs, spec_lb, spec_ub, falsify=False, **opts)
-    assert res.status != "verified"
-    assert len(res.reach_sets) > 1
+    res = net.verify(base - EPS, base + EPS, spec_lb, spec_ub, falsify=False, method="exact")
+    assert res.verdict != "UNSAT"
+    assert len(net.reach(gs, method="exact")) > 1
 
 
 @pytest.mark.parametrize("kind", ["gcn", "sage"])
 def test_verify_exact_proves_hull_spec(kind):
-    net, gs, _ = _toy(kind)
+    net, gs, base = _toy(kind)
     lb, ub = _hull(net.reach(gs, method="exact"))
-    res = net.verify(gs, lb - 1e-6, ub + 1e-6, falsify=False, method="exact")
-    assert res.status == "verified"
-
-
-def test_verify_result_single_set_accessor():
-    net, gs, _ = _toy("gcn")
-    approx = net.verify(gs, -np.inf * np.ones((3, 2)), np.inf * np.ones((3, 2)), falsify=False)
-    assert approx.reach_set is approx.reach_sets[0]
-    exact = net.verify(gs, -np.inf * np.ones((3, 2)), np.inf * np.ones((3, 2)),
-                       falsify=False, method="exact")
-    with pytest.raises(ValueError):
-        exact.reach_set
+    res = net.verify(base - EPS, base + EPS, lb - 1e-6, ub + 1e-6, falsify=False, method="exact")
+    assert res.verdict == "UNSAT"
 
 
 @pytest.mark.parametrize("kind", ["gcn", "sage"])
@@ -119,7 +106,7 @@ def test_reach_subgraph_exact_keeps_all_pieces(kind):
         assert len(r.outputs) > 1
         with pytest.raises(ValueError):
             r.output
-        lb, ub = r.target_ranges()
+        lb, ub = r.target_bounds()
         np.testing.assert_allclose(lb, full_lb[r.target_node], atol=1e-6)
         np.testing.assert_allclose(ub, full_ub[r.target_node], atol=1e-6)
 
@@ -137,16 +124,15 @@ def _gine_net():
     return net, gs, layer, edge_index, E
 
 
-@pytest.mark.parametrize("opts", [{"method": "exact"},
-                                  {"method": "approx", "relax_factor": 0.0}])
-def test_gine_rejects_exact(opts):
+def test_gine_rejects_exact():
     net, gs, layer, edge_index, E = _gine_net()
-    with pytest.raises(ValueError):
-        net.reach(gs, **opts)
-    with pytest.raises(ValueError):
-        net.verify(gs, -np.ones((3, 2)), np.ones((3, 2)), falsify=False, **opts)
-    with pytest.raises(ValueError):
-        net.reach_subgraph(gs, [1], **opts)
+    with pytest.raises(UnsupportedError):
+        net.reach(gs, method="exact")
+    with pytest.raises(UnsupportedError):
+        net.verify(-0.5 * np.ones((3, 2)), 0.5 * np.ones((3, 2)), -np.ones((3, 2)), np.ones((3, 2)),
+                   falsify=False, method="exact")
+    with pytest.raises(UnsupportedError):
+        net.reach_subgraph(gs, [1], method="exact")
 
 
 def test_gine_rule_refuses_the_exact_method():

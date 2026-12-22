@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
-from n2v.nn.graph_neural_network import gcn_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.gcn_reach import (
     gcn_evaluate,
     gcn_stack_evaluate,
@@ -158,7 +158,8 @@ def test_ieee24_pf_reach_zero_perturbation_recovers_prediction():
     expected = model.python_predictions[0]
 
     gs_in = GraphStar.from_bounds(X, X, adjacency=model.A_norm)
-    out_sets = gcn_stack_reach(gs_in, model.gcn_layers, has_relu=model.has_relu)
+    net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm, has_relu=model.has_relu)
+    out_sets = net.reach(gs_in)
     assert len(out_sets) == 1
     np.testing.assert_allclose(out_sets[0].center, expected, atol=1e-5)
 
@@ -170,7 +171,8 @@ def test_ieee24_pf_reach_soundness_small_perturbation():
     X = model.X_test[0]
     eps = 0.01
     gs_in = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_norm)
-    out_sets = gcn_stack_reach(gs_in, model.gcn_layers, has_relu=model.has_relu)
+    net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm, has_relu=model.has_relu)
+    out_sets = net.reach(gs_in)
     assert len(out_sets) == 1
     lb, ub = out_sets[0].bounds()
 

@@ -15,7 +15,7 @@ import pytest
 from scipy.io import loadmat
 
 from n2v.sets import GraphStar
-from n2v.nn.graph_neural_network import sage_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.utils import load_gnn_mat
 from tests.fixtures.gnn import checkpoint, matlab_reference
 
@@ -69,7 +69,8 @@ def test_n2v_contains_matlab_box(cross_tool_case, reference, model):
     ii, jj, inst_idx, eps = cross_tool_case
     X = model.X_test[inst_idx - 1]                       # MATLAB indices are 1-based
     gs_in = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_adj)
-    outs = sage_stack_reach(gs_in, model.layers, has_relu=model.has_relu, A=model.A_adj)
+    net = GraphNeuralNetwork(model.layers, adjacency=model.A_adj, has_relu=model.has_relu)
+    outs = net.reach(gs_in)
     assert len(outs) == 1
     lb_n2v, ub_n2v = outs[0].bounds()
 

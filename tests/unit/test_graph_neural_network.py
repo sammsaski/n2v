@@ -57,6 +57,26 @@ def test_reach_rejects_unknown_method():
         net.reach(gs, method="abstract")
 
 
+def test_printing_a_network_lists_its_layers_with_the_references_of_the_record():
+    """API unit test: print(net) lists each layer and each ReLU with n2v's
+    reference, numbered by the position in the network, and the record of a
+    run names its rows by the same references."""
+    rng = np.random.default_rng(1)
+    A = np.eye(3)
+    net = GraphNeuralNetwork([GCNLayerSpec(rng.normal(size=(2, 4)), None),
+                              GCNLayerSpec(rng.normal(size=(4, 1)), None)],
+                             adjacency=A, relu_layers=[True, False])
+    assert str(net).splitlines() == [
+        "GraphNeuralNetwork: 3 layers, weights float64",
+        "  ref        layer    features out",
+        "  GCNConv_1  GCNConv  4",
+        "  ReLU_2     ReLU     4",
+        "  GCNConv_3  GCNConv  1",
+    ]
+    reached = net.reach(GraphStar.from_bounds(np.zeros((3, 2)), np.ones((3, 2)), adjacency=A))
+    assert [row.reference for row in reached.record.layers] == ["GCNConv_1", "ReLU_2", "GCNConv_3"]
+
+
 @pytest.mark.parametrize("name", list(CHECKPOINTS))
 def test_wrapper_forward_parity_real_checkpoints(name):
     path = CHECKPOINTS[name]

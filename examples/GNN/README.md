@@ -52,8 +52,8 @@ net = GraphNeuralNetwork.from_mat("model.mat")
 
 X = data.x.numpy()
 gs = GraphStar.from_bounds(X - eps, X + eps)
-out = net.reach(gs)                              # list of output GraphStars
-res = net.verify(gs, spec_lb, spec_ub)           # 'verified' / 'falsified' / 'unknown'
+out = net.reach(gs)                              # a ReachResult of output GraphStars
+res = net.verify(X - eps, X + eps, spec_lb, spec_ub)  # res.verdict: 'UNSAT', 'SAT' or 'UNKNOWN'
 per_node = net.reach_subgraph(gs, target_nodes)  # k-hop subgraphs, scales to large graphs
 ```
 
@@ -70,7 +70,7 @@ ReLU; activations are not part of the PyG layer modules.
 | ReLU between layers | approx (triangle), exact (splitting) | exact yields a union of GraphStars |
 | Sum / mean graph pooling | exact (linear) | `n2v.nn.layer_ops.global_add_pool_reach`, `n2v.nn.layer_ops.global_mean_pool_reach` |
 | k-hop subgraph reach | same as full graph | per-target results are identical to full-graph reach |
-| verify / falsify | | box node-feature specs; falsifier returns concrete witnesses |
+| verify / falsify | | output box specs over an input box; a counterexample is accepted by `check_witness` |
 
 Exact reach splits on every ReLU that can change sign, so the number of sets
 grows exponentially with the number of such neurons; use it on small graphs.

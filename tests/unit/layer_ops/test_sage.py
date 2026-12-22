@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
-from n2v.nn.graph_neural_network import sage_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.sage_reach import (
     sage_evaluate,
     sage_stack_evaluate,
@@ -88,7 +88,7 @@ def test_sage_star_exact_uses_attached_adjacency():
     np.testing.assert_allclose(out.center, sage_evaluate(gs.center, A, Wn, We, None), atol=1e-10)
 
 
-def test_sage_stack_reach_contains_sampled_forward():
+def test_sage_network_reach_contains_sampled_forward():
     rng = np.random.default_rng(4)
     N, F = 5, 3
     A = (rng.uniform(size=(N, N)) > 0.4).astype(float)
@@ -99,7 +99,7 @@ def test_sage_stack_reach_contains_sampled_forward():
     base = rng.normal(size=(N, F))
     eps = 0.02
     gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
-    out = sage_stack_reach(gs, layers, has_relu=True, A=A)[0]
+    out = GraphNeuralNetwork(layers, adjacency=A, has_relu=True).reach(gs)[0]
     olb, oub = out.bounds()
     for _ in range(100):
         Xi = base + rng.uniform(-eps, eps, size=base.shape)

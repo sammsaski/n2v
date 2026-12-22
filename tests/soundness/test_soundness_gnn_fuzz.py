@@ -6,8 +6,8 @@ Complements the per-layer soundness suites with:
   * subgraph-reach soundness (target output contained, at scale),
   * higher-eps regimes (more crossing neurons => more relaxation),
   * degenerate graphs (eps=0, self-loops only, parallel edges, isolated targets),
-  * verifier soundness: NO false "verified" — a reachable point that violates a
-    spec must yield "unknown", never "verified".
+  * verifier soundness: NO false UNSAT — a reachable point that violates a
+    spec must yield UNKNOWN, never UNSAT.
 
 Everything is sound if the reach box contains every sampled forward output and
 the verifier never certifies a box that a reachable point escapes.
@@ -132,7 +132,7 @@ def test_fuzz_subgraph_reach_soundness(family):
         targets = sorted(rng.choice(n, size=min(3, n), replace=False).tolist())
         results = net.reach_subgraph(gs, targets)
         for r in results:
-            tlb, tub = r.target_ranges()
+            tlb, tub = r.target_bounds()
             for _ in range(40):
                 Xi = base + rng.uniform(-eps, eps, size=base.shape)
                 Yi = net.evaluate(Xi)[r.target_node]
@@ -212,10 +212,10 @@ def test_gine_parallel_duplicate_edges_sound():
 
 @pytest.mark.parametrize("family", ["gcn", "sage", "gine_hugine"])
 def test_verifier_no_false_verified(family):
-    """A reachable point that violates the spec must NOT be certified 'verified'.
+    """A reachable point that violates the spec must NOT be certified UNSAT.
 
     The network's own center output is reachable; a spec box that excludes it
-    must come back 'unknown' (sound), never 'verified' (which would be a false
+    must come back UNKNOWN (sound), never UNSAT (which would be a false
     safety certificate — the worst verifier bug).
     """
     rng = np.random.default_rng(7 + len(family))
@@ -232,12 +232,12 @@ def test_verifier_no_false_verified(family):
     spec_lb = Yc + 0.1
     spec_ub = Yc + 100.0
     verdict = verify_node_bounds([out], spec_lb, spec_ub)
-    assert verdict != "verified", (
+    assert verdict != "UNSAT", (
         f"{family}: verifier certified a box that a reachable point escapes")
 
-    # sanity: a box that contains the whole reach set IS verified
+    # sanity: a box that contains the whole reach set IS proven (UNSAT)
     lb, ub = out.bounds()
-    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "verified"
+    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "UNSAT"
 
 
 def test_verifier_no_false_verified_on_real_checkpoint():
@@ -250,6 +250,6 @@ def test_verifier_no_false_verified_on_real_checkpoint():
     gs = GraphStar.from_bounds(X - 1e-2, X + 1e-2, adjacency=model.adjacency)
     out = net.reach(gs)[0]
     Yc = net.evaluate(X)
-    assert verify_node_bounds([out], Yc + 0.05, Yc + 50.0) != "verified"
+    assert verify_node_bounds([out], Yc + 0.05, Yc + 50.0) != "UNSAT"
     lb, ub = out.bounds()
-    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "verified"
+    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "UNSAT"

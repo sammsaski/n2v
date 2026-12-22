@@ -100,7 +100,7 @@ def main() -> int:
         line = (f"  node {r.target_node:3d}: subgraph {r.n_sub_nodes:3d} nodes / "
                 f"{r.n_sub_edges:3d} edges, predicates {r.output.num_generators}")
         if small:
-            slb, sub_ub = r.target_ranges()
+            slb, sub_ub = r.target_bounds()
             exact = max(float(np.max(np.abs(slb - lb[r.target_node]))),
                         float(np.max(np.abs(sub_ub - ub[r.target_node]))))
             line += f", |subgraph - full| = {exact:.1e}"
@@ -122,11 +122,13 @@ def main() -> int:
     # ---- verify-or-falsify on a deliberately-too-tight spec (small graphs) --
     if small:
         Yc = net.evaluate(X)
-        res = net.verify(gs_in, Yc + 0.05, Yc + 100.0)   # excludes reachable center
-        msg = res.status
-        if res.status == "falsified":
-            cx = res.counterexample
-            msg += f" (counterexample found, violation margin {cx.margin:.3f})"
+        spec_lb, spec_ub = Yc + 0.05, Yc + 100.0       # excludes the reachable center
+        res = net.verify(X - args.eps, X + args.eps, spec_lb, spec_ub)
+        msg = res.verdict
+        if res.verdict == "SAT":
+            y = res.counterexample.y.reshape(Yc.shape)
+            margin = float(np.max(np.maximum(spec_lb - y, y - spec_ub)))
+            msg += f" (counterexample found, violation margin {margin:.3f})"
         print(f"\nverify+falsify on an unsatisfiable spec: {msg}")
 
     # ---- soundness check (full-graph box on small graphs only) -------------

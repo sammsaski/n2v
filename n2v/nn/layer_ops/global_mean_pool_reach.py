@@ -23,7 +23,7 @@ def mean_pool_evaluate(X: np.ndarray) -> np.ndarray:
     """Forward pass: g = mean(X, axis=0), shape (1, F)."""
     X = np.asarray(X, dtype=np.float64)
     if X.ndim != 2:
-        raise ValueError(f"X must be 2D (N, F); got shape {X.shape}")
+        raise ValueError(f"X must be 2D (N, F), got shape {X.shape}")
     return X.mean(axis=0, keepdims=True)
 
 

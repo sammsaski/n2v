@@ -35,7 +35,7 @@ def sage_evaluate(
 
     Args:
         X: Node features (N, F_in).
-        A: Binary adjacency (N, N), already oriented for ``A @ X`` aggregation.
+        A: Binary adjacency (N, N), already oriented for `A @ X` aggregation.
         W_node: Self (root) weight matrix (F_in, F_out).
         W_edge: Neighbor weight matrix (F_in, F_out).
         b: Optional bias (F_out,) or (F_out, 1).
@@ -49,7 +49,7 @@ def sage_evaluate(
     W_edge = np.asarray(W_edge, dtype=np.float64)
 
     if X.ndim != 2:
-        raise ValueError(f"X must be 2D (N, F); got shape {X.shape}")
+        raise ValueError(f"X must be 2D (N, F), got shape {X.shape}")
     if A.shape[0] != A.shape[1] or A.shape[0] != X.shape[0]:
         raise ValueError(f"A shape {A.shape} incompatible with X {X.shape}")
     if W_node.shape != W_edge.shape:
@@ -129,8 +129,8 @@ def sage_stack_evaluate(
     Args:
         X: Node features (N, F_in).
         A: Binary adjacency (N, N).
-        layers: Sequence of objects with attributes ``W_node``, ``W_edge``,
-            ``b`` (e.g. ``SAGELayerSpec`` from ``gnn_loader``).
+        layers: Sequence of objects with attributes `W_node`, `W_edge`,
+            `b` (e.g. `SAGELayerSpec` from `gnn_loader`).
         has_relu: If True, apply ReLU after every layer.
 
     Returns:
