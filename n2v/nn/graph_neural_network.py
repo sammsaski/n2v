@@ -6,15 +6,19 @@ structure (adjacency for GCN/SAGE, or edge list + edge features for GINE) and
 exposes ``evaluate`` (concrete forward) and ``reach`` (set propagation),
 mirroring the role of :class:`n2v.nn.NeuralNetwork` for feed-forward models.
 
-Layer specs are the dataclasses produced by :func:`n2v.utils.load_gnn_mat`
-(:class:`GCNLayerSpec`, :class:`SAGELayerSpec`, :class:`GINELayerSpec`); the
-wrapper dispatches per spec type to the corresponding reach op.
+Layer specs are the dataclasses produced by n2v.utils.load_gnn_mat
+(GCNLayerSpec, SAGELayerSpec, GINELayerSpec). The reach asks the table of
+rules (reach_layer) for each layer and each ReLU.
+
+The functions gcn_stack_reach, sage_stack_reach and gine_stack_reach map a
+graph star through a stack of layers of one kind in the same way.
 """
 
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Union
 
 import numpy as np
+import torch.nn as nn
 
 from n2v.sets import GraphStar
 from n2v.utils.gnn_loader import (
@@ -24,11 +28,11 @@ from n2v.utils.subgraph import khop_subgraph_matrix, khop_subgraph_edges
 from n2v.utils.gnn_falsify import falsify_node_bounds, FalsifyResult
 from n2v.utils.gnn_pyg import convert_pyg
 from n2v.utils.gnn_verify import verify_node_bounds
-from n2v.nn.layer_ops.gcn_reach import (
-    gcn_graph_star, gcn_evaluate, relu_graph_star,
-)
-from n2v.nn.layer_ops.sage_reach import sage_graph_star, sage_evaluate
-from n2v.nn.layer_ops.gine_reach import gine_graph_star, gine_evaluate
+from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.nn.layer_ops.gcn_reach import gcn_evaluate
+from n2v.nn.layer_ops.sage_reach import sage_evaluate
+from n2v.nn.layer_ops.gine_reach import gine_evaluate
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _single(sets: List[GraphStar], what: str) -> GraphStar:
@@ -69,6 +73,21 @@ def _is_box(gs: GraphStar) -> bool:
         if (c > 0 and d / c < ub[j] - 1e-12) or (c < 0 and d / c > lb[j] + 1e-12):
             return False
     return True
+
+
+def _gine_node(E: Union[np.ndarray, GraphStar], edge_index: np.ndarray,
+               edge_weights: Optional[np.ndarray], variant: str, output_relu: bool,
+               count: int) -> NodeInputs:
+    """What the rule of a GINE layer reads besides its sets
+    (gine_star_approx): the edge features E, a constant or a graph star
+    paired with each of the `count` sets, the edge list and the edge
+    weights, the variant and whether a ReLU follows the layer."""
+    edges = [E] * count if isinstance(E, GraphStar) else E
+    constants = {"edge_index": edge_index}
+    if edge_weights is not None:
+        constants["edge_weights"] = edge_weights
+    return NodeInputs(operands=(edges,), constants=constants,
+                      arguments={"variant": variant, "output_relu": output_relu})
 
 
 @dataclass
@@ -282,39 +301,27 @@ class GraphNeuralNetwork:
             raise TypeError(f"reach expects a GraphStar, got {type(input_set).__name__}")
         if method not in ("approx", "exact"):
             raise ValueError(f"GNN reach supports method='approx' or 'exact'; got '{method}'")
-        if self.layer_kind == "GINELayerSpec" and (method == "exact" or relax_factor == 0.0):
+        if relax_factor == 0.0:
+            method = "exact"
+        if self.layer_kind == "GINELayerSpec" and method == "exact":
             raise ValueError(
                 "GINE reach supports approx-star only (method='approx', relax_factor > 0)")
 
+        options = RuleOptions(lp_solver=lp_solver)
+        relu = nn.ReLU()
         sets: List[GraphStar] = [input_set]
         for i, layer in enumerate(self.layers):
-            if isinstance(layer, GCNLayerSpec):
-                sets = [gcn_graph_star(s, layer.W, layer.b, self.adjacency) for s in sets]
-                if self.relu_layers[i]:
-                    sets = self._relu(sets, method, relax_factor, lp_solver)
-            elif isinstance(layer, SAGELayerSpec):
-                sets = [sage_graph_star(s, layer.W_node, layer.W_edge, layer.b, self.adjacency)
-                        for s in sets]
-                if self.relu_layers[i]:
-                    sets = self._relu(sets, method, relax_factor, lp_solver)
-            elif isinstance(layer, GINELayerSpec):
-                sets = [
-                    gine_graph_star(s, self.E, self.edge_index, layer, self.edge_weights,
-                                    self.gine_variant, apply_output_relu=self.relu_layers[i],
-                                    relax_factor=relax_factor, lp_solver=lp_solver)
-                    for s in sets
-                ]
-            else:
-                raise TypeError(f"Unsupported layer spec: {type(layer).__name__}")
+            if isinstance(layer, GINELayerSpec):
+                # The ReLU after a GINE layer belongs to its rule.
+                node = _gine_node(self.E, self.edge_index, self.edge_weights, self.gine_variant,
+                                  self.relu_layers[i], len(sets))
+                sets = reach_layer(layer, sets, method, node=node, options=options)
+                continue
+            node = NodeInputs(constants={"adjacency": self.adjacency})
+            sets = reach_layer(layer, sets, method, node=node, options=options)
+            if self.relu_layers[i]:
+                sets = reach_layer(relu, sets, method, options=options)
         return sets
-
-    @staticmethod
-    def _relu(sets, method, relax_factor, lp_solver):
-        out = []
-        for s in sets:
-            out.extend(relu_graph_star(s, method=method,
-                                       relax_factor=relax_factor, lp_solver=lp_solver))
-        return out
 
     # ------------------------------------------------------- verify + falsify
 
@@ -415,3 +422,120 @@ class GraphNeuralNetwork:
                 target_node=int(t), target_local_idx=t_local, outputs=outs,
                 n_sub_nodes=len(sub_nodes), n_sub_edges=n_sub_edges))
         return results
+
+
+def _stack_reach(sets: List[GraphStar], layers: Sequence, node: NodeInputs, has_relu: bool,
+                 method: str, options: Optional[RuleOptions]) -> List[GraphStar]:
+    """The sets through the layers in order, each layer by its rule
+    (reach_layer) with the node, and a ReLU after every layer when
+    has_relu."""
+    relu = nn.ReLU()
+    for layer in layers:
+        sets = reach_layer(layer, sets, method, node=node, options=options)
+        if has_relu:
+            sets = reach_layer(relu, sets, method, options=options)
+    return sets
+
+
+def gcn_stack_reach(
+    in_set: GraphStar,
+    layers: Sequence[GCNLayerSpec],
+    has_relu: bool = True,
+    A_norm: Optional[np.ndarray] = None,
+    method: str = "approx",
+    options: Optional[RuleOptions] = None,
+) -> List[GraphStar]:
+    """
+    The reach of a graph star through a stack of GCN layers, each followed
+    by a ReLU when has_relu. Every layer and every ReLU is answered by its
+    rule (reach_layer) under `method`.
+
+    Args:
+        in_set: The input graph star.
+        layers: The GCNLayerSpecs, in order.
+        has_relu: Whether a ReLU follows every layer.
+        A_norm: The normalized adjacency matrix, (N, N); None reads the
+            adjacency of the sets.
+        method: 'approx' or 'exact'.
+        options: The options of the rules; None means the defaults.
+
+    Returns:
+        The output graph stars: their union holds the image, and under
+        'approx' there is one.
+    """
+    node = NodeInputs() if A_norm is None else NodeInputs(constants={"adjacency": A_norm})
+    return _stack_reach([in_set], layers, node, has_relu, method, options)
+
+
+def sage_stack_reach(
+    in_set: GraphStar,
+    layers: Sequence[SAGELayerSpec],
+    has_relu: bool = True,
+    A: Optional[np.ndarray] = None,
+    method: str = "approx",
+    options: Optional[RuleOptions] = None,
+) -> List[GraphStar]:
+    """
+    The reach of a graph star through a stack of SAGEConv layers, each
+    followed by a ReLU when has_relu. Every layer and every ReLU is answered
+    by its rule (reach_layer) under `method`.
+
+    Args:
+        in_set: The input graph star.
+        layers: The SAGELayerSpecs, in order.
+        has_relu: Whether a ReLU follows every layer.
+        A: The aggregation matrix, (N, N); None reads the adjacency of the
+            sets.
+        method: 'approx' or 'exact'.
+        options: The options of the rules; None means the defaults.
+
+    Returns:
+        The output graph stars: their union holds the image, and under
+        'approx' there is one.
+    """
+    node = NodeInputs() if A is None else NodeInputs(constants={"adjacency": A})
+    return _stack_reach([in_set], layers, node, has_relu, method, options)
+
+
+def gine_stack_reach(
+    in_set: GraphStar,
+    E: Union[np.ndarray, GraphStar],
+    edge_index: np.ndarray,
+    layers: Sequence[GINELayerSpec],
+    variant: str = "hugine",
+    edge_weights: Optional[np.ndarray] = None,
+    options: Optional[RuleOptions] = None,
+) -> List[GraphStar]:
+    """
+    A graph star that holds the reach of a graph star through a stack of
+    GINE layers (gine_star_approx), with a ReLU after every layer but the
+    last in the variant 'hugine'.
+
+    The edge features E are a constant (m, E_in) or a graph star over them.
+    A graph star of edge features enters every layer with predicate
+    variables of its own, so the result holds every output for edge
+    features that may differ from layer to layer, and with them every
+    output for one choice of the edge features.
+
+    Args:
+        in_set: The input graph star.
+        E: The edge features: a constant (m, E_in) or a graph star.
+        edge_index: The edge list, (2, m): the source node of each edge in
+            row 0 and its target node in row 1.
+        layers: The GINELayerSpecs, in order.
+        variant: 'hugine' or 'pyg'.
+        edge_weights: The weight of each edge, m entries; None weighs every
+            edge 1.
+        options: The options of the ReLU rule inside the layers; None means
+            the defaults.
+
+    Returns:
+        The output graph stars, one.
+    """
+    n_layers = len(layers)
+    sets = [in_set]
+    for i, layer in enumerate(layers):
+        output_relu = variant == "hugine" and i < n_layers - 1
+        node = _gine_node(E, edge_index, edge_weights, variant, output_relu, len(sets))
+        sets = reach_layer(layer, sets, "approx", node=node, options=options)
+    return sets

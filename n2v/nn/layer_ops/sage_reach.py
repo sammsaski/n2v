@@ -1,23 +1,25 @@
 """
-Reachability and forward evaluation for GraphSAGE convolution layers.
+The rule of a GraphSAGE convolution layer (SAGEConv), and its forward
+function.
 
-A SAGEConv layer computes Y = X @ W_node + (A @ X) @ W_edge + b, where A is a
-raw binary adjacency matrix (sum aggregation, no self-loops, no degree
-normalization).  Both the self transform and the neighbor transform are linear
-in X, so on a GraphStar the layer is exact: it reduces to a sum of two affine
-maps that share the same predicate variables.
+A SAGEConv layer maps the node features X, (N, F_in), to
+Y = X W_node + (A X) W_edge + b, with A the aggregation matrix of the graph
+(the binary adjacency for a sum over the neighbors) and the bias b added to
+every node. For a fixed graph the self term and the neighbor term are linear
+in X, so the image of a graph star is exact in real arithmetic: the sum of
+the two terms, which share the predicate variables of the set.
 
-Mirrors SAGEConvLayer.m from NNV's MATLAB GNN implementation.
-ReLU between layers is delegated to the existing Star-level relaxation via
-relu_graph_star, exactly as the GCN stack does.
+Translated from SAGEConvLayer.m of NNV's MATLAB GNN implementation.
 """
 
 from typing import List, Optional, Sequence
 
 import numpy as np
 
+from n2v.nn.layer_ops._graph import adjacency_of, require_graph_stars
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import GraphStar
-from n2v.nn.layer_ops.gcn_reach import relu_graph_star
+from n2v.utils.gnn_loader import SAGELayerSpec
 
 
 def sage_evaluate(
@@ -66,42 +68,54 @@ def sage_evaluate(
     return Y
 
 
-def sage_graph_star(
-    in_set: GraphStar,
-    W_node: np.ndarray,
-    W_edge: np.ndarray,
-    b: Optional[np.ndarray] = None,
-    A: Optional[np.ndarray] = None,
-) -> GraphStar:
-    """Reach for a SAGEConv layer on a GraphStar input.
+def sage_star_exact(
+    layer: SAGELayerSpec,
+    sets: List[GraphStar],
+    node: NodeInputs,
+    options: RuleOptions,
+) -> List[GraphStar]:
+    """
+    The image of each graph star under a SAGEConv layer, exact in real
+    arithmetic.
 
-    SAGEConv is linear in X for fixed A, so the reach is exact.  The self term
-    ``X @ W_node`` and the neighbor term ``(A @ X) @ W_edge`` are computed as
-    predicate-preserving affine maps and summed; both share the input's
-    predicate variables and constraints.
+    The self term X W_node + b (GraphStar.affine_map_right) and the neighbor
+    term (A X) W_edge (GraphStar.affine_map_left, then affine_map_right) are
+    images of the set over its own predicate variables, and the result is
+    their sum at equal predicate values (GraphStar.add_set). The predicate
+    system is that of the input set, and so is the graph data.
+
+    Sound in floating point: the maps and the sum are operations of the
+    graph star, and each adds the bound of its own float64 rounding to the
+    rounding radius and carries the radii of its inputs. Nothing is
+    computed between them.
 
     Args:
-        in_set: Input GraphStar.
-        W_node: Self weight (F_in, F_out).
-        W_edge: Neighbor weight (F_in, F_out).
-        b: Optional bias.
-        A: Binary adjacency (N, N).  If None, the GraphStar's own adjacency
-            attribute is used.
+        layer: The SAGELayerSpec: the self weights W_node and the neighbor
+            weights W_edge, each (F_in, F_out), and the bias b, F_out
+            entries or None.
+        sets: Graph stars of F_in features.
+        node: constants['adjacency'] is the aggregation matrix A, (N, N),
+            where the node gives one; otherwise the adjacency of each set is
+            read.
+        options: Not read.
 
     Returns:
-        Output GraphStar with feature dimension F_out.
+        One graph star of F_out features per input set, in order.
+
+    Raises:
+        UnsupportedError: A set is no GraphStar.
+        ValueError: Neither the node nor a set gives an adjacency matrix, a
+            shape does not fit, a weight is not finite, or an entry of the
+            image overflows.
     """
-    if not isinstance(in_set, GraphStar):
-        raise TypeError(f"sage_graph_star expects GraphStar, got {type(in_set).__name__}")
-
-    if A is None:
-        if in_set.adjacency is None:
-            raise ValueError("No adjacency available; pass A or attach it to the GraphStar")
-        A = in_set.adjacency
-
-    node_term = in_set.affine_map_right(W_node, b)          # X @ W_node + b
-    edge_term = in_set.affine_map_left(A).affine_map_right(W_edge)  # (A @ X) @ W_edge
-    return node_term.add_set(edge_term)
+    require_graph_stars(sets, "sage_star_exact")
+    images = []
+    for s in sets:
+        self_term = s.affine_map_right(layer.W_node, layer.b)
+        neighbor_term = s.affine_map_left(adjacency_of(s, node, "sage_star_exact")).affine_map_right(
+            layer.W_edge)
+        images.append(self_term.add_set(neighbor_term))
+    return images
 
 
 def sage_stack_evaluate(
@@ -128,36 +142,3 @@ def sage_stack_evaluate(
         if has_relu:
             Y = np.maximum(Y, 0.0)
     return Y
-
-
-def sage_stack_reach(
-    in_set: GraphStar,
-    layers: Sequence,
-    has_relu: bool = True,
-    A: Optional[np.ndarray] = None,
-    relax_factor: float = 0.5,
-    lp_solver: Optional[str] = None,
-) -> List[GraphStar]:
-    """Reach through a stack of SAGEConv(+ReLU) layers using approx-star ReLU.
-
-    Returns:
-        List of output GraphStars.  approx-star produces a single set per
-        ReLU, so the list length stays at 1 throughout the stack.
-    """
-    if A is None:
-        if in_set.adjacency is None:
-            raise ValueError("No adjacency available; pass A or attach it to the GraphStar")
-        A = in_set.adjacency
-
-    sets: List[GraphStar] = [in_set]
-    for layer in layers:
-        sets = [sage_graph_star(s, layer.W_node, layer.W_edge, layer.b, A) for s in sets]
-        if has_relu:
-            next_sets: List[GraphStar] = []
-            for s in sets:
-                next_sets.extend(
-                    relu_graph_star(s, method="approx",
-                                    relax_factor=relax_factor, lp_solver=lp_solver)
-                )
-            sets = next_sets
-    return sets

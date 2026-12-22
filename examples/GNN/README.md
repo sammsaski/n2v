@@ -66,9 +66,9 @@ ReLU; activations are not part of the PyG layer modules.
 | --- | --- | --- |
 | `GCNConv` | approx, exact | normalized or raw adjacency, optional edge weights |
 | `SAGEConv` | approx, exact | `aggr` mean / add, with or without root weight |
-| `GINEConv` (PyG) and Hu et al. GIN+E | approx | `nn` must be `Linear-ReLU-Linear`; edge-feature perturbation via `gine_graph_star` |
+| `GINEConv` (PyG) and Hu et al. GIN+E | approx | `nn` must be `Linear-ReLU-Linear`; edge-feature perturbation via `gine_star_approx` |
 | ReLU between layers | approx (triangle), exact (splitting) | exact yields a union of GraphStars |
-| Sum / mean graph pooling | exact (linear) | `n2v.nn.layer_ops.graph_pool_reach` |
+| Sum / mean graph pooling | exact (linear) | `n2v.nn.layer_ops.global_add_pool_reach`, `n2v.nn.layer_ops.global_mean_pool_reach` |
 | k-hop subgraph reach | same as full graph | per-target results are identical to full-graph reach |
 | verify / falsify | | box node-feature specs; falsifier returns concrete witnesses |
 
@@ -89,6 +89,6 @@ grows exponentially with the number of such neurons; use it on small graphs.
 
 * `n2v.sets.GraphStar`: node-feature Star set (`n2v/sets/graph_star.py`)
 * `n2v.nn.GraphNeuralNetwork`: model wrapper (`reach`, `verify`, `reach_subgraph`)
-* `n2v.nn.layer_ops.{gcn,sage,gine,graph_pool}_reach`: per-layer reach
+* `n2v.nn.layer_ops.{gcn,sage,gine,global_add_pool,global_mean_pool}_reach`: per-layer reach
 * `n2v.utils.load_gnn_mat`, `n2v.utils.convert_pyg`: model loaders
 * `n2v.utils.{gnn_verify,gnn_falsify,subgraph}`: specs, falsification, k-hop extraction

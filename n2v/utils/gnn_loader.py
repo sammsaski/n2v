@@ -71,6 +71,18 @@ class GINELayerSpec:
 
 
 @dataclass
+class GlobalAddPoolSpec:
+    """The sum of the node features over the nodes of a graph, (N, F) to
+    (1, F). It has no parameter."""
+
+
+@dataclass
+class GlobalMeanPoolSpec:
+    """The mean of the node features over the nodes of a graph, (N, F) to
+    (1, F). It has no parameter."""
+
+
+@dataclass
 class NormStats:
     """Optional feature-/target-wise normalization saved alongside the model."""
     X_max: Optional[np.ndarray] = None

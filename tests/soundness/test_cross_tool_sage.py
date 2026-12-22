@@ -15,7 +15,7 @@ import pytest
 from scipy.io import loadmat
 
 from n2v.sets import GraphStar
-from n2v.nn.layer_ops.sage_reach import sage_stack_reach
+from n2v.nn.graph_neural_network import sage_stack_reach
 from n2v.utils import load_gnn_mat
 from tests.fixtures.gnn import checkpoint, matlab_reference
 

@@ -1,21 +1,21 @@
 """
-Reachability and forward evaluation for graph-convolutional layers.
+The rule of a graph convolution layer (GCNConv), and its forward function.
 
-A GCN layer computes Y = (A_norm @ X) @ W + b, broadcasting bias across nodes.
-Both ops are linear in X, so on a GraphStar the layer reduces to two affine
-maps composed in order: aggregate, then per-node feature transform.
-
-ReLU on a GraphStar is delegated to the existing Star-level relu_star_approx
-via flatten / unflatten — no new activation logic needed.
+A GCN layer maps the node features X, (N, F_in), to Y = (A X) W + b, with A
+the normalized adjacency matrix of the graph and the bias b added to every
+node. For a fixed graph both maps are linear in X, so the image of a graph
+star is exact in real arithmetic: the aggregation over the graph, then the
+map of the features of every node.
 """
 
 from typing import List, Optional, Sequence
 
 import numpy as np
 
-from n2v.sets import GraphStar
-from n2v.nn.layer_ops.relu_reach import relu_star_approx, relu_star_exact
+from n2v.nn.layer_ops._graph import adjacency_of, require_graph_stars
 from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import GraphStar
+from n2v.utils.gnn_loader import GCNLayerSpec
 
 
 def gcn_evaluate(
@@ -57,72 +57,50 @@ def gcn_evaluate(
     return Y
 
 
-def gcn_graph_star(
-    in_set: GraphStar,
-    W: np.ndarray,
-    b: Optional[np.ndarray] = None,
-    A_norm: Optional[np.ndarray] = None,
-) -> GraphStar:
-    """Reach for a GCN layer on a GraphStar input.
-
-    Args:
-        in_set: Input GraphStar.
-        W: Weight matrix (F_in, F_out).
-        b: Optional bias.
-        A_norm: Normalized adjacency.  If None, the GraphStar's own
-            adjacency attribute is used.
-
-    Returns:
-        Output GraphStar with the new feature dimension F_out.
-    """
-    if not isinstance(in_set, GraphStar):
-        raise TypeError(f"gcn_graph_star expects GraphStar, got {type(in_set).__name__}")
-
-    if A_norm is None:
-        if in_set.adjacency is None:
-            raise ValueError("No adjacency available; pass A_norm or attach it to the GraphStar")
-        A_norm = in_set.adjacency
-
-    return in_set.affine_map_left(A_norm).affine_map_right(W, b)
-
-
-def relu_graph_star(
-    in_set: GraphStar,
-    method: str = "approx",
-    relax_factor: float = 0.5,
-    lp_solver: Optional[str] = None,
+def gcn_star_exact(
+    layer: GCNLayerSpec,
+    sets: List[GraphStar],
+    node: NodeInputs,
+    options: RuleOptions,
 ) -> List[GraphStar]:
-    """Reach for an element-wise ReLU on a GraphStar.
+    """
+    The image of each graph star under a GCN layer, exact in real
+    arithmetic.
 
-    Reuses the existing Star-level ReLU implementation by flattening to
-    Star, applying the relaxation, then reshaping back into one or more
-    GraphStars.  'approx' returns a single set; 'exact' may return many.
+    Each set is aggregated over the graph, X -> A X, and the features of
+    every node are mapped, X -> X W + b (GraphStar.affine_map_left, then
+    GraphStar.affine_map_right). The predicate system is that of the input
+    set, and so is the graph data.
+
+    Sound in floating point: the two maps are operations of the graph star,
+    and each adds the bound of its own float64 rounding to the rounding
+    radius and carries the radius of its input. Nothing is computed between
+    them.
 
     Args:
-        in_set: Input GraphStar.
-        method: 'approx' (triangle relaxation, single output) or 'exact'
-            (Star splitting, possibly many outputs).  Default 'approx'
-            matches NNV's GNN reach, which uses approx-star throughout.
+        layer: The GCNLayerSpec: the weights W, (F_in, F_out), and the bias
+            b, F_out entries or None.
+        sets: Graph stars of F_in features.
+        node: constants['adjacency'] is the adjacency matrix A, (N, N),
+            where the node gives one; otherwise the adjacency of each set is
+            read.
+        options: Not read.
 
     Returns:
-        List of output GraphStars.  Always non-empty for non-trivial inputs.
+        One graph star of F_out features per input set, in order.
+
+    Raises:
+        UnsupportedError: A set is no GraphStar.
+        ValueError: Neither the node nor a set gives an adjacency matrix, a
+            shape does not fit, a weight is not finite, or an entry of the
+            image overflows.
     """
-    if not isinstance(in_set, GraphStar):
-        raise TypeError(f"relu_graph_star expects GraphStar, got {type(in_set).__name__}")
-
-    if method not in ("approx", "exact"):
-        raise ValueError(f"Unknown ReLU method '{method}'; expected 'approx' or 'exact'")
-    flat = in_set.to_star()
-    options = RuleOptions(lp_solver=lp_solver)
-    if method == "exact" or relax_factor == 0.0:
-        out_stars = relu_star_exact(None, [flat], NodeInputs(), options)
-    else:
-        out_stars = relu_star_approx(None, [flat], NodeInputs(), options)
-
-    return [
-        GraphStar._from_star(s, in_set.num_nodes, in_set.num_features, adjacency=in_set.adjacency)
-        for s in out_stars
-    ]
+    require_graph_stars(sets, "gcn_star_exact")
+    images = []
+    for s in sets:
+        aggregated = s.affine_map_left(adjacency_of(s, node, "gcn_star_exact"))
+        images.append(aggregated.affine_map_right(layer.W, layer.b))
+    return images
 
 
 def gcn_stack_evaluate(
@@ -150,36 +128,3 @@ def gcn_stack_evaluate(
         if has_relu:
             Y = np.maximum(Y, 0.0)
     return Y
-
-
-def gcn_stack_reach(
-    in_set: GraphStar,
-    layers: Sequence,
-    has_relu: bool = True,
-    A_norm: Optional[np.ndarray] = None,
-    relax_factor: float = 0.5,
-    lp_solver: Optional[str] = None,
-) -> List[GraphStar]:
-    """Reach through a stack of GCN(+ReLU) layers using approx-star ReLU.
-
-    Returns:
-        List of output GraphStars.  approx-star produces a single set per
-        ReLU, so the list length stays at 1 throughout the stack.
-    """
-    if A_norm is None:
-        if in_set.adjacency is None:
-            raise ValueError("No adjacency available; pass A_norm or attach it to the GraphStar")
-        A_norm = in_set.adjacency
-
-    sets: List[GraphStar] = [in_set]
-    for layer in layers:
-        sets = [gcn_graph_star(s, layer.W, layer.b, A_norm) for s in sets]
-        if has_relu:
-            next_sets: List[GraphStar] = []
-            for s in sets:
-                next_sets.extend(
-                    relu_graph_star(s, method="approx",
-                                    relax_factor=relax_factor, lp_solver=lp_solver)
-                )
-            sets = next_sets
-    return sets

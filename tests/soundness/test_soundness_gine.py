@@ -13,10 +13,8 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
-from n2v.nn.layer_ops.gine_reach import (
-    gine_stack_evaluate,
-    gine_stack_reach,
-)
+from n2v.nn.graph_neural_network import gine_stack_reach
+from n2v.nn.layer_ops.gine_reach import gine_stack_evaluate
 from n2v.utils import GINELayerSpec, load_gnn_mat
 from tests.fixtures.gnn import checkpoint
 

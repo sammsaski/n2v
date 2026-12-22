@@ -21,7 +21,7 @@ from n2v.utils.model_preprocessing import strip_final_softmax
 
 from n2v.utils.gnn_loader import (
     load_gnn_mat, GNNModel, GCNModel,
-    GCNLayerSpec, SAGELayerSpec, GINELayerSpec, NormStats,
+    GCNLayerSpec, SAGELayerSpec, GINELayerSpec, GlobalAddPoolSpec, GlobalMeanPoolSpec, NormStats,
 )
 from n2v.utils.gnn_verify import (
     verify_graph_output, verify_node_bounds,
@@ -45,6 +45,8 @@ __all__ = [
     "GCNLayerSpec",
     "SAGELayerSpec",
     "GINELayerSpec",
+    "GlobalAddPoolSpec",
+    "GlobalMeanPoolSpec",
     "NormStats",
     "verify_graph_output",
     "verify_node_bounds",

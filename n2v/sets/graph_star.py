@@ -236,6 +236,26 @@ class GraphStar(ReachableSet):
         return GraphStar._trusted(V, self.C, self.d, self.predicate_lb, self.predicate_ub,
                                   rounding_radius=rounding_radius, **graph)
 
+    def _with_graph_of(self, other: 'GraphStar') -> 'GraphStar':
+        """This set with the graph data of `other`: its adjacency, its edge
+        list and its edge features. The arrays of this set are shared.
+
+        The two sets have the same nodes, and the predicate variables of
+        `other` are the first ones of this set, as after a layer rule that
+        adds variables at the end. The edge features of `other` are the same
+        function of those first variables, so they get no coefficient on the
+        ones that follow.
+        """
+        edge_basis = other.edge_basis
+        extra = self.num_generators - other.num_generators
+        if edge_basis is not None and extra > 0:
+            edge_basis = np.concatenate([edge_basis, np.zeros(edge_basis.shape[:2] + (extra,))],
+                                        axis=2)
+        return GraphStar._trusted(self.V, self.C, self.d, self.predicate_lb, self.predicate_ub,
+                                  rounding_radius=self.rounding_radius,
+                                  adjacency=other.adjacency, edge_basis=edge_basis,
+                                  edge_index=other.edge_index)
+
     @property
     def center(self) -> np.ndarray:
         """The center matrix, (num_nodes, num_features) (a view of V)."""

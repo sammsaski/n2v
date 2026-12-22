@@ -9,11 +9,13 @@ certify a false property (regression for verify()/reach_subgraph() taking
 import numpy as np
 import pytest
 
+from n2v.errors import UnsupportedError
 from n2v.nn import GraphNeuralNetwork
 from n2v.sets import GraphStar
 from n2v.utils import GCNLayerSpec, SAGELayerSpec, GINELayerSpec
 from n2v.utils.lpsolver import _lp_pad
-from n2v.nn.layer_ops.gine_reach import gine_graph_star
+from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import NodeInputs
 
 
 EPS = 0.2
@@ -147,7 +149,9 @@ def test_gine_rejects_exact(opts):
         net.reach_subgraph(gs, [1], **opts)
 
 
-def test_gine_layer_op_rejects_relax_factor_zero():
+def test_gine_rule_refuses_the_exact_method():
     _, gs, layer, edge_index, E = _gine_net()
-    with pytest.raises(ValueError):
-        gine_graph_star(gs, E, edge_index, layer, variant="pyg", relax_factor=0.0)
+    node = NodeInputs(operands=(E,), constants={"edge_index": edge_index},
+                      arguments={"variant": "pyg"})
+    with pytest.raises(UnsupportedError):
+        reach_layer(layer, [gs], "exact", node=node)

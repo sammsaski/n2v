@@ -2,8 +2,9 @@
 The entry for the reachability of one layer.
 
 reach_layer maps a list of sets through one layer. It finds the layer word
-of the module and looks up the rule for that word, the class of the sets and
-the method in the table of rules (n2v.reachability.registry).
+of the layer (a torch module, or a layer spec of a graph network) and looks
+up the rule for that word, the class of the sets and the method in the table
+of rules (n2v.reachability.registry).
 """
 
 from dataclasses import replace
@@ -16,7 +17,7 @@ from n2v.errors import UnsupportedError
 from n2v.profiling import LAYER, count, is_enabled, region
 from n2v.reachability.registry import RULES, layer_word
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
 from n2v.sets.base import is_probabilistic
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -29,7 +30,10 @@ _METHODS = ('exact', 'approx')
 _TRAINING_WORDS = ('Dropout', 'BatchNorm')
 
 # The set classes of the table, with the name that a refusal gives the set.
-_SET_CLASSES = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope)
+_SET_CLASSES = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope, GraphStar)
+
+# The set classes whose predicate box reach_layer makes finite.
+_STAR_CLASSES = (Star, ImageStar, GraphStar)
 
 
 def _set_nbytes(s) -> int:
@@ -41,7 +45,7 @@ def _set_nbytes(s) -> int:
     """
     if isinstance(s, Box):
         arrays = (s.lb, s.ub)
-    elif isinstance(s, (Star, ImageStar)):
+    elif isinstance(s, _STAR_CLASSES):
         arrays = (s.V, s.C, s.d, s.predicate_lb, s.predicate_ub)
     else:
         arrays = (s.center, s.generators)
@@ -61,7 +65,7 @@ def _table_class(input_sets: List) -> type:
         if not isinstance(item, _SET_CLASSES):
             raise TypeError(
                 f"Unsupported set type: {type(item).__name__}. "
-                f"Supported: Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope"
+                f"Supported: Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope, GraphStar"
             )
     set_class = type(input_sets[0])
     for position, item in enumerate(input_sets):
@@ -72,14 +76,18 @@ def _table_class(input_sets: List) -> type:
     return set_class
 
 
-def _check_layer(layer: nn.Module) -> None:
+def _check_layer(layer) -> None:
     """Refuses a layer that computes another function than the one its rule
     models: a subclass whose forward is not the forward of the class it
     derives from; a layer that carries a forward on the instance; a layer
     with a forward hook or a forward pre-hook, or with torch's global hooks
     set; a
     Dropout or a BatchNorm in training mode. A layer that no rule answers is
-    left to the table."""
+    left to the table, and so is a layer spec of a graph network, which is
+    no torch module: it holds the parameters that its rule reads, and no
+    forward."""
+    if not isinstance(layer, nn.Module):
+        return
     word = layer_word(layer)
     if word is None and not isinstance(layer, nn.Sequential):
         return
@@ -108,7 +116,8 @@ def _check_layer(layer: nn.Module) -> None:
             f"the rule models; call .eval() on the network first")
 
 
-def with_finite_predicate_box(s: Union[Star, ImageStar], lp_solver) -> Tuple[Union[Star, ImageStar], bool]:
+def with_finite_predicate_box(s: Union[Star, ImageStar, GraphStar],
+                              lp_solver) -> Tuple[Union[Star, ImageStar, GraphStar], bool]:
     """The star over a finite predicate box, or the report that it is proven
     empty, as its method with_finite_predicate_box answers.
 
@@ -122,7 +131,7 @@ def with_finite_predicate_box(s: Union[Star, ImageStar], lp_solver) -> Tuple[Uni
     """
     finite, empty = s.with_finite_predicate_box(lp_solver=lp_solver)
     if empty:
-        flat = s.to_star() if isinstance(s, ImageStar) else s
+        flat = s if isinstance(s, Star) else s.to_star()
         if flat._has_checked_point():
             raise ValueError(
                 "A star was reported empty, and a point of it satisfies every row and bound")
@@ -130,10 +139,10 @@ def with_finite_predicate_box(s: Union[Star, ImageStar], lp_solver) -> Tuple[Uni
 
 
 def with_finite_predicate_boxes(input_sets: List, lp_solver) -> Tuple[List, List[int]]:
-    """The stars of the list, each over a finite predicate box
-    (with_finite_predicate_box); a star proven empty is left out. A star
-    whose box is finite is kept as it is, with no LP; the sets of the other
-    classes are returned as they are.
+    """The stars of the list (Star, ImageStar, GraphStar), each over a finite
+    predicate box (with_finite_predicate_box); a star proven empty is left
+    out. A star whose box is finite is kept as it is, with no LP; the sets
+    of the other classes are returned as they are.
 
     Returns:
         The sets, and the place each of them had in input_sets.
@@ -144,7 +153,7 @@ def with_finite_predicate_boxes(input_sets: List, lp_solver) -> Tuple[List, List
     """
     out, kept = [], []
     for place, s in enumerate(input_sets):
-        if isinstance(s, (Star, ImageStar)) and not (
+        if isinstance(s, _STAR_CLASSES) and not (
                 s.predicate_lb is not None and s.predicate_ub is not None
                 and np.isfinite(s.predicate_lb).all() and np.isfinite(s.predicate_ub).all()):
             s, empty = with_finite_predicate_box(s, lp_solver)
@@ -156,7 +165,7 @@ def with_finite_predicate_boxes(input_sets: List, lp_solver) -> Tuple[List, List
 
 
 def reach_layer(
-    layer: nn.Module,
+    layer,
     input_sets: List,
     method: str = 'exact',
     *,
@@ -170,7 +179,7 @@ def reach_layer(
     the method. An exact rule holds every output, so it also answers a
     request for approx where the layer has no approximate rule; a request
     for exact where the layer only has an approximate rule is refused.
-    Before the rule runs, every Star and ImageStar whose
+    Before the rule runs, every Star, ImageStar and GraphStar whose
     predicate box is missing or not finite gets a finite box, found with the
     LP solver of options; a star proven empty is left out, with its piece
     of every operand of node that is paired with the sets, and when every
@@ -181,9 +190,11 @@ def reach_layer(
 
     Args:
         layer: The layer, a torch module (nn.Linear, nn.ReLU, nn.Conv2d, a
-            module of a converted ONNX file, ...).
+            module of a converted ONNX file, ...) or a layer spec of a graph
+            network (GCNLayerSpec, SAGELayerSpec, GINELayerSpec,
+            GlobalAddPoolSpec, GlobalMeanPoolSpec of n2v.utils.gnn_loader).
         input_sets: The input sets, all of one class (Star, ImageStar, Zono,
-            ImageZono, Box, Hexatope or Octatope).
+            ImageZono, Box, Hexatope, Octatope or GraphStar).
         method: 'exact' or 'approx'.
         node: What the node of the layer carries besides the sets: its
             other operands, its constants and plain arguments, the tracked
@@ -243,7 +254,7 @@ def reach_layer(
         return out
 
 
-def _find_rule(layer: nn.Module, set_class: type, method: str):
+def _find_rule(layer, set_class: type, method: str):
     """The rule of the table for the layer, the set class and the method, or
     None. An exact rule holds every output, so it answers a request for
     approx where the table has no approximate rule."""
@@ -254,7 +265,7 @@ def _find_rule(layer: nn.Module, set_class: type, method: str):
     return rule
 
 
-def rule_name(layer: nn.Module, input_sets: List, method: str) -> Optional[str]:
+def rule_name(layer, input_sets: List, method: str) -> Optional[str]:
     """The name of the rule that reach_layer runs for the layer on the sets
     under the method, such as relu_star_exact; None where the table has no
     rule (a container of layers included, whose children each have their
@@ -263,7 +274,7 @@ def rule_name(layer: nn.Module, input_sets: List, method: str) -> Optional[str]:
     return None if rule is None else getattr(rule, '__name__', repr(rule))
 
 
-def _apply_rule(layer: nn.Module, input_sets: List, set_class: type, method: str, node: NodeInputs,
+def _apply_rule(layer, input_sets: List, set_class: type, method: str, node: NodeInputs,
                 options: RuleOptions) -> List:
     """Find the rule for the layer, the set class and the method, and apply it."""
     word = layer_word(layer)

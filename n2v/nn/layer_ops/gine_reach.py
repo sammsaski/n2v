@@ -1,38 +1,46 @@
 """
-Reachability and forward evaluation for GINE (edge-feature) graph layers.
+The rule of a GINE layer (GINEConv, a graph isomorphism layer with edge
+features), and its forward function.
 
-Two architecture variants are supported, matching NNV's two MATLAB GINE layers
-and the two GINE ``model_type`` values of :func:`n2v.utils.load_gnn_mat`:
+Two variants are answered, those of NNV's two MATLAB GINE layers and of the
+two GINE model types of n2v.utils.load_gnn_mat:
 
-* ``'hugine'`` — Hu et al. 2020 GIN+E (model_type ``gine_pretrain``,
-  HuGINEConvLayer.m).  Messages are raw sums (no message ReLU); self-loops are
-  already present in ``edge_index`` (no separate ``(1+eps)*x`` term); a ReLU is
-  applied after every layer except the last (regression output).
+* 'hugine', GIN with edge features after Hu et al. 2020 (model type
+  gine_pretrain, HuGINEConvLayer.m). A message is a plain sum, and the self
+  loops of the graph are edges of the edge list:
 
-      agg_v = Σ_{(u,v)∈E} w_uv * (x_u + E_uv @ W_edge + b_edge)
-      out_v = ReLU(agg_v @ W1 + b1) @ W2 + b2
-      h_v   = ReLU(out_v)   on all but the final layer
+      agg_v = sum over the edges (u, v) of w_uv (x_u + E_uv W_edge + b_edge)
+      out_v = ReLU(agg_v W1 + b1) W2 + b2
 
-* ``'pyg'`` — PyTorch-Geometric GINEConv (model_type ``gine_conv``,
-  GINEConvLayer.m).  Messages carry a ReLU, the self term is ``(1+eps)*x``:
+* 'pyg', GINEConv of PyTorch Geometric (model type gine_conv,
+  GINEConvLayer.m). A ReLU acts on every message, and the features of the
+  node itself enter scaled by 1 + eps:
 
-      msg_uv     = ReLU(x_u + E_uv @ W_edge + b_edge)
-      combined_v = (1+eps)*x_v + Σ_u w_uv * msg_uv
-      out_v      = ReLU(combined_v @ W1 + b1) @ W2 + b2
+      msg_uv     = ReLU(x_u + E_uv W_edge + b_edge)
+      combined_v = (1 + eps) x_v + sum over the edges (u, v) of w_uv msg_uv
+      out_v      = ReLU(combined_v W1 + b1) W2 + b2
 
-Node-feature perturbation is supported throughout; edge-feature perturbation
-(``E`` given as a GraphStar) is supported by :func:`gine_graph_star` and
-:func:`gine_stack_reach`.  The ReLUs are delegated to the existing Star-level relu_star_approx, so the
-predicate space grows at each ReLU and constant terms ride on the center.
+A ReLU can follow the second linear map ('hugine' has one after every layer
+but the last).
+
+The edge features E, (m, E_in), one row per edge, are a constant or a graph
+star over predicate variables of their own. The ReLUs inside the layer make
+the rule approximate: it returns a set that holds the image.
 """
 
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from n2v.sets import GraphStar, Star
+from n2v.nn.layer_ops._graph import require_graph_stars
 from n2v.nn.layer_ops.relu_reach import relu_star_approx
 from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import GraphStar
+from n2v.sets._rounding import radius_after_sum
+from n2v.utils.gnn_loader import GINELayerSpec
+
+# The variants of a GINE layer.
+_VARIANTS = ("hugine", "pyg")
 
 
 def _normalize_edges(edge_index, edge_weights, m):
@@ -51,87 +59,130 @@ def _normalize_edges(edge_index, edge_weights, m):
     return src, dst, weights
 
 
-def _bias_row(b):
-    return None if b is None else np.asarray(b, dtype=np.float64).reshape(-1)[np.newaxis, :]
 
+def _edge_sets(node: NodeInputs, count: int) -> List[GraphStar]:
+    """The edge features of each of `count` sets as a graph star: the pieces
+    of node.operands[0], or the constant there as a graph star of one point,
+    with the rounding radius 0, for every set.
 
-def _map_features(V: np.ndarray, W: np.ndarray) -> np.ndarray:
-    """Apply X -> X @ W to every generator of a (N, F_in, K) basis tensor."""
-    return np.einsum("nfk,fg->ngk", V, W)
-
-
-def _relu_on_basis(V, C, d, pred_lb, pred_ub, relax_factor, lp_solver):
-    """Apply approx-star ReLU to a (rows, cols, K) basis tensor.
-
-    Returns (V_out, C_out, d_out, pred_lb_out, pred_ub_out); V_out carries the
-    (possibly enlarged) generator count produced by the relaxation.
+    Raises:
+        UnsupportedError: An edge set of the list is no GraphStar.
+        ValueError: The node gives no edge features, a list without one
+            edge set per set, a single graph star, or a constant that is no
+            finite matrix.
     """
-    rows, cols, K = V.shape
-    flat = V.reshape(rows * cols, K)
-    star = Star(flat, C if (C is not None and C.size) else None,
-                d if (d is not None and d.size) else None, pred_lb, pred_ub)
-    outs = relu_star_approx(None, [star], NodeInputs(), RuleOptions(lp_solver=lp_solver))
-    if len(outs) != 1:
-        # Dropping any piece would under-approximate the reachable set.
-        raise RuntimeError(f"approx-star ReLU returned {len(outs)} sets; expected 1")
-    out = outs[0]
-    K_out = out.V.shape[1]
-    return (out.V.reshape(rows, cols, K_out),
-            out.C, out.d, out.predicate_lb, out.predicate_ub)
+    if not node.operands:
+        raise ValueError("gine_star_approx needs the edge features E, given as NodeInputs(operands=(E,))")
+    edges = node.operands[0]
+    if isinstance(edges, GraphStar):
+        raise ValueError(
+            "gine_star_approx takes the edge sets as a list with one per set, as in "
+            "NodeInputs(operands=([edge_set],))")
+    if isinstance(edges, list):
+        if len(edges) != count:
+            raise ValueError(f"gine_star_approx needs one edge set per set, got {len(edges)} for {count} sets")
+        require_graph_stars(edges, "gine_star_approx")
+        return edges
+    edges = np.asarray(edges, dtype=np.float64)
+    if edges.ndim != 2:
+        raise ValueError(f"The edge features must be a matrix (m, E_in), got an array of shape {edges.shape}")
+    return [GraphStar(edges[:, :, np.newaxis])] * count
 
 
-def _blkdiag(C1, n1, C2, n2):
-    """Block-diagonal stack of two constraint matrices over disjoint predicates."""
-    r1 = C1.shape[0] if (C1 is not None and C1.size) else 0
-    r2 = C2.shape[0] if (C2 is not None and C2.size) else 0
-    out = np.zeros((r1 + r2, n1 + n2), dtype=np.float64)
-    if r1:
-        out[:r1, :n1] = C1
-    if r2:
-        out[r1:, n1:] = C2
-    return out
+def _check_nodes(src: np.ndarray, dst: np.ndarray, num_nodes: int) -> None:
+    """Refuse an edge list with an index that is no node of the set."""
+    for ends in (src, dst):
+        if ends.size and (ends.min() < 0 or ends.max() >= num_nodes):
+            raise ValueError(f"edge_index must hold node indices from 0 to {num_nodes - 1}")
 
 
-def _stack_rows(a, b):
-    a = np.zeros((0, 1)) if (a is None or a.size == 0) else a.reshape(-1, 1)
-    b = np.zeros((0, 1)) if (b is None or b.size == 0) else b.reshape(-1, 1)
-    return np.vstack([a, b])
+def _box_side(bound: Optional[np.ndarray], n: int, fill: float) -> np.ndarray:
+    """A side of a predicate box, with `fill` for each of the n variables
+    where the set has no box."""
+    return np.full((n, 1), fill) if bound is None else bound
 
 
-def _build_edge_message(in_set, E_set, src, W_edge, b_edge):
-    """Combine gathered node features and projected edge features into one Star.
+def _joint_system(s: GraphStar, other: GraphStar) -> Tuple:
+    """(C, d, predicate_lb, predicate_ub) of the pairs of a point of s and a
+    point of `other`, two sets over predicate variables of their own: the
+    variables of s, then those of `other`, the rows of each set on its own
+    variables, and the boxes of both. The system of s itself where `other`
+    has no variable and no row."""
+    if other.num_generators == 0 and other.C.shape[0] == 0:
+        return s.C, s.d, s.predicate_lb, s.predicate_ub
+    n1, n2 = s.num_generators, other.num_generators
+    rows = s.C.shape[0]
+    C = np.zeros((rows + other.C.shape[0], n1 + n2))
+    C[:rows, :n1] = s.C
+    C[rows:, n1:] = other.C
+    d = np.vstack([s.d, other.d])
+    lb = np.vstack([_box_side(s.predicate_lb, n1, -np.inf), _box_side(other.predicate_lb, n2, -np.inf)])
+    ub = np.vstack([_box_side(s.predicate_ub, n1, np.inf), _box_side(other.predicate_ub, n2, np.inf)])
+    return C, d, lb, ub
 
-    Node and edge perturbations live in disjoint predicate spaces, so the
-    message basis is their Minkowski sum: centers add, generator blocks sit
-    side by side, and the constraints stack block-diagonally.
 
-    Returns (V_msg, C, d, lb, ub, V_self_full) where V_self_full lifts the node
-    state X into the combined predicate space (zeros on the edge predicates).
+def _messages(s: GraphStar, projected: GraphStar, src: np.ndarray) -> GraphStar:
+    """The message x_u + p_e of every edge e = (u, v), with p the projected
+    edge features: a graph star of the shape (m, F_in) over the predicate
+    variables of s, then those of the edge features (_joint_system).
+
+    The rows of s at the source nodes are copied, which computes nothing.
+    The two sets have predicate variables of their own, so their sum adds
+    the centers and places the generators side by side. That is the sum of
+    two sets of n2v.sets._rounding: the radius of the sum is the sum of the
+    two radii and the rounding error of the sum of the centers, computed
+    exactly (radius_after_sum).
+
+    Raises:
+        ValueError: The projected edge features do not have the features of
+            the nodes, or the sum of two centers overflows.
     """
-    n_node, n_edge = in_set.num_generators, E_set.num_generators
-    N, F_in = in_set.num_nodes, in_set.num_features
-    m = src.shape[0]
+    if projected.num_features != s.num_features:
+        raise ValueError(
+            f"The edge projection W_edge maps to {projected.num_features} features, and the nodes "
+            f"have {s.num_features}")
+    gathered = s.V[src]
+    n_node = s.num_generators
+    V = np.empty(projected.shape + (1 + n_node + projected.num_generators,))
+    with np.errstate(over="ignore", invalid="ignore"):
+        V[:, :, 0] = gathered[:, :, 0] + projected.center
+    if not np.all(np.isfinite(V[:, :, 0])):
+        raise ValueError("The sum of the features of a node and the projected features of an edge overflows")
+    V[:, :, 1:1 + n_node] = gathered[:, :, 1:]
+    V[:, :, 1 + n_node:] = projected.generators
+    radius = radius_after_sum(gathered[:, :, 0], projected.center, s.rounding_radius[src],
+                              projected.rounding_radius)
+    return GraphStar._trusted(V, *_joint_system(s, projected), rounding_radius=radius)
 
-    E_proj_V = _map_features(E_set.V, W_edge)              # (m, F_in, 1+n_edge)
-    if b_edge is not None:
-        E_proj_V[:, :, 0] += np.asarray(b_edge, dtype=np.float64).reshape(-1)[np.newaxis, :]
 
-    V_node = in_set.V[src, :, :]                           # (m, F_in, 1+n_node)
+def _aggregation_matrix(dst: np.ndarray, weights: np.ndarray, num_nodes: int) -> np.ndarray:
+    """The matrix M, (num_nodes, m), of the weighted sum of the messages into
+    their target nodes: M[v, e] is the weight of the edge e where v is its
+    target node, and 0 elsewhere."""
+    M = np.zeros((num_nodes, dst.shape[0]))
+    M[dst, np.arange(dst.shape[0])] = weights
+    return M
 
-    K = 1 + n_node + n_edge
-    V_msg = np.zeros((m, F_in, K), dtype=np.float64)
-    V_msg[:, :, 0] = V_node[:, :, 0] + E_proj_V[:, :, 0]
-    V_msg[:, :, 1:1 + n_node] = V_node[:, :, 1:]
-    V_msg[:, :, 1 + n_node:] = E_proj_V[:, :, 1:]
 
-    C = _blkdiag(in_set.C, n_node, E_set.C, n_edge)
-    d = _stack_rows(in_set.d, E_set.d)
-    lb = _stack_rows(in_set.predicate_lb, E_set.predicate_lb)
-    ub = _stack_rows(in_set.predicate_ub, E_set.predicate_ub)
+def _self_term(s: GraphStar, over: GraphStar, eps: float) -> GraphStar:
+    """The self term (1 + eps) X of the set s, over the predicate system of
+    `over`, whose first variables are those of s. It is computed as
+    X + eps X (GraphStar.affine_map with the factor eps on every entry,
+    then GraphStar.add_set), so that 1 + eps is never rounded; the copy of
+    the arrays of s into the larger system computes nothing."""
+    V = np.zeros(s.shape + (over.num_generators + 1,))
+    V[:, :, :s.num_generators + 1] = s.V
+    lifted = GraphStar._trusted(V, over.C, over.d, over.predicate_lb, over.predicate_ub,
+                                rounding_radius=s.rounding_radius)
+    if eps == 0.0:
+        return lifted
+    return lifted.affine_map(np.full(lifted.dim, float(eps))).add_set(lifted)
 
-    V_self_full = np.zeros((N, F_in, K), dtype=np.float64)
-    V_self_full[:, :, :1 + n_node] = in_set.V             # node state, edge preds zero
-    return V_msg, C, d, lb, ub, V_self_full
+
+def _relu(s: GraphStar, options: RuleOptions) -> GraphStar:
+    """The approximate ReLU of a graph star (relu_star_approx): one set."""
+    [image] = relu_star_approx(None, [s], NodeInputs(), options)
+    return image
 
 
 # ================================================================ forward eval
@@ -183,95 +234,100 @@ def gine_evaluate(
 
 # ================================================================ reachability
 
-def gine_graph_star(
-    in_set: GraphStar,
-    E: np.ndarray,
-    edge_index: np.ndarray,
-    spec,
-    edge_weights: Optional[np.ndarray] = None,
-    variant: str = "hugine",
-    apply_output_relu: bool = False,
-    relax_factor: float = 0.5,
-    lp_solver: Optional[str] = None,
-) -> GraphStar:
-    """Reach for a single GINE layer on a GraphStar input (node-only perturbation).
+def gine_star_approx(
+    layer: GINELayerSpec,
+    sets: List[GraphStar],
+    node: NodeInputs,
+    options: RuleOptions,
+) -> List[GraphStar]:
+    """
+    A graph star that holds the image of each graph star under a GINE
+    layer.
+
+    The pairs of a point of the set and a point of the edge features range
+    over the predicate variables of both: those of the set, then those of
+    the edge features. Every map of the layer is a map of the graph star:
+    the edge projection E W_edge + b_edge and the two linear maps
+    (GraphStar.affine_map_right), the weighted sum of the messages into
+    their target nodes (GraphStar.affine_map_left by the matrix of the edge
+    weights), and the self term (1 + eps) X, as X + eps X
+    (GraphStar.affine_map and GraphStar.add_set). Each ReLU of the layer is
+    answered by the approximate rule of ReLU (relu_star_approx) with the
+    options of the call, which adds a predicate variable for every neuron
+    that it relaxes. The ReLUs make the result larger than the image in
+    general.
+
+    Sound in floating point: every map is an operation of the graph star,
+    which adds the bound of its own float64 rounding to the rounding radius
+    and carries the radius of its input, and the ReLU rule keeps the
+    radius. A message is the sum of the rows of the set at the source
+    nodes, copied, and the projected edge features, two sets over
+    predicate variables of their own; its radius follows the rule of the
+    sum of two sets (_messages).
 
     Args:
-        in_set: Input GraphStar (node features uncertain).
-        E: Edge features.  Either a constant (m, E_in) array (node-only
-            perturbation) or a GraphStar over (m, E_in) for edge perturbation,
-            in which case node and edge predicate spaces are combined.
-        edge_index: (2, m) edge list, 0-indexed [src; dst].
-        spec: Object with attributes W1, b1, W2, b2, W_edge, b_edge, eps.
-        edge_weights: Optional per-edge aggregation weights (m,); defaults to 1.
-        variant: 'hugine' (gine_pretrain) or 'pyg' (gine_conv).
-        apply_output_relu: Apply a ReLU after MLP2 (hugine intermediate layers).
-        relax_factor: Must be above 0. A factor of 0 selects exact ReLU
-            splitting for the other graph layers, which GINE does not support.
+        layer: The GINELayerSpec: W1 and b1, W2 and b2, the edge projection
+            W_edge, (E_in, F_in), and b_edge, and eps.
+        sets: Graph stars of the node features, (N, F_in).
+        node: operands[0] holds the edge features: a constant array
+            (m, E_in), or a list of graph stars of the shape (m, E_in),
+            piece k for set k. constants['edge_index'] is the edge list,
+            (2, m), with the source node of each edge in row 0 and its
+            target node in row 1, and constants['edge_weights'], where
+            given, the weight of each edge (1 otherwise).
+            arguments['variant'] is 'hugine' or 'pyg', and
+            arguments['output_relu'] whether a ReLU follows the second
+            linear map (False where not given).
+        options: Read by the ReLU rule (relu_star_approx).
 
     Returns:
-        Output GraphStar with feature dimension F_out.
+        One graph star per input set, in order, with the features of W2
+        and the graph data of its input set.
+
+    Raises:
+        UnsupportedError: A set or an edge set is no GraphStar.
+        ValueError: The node gives no edge features, no edge list or no
+            variant of the two, the edge list does not fit the nodes and
+            the edges, a shape does not fit, a weight is not finite, an
+            entry overflows, or a ReLU meets a neuron that crosses 0
+            without a finite range.
     """
-    if not isinstance(in_set, GraphStar):
-        raise TypeError(f"gine_graph_star expects GraphStar, got {type(in_set).__name__}")
-    if relax_factor == 0.0:
+    require_graph_stars(sets, "gine_star_approx")
+    edge_sets = _edge_sets(node, len(sets))
+    variant = node.arguments.get("variant")
+    if variant not in _VARIANTS:
         raise ValueError(
-            "GINE reach supports approx-star only; relax_factor=0 selects exact "
-            "ReLU splitting")
+            f"gine_star_approx needs arguments={{'variant': 'hugine'}} or "
+            f"arguments={{'variant': 'pyg'}} in its node, got {variant!r}")
+    output_relu = bool(node.arguments.get("output_relu", False))
+    edge_index = node.constants.get("edge_index")
+    if edge_index is None:
+        raise ValueError(
+            "gine_star_approx needs the edge list, given as NodeInputs(constants={'edge_index': edge_index})")
+    images = []
+    for s, edge_set in zip(sets, edge_sets):
+        src, dst, weights = _normalize_edges(edge_index, node.constants.get("edge_weights"),
+                                             edge_set.num_nodes)
+        _check_nodes(src, dst, s.num_nodes)
+        images.append(_gine_image(layer, s, edge_set, src, dst, weights, variant, output_relu, options))
+    return images
 
-    N, F_in, K_in = in_set.V.shape
-    edge_perturbed = isinstance(E, GraphStar)
-    m = E.num_nodes if edge_perturbed else np.asarray(E).shape[0]
-    src, dst, w = _normalize_edges(edge_index, edge_weights, m)
 
-    if edge_perturbed:
-        # combined node+edge predicate space (Minkowski sum of the two Stars)
-        V_edge, C, d, lb, ub, V_self_full = _build_edge_message(
-            in_set, E, src, spec.W_edge, spec.b_edge)
-    else:
-        E = np.asarray(E, dtype=np.float64)
-        E_proj = E @ spec.W_edge
-        if spec.b_edge is not None:
-            E_proj = E_proj + np.asarray(spec.b_edge, dtype=np.float64).reshape(-1)[np.newaxis, :]
-        V_edge = in_set.V[src, :, :].copy()        # (m, F_in, K_in)
-        V_edge[:, :, 0] += E_proj
-        C, d, lb, ub = in_set.C, in_set.d, in_set.predicate_lb, in_set.predicate_ub
-        V_self_full = in_set.V                      # already in the message space
-
-    K0 = V_edge.shape[2]
+def _gine_image(layer: GINELayerSpec, s: GraphStar, edge_set: GraphStar, src: np.ndarray,
+                dst: np.ndarray, weights: np.ndarray, variant: str, output_relu: bool,
+                options: RuleOptions) -> GraphStar:
+    """The graph star of one set under the layer (gine_star_approx)."""
+    messages = _messages(s, edge_set.affine_map_right(layer.W_edge, layer.b_edge), src)
     if variant == "pyg":
-        # message ReLU couples predicates -> space may grow to K_msg
-        V_edge, C, d, lb, ub = _relu_on_basis(V_edge, C, d, lb, ub, relax_factor, lp_solver)
-    K = V_edge.shape[2]
-
-    # weighted aggregate edges -> nodes
-    V_agg = np.zeros((N, F_in, K), dtype=np.float64)
-    np.add.at(V_agg, dst, w[:, np.newaxis, np.newaxis] * V_edge)
-
+        messages = _relu(messages, options)
+    combined = messages.affine_map_left(_aggregation_matrix(dst, weights, s.num_nodes))
     if variant == "pyg":
-        # self term (1+eps)*x re-expressed in the (possibly enlarged) space
-        V_self = np.zeros((N, F_in, K), dtype=np.float64)
-        V_self[:, :, :K0] = V_self_full
-        combined = (1.0 + spec.eps) * V_self + V_agg
-    else:  # hugine: self-loop already aggregated via edge_index
-        combined = V_agg
-
-    # MLP layer 1 + ReLU
-    V_mlp = _map_features(combined, spec.W1)
-    if spec.b1 is not None:
-        V_mlp[:, :, 0] += np.asarray(spec.b1, dtype=np.float64).reshape(-1)[np.newaxis, :]
-    V_mlp, C, d, lb, ub = _relu_on_basis(V_mlp, C, d, lb, ub, relax_factor, lp_solver)
-
-    # MLP layer 2 (linear)
-    V_out = _map_features(V_mlp, spec.W2)
-    if spec.b2 is not None:
-        V_out[:, :, 0] += np.asarray(spec.b2, dtype=np.float64).reshape(-1)[np.newaxis, :]
-
-    # optional inter-layer ReLU (hugine, all but the final layer)
-    if apply_output_relu:
-        V_out, C, d, lb, ub = _relu_on_basis(V_out, C, d, lb, ub, relax_factor, lp_solver)
-
-    return GraphStar(V_out, C, d, lb, ub, adjacency=in_set.adjacency)
+        combined = _self_term(s, combined, layer.eps).add_set(combined)
+    hidden = _relu(combined.affine_map_right(layer.W1, layer.b1), options)
+    image = hidden.affine_map_right(layer.W2, layer.b2)
+    if output_relu:
+        image = _relu(image, options)
+    return image._with_graph_of(s)
 
 
 def gine_stack_evaluate(
@@ -293,35 +349,3 @@ def gine_stack_evaluate(
         out_relu = (variant == "hugine") and (i < n_layers - 1)
         Y = gine_evaluate(Y, E, edge_index, layer, edge_weights, variant, out_relu)
     return Y
-
-
-def gine_stack_reach(
-    in_set: GraphStar,
-    E: np.ndarray,
-    edge_index: np.ndarray,
-    layers: Sequence,
-    variant: str = "hugine",
-    edge_weights: Optional[np.ndarray] = None,
-    relax_factor: float = 0.5,
-    lp_solver: Optional[str] = None,
-) -> List[GraphStar]:
-    """Reach through a stack of GINE layers using approx-star ReLU.
-
-    ``E`` may be a constant array (node-only) or a GraphStar (edge
-    perturbation).  Note: when ``E`` is a GraphStar, each layer re-combines a
-    fresh copy of the edge predicates, which treats the edge uncertainty as
-    independent across layers.  This is a sound over-approximation (the true
-    correlated-edge reachable set is contained), but looser than threading a
-    single shared edge-predicate identity through the stack.
-    """
-    n_layers = len(layers)
-    sets: List[GraphStar] = [in_set]
-    for i, layer in enumerate(layers):
-        out_relu = (variant == "hugine") and (i < n_layers - 1)
-        sets = [
-            gine_graph_star(s, E, edge_index, layer, edge_weights, variant,
-                            apply_output_relu=out_relu,
-                            relax_factor=relax_factor, lp_solver=lp_solver)
-            for s in sets
-        ]
-    return sets

@@ -1,8 +1,9 @@
 """
 The rules of ReLU, y = max(x, 0) entry by entry, for every set type.
 
-The star rules take a Star or an ImageStar; an ImageStar goes through the
-flat star over the same arrays and comes back in its image shape. The exact
+The star rules take a Star, an ImageStar or a GraphStar; an ImageStar or a
+GraphStar goes through the flat star over the same arrays and comes back in
+its shape, a GraphStar with its graph data. The exact
 rule splits a star at every neuron that crosses 0; the approximate rules keep
 one star per input star and bound each crossing neuron by the triangle of
 ReLU over its range. The zonotope rule bounds a crossing neuron by a band
@@ -26,7 +27,7 @@ import numpy as np
 from typing import List, Optional
 from concurrent.futures import ProcessPoolExecutor
 from n2v.config import get_config, resolve_lp_solver
-from n2v.sets import Box, Star, Zono, Hexatope, Octatope
+from n2v.sets import Box, GraphStar, Star, Zono, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.reachability.rule import NodeInputs, RuleOptions
@@ -55,13 +56,23 @@ logger = logging.getLogger(__name__)
 _PHASE_QUERIES = (None, 'lp')
 
 
-def _preserve_imagestar_type(original: Star, new_star: Star) -> Star:
-    """`new_star`, a flat star, in the image shape of `original` when that
-    is an ImageStar (its rounding radius is kept); otherwise
-    `new_star` itself."""
+def _in_shape_of(original, new_star: Star):
+    """`new_star`, a flat star, in the shape of `original`: an ImageStar or
+    a GraphStar when `original` is one, with the rounding radius of
+    `new_star`; otherwise `new_star` itself. A GraphStar keeps the graph
+    data of `original`: the rules add predicate variables only at the end."""
     if isinstance(original, ImageStar):
         return ImageStar._from_star(new_star, original.height, original.width, original.num_channels)
+    if isinstance(original, GraphStar):
+        graph_star = GraphStar._from_star(new_star, original.num_nodes, original.num_features)
+        return graph_star._with_graph_of(original)
     return new_star
+
+
+def _flat(s) -> Star:
+    """The flat star over the arrays of a Star, an ImageStar or a
+    GraphStar."""
+    return s if isinstance(s, Star) else s.to_star()
 
 
 def relu_star_exact(
@@ -86,7 +97,7 @@ def relu_star_exact(
 
     Args:
         layer: The ReLU module of the node, or None. Not read.
-        sets: Stars or ImageStars.
+        sets: Stars, ImageStars or GraphStars.
         node: Reads `node.bounds`, an optional (lb, ub) of the
             pre-activations from the bound pre-pass. Each is widened by the
             LP pad before it may decide a phase, so they only save LPs here.
@@ -102,7 +113,7 @@ def relu_star_exact(
 
     Returns:
         The pieces of every input star, in input order; the pieces of an
-        ImageStar are ImageStars.
+        ImageStar are ImageStars, those of a GraphStar GraphStars.
 
     Raises:
         Whatever a worker process raises on its star.
@@ -112,7 +123,7 @@ def relu_star_exact(
     # Profiler: static neuron count, once per layer (no-op when disabled)
     record_layer_neurons(sets)
 
-    flat = [s.to_star() if isinstance(s, ImageStar) else s for s in sets]
+    flat = [_flat(s) for s in sets]
     workers = _get_star_workers(len(sets), options.n_workers)
     if _should_use_star_parallel(len(sets), options.parallel) and workers > 1:
         pieces = _relu_star_exact_parallel(flat, lp_solver, workers, node.bounds, options.verbose)
@@ -121,7 +132,7 @@ def relu_star_exact(
 
     output_stars = []
     for star, star_pieces in zip(sets, pieces):
-        output_stars.extend(_preserve_imagestar_type(star, p) for p in star_pieces)
+        output_stars.extend(_in_shape_of(star, p) for p in star_pieces)
     return output_stars
 
 
@@ -310,7 +321,7 @@ def relu_star_approx(
 
     Args:
         layer: The ReLU module of the node, or None. Not read.
-        sets: Stars or ImageStars.
+        sets: Stars, ImageStars or GraphStars.
         node: Reads `node.bounds`, an optional (lb, ub) of the
             pre-activations, which must hold the exact set. Unlike the exact
             path, the approximate paths use them as given to decide a
@@ -327,8 +338,8 @@ def relu_star_approx(
             fields.
 
     Returns:
-        One star per input star (an ImageStar for an ImageStar); a star of
-        dimension 0 unchanged.
+        One star per input star (an ImageStar for an ImageStar, a GraphStar
+        for a GraphStar); a star of dimension 0 unchanged.
 
     Raises:
         ValueError: a crossing neuron has no finite end (a star whose
@@ -343,8 +354,7 @@ def relu_star_approx(
     output_stars = []
 
     for star in sets:
-        # Convert ImageStar to Star for 2D ReLU processing
-        star_2d = star.to_star() if isinstance(star, ImageStar) else star
+        star_2d = _flat(star)
 
         if options.relax_method != 'standard':
             result = _relu_single_star_relaxed(star_2d, options.relax_factor, options.relax_method,
@@ -352,7 +362,7 @@ def relu_star_approx(
         else:
             result = _relu_single_star_approx(star_2d, node.bounds)
 
-        output_stars.append(_preserve_imagestar_type(star, result))
+        output_stars.append(_in_shape_of(star, result))
 
     return output_stars
 

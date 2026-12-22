@@ -13,12 +13,13 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
+from n2v.nn.graph_neural_network import sage_stack_reach
 from n2v.nn.layer_ops.sage_reach import (
     sage_evaluate,
-    sage_graph_star,
     sage_stack_evaluate,
-    sage_stack_reach,
+    sage_star_exact,
 )
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.utils import SAGELayerSpec, load_gnn_mat
 from tests.fixtures.gnn import checkpoint
 
@@ -44,7 +45,8 @@ class TestSingleSAGELayerSoundness:
         base = rng.normal(size=(N, F_in))
         eps = 0.05
         gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
-        out = sage_graph_star(gs, Wn, We, b, A)
+        [out] = sage_star_exact(SAGELayerSpec(Wn, We, b), [gs],
+                                NodeInputs(constants={"adjacency": A}), RuleOptions())
         lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 200):
             Y = sage_evaluate(X, A, Wn, We, b)
