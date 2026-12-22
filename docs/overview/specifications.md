@@ -81,6 +81,16 @@ This is one group of $K - 1$ half-spaces, each with one row, $G = e_k^\top - e_j
 
 Read the tiny network as a classifier with two classes. At $x_0 = (0.5, -0.5)$ its output is $(1.25, -0.75)$, so the label is class 1, and the unsafe region is $y_1 - y_2 \le 0$. With $\epsilon = 0.25$, [`n2v.verify`](#n2v.verify) answers `UNSAT`: the label is the same for every input of the box. With $\epsilon = 0.75$ it answers `SAT`, with an input near $(-0.12, 0.00)$ where output 2 is larger than output 1. [Step 4 of the tutorial](../getting-started/tutorial/step-4-verify-a-specification.md) verifies this property for a classifier of handwritten digits.
 
+## Perturbations with one parameter
+
+A box is a poor description of a rotated image. Every pixel changes with the angle, and a box that holds all rotated images also holds images that no rotation gives. A star keeps the pixels together. n2v cuts the range of the parameter $t$ into pieces and replaces every pixel on a piece by a line with an error,
+
+$$|x_i(t) - (a_i\,t + b_i)| \le e_i \quad \text{for every } t \text{ of the piece.}$$
+
+The star has one variable for $t$, which all pixels share, and one for the error of each pixel. The bound $e_i$ comes from the derivative of the pixel. n2v cuts the piece again into short intervals, bounds the derivative on each, and so knows how far the pixel can move away from its value in the middle.
+
+Shorter pieces leave smaller errors, so a piece without a proof is halved. When all pieces are proved, the property holds for every value of the parameter. The idea of one line per pixel comes from DeepG ([Balunović et al., NeurIPS 2019](https://papers.neurips.cc/paper/2019/hash/f7fa6aca028e7ff4ef62d75ed025fe76-Abstract.html)). The guide [How to verify an image under rotation, blur, light or a patch](../how-to/verification/verify-a-perturbed-image.md) lists the perturbations.
+
 ## VNN-LIB files
 
 VNN-LIB is a text format for specifications of neural networks, in which benchmarks are exchanged between tools. A file declares the inputs `X_0, X_1, ...` and the outputs `Y_0, Y_1, ...`, bounds every input, and asserts the condition on the outputs that makes a counterexample. Here is property 3 of the ACAS Xu benchmark, which the extended tutorial [An ACAS Xu benchmark instance](../getting-started/extended-tutorials/acas-xu-benchmark.md) verifies, with the declarations shortened:

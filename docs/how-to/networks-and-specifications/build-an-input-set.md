@@ -33,6 +33,8 @@ Which set type to pick, and with which method, is the subject of [How to choose 
 
 ## An image with a perturbation
 
+For a rotation, a blur, a change of light or a patch at every position, see [How to verify an image under rotation, blur, light or a patch](../verification/verify-a-perturbed-image.md). This section is about noise.
+
 An image set keeps the layout of the image, which the rules of convolution and pooling layers read. [`n2v.ImageStar`](#n2v.ImageStar)`.from_bounds` takes the two bound images in the layout (height, width, channels). The image here is one of the MNIST test images shipped with the tutorial. The path is relative to the root of the repository.
 
 ```python

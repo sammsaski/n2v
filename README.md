@@ -136,6 +136,10 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 
 The two probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
 
+### Perturbations of Images
+
+`n2v.perturbations` proves that a classifier keeps its answer for every angle of a rotation, every strength of a blur or every position of a patch, or returns the image that breaks it: `Rotation(image, (-10, 10)).verify(net, label=7)`. It covers rotation, translation, scaling, Gaussian and motion blur, brightness, contrast, gamma, haze, a mixture with any second image, and occlusion. The guide is [docs/how-to/verification/verify-a-perturbed-image.md](docs/how-to/verification/verify-a-perturbed-image.md).
+
 ### Falsification
 
 Counterexample search by random sampling, the gradient attacks PGD and APGD, and the Square attack, alone or in the chains that `FalsifyConfig` accepts, such as `'random+pgd'`, the default. `n2v.verify` runs it by default before the reach methods, to find property violations cheaply, and `n2v.falsify` runs it alone.
