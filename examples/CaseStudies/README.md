@@ -30,17 +30,17 @@ python examples/CaseStudies/case_studies.py       # or: case_studies.py depth --
 | Case | Noise | Certified | Median bound | Seconds per input | Exceeded | Proved by star sets |
 |---|---|---|---|---|---|---|
 | `vision` | 0.02 | 10/10 | 0.83% | 0.01 | 0 | 9/10 |
-| `vision` | 0.1 | 9/10 | 0.83% | 0.02 | 0 | 0/10 |
-| `vision` | 0.2 | 6/10 | 0.91% | 0.02 | 0 | 0/10 |
-| `speech` | 0.02 | 10/10 | 0.83% | 4.25 | 0 |  |
-| `speech` | 0.05 | 9/10 | 0.83% | 4.28 | 0 |  |
-| `speech` | 0.1 | 8/10 | 0.83% | 4.10 | 0 |  |
-| `depth` | 0.1 | 10/10 | 0.83% | 0.23 | 0 |  |
-| `depth` | 0.2 | 10/10 | 0.83% | 0.25 | 0 |  |
-| `depth` | 0.4 | 0/10 | 1.70% | 0.25 | 0 |  |
-| `spiking` | 0.02 | 10/10 | 0.83% | 0.06 | 0 |  |
-| `spiking` | 0.1 | 7/10 | 0.83% | 0.06 | 0 |  |
-| `spiking` | 0.2 | 5/10 | 1.09% | 0.07 | 0 |  |
+| `vision` | 0.1 | 9/10 | 0.83% | 0.01 | 0 | 0/10 |
+| `vision` | 0.2 | 5/10 | 1.05% | 0.01 | 0 | 0/10 |
+| `speech` | 0.02 | 10/10 | 0.83% | 4.42 | 0 |  |
+| `speech` | 0.05 | 9/10 | 0.83% | 4.57 | 0 |  |
+| `speech` | 0.1 | 7/10 | 0.83% | 4.49 | 0 |  |
+| `depth` | 0.1 | 10/10 | 0.83% | 0.29 | 0 |  |
+| `depth` | 0.2 | 10/10 | 0.83% | 0.29 | 0 |  |
+| `depth` | 0.4 | 0/10 | 1.84% | 0.27 | 0 |  |
+| `spiking` | 0.02 | 10/10 | 0.83% | 0.08 | 0 |  |
+| `spiking` | 0.1 | 8/10 | 0.83% | 0.07 | 0 |  |
+| `spiking` | 0.2 | 5/10 | 1.03% | 0.08 | 0 |  |
 
 "Exceeded" counts certificates whose bound was exceeded by the violation rate on 2,000
 fresh draws. For `depth`, the script also prints an interval for the distance ahead from
