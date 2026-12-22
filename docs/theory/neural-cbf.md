@@ -34,8 +34,9 @@ If $h$ has kinks, the solution may run along one, where $\nabla h$ does not exis
 chain rule then holds for some element of Clarke's generalised gradient, the convex
 hull of the limits of nearby gradients. $\dot h$ is linear in the gradient for a fixed
 vector field, and n2v bounds it over all those limits, so the argument still holds.
-Without a controller, the best input may differ between the two sides of a kink; the
-result then covers points where $h$ is differentiable.
+Without a controller, the best input may differ between the two sides of a kink, and
+the input for one side can lead to the other. n2v therefore asks for one input that
+satisfies the condition for all limits at once, also for a kink on the edge of a box.
 
 ## Bounds
 

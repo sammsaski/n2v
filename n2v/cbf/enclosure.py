@@ -9,7 +9,8 @@ tighter derivatives.
 
 For piecewise-linear activations the Jacobian bounds hold at every point where
 the network is differentiable, which is almost everywhere; they also contain
-every limit of nearby gradients from inside the box.
+every limit of nearby gradients from inside the box, and with ``both_sides`` also
+those from outside, which differ where a kink lies on the edge of the box.
 """
 
 import copy
@@ -241,15 +242,21 @@ class NetworkEnclosure:
         net: ``nn.Sequential`` (nesting allowed) of ``nn.Linear``, ``ReLU``,
             ``LeakyReLU``, ``Tanh``, ``Sigmoid``, ``SiLU``, ``Softplus`` and
             ``KANLinear`` layers, or a single such layer. Evaluated in float64.
+        both_sides: If a kink lies on the edge of a box, include the gradients on
+            both sides of it. Otherwise only the side inside the box counts, so
+            that splitting a box at a kink separates the two.
 
     Example:
         >>> b = NetworkEnclosure(net).bounds([[-0.1, -0.1]], [[0.1, 0.1]])
         >>> b.value_lo, b.jac_hi
     """
 
-    def __init__(self, net: nn.Module) -> None:
+    def __init__(self, net: nn.Module, both_sides: bool = False) -> None:
+        self.both_sides = both_sides
         #: Double-precision copy that the bounds refer to.
         self.net = copy.deepcopy(net).cpu().double().eval()
+        if not all(torch.isfinite(t).all() for t in self.net.state_dict().values()):
+            raise ValueError("the network has weights that are not finite")
         self._steps: list = []
         self.n_in = self.n_out = None
         widest = 1
@@ -406,6 +413,8 @@ class NetworkEnclosure:
         # radius as seen from the rounded centre
         r = np.maximum(hi - c, c - lo)
         a, b, z = lo, hi, c                       # interval and centre value
+        if self.both_sides:                       # step over a kink on the edge
+            a, b = lo - _ROUND * (1.0 + np.abs(lo)), hi + _ROUND * (1.0 + np.abs(hi))
         # derivatives along the unit vectors, then along the given directions
         seed = np.broadcast_to(np.eye(n), (B, n, n))
         if V is not None:

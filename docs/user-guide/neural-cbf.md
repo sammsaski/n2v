@@ -111,9 +111,9 @@ states. `reason` says what stopped it:
 ## Limits of the guarantee
 
 - For barriers with kinks (ReLU, order-1 KANs) the derivative condition covers
-  every limit of nearby gradients. With a controller, this implies invariance.
-  Without one, it shows that a suitable input exists wherever `h` is
-  differentiable.
+  every limit of nearby gradients. Without a controller, one input must work for
+  all of them. If the two sides of a kink need different inputs, the answer is
+  UNKNOWN.
 - Without a controller, whether the inputs can be combined into a Lipschitz
   feedback law is a separate question.
 - Bounds are padded for floating-point rounding, but directed rounding is not

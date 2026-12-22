@@ -28,7 +28,7 @@ Verdict, seconds and boxes (one thread):
 | pendulum | best admissible | verified, 0.16 s, 294 | verified, 0.15 s, 286 | verified, 0.15 s, 280 | verified, 0.61 s, 252 | falsified, 0.19 s, 49 |
 | van-der-pol | none | verified, 0.16 s, 222 | verified, 0.17 s, 214 | falsified, 0.13 s, 408 | verified, 0.53 s, 170 | falsified, 0.26 s, 39 |
 | rigid-body | controller | verified, 0.27 s, 855 | verified, 0.30 s, 1159 | verified, 0.34 s, 1331 | verified, 0.89 s, 333 | verified, 0.64 s, 561 |
-| rigid-body | best admissible | verified, 0.22 s, 412 | verified, 0.26 s, 588 | verified, 0.28 s, 598 | verified, 0.71 s, 120 | verified, 0.48 s, 224 |
+| rigid-body | best admissible | verified, 0.22 s, 412 | verified, 0.26 s, 588 | verified, 0.28 s, 598 | verified, 0.71 s, 120 | verified, 0.48 s, 842 |
 
 Every refuted barrier fails only the derivative condition.
 

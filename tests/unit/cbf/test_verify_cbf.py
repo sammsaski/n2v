@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 from n2v.cbf import ControlAffineSystem, verify_cbf
+from n2v.nn import KAN
 from n2v.sets import Box, HalfSpace
 
 
@@ -207,3 +208,45 @@ class TestHonesty:
     def test_barrier_must_be_scalar(self):
         with pytest.raises(ValueError, match="scalar"):
             verify_cbf(nn.Linear(2, 2).double(), STABLE)
+
+
+class TestBestInputOnAKink:
+    """Each side of a kink may prefer its own input, but one input must do."""
+
+    # x2 falls at rate 5 whatever the input, from the initial into the unsafe set
+    PLANT = ControlAffineSystem(f=lambda x: [0 * x[0], -5 + 0 * x[0]],
+                                g=lambda x: [[1.0], [0.0]], lb=[-1.5, -1.5], ub=[1.5, 1.5],
+                                u_lb=[-1.0], u_ub=[1.0])
+
+    @staticmethod
+    def ridge(kind):
+        """1 - 10 |x1| - |x2|, whose kinks x1 = 0 and x2 = 0 are box edges."""
+        if kind == 'kan':
+            net = KAN([2, 1], grid_size=2, spline_order=1, use_base=False,
+                      grid_range=(-1.5, 1.5)).double()
+            coef = [[[-15.0, 0.0, -15.0], [-0.5, 1.0, -0.5]]]
+            with torch.no_grad():
+                net[0].spline_weight.copy_(torch.tensor(coef))
+            return net
+        net = nn.Sequential(nn.Linear(2, 4), nn.ReLU(), nn.Linear(4, 1)).double()
+        with torch.no_grad():
+            net[0].weight.copy_(torch.tensor([[1.0, 0], [-1, 0], [0, 1], [0, -1]]))
+            net[0].bias.zero_()
+            net[2].weight.copy_(torch.tensor([[-10.0, -10, -1, -1]]))
+            net[2].bias.fill_(1.0)
+        return net
+
+    @pytest.mark.parametrize('bounds', ['crown', 'interval'])
+    @pytest.mark.parametrize('kind', ['kan', 'relu'])
+    def test_false_condition_is_not_verified(self, kind, bounds):
+        r = verify_cbf(self.ridge(kind), self.PLANT, conditions=['derivative'],
+                       bounds=bounds, max_boxes=5000)
+        assert r.verdict != 'VERIFIED'
+
+    @pytest.mark.parametrize('kind', ['kan', 'relu'])
+    def test_true_condition_is_still_verified(self, kind):
+        plant = ControlAffineSystem(f=lambda x: [-x[0], -x[1]], g=lambda x: [[1.0], [0.0]],
+                                    lb=[-1.5, -1.5], ub=[1.5, 1.5],
+                                    u_lb=[-1e-3], u_ub=[1e-3])
+        r = verify_cbf(self.ridge(kind), plant, conditions=['derivative'], max_boxes=50000)
+        assert r.verdict == 'VERIFIED', str(r)

@@ -123,3 +123,11 @@ def test_no_counterexample_from_the_gradient_at_a_kink(bounds, alpha):
 def test_no_conditions_is_not_a_proof():
     with pytest.raises(ValueError, match='conditions'):
         verify_cbf(linear([-1.0, 0.0], 0.5), STABLE, conditions=[])
+
+
+def test_weights_that_are_not_finite():
+    net = nn.Sequential(nn.Linear(2, 2), nn.ReLU(), nn.Linear(2, 1))
+    with torch.no_grad():
+        net[0].weight[0, 0] = float('nan')
+    with pytest.raises(ValueError, match='not finite'):
+        verify_cbf(net, STABLE)

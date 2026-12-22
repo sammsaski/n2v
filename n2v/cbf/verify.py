@@ -299,7 +299,11 @@ class _Problem:
                  steps=0) -> None:
         self.system, self.sign, self.band, self.alpha = system, sign, band, alpha
         self.linear, self.steps = linear, steps
-        self.h = NetworkEnclosure(h)
+        # A best input is chosen per box. On a kink at the edge of the box it can
+        # lead to the other side, so the gradients there count too. In a closed
+        # loop the vector field is continuous, and the box on that side is enough.
+        self.h = NetworkEnclosure(h, both_sides=controller is None
+                                  and system.u_lb is not None)
         if self.h.n_out != 1:
             raise ValueError(f"the barrier must be a scalar network, it has "
                              f"{self.h.n_out} outputs")
@@ -727,9 +731,9 @@ def verify_cbf(
 
     Note:
         * For a barrier with kinks (ReLU, order-1 KAN) the derivative condition
-          is checked for every limit of nearby gradients. With a controller, that
-          implies invariance. Without one, it only shows that a suitable input
-          exists where ``h`` is differentiable.
+          is checked for every limit of nearby gradients. Without a controller,
+          one input must satisfy it for all of them. If the two sides of a kink
+          need different inputs, the result is UNKNOWN.
         * Without a controller, whether the inputs can be chosen as a Lipschitz
           feedback is a separate question.
         * Bounds are padded for floating-point rounding but do not use directed
