@@ -301,7 +301,7 @@ class GraphNeuralNetwork:
         number type, computes an output in the unsafe set. The model is used
         as it is given.
 
-        Needs torch_geometric, which pip install n2v[gnn] installs.
+        Needs torch_geometric, which pip install torch_geometric installs.
 
         Args:
             model: A conv layer, a sequence of conv layers, or a module whose

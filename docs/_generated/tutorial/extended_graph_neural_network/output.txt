@@ -1,0 +1,54 @@
+
+== The neural network ==
+GraphNeuralNetwork: 3 layers, weights float64
+  ref         layer     features out
+  GINEConv_1  GINEConv  32
+  GINEConv_2  GINEConv  32
+  GINEConv_3  GINEConv  4
+
+== The graph and one input ==
+24 buses with 4 features each, 92 edges
+load buses: 2 3 4 5 7 8 9 10 11 16 18 19 23
+predicted voltage of the load buses between 1.0031 and 1.0322 per unit
+
+== Verifying the specification ==
+UNSAT: approx: every reach set is free of the unsafe region (0.04 s)
+  approx   UNSAT           0.04 s  every reach set is free of the unsafe region
+
+== A larger radius ==
+SAT: falsify: a counterexample (1.01 s)
+  approx   UNKNOWN         0.04 s  the reach sets do not exclude the unsafe region
+  falsify  SAT             0.98 s  a counterexample
+At the counterexample, the voltage of bus 16 is 0.9426 per unit.
+
+== The input set of the reach ==
+GraphStar(num_nodes=24, num_features=4, num_generators=48)
+
+== The reach set ==
+reach: method 'approx'; input GraphStar of shape (24, 4), bounds within [-1.001, 1]; weights float64
+  ref         rule              sets in  sets out  seconds
+  GINEConv_1  gine_star_approx        1         1    0.006
+  GINEConv_2  gine_star_approx        1         1    0.008
+  GINEConv_3  gine_star_approx        1         1    0.005
+result: 1 GraphStar, over-approximation at 3 of 3 layers
+ReachResult(1 GraphStar, method='approx', exact=False, seconds=0.020)
+
+== The specification on the reach set ==
+bus  2: voltage in [1.0300, 1.0311] per unit
+bus  3: voltage in [1.0031, 1.0036] per unit
+bus  4: voltage in [1.0032, 1.0036] per unit
+bus  5: voltage in [1.0029, 1.0033] per unit
+bus  7: voltage in [1.0307, 1.0311] per unit
+bus  8: voltage in [1.0309, 1.0314] per unit
+bus  9: voltage in [1.0276, 1.0280] per unit
+bus 10: voltage in [1.0247, 1.0252] per unit
+bus 11: voltage in [1.0288, 1.0295] per unit
+bus 16: voltage in [1.0105, 1.0161] per unit
+bus 18: voltage in [1.0317, 1.0328] per unit
+bus 19: voltage in [1.0310, 1.0318] per unit
+bus 23: voltage in [1.0206, 1.0216] per unit
+every range inside the safe range: True
+
+== The reach set of one node ==
+bus 2: subgraph of 19 of 24 nodes
+voltage in [1.0300, 1.0311] per unit

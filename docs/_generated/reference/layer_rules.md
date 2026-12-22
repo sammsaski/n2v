@@ -46,3 +46,8 @@
 | Round | [`round_star_approx`](#n2v.nn.layer_ops.round_reach.round_star_approx), [`round_zono_approx`](#n2v.nn.layer_ops.round_reach.round_zono_approx), [`round_box_approx`](#n2v.nn.layer_ops.round_reach.round_box_approx) |
 | Floor | [`floor_star_approx`](#n2v.reachability.layers.floor.floor_star_approx), [`floor_zono_approx`](#n2v.reachability.layers.floor.floor_zono_approx), [`floor_box_approx`](#n2v.reachability.layers.floor.floor_box_approx) |
 | Ceil | [`ceil_star_approx`](#n2v.reachability.layers.ceil.ceil_star_approx), [`ceil_zono_approx`](#n2v.reachability.layers.ceil.ceil_zono_approx), [`ceil_box_approx`](#n2v.reachability.layers.ceil.ceil_box_approx) |
+| GCNConv | [`gcn_star_exact`](#n2v.nn.layer_ops.gcn_reach.gcn_star_exact) |
+| SAGEConv | [`sage_star_exact`](#n2v.nn.layer_ops.sage_reach.sage_star_exact) |
+| GINEConv | [`gine_star_approx`](#n2v.nn.layer_ops.gine_reach.gine_star_approx) |
+| GlobalAddPool | [`global_add_pool_star_exact`](#n2v.nn.layer_ops.global_add_pool_reach.global_add_pool_star_exact) |
+| GlobalMeanPool | [`global_mean_pool_star_exact`](#n2v.nn.layer_ops.global_mean_pool_reach.global_mean_pool_star_exact) |

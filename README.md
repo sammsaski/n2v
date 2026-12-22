@@ -91,7 +91,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 
 | Document | Description |
 |----------|-------------|
-| [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and three extended tutorials |
+| [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and four extended tutorials |
 | [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, what a result means |
 | [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability and performance |
 | [docs/reference/](docs/reference/) | Layer support, ONNX and VNN-LIB support, settings, glossary, troubleshooting |
@@ -119,7 +119,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
-- **Graph layers** (through `GraphNeuralNetwork`): GCNConv and SAGEConv with exact and approximate rules, GINEConv with an approximate rule, and sum and mean pooling over the nodes. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model, see [examples/GNN](examples/GNN/)
+- **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 
 [docs/reference/layer-support.md](docs/reference/layer-support.md) has the full table of layer types against set types and methods, generated from `n2v.check_support`.
 

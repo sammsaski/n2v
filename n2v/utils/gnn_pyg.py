@@ -18,8 +18,8 @@ layer modules, so GraphNeuralNetwork.from_pyg takes them as arguments.
 pyg_forward runs the model itself and refuses it where the network converted
 from it computes another function on random node features.
 
-torch_geometric is an optional package, installed by pip install n2v[gnn]. It
-is imported only when a conversion runs.
+torch_geometric is an optional package, installed by
+pip install torch_geometric. It is imported only when a conversion runs.
 """
 
 import itertools
@@ -49,7 +49,7 @@ def _require_pyg():
     except ImportError as exc:  # pragma: no cover - exercised only without PyG
         raise ImportError(
             "converting a PyTorch Geometric model needs torch_geometric, "
-            "pip install n2v[gnn] installs it") from exc
+            "pip install torch_geometric installs it") from exc
 
 
 def _np(tensor) -> np.ndarray:

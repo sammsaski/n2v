@@ -65,6 +65,7 @@ These packages are not needed to import n2v, but each adds optional capabilities
 | matplotlib | `pip install matplotlib` | The figures of the [tutorial](tutorial/index.md) and the examples, and the plotting helpers of n2v. |
 | highspy | `pip install -e ".[highs]"` | The direct interface to the HiGHS solver. With it, the claim that a set is empty, which a proof rests on, is backed by a certificate that n2v checks. Without it, HiGHS runs through SciPy, which returns no certificate. |
 | scikit-learn | `pip install scikit-learn` | The Gaussian mixture score of the flow-matching method. |
+| torch_geometric | `pip install -e ".[gnn]"` | Loading a model of PyTorch Geometric as a graph neural network with `GraphNeuralNetwork.from_pyg`. |
 | further LP solvers | one package per solver | Solvers that run through CVXPY, such as Clarabel, or commercial solvers such as Gurobi and MOSEK, which also need a license. [How to choose an LP solver](../how-to/performance/choose-an-lp-solver.md) lists them. |
 
 Two further sets of packages serve work on n2v itself. `pip install -e ".[dev]"` adds pytest and the packages that the tests need, and `pip install -r docs/requirements.txt` adds what builds this site. [Contributing](../project/contributing.md) describes both.

@@ -39,6 +39,21 @@ Affine layers
 
 .. automodule:: n2v.nn.layer_ops.global_avgpool_reach
 
+Graph layers
+------------
+
+The rules of the layers of a graph neural network take a GraphStar.
+
+.. automodule:: n2v.nn.layer_ops.gcn_reach
+
+.. automodule:: n2v.nn.layer_ops.sage_reach
+
+.. automodule:: n2v.nn.layer_ops.gine_reach
+
+.. automodule:: n2v.nn.layer_ops.global_add_pool_reach
+
+.. automodule:: n2v.nn.layer_ops.global_mean_pool_reach
+
 Activations
 -----------
 

@@ -36,6 +36,10 @@ The method `'exact'`: every layer runs a rule whose result is the image of its i
 
 The search for a counterexample, by random sampling and by attacks that follow the model's gradient or search without it ([`n2v.falsify`](#n2v.falsify)). It can show that a specification fails, and a proof that it holds comes from a reach stage. See [Falsification](../overview/falsification.md).
 
+### Graph star
+
+A star whose center and generators are node feature matrices, with one row per node of a graph, the class [`n2v.GraphStar`](#n2v.GraphStar). It is the input set of a graph neural network. See [Graph neural networks](../overview/graph-neural-networks.md).
+
 ### Half-space
 
 The set of points $y$ with $G_i\, y \le g_i$ for one row vector $G_i$ and one number $g_i$. The class [`n2v.HalfSpace`](#n2v.HalfSpace) holds several rows, $G y \le g$, and stands for the points that satisfy all of them. See [Specifications](../overview/specifications.md).

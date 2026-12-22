@@ -8,17 +8,16 @@ Demonstrates the full n2v GNN pipeline through the GraphNeuralNetwork wrapper:
   3. full-graph reach under an L_inf node-feature perturbation,
   4. k-hop subgraph reach on a few target nodes (exact per target, scalable),
   5. per-target local robustness (|f(X') - f(X)| <= delta) via verify_node_bounds,
-  6. verify-or-falsify on a spec the model violates,
+  6. verify on a specification that the model violates,
   7. sample-and-contain soundness.
 
 Works unchanged for gcn / sage / gine_pretrain checkpoints.  Defaults to the
-IEEE-24 SAGE checkpoint bundled with the test fixtures.
+IEEE-24 power-flow model of the graph tutorial (examples/tutorial/models).
 
 Usage (from the repository root):
     python examples/GNN/verify_gnn.py
     python examples/GNN/verify_gnn.py --eps 0.01 --delta 0.05
-    python examples/GNN/verify_gnn.py \
-        --checkpoint tests/fixtures/gnn/ieee118_pf/gine_pretrain_pf_ieee118.mat --targets 0 40 80
+    python examples/GNN/verify_gnn.py --checkpoint MODEL.mat --targets 0 40 80
 """
 
 import argparse
@@ -31,15 +30,15 @@ from n2v.nn import GraphNeuralNetwork
 from n2v.utils import load_gnn_mat, verify_node_bounds
 
 
-DEFAULT_CHECKPOINT = (Path(__file__).resolve().parents[2]
-                      / "tests" / "fixtures" / "gnn" / "ieee24_pf" / "sage_pf_ieee24.mat")
+DEFAULT_CHECKPOINT = (Path(__file__).resolve().parents[1]
+                      / "tutorial" / "models" / "ieee24_power_flow_gine.mat")
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument("--instance", type=int, default=0)
-    parser.add_argument("--eps", type=float, default=0.01)
+    parser.add_argument("--eps", type=float, default=0.001)
     parser.add_argument("--delta", type=float, default=0.05,
                         help="robustness tolerance: target outputs must stay within "
                              "+/- delta of the nominal prediction")
@@ -61,8 +60,8 @@ def main() -> int:
 
     model = load_gnn_mat(args.checkpoint)
     net = GraphNeuralNetwork.from_model(model)
-    print(f"loaded {model.model_type}: {net}")
-    print(f"  {model.num_layers} layers, {model.num_test_instances} test instances")
+    print(f"loaded a {model.model_type} model with {model.num_test_instances} test instances")
+    print(net)
 
     X = model.X_test[args.instance]
     Y_pt = model.python_predictions[args.instance]
@@ -119,7 +118,7 @@ def main() -> int:
                                      target_nodes=[r.target_local_idx])
         print(f"  node {r.target_node:3d}: {verdict}")
 
-    # ---- verify-or-falsify on a deliberately-too-tight spec (small graphs) --
+    # ---- verify on a specification that the output of X itself violates (small graphs) --
     if small:
         Yc = net.evaluate(X)
         spec_lb, spec_ub = Yc + 0.05, Yc + 100.0       # excludes the reachable center
@@ -129,7 +128,7 @@ def main() -> int:
             y = res.counterexample.y.reshape(Yc.shape)
             margin = float(np.max(np.maximum(spec_lb - y, y - spec_ub)))
             msg += f" (counterexample found, violation margin {margin:.3f})"
-        print(f"\nverify+falsify on an unsatisfiable spec: {msg}")
+        print(f"\nverify on a specification that the output of X violates: {msg}")
 
     # ---- soundness check (full-graph box on small graphs only) -------------
     if not small:

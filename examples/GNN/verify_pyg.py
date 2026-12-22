@@ -8,7 +8,7 @@ example then compares approx-star and exact reach under an L_inf
 perturbation of the node features, and checks node-level local robustness
 with verify-or-falsify, where a counterexample is replayed on the model.
 
-Requires torch_geometric (pip install n2v[gnn]).
+Requires torch_geometric (pip install torch_geometric).
 
 Usage:
     python examples/GNN/verify_pyg.py
@@ -22,6 +22,7 @@ from n2v.nn import GraphNeuralNetwork
 from n2v.sets import GraphStar
 
 
+# [model]
 class GCN(torch.nn.Module):
     def __init__(self, f_in, hidden, f_out):
         super().__init__()
@@ -31,10 +32,12 @@ class GCN(torch.nn.Module):
     def forward(self, x, edge_index):
         x = torch.relu(self.conv1(x, edge_index))   # ReLU between layers only
         return self.conv2(x, edge_index)
+# [model-end]
 
 
 def main() -> None:
     torch.manual_seed(0)
+    # [from-pyg]
     N, F = 8, 3
     ring = [(i, (i + 1) % N) for i in range(N)]
     edge_index = torch.tensor(ring + [(j, i) for i, j in ring]).T   # undirected
@@ -45,6 +48,7 @@ def main() -> None:
     net = GraphNeuralNetwork.from_pyg(model, edge_index, num_nodes=N,
                                       relu_hidden=True, relu_output=False)
     print(net)
+    # [from-pyg-end]
     X = np.random.default_rng(0).normal(size=(N, F))
     with torch.no_grad():
         Y = model(torch.as_tensor(X), edge_index).numpy()
