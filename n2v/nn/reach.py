@@ -26,6 +26,7 @@ from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.layer_ops.linear_reach import linear_hexatope, linear_octatope
 from n2v.utils.model_preprocessing import fuse_batchnorm, has_batchnorm
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
+from n2v.utils.predicate_cone import append_rows, as_constraint_array, stack_blocks
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, PHASE
@@ -1983,6 +1984,7 @@ def _join_predicates(sa, sb):
         np.hstack([Ca, np.zeros((Ca.shape[0], n2))]),
         np.hstack([np.zeros((Cb.shape[0], n1)), Cb]),
     ])
+    C = stack_blocks(C, [(sa.C if Ca.size else Ca, 0), (sb.C if Cb.size else Cb, n1)])
     d = np.vstack([_dvec(sa.d), _dvec(sb.d)])
 
     if sa.predicate_lb is None and sb.predicate_lb is None:
@@ -2042,7 +2044,9 @@ def _join_star_systems(sets: List) -> Tuple[
             C_blocks.append(block)
             d_blocks.append(
                 np.asarray(rep.d, dtype=np.float64).reshape(-1, 1))
-    joint_C = np.vstack(C_blocks) if C_blocks else np.zeros((0, n))
+    joint_C = stack_blocks(
+        np.vstack(C_blocks) if C_blocks else np.zeros((0, n)),
+        [(rep.C, int(off)) for rep, off in zip(group_reps, offsets) if np.size(rep.C)])
     joint_d = np.vstack(d_blocks) if d_blocks else np.zeros((0, 1))
 
     if all(rep.predicate_lb is None for rep in group_reps):
@@ -2310,8 +2314,7 @@ def _mul_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 
         # Identical predicate systems: keep the shared (exact) coupling.
         n = sa.nVar
         sa_V, sb_V = sa.V, sb.V
-        joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
-                   if np.asarray(sa.C).size else np.zeros((0, n)))
+        joint_C = as_constraint_array(sa.C) if np.size(sa.C) else np.zeros((0, n))
         joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
                    if np.asarray(sa.d).size else np.zeros((0, 1)))
         joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
@@ -2332,29 +2335,8 @@ def _mul_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 
                           sb.V[:, 1:]])
 
     # Get bounds for both operands via LP
-    lbs_a = np.zeros(N)
-    ubs_a = np.zeros(N)
-    lbs_b = np.zeros(N)
-    ubs_b = np.zeros(N)
-
-    for i in range(N):
-        lb_val, ub_val = sa.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of first operand. "
-                f"Star may be infeasible."
-            )
-        lbs_a[i] = lb_val
-        ubs_a[i] = ub_val
-
-        lb_val, ub_val = sb.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of second operand. "
-                f"Star may be infeasible."
-            )
-        lbs_b[i] = lb_val
-        ubs_b[i] = ub_val
+    lbs_a, ubs_a = sa.get_exact_ranges(lp_solver, "first operand")
+    lbs_b, ubs_b = sb.get_exact_ranges(lp_solver, "second operand")
 
     a, b = lbs_a, ubs_a  # bounds on x
     c, d = lbs_b, ubs_b  # bounds on y
@@ -2431,7 +2413,7 @@ def _mul_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 
     constraint_blocks_C.append(C_mc)
     constraint_blocks_d.append(d_mc)
 
-    new_C = np.vstack(constraint_blocks_C)
+    new_C = append_rows(np.vstack(constraint_blocks_C), joint_C)
     new_d = np.vstack(constraint_blocks_d)
 
     # Predicate bounds: joint predicates + new z variables
@@ -2504,8 +2486,7 @@ def _div_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 
     if _same_predicate_system(sa, sb):
         n = sa.nVar
         sa_V, sb_V = sa.V, sb.V
-        joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
-                   if np.asarray(sa.C).size else np.zeros((0, n)))
+        joint_C = as_constraint_array(sa.C) if np.size(sa.C) else np.zeros((0, n))
         joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
                    if np.asarray(sa.d).size else np.zeros((0, 1)))
         joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
@@ -2520,23 +2501,8 @@ def _div_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 
                           sb.V[:, 1:]])
 
     # Per-dimension ranges of numerator x and denominator y via LP
-    a = np.zeros(N)
-    b = np.zeros(N)
-    c = np.zeros(N)
-    d = np.zeros(N)
-    for i in range(N):
-        lb_val, ub_val = sa.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of numerator. "
-                f"Star may be infeasible.")
-        a[i], b[i] = lb_val, ub_val
-        lb_val, ub_val = sb.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of "
-                f"denominator. Star may be infeasible.")
-        c[i], d[i] = lb_val, ub_val
+    a, b = sa.get_exact_ranges(lp_solver, "numerator")
+    c, d = sb.get_exact_ranges(lp_solver, "denominator")
 
     if np.any((c <= 0) & (d >= 0)):
         bad = int(np.argmax((c <= 0) & (d >= 0)))
@@ -2602,7 +2568,7 @@ def _div_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 
     constraint_blocks_C.append(np.array(C_rows))
     constraint_blocks_d.append(np.array(d_rows).reshape(-1, 1))
 
-    new_C = np.vstack(constraint_blocks_C)
+    new_C = append_rows(np.vstack(constraint_blocks_C), joint_C)
     new_d = np.vstack(constraint_blocks_d)
 
     if joint_pred_lb is not None:

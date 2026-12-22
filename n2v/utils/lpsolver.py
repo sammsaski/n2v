@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import cvxpy as cp
 import numpy as np
 from scipy.optimize import linprog as scipy_linprog
-from scipy.sparse import issparse
+from scipy.sparse import csr_matrix, issparse
 
 # Profiler hook (no-op when profiling is disabled)
 from n2v.profiling import count
@@ -51,7 +51,7 @@ def solve_lp_batch(
 
     Args:
         objectives: List of objective vectors, each shape (n,)
-        A: Inequality constraint matrix (m, n), shared across all LPs
+        A: Inequality constraint matrix (m, n), dense or sparse, shared across all LPs
         b: Inequality constraint vector (m,), shared across all LPs
         lb: Lower bounds (n,), shared
         ub: Upper bounds (n,), shared
@@ -102,7 +102,7 @@ def solve_lp_batch(
         else:
             ub_arr = np.full(n, np.inf)
         bounds = list(zip(lb_arr, ub_arr))
-        A_ub = np.asarray(A, dtype=np.float64) if A is not None else None
+        A_ub = _dense(A) if A is not None else None
         b_ub = np.asarray(b, dtype=np.float64).flatten() if b is not None else None
 
         method = solver.scipy_method or 'highs'
@@ -143,6 +143,19 @@ def solve_lp_batch(
     return results
 
 
+def _dense(A) -> np.ndarray:
+    return A.toarray() if issparse(A) else np.asarray(A, dtype=np.float64)
+
+
+def _add_rows(h, A, b) -> None:
+    """Add the rows of ``A @ x <= b`` (dense or sparse) to a HiGHS model."""
+    A = csr_matrix(A, dtype=np.float64)
+    m = A.shape[0]
+    if m:
+        h.addRows(m, np.full(m, -highspy.kHighsInf), np.asarray(b, dtype=np.float64).flatten(),
+                  A.nnz, A.indptr[:-1].astype(np.int32), A.indices.astype(np.int32), A.data)
+
+
 def _solve_batch_highspy(
     objectives: List[np.ndarray],
     A: Optional[np.ndarray],
@@ -168,21 +181,7 @@ def _solve_batch_highspy(
 
     # Add inequality constraints: A @ x <= b
     if A is not None and b is not None:
-        A_dense = np.asarray(A, dtype=np.float64)
-        b_flat = np.asarray(b, dtype=np.float64).flatten()
-        m = A_dense.shape[0]
-
-        # Build sparse representation row by row
-        for i in range(m):
-            row = A_dense[i, :]
-            nz_idx = np.nonzero(row)[0]
-            if len(nz_idx) > 0:
-                h.addRow(-inf, b_flat[i],
-                         len(nz_idx),
-                         nz_idx.astype(np.int32),
-                         row[nz_idx])
-            else:
-                h.addRow(-inf, b_flat[i], 0, np.array([], dtype=np.int32), np.array([]))
+        _add_rows(h, A, b)
 
     results = []
     col_indices = np.arange(n, dtype=np.int32)
@@ -262,26 +261,7 @@ def _solve_lp_highspy(
 
     # Add inequality constraints: A @ x <= b
     if A is not None and b is not None:
-        A_dense = np.asarray(A, dtype=np.float64)
-        b_flat = np.asarray(b, dtype=np.float64).flatten()
-        m = A_dense.shape[0]
-
-        for i in range(m):
-            row = A_dense[i, :]
-            nz_idx = np.nonzero(row)[0]
-            if len(nz_idx) > 0:
-                h.addRow(
-                    -inf, b_flat[i],
-                    len(nz_idx),
-                    nz_idx.astype(np.int32),
-                    row[nz_idx],
-                )
-            else:
-                h.addRow(
-                    -inf, b_flat[i], 0,
-                    np.array([], dtype=np.int32),
-                    np.array([]),
-                )
+        _add_rows(h, A, b)
 
     h.run()
 
@@ -503,7 +483,7 @@ def _solve_lp_cvxpy(
 
     # Inequality constraints A * x <= b
     if A is not None and b is not None:
-        A = np.asarray(A, dtype=np.float64)
+        A = _dense(A)
         b = np.asarray(b, dtype=np.float64).flatten()
         constraints.append(A @ x <= b)
 

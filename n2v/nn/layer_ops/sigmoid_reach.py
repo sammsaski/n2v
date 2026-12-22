@@ -19,6 +19,7 @@ from typing import List, Optional, Callable
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.utils.lp_solver_enum import LPSolver
+from n2v.utils.predicate_cone import append_rows
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import count
@@ -148,12 +149,9 @@ def _s_curve_single_star_approx(
     n = I.nVar
 
     # Get tight bounds via LP for all neurons
-    lbs = np.zeros(N)
-    ubs = np.zeros(N)
-    for i in range(N):
-        lb_val, ub_val = I.get_range(i, lp_solver)
-        lbs[i] = lb_val if lb_val is not None else lb_est[i]
-        ubs[i] = ub_val if ub_val is not None else ub_est[i]
+    lbs, ubs = I._optimize_dims(range(N), (True, False), lp_solver)
+    lbs = np.where(np.isnan(lbs), lb_est, lbs)
+    ubs = np.where(np.isnan(ubs), ub_est, ubs)
 
     # Partition neurons
     constant_map = np.where(np.abs(ubs - lbs) < 1e-10)[0]
@@ -329,10 +327,10 @@ def _s_curve_single_star_approx(
     if len(C_rows) > 0:
         C_new = np.array(C_rows)
         d_new = np.array(d_rows).reshape(-1, 1)
-        new_C = np.vstack([C0, C_new])
+        new_C = append_rows(np.vstack([C0, C_new]), I)
         new_d = np.vstack([d0, d_new])
     else:
-        new_C = C0
+        new_C = append_rows(C0, I)
         new_d = d0
 
     # Predicate bounds

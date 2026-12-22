@@ -21,6 +21,7 @@ class Config:
 
         # LP solver settings: stored as LPSolver enum; setter coerces from str.
         self._default_lp_solver: LPSolver = LPSolver.LINPROG
+        self._cone_lp = True
 
     @property
     def parallel_lp(self) -> bool:
@@ -65,6 +66,18 @@ class Config:
         if value < 1:
             raise ValueError("parallel_threshold must be at least 1")
         self._parallel_threshold = value
+
+    @property
+    def cone_lp(self) -> bool:
+        """Whether star-set LPs are restricted to the predicates they depend on.
+
+        The results are the same either way; see :mod:`n2v.utils.predicate_cone`.
+        """
+        return self._cone_lp
+
+    @cone_lp.setter
+    def cone_lp(self, value: bool) -> None:
+        self._cone_lp = bool(value)
 
     @property
     def lp_solver(self) -> LPSolver:

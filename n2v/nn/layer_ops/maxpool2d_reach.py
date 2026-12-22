@@ -15,6 +15,7 @@ import numpy as np
 from typing import List, Tuple
 from n2v.sets import Star, ImageStar, ImageZono, Hexatope, Octatope
 from n2v.utils.lp_solver_enum import LPSolver
+from n2v.utils.predicate_cone import append_rows
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import count, is_enabled
@@ -339,7 +340,7 @@ def _maxpool2d_star_approx_single(
     # Combine constraints
     n_orig_constraints = pad_star.C.shape[0]
     C_combined = np.hstack([pad_star.C, np.zeros((n_orig_constraints, new_pred_count))])
-    C_combined = np.vstack([C_combined, new_C])
+    C_combined = append_rows(np.vstack([C_combined, new_C]), pad_star)
     d_combined = np.vstack([pad_star.d, new_d])
 
     pred_lb_combined = np.vstack([pad_star.predicate_lb, new_pred_lb])
@@ -580,7 +581,7 @@ def _step_split_4d(
         if len(constraints) > 0:
             new_C_rows = np.vstack([c[0] for c in constraints])
             new_d_vals = np.array([[c[1]] for c in constraints])
-            new_C = np.vstack([current_star.C, new_C_rows])
+            new_C = append_rows(np.vstack([current_star.C, new_C_rows]), current_star)
             new_d = np.vstack([current_star.d, new_d_vals])
         else:
             new_C = current_star.C

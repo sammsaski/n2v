@@ -17,6 +17,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from n2v.sets.star import Star
+from n2v.utils.predicate_cone import append_rows, as_constraint_array, box_rows
 
 
 class GraphStar:
@@ -79,7 +80,7 @@ class GraphStar:
         if C is None:
             C = np.zeros((0, nVar))
         else:
-            C = np.asarray(C, dtype=np.float64)
+            C = as_constraint_array(C)
         if d is None:
             d = np.zeros((0, 1))
         else:
@@ -183,7 +184,7 @@ class GraphStar:
         for k, (n, f) in enumerate(idx):
             V[n, f, k + 1] = half[n, f]
 
-        C = np.vstack([np.eye(nVar), -np.eye(nVar)]) if nVar > 0 else np.zeros((0, 0))
+        C = box_rows(np.vstack([np.eye(nVar), -np.eye(nVar)])) if nVar > 0 else np.zeros((0, 0))
         d = np.ones((2 * nVar, 1)) if nVar > 0 else np.zeros((0, 1))
         pred_lb = -np.ones((nVar, 1)) if nVar > 0 else None
         pred_ub = np.ones((nVar, 1)) if nVar > 0 else None

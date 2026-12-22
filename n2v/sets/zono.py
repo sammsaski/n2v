@@ -9,6 +9,8 @@ import numpy as np
 from typing import Optional, Tuple, TYPE_CHECKING
 from scipy.linalg import svd
 
+from n2v.utils.predicate_cone import box_rows
+
 # TYPE_CHECKING imports for type hints (avoid circular import at runtime)
 if TYPE_CHECKING:
     from n2v.sets.star import Star
@@ -317,7 +319,7 @@ class Zono:
 
         # Constraints: -1 <= alpha_i <= 1 for all generators
         # This gives: -alpha_i <= 1 and alpha_i <= 1
-        C = np.vstack([np.eye(n_gens), -np.eye(n_gens)])
+        C = box_rows(np.vstack([np.eye(n_gens), -np.eye(n_gens)]))
         d = np.ones((2 * n_gens, 1))
 
         pred_lb = -np.ones((n_gens, 1))

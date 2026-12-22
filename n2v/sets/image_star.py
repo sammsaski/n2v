@@ -13,7 +13,6 @@ Key design decisions:
 Translated from MATLAB NNV ImageStar.m
 """
 
-from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional, Tuple, Union, TYPE_CHECKING
 
 import numpy as np
@@ -23,8 +22,13 @@ if TYPE_CHECKING:
     from n2v.sets.star import Star
 
 # Import LP solver utilities
-from n2v.utils.lpsolver import solve_lp, check_feasibility, solve_lp_batch
 from n2v.utils.lp_solver_enum import LPSolver, resolve as _resolve_lp
+from n2v.utils.predicate_cone import (
+    as_constraint_array,
+    box_rows,
+    solve_star_lps,
+    star_is_feasible,
+)
 
 from n2v.config import config as global_config
 
@@ -84,7 +88,7 @@ class ImageStar:
         """
         # Convert inputs to numpy arrays
         V = np.asarray(V, dtype=np.float64)
-        C = np.asarray(C, dtype=np.float64) if C is not None else np.array([]).reshape(0, 0)
+        C = as_constraint_array(C) if C is not None else np.array([]).reshape(0, 0)
         d = np.asarray(d, dtype=np.float64) if d is not None else np.array([]).reshape(0, 1)
 
         # Ensure d is column vector
@@ -298,7 +302,7 @@ class ImageStar:
             V_2d = np.hstack([center.reshape(-1, 1), generators])
 
             # Constraints: each predicate variable in [-1, 1]
-            C = np.vstack([np.eye(nVar), -np.eye(nVar)])
+            C = box_rows(np.vstack([np.eye(nVar), -np.eye(nVar)]))
             d = np.ones((2 * nVar, 1))
             pred_lb = -np.ones((nVar, 1))
             pred_ub = np.ones((nVar, 1))
@@ -409,37 +413,14 @@ class ImageStar:
             n_workers = global_config.get_n_workers(self.dim)
 
         if use_parallel:
-            return self._get_ranges_parallel(solver, n_workers)
+            return self._get_ranges_batch(solver, n_workers)
 
         # Batch path
         return self._get_ranges_batch(solver)
 
-    def _get_ranges_parallel(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
-                             n_workers: int = 4) -> Tuple[np.ndarray, np.ndarray]:
-        """Compute ranges in parallel using ThreadPoolExecutor."""
-        lb = np.zeros((self.dim, 1))
-        ub = np.zeros((self.dim, 1))
-
-        def compute_range(i):
-            """Compute range for flat index i, returning (i, (lb, ub))."""
-            try:
-                return i, self.get_range_flat(i, lp_solver)
-            except Exception:
-                return i, self.estimate_range(i)
-
-        with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            futures = [executor.submit(compute_range, i) for i in range(self.dim)]
-            for future in futures:
-                i, (lb_i, ub_i) = future.result()
-                lb[i, 0] = lb_i
-                ub[i, 0] = ub_i
-
-        self.state_lb = lb
-        self.state_ub = ub
-        return lb, ub
-
     def _get_ranges_batch(
         self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        n_workers: int = 1,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute ranges for all pixels using a single batched LP call.
@@ -467,7 +448,7 @@ class ImageStar:
             minimize_flags.extend([True, False])
 
         results = self._solve_lp_batch(
-            objectives, minimize_flags, lp_solver,
+            objectives, minimize_flags, lp_solver, n_workers,
         )
 
         lb = np.zeros((self.dim, 1))
@@ -546,6 +527,7 @@ class ImageStar:
         objectives: List[np.ndarray],
         minimize_flags: List[bool],
         lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        n_workers: int = 1,
     ) -> List[Optional[float]]:
         """
         Batch solve LPs sharing this ImageStar's constraints.
@@ -554,6 +536,7 @@ class ImageStar:
             objectives: List of objective vectors
             minimize_flags: List of booleans (True=minimize)
             lp_solver: Solver to use
+            n_workers: Threads to spread the LPs over
 
         Returns:
             List of optimal objective values (None if infeasible)
@@ -561,16 +544,9 @@ class ImageStar:
         if self.nVar == 0:
             return [0.0] * len(objectives)
 
-        A = self.C if self.C.size > 0 else None
-        b = self.d if self.C.size > 0 else None
-        lb = self.predicate_lb
-        ub = self.predicate_ub
-
-        return solve_lp_batch(
-            objectives=objectives, A=A, b=b,
-            lb=lb, ub=ub,
-            minimize_flags=minimize_flags,
-            lp_solver=lp_solver,
+        return solve_star_lps(
+            self.C, self.d, self.predicate_lb, self.predicate_ub,
+            objectives, minimize_flags, lp_solver, n_workers,
         )
 
     def _solve_lp(
@@ -583,19 +559,7 @@ class ImageStar:
         if self.nVar == 0:
             return 0.0
 
-        A = self.C if self.C.size > 0 else None
-        b = self.d if self.C.size > 0 else None
-        lb = self.predicate_lb if self.predicate_lb is not None else None
-        ub = self.predicate_ub if self.predicate_ub is not None else None
-
-        x_opt, fval, status, info = solve_lp(
-            f=f, A=A, b=b, lb=lb, ub=ub,
-            lp_solver=lp_solver, minimize=minimize
-        )
-
-        if status in ['optimal', 'optimal_inaccurate']:
-            return fval
-        return None
+        return self._solve_lp_batch([f], [minimize], lp_solver)[0]
 
     # ======================== Evaluation Methods ========================
 
@@ -752,12 +716,8 @@ class ImageStar:
             True if empty, False otherwise
         """
         solver = _resolve_lp(lp_solver)
-        A = self.C if self.C.size > 0 else None
-        b = self.d if self.C.size > 0 else None
-        lb = self.predicate_lb if self.predicate_lb is not None else None
-        ub = self.predicate_ub if self.predicate_ub is not None else None
-
-        return not check_feasibility(A=A, b=b, lb=lb, ub=ub, lp_solver=solver)
+        return not star_is_feasible(
+            self.C, self.d, self.predicate_lb, self.predicate_ub, solver)
 
     def affine_map(self, W: np.ndarray, b: Optional[np.ndarray] = None) -> 'ImageStar':
         """

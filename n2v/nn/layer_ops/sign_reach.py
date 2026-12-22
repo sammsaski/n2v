@@ -14,6 +14,7 @@ from typing import List, Optional
 
 from n2v.sets import Star, Zono, Box
 from n2v.utils.lp_solver_enum import LPSolver
+from n2v.utils.predicate_cone import append_rows
 
 
 def sign_box(input_sets: List[Box]) -> List[Box]:
@@ -141,14 +142,9 @@ def _sign_single_star_approx(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEF
     n = I.nVar
 
     # Get tight bounds via LP
-    lbs = np.zeros(N)
-    ubs = np.zeros(N)
-    for i in range(N):
-        lb_val, ub_val = I.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            return None
-        lbs[i] = lb_val
-        ubs[i] = ub_val
+    lbs, ubs = I._optimize_dims(range(N), (True, False), lp_solver)
+    if np.isnan(lbs).any() or np.isnan(ubs).any():
+        return None
 
     # Partition neurons
     constant_pos = np.where(lbs >= 0)[0]
@@ -199,7 +195,7 @@ def _sign_single_star_approx(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEF
 
     C_new = np.array(C_rows)
     d_new = np.array(d_rows).reshape(-1, 1)
-    new_C = np.vstack([C0, C_new])
+    new_C = append_rows(np.vstack([C0, C_new]), I)
     new_d = np.vstack([d0, d_new])
 
     new_pred_lb = np.vstack([I.predicate_lb, -np.ones((m, 1))]) if I.predicate_lb is not None else None
@@ -232,14 +228,9 @@ def _sign_exact_single(I: Star, lp_solver: "LPSolver | str" = LPSolver.DEFAULT) 
     N = I.dim
 
     # Get tight bounds
-    lbs = np.zeros(N)
-    ubs = np.zeros(N)
-    for i in range(N):
-        lb_val, ub_val = I.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            return []
-        lbs[i] = lb_val
-        ubs[i] = ub_val
+    lbs, ubs = I._optimize_dims(range(N), (True, False), lp_solver)
+    if np.isnan(lbs).any() or np.isnan(ubs).any():
+        return []
 
     crossing = np.where((lbs < 0) & (ubs > 0))[0]
 
@@ -287,12 +278,12 @@ def _step_sign(I: Star, index: int, lp_solver: "LPSolver | str" = LPSolver.DEFAU
     V = I.V[index, 1:I.nVar + 1].reshape(1, -1)
 
     # Case 1: x[index] <= 0
-    new_C1 = np.vstack([I.C, V])
+    new_C1 = append_rows(np.vstack([I.C, V]), I)
     new_d1 = np.vstack([I.d, -c * np.ones((1, 1))])
     S1 = Star(I.V, new_C1, new_d1, I.predicate_lb, I.predicate_ub)
 
     # Case 2: x[index] >= 0
-    new_C2 = np.vstack([I.C, -V])
+    new_C2 = append_rows(np.vstack([I.C, -V]), I)
     new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
     S2 = Star(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub)
 

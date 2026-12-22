@@ -8,7 +8,6 @@ Represents a star set: x = c + sum_{i=1}^n alpha_i * v_i
 Translated from MATLAB NNV Star.m
 """
 
-from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional, Tuple, Union, TYPE_CHECKING
 
 import numpy as np
@@ -23,7 +22,14 @@ if TYPE_CHECKING:
 # to avoid circular dependencies
 
 # Import utility modules
-from n2v.utils.lpsolver import solve_lp, check_feasibility, solve_lp_batch
+from n2v.utils.lpsolver import check_feasibility
+from n2v.utils.predicate_cone import (
+    append_rows,
+    as_constraint_array,
+    solve_star_lps,
+    stack_blocks,
+    star_is_feasible,
+)
 from n2v.utils.lp_solver_enum import LPSolver, resolve as _resolve_lp
 
 from n2v.config import config as global_config
@@ -110,7 +116,7 @@ class Star:
 
         # Convert to numpy arrays
         V = np.asarray(V, dtype=np.float64)
-        C = np.asarray(C, dtype=np.float64) if C is not None else np.array([]).reshape(0, 0)
+        C = as_constraint_array(C) if C is not None else np.array([]).reshape(0, 0)
         d = np.asarray(d, dtype=np.float64) if d is not None else np.array([]).reshape(0, 1)
 
         # Ensure d is column vector
@@ -261,7 +267,7 @@ class Star:
         new_V = np.hstack([new_c, self.V[:, 1:], other.V[:, 1:]])
 
         # Combine constraints in block-diagonal form
-        new_C = block_diag(self.C, other.C)
+        new_C = stack_blocks(block_diag(self.C, other.C), [(self.C, 0), (other.C, self.nVar)])
         new_d = np.vstack([self.d, other.d])
 
         # Combine predicate bounds
@@ -293,11 +299,13 @@ class Star:
         # H*V[:, 0] + H*V[:, 1:]*alpha <= g
         # H*V[:, 1:]*alpha <= g - H*V[:, 0]
 
-        H_alpha = H @ self.V[:, 1:]  # Coefficient matrix for alpha
-        g_alpha = g - H @ self.V[:, 0:1]  # New constraint bound
+        used = np.flatnonzero(H.any(axis=0)) if H.ndim == 2 else slice(None)
+        HV = H[..., used] @ self.V[used]
+        H_alpha = HV[:, 1:]  # Coefficient matrix for alpha
+        g_alpha = g - HV[:, 0:1]  # New constraint bound
 
         # Add new constraints
-        new_C = np.vstack([self.C, H_alpha])
+        new_C = append_rows(np.vstack([self.C, H_alpha]), self)
         new_d = np.vstack([self.d, g_alpha])
 
         return Star(self.V, new_C, new_d, self.predicate_lb, self.predicate_ub)
@@ -453,6 +461,62 @@ class Star:
         # Add constant term
         return xmax + self.V[index, 0]
 
+    def get_mins(self, indices, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> np.ndarray:
+        """
+        Compute exact minima at several dimensions in one batch.
+
+        Args:
+            indices: Dimension indices (0-based)
+            lp_solver: LP solver to use
+
+        Returns:
+            Array with one minimum per index, NaN where the LP is infeasible or fails
+
+        Example:
+            >>> star.get_mins([0, 3, 7])
+        """
+        return self._optimize_dims(indices, (True,), lp_solver)[0]
+
+    def get_maxs(self, indices, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> np.ndarray:
+        """
+        Compute exact maxima at several dimensions in one batch.
+
+        See :meth:`get_mins`.
+        """
+        return self._optimize_dims(indices, (False,), lp_solver)[0]
+
+    def get_exact_ranges(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+                         name: str = "star") -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Like :meth:`get_ranges`, but raise instead of estimating when an LP fails.
+
+        Args:
+            lp_solver: LP solver to use
+            name: What the star is, for the error message
+
+        Returns:
+            Tuple of (lb, ub) arrays, each of shape (dim,)
+
+        Raises:
+            ValueError: If the star is infeasible or the solver fails
+        """
+        lb, ub = self._optimize_dims(range(self.dim), (True, False), lp_solver)
+        bad = np.flatnonzero(np.isnan(lb) | np.isnan(ub))
+        if bad.size:
+            raise ValueError(f"LP solver returned None for dimension {bad[0]} of {name}. "
+                             f"Star may be infeasible.")
+        return lb, ub
+
+    def _optimize_dims(self, indices, minimize: Tuple[bool, ...], lp_solver) -> np.ndarray:
+        """Optima of the given dimensions, one row per entry of ``minimize``."""
+        rows = self.V[np.asarray(indices, dtype=np.int64)]
+        if self.nVar == 0:
+            return np.repeat(rows[None, :, 0], len(minimize), axis=0)
+        values = self._solve_lp_batch([f for f in rows[:, 1:] for _ in minimize],
+                                      list(minimize) * len(rows), _resolve_lp(lp_solver))
+        values = np.array(values, dtype=np.float64).reshape(-1, len(minimize)).T
+        return values + rows[:, 0]
+
     def get_ranges(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT, parallel: bool = None,
                    n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -492,54 +556,14 @@ class Star:
             n_workers = global_config.get_n_workers(self.dim)
 
         if use_parallel:
-            return self._get_ranges_parallel(solver, n_workers)
+            return self._get_ranges_batch(solver, n_workers)
 
         # Batch path: single solve_lp_batch call for all dimensions
         return self._get_ranges_batch(solver)
 
-    def _get_ranges_parallel(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
-                            n_workers: int = 4) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Compute ranges for all dimensions in parallel using ThreadPoolExecutor.
-
-        Args:
-            lp_solver: LP solver to use
-            n_workers: Number of parallel workers
-
-        Returns:
-            Tuple of (lb, ub) arrays
-        """
-        lb = np.zeros((self.dim, 1))
-        ub = np.zeros((self.dim, 1))
-
-        def compute_range(i):
-            """Compute range for dimension i."""
-            try:
-                return i, self.get_range(i, lp_solver)
-            except Exception:
-                # If LP fails, return None to indicate failure
-                return i, (None, None)
-
-        # Use ThreadPoolExecutor for IO-bound LP solving
-        # (LP solvers release GIL when calling external libraries)
-        with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            # Submit all tasks
-            futures = [executor.submit(compute_range, i) for i in range(self.dim)]
-
-            # Collect results
-            for future in futures:
-                i, (lb_i, ub_i) = future.result()
-                if lb_i is not None and ub_i is not None:
-                    lb[i] = lb_i
-                    ub[i] = ub_i
-                else:
-                    # LP failed for this dimension, use estimate
-                    lb[i], ub[i] = self.estimate_range(i)
-
-        return lb, ub
-
     def _get_ranges_batch(
         self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        n_workers: int = 1,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute ranges for all dimensions using a single batched LP call.
@@ -566,7 +590,7 @@ class Star:
             minimize_flags.extend([True, False])
 
         results = self._solve_lp_batch(
-            objectives, minimize_flags, lp_solver,
+            objectives, minimize_flags, lp_solver, n_workers,
         )
 
         lb = np.zeros((self.dim, 1))
@@ -657,6 +681,7 @@ class Star:
         objectives: List[np.ndarray],
         minimize_flags: List[bool],
         lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        n_workers: int = 1,
     ) -> List[Optional[float]]:
         """
         Batch solve LPs sharing this star's constraints.
@@ -665,6 +690,7 @@ class Star:
             objectives: List of objective vectors
             minimize_flags: List of booleans (True=minimize)
             lp_solver: Solver to use
+            n_workers: Threads to spread the LPs over
 
         Returns:
             List of optimal objective values (None if infeasible)
@@ -672,16 +698,9 @@ class Star:
         if self.nVar == 0:
             return [0.0] * len(objectives)
 
-        A = self.C if self.C.size > 0 else None
-        b = self.d if self.C.size > 0 else None
-        lb = self.predicate_lb
-        ub = self.predicate_ub
-
-        return solve_lp_batch(
-            objectives=objectives, A=A, b=b,
-            lb=lb, ub=ub,
-            minimize_flags=minimize_flags,
-            lp_solver=lp_solver,
+        return solve_star_lps(
+            self.C, self.d, self.predicate_lb, self.predicate_ub,
+            objectives, minimize_flags, lp_solver, n_workers,
         )
 
     def _solve_lp(
@@ -702,28 +721,7 @@ class Star:
         if self.nVar == 0:
             return 0.0
 
-        # Prepare constraints for solve_lp
-        A = self.C if self.C.size > 0 else None
-        b = self.d if self.C.size > 0 else None
-        lb = self.predicate_lb if self.predicate_lb is not None else None
-        ub = self.predicate_ub if self.predicate_ub is not None else None
-
-        # Call centralized LP solver
-        x_opt, fval, status, info = solve_lp(
-            f=f,
-            A=A,
-            b=b,
-            lb=lb,
-            ub=ub,
-            lp_solver=lp_solver,
-            minimize=minimize
-        )
-
-        # Return objective value or None if infeasible
-        if status in ['optimal', 'optimal_inaccurate']:
-            return fval
-        else:
-            return None
+        return self._solve_lp_batch([f], [minimize], lp_solver)[0]
 
     def is_empty_set(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> bool:
         """
@@ -746,13 +744,8 @@ class Star:
                 return bool(np.any(d < -1e-9))
             return False
 
-        # Use centralized feasibility checker
-        A = self.C if self.C.size > 0 else None
-        b = self.d if self.C.size > 0 else None
-        lb = self.predicate_lb if self.predicate_lb is not None else None
-        ub = self.predicate_ub if self.predicate_ub is not None else None
-
-        return not check_feasibility(A=A, b=b, lb=lb, ub=ub, lp_solver=solver)
+        return not star_is_feasible(
+            self.C, self.d, self.predicate_lb, self.predicate_ub, solver)
 
     def contains(
         self,

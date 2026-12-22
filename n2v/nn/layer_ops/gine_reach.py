@@ -32,6 +32,7 @@ import numpy as np
 
 from n2v.sets import GraphStar, Star
 from n2v.nn.layer_ops.relu_reach import relu_star_approx
+from n2v.utils.predicate_cone import stack_blocks
 
 
 def _normalize_edges(edge_index, edge_weights, m):
@@ -88,7 +89,8 @@ def _blkdiag(C1, n1, C2, n2):
         out[:r1, :n1] = C1
     if r2:
         out[r1:, n1:] = C2
-    return out
+    empty = np.zeros((0, 0))
+    return stack_blocks(out, [(C1 if r1 else empty, 0), (C2 if r2 else empty, n1)])
 
 
 def _stack_rows(a, b):

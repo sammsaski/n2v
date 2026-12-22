@@ -26,6 +26,7 @@ from n2v.nn.layer_ops._profiling import (
     record_relax_outcome,
 )
 from n2v.utils.lp_solver_enum import LPSolver
+from n2v.utils.predicate_cone import append_rows
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +217,7 @@ def _step_relu(I: Star, index: int, lp_solver: "LPSolver | str" = LPSolver.DEFAU
         V = I.V[index, 1:I.nVar + 1].reshape(1, -1)
 
         # Case 1: x[index] < 0 (inactive)
-        new_C1 = np.vstack([I.C, V])
+        new_C1 = append_rows(np.vstack([I.C, V]), I)
         new_d1 = np.vstack([I.d, -c * np.ones((1, 1))])
         new_V1 = I.V.copy()
         new_V1[index, :] = 0
@@ -233,7 +234,7 @@ def _step_relu(I: Star, index: int, lp_solver: "LPSolver | str" = LPSolver.DEFAU
         S1 = Star(new_V1, new_C1, new_d1, I.predicate_lb, I.predicate_ub, outer_zono=new_Z1)
 
         # Case 2: x[index] >= 0 (active)
-        new_C2 = np.vstack([I.C, -V])
+        new_C2 = append_rows(np.vstack([I.C, -V]), I)
         new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
         S2 = Star(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub, outer_zono=I.Z)
 
@@ -381,6 +382,7 @@ def _relu_single_star_approx(
     return _apply_triangle_approx_multi(
         current_star, crossing_map,
         lb_est[crossing_map], ub_est[crossing_map],
+        precomputed_bounds is None,
     )
 
 
@@ -444,7 +446,7 @@ def _step_relu_approx(
     C0 = np.hstack([I.C, np.zeros((m, 1))])  # Add column for new variable
     d0 = I.d
 
-    new_C = np.vstack([C0, C1, C2, C3])
+    new_C = append_rows(np.vstack([C0, C1, C2, C3]), I)
     new_d = np.vstack([d0, d1, d2, d3])
 
     # Update basis matrix V
@@ -694,7 +696,7 @@ def _relu_single_star_relax_range(
         return In
 
     # Apply multi-neuron triangle approximation in one shot
-    result = _apply_triangle_approx_multi(In, map9, lb3, ub3)
+    result = _apply_triangle_approx_multi(In, map9, lb3, ub3, precomputed_bounds is None)
 
     return result
 
@@ -804,7 +806,7 @@ def _relu_single_star_relax_area(
     if len(map9) == 0:
         return In
 
-    result = _apply_triangle_approx_multi(In, map9, lb3, ub3)
+    result = _apply_triangle_approx_multi(In, map9, lb3, ub3, precomputed_bounds is None)
 
     return result
 
@@ -947,7 +949,8 @@ def _relu_single_star_relax_bound(
     ub_arr = np.array(
         [refined_ub.get(int(i), ub[i]) for i in crossing_neurons])
 
-    result = _apply_triangle_approx_multi(In, crossing_neurons, lb_arr, ub_arr)
+    result = _apply_triangle_approx_multi(In, crossing_neurons, lb_arr, ub_arr,
+                                          precomputed_bounds is None)
 
     return result
 
@@ -973,7 +976,8 @@ def _apply_triangle_approx_multi(
     I: Star,
     indices: np.ndarray,
     lbs: np.ndarray,
-    ubs: np.ndarray
+    ubs: np.ndarray,
+    own_bounds: bool = True,
 ) -> Star:
     """
     Apply triangle approximation to multiple neurons simultaneously.
@@ -987,6 +991,8 @@ def _apply_triangle_approx_multi(
         indices: Array of neuron indices to approximate
         lbs: Lower bounds for each neuron
         ubs: Upper bounds for each neuron
+        own_bounds: Whether the bounds were computed on ``I``. Bounds from elsewhere
+            can cut ``I``, see :func:`n2v.utils.predicate_cone.append_rows`.
 
     Returns:
         Star with triangle approximations applied
@@ -1028,7 +1034,7 @@ def _apply_triangle_approx_multi(
     C3 = np.hstack([-a.reshape(-1, 1) * I.V[indices, 1:n+1], np.eye(m)])
     d3 = (a * I.V[indices, 0] - b).reshape(-1, 1)
 
-    new_C = np.vstack([C0, C1, C2, C3])
+    new_C = append_rows(np.vstack([C0, C1, C2, C3]), I, local=own_bounds)
     new_d = np.vstack([d0, d1, d2, d3])
 
     # Update predicate bounds
@@ -1050,15 +1056,12 @@ def _get_maxs(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPS
         lp_solver: LP solver to use
 
     Returns:
-        Array of maximum values, one per index
+        Array of maximum values, one per index. Where the LP fails, the interval
+        bound, which is never too small.
     """
-    n = len(indices)
-    xmax = np.zeros(n)
-
-    for i, idx in enumerate(indices):
-        result = star.get_max(int(idx), lp_solver)
-        xmax[i] = result if result is not None else 0.0
-
+    xmax = star.get_maxs(indices, lp_solver)
+    for i in np.flatnonzero(np.isnan(xmax)):
+        xmax[i] = star.estimate_range(int(indices[i]))[1]
     return xmax
 
 
@@ -1074,15 +1077,12 @@ def _get_mins(star: Star, indices: np.ndarray, lp_solver: "LPSolver | str" = LPS
         lp_solver: LP solver to use
 
     Returns:
-        Array of minimum values, one per index
+        Array of minimum values, one per index. Where the LP fails, the interval
+        bound, which is never too large.
     """
-    n = len(indices)
-    xmin = np.zeros(n)
-
-    for i, idx in enumerate(indices):
-        result = star.get_min(int(idx), lp_solver)
-        xmin[i] = result if result is not None else 0.0
-
+    xmin = star.get_mins(indices, lp_solver)
+    for i in np.flatnonzero(np.isnan(xmin)):
+        xmin[i] = star.estimate_range(int(indices[i]))[0]
     return xmin
 
 

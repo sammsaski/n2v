@@ -34,6 +34,7 @@ from typing import List, Sequence, Tuple
 import numpy as np
 
 from n2v.sets import Star, Zono, Box
+from n2v.utils.predicate_cone import append_rows
 
 
 def _as_flat(lb: np.ndarray, ub: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -247,7 +248,7 @@ def av_envelope_star(
                 else np.full((n_old, 1), fill))
     plb = np.vstack([_pb(v_star.predicate_lb, -np.inf), o_lb.reshape(-1, 1)])
     pub = np.vstack([_pb(v_star.predicate_ub, np.inf), o_ub.reshape(-1, 1)])
-    return Star(V_out, C, d, plb, pub)
+    return Star(V_out, append_rows(C, v_star), d, plb, pub)
 
 
 def bilinear_matmul_star(

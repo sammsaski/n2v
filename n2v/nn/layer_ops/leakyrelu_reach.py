@@ -20,6 +20,7 @@ from typing import List, Optional
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.utils.lp_solver_enum import LPSolver
+from n2v.utils.predicate_cone import append_rows
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import count
@@ -161,7 +162,7 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, lp_solver: "LPSolver | st
         V_row = I.V[index, 1:I.nVar + 1].reshape(1, -1)
 
         # Case 1: x[index] < 0 (inactive) — add constraint V*alpha <= -c, scale by gamma
-        new_C1 = np.vstack([I.C, V_row])
+        new_C1 = append_rows(np.vstack([I.C, V_row]), I)
         new_d1 = np.vstack([I.d, -c * np.ones((1, 1))])
         new_V1 = I.V.copy()
         new_V1[index, :] = gamma * new_V1[index, :]
@@ -178,7 +179,7 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, lp_solver: "LPSolver | st
         S1 = Star(new_V1, new_C1, new_d1, I.predicate_lb, I.predicate_ub, outer_zono=new_Z1)
 
         # Case 2: x[index] >= 0 (active) — add constraint -V*alpha <= c, keep V
-        new_C2 = np.vstack([I.C, -V_row])
+        new_C2 = append_rows(np.vstack([I.C, -V_row]), I)
         new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
         S2 = Star(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub, outer_zono=I.Z)
 
@@ -265,10 +266,8 @@ def _leakyrelu_single_star_approx(
         return current_star
 
     # Get tight bounds via LP for crossing neurons
-    ub_tight = np.zeros(len(crossing_map_est))
-    for i, idx in enumerate(crossing_map_est):
-        _, ub_val = current_star.get_range(idx, lp_solver)
-        ub_tight[i] = ub_val if ub_val is not None else ub_est[idx]
+    ub_tight = current_star.get_maxs(crossing_map_est, lp_solver)
+    ub_tight = np.where(np.isnan(ub_tight), ub_est[crossing_map_est], ub_tight)
 
     # Neurons LP confirmed inactive
     still_positive = ub_tight > 0
@@ -296,10 +295,9 @@ def _leakyrelu_single_star_approx(
     if len(crossing_indices) == 0:
         return current_star
 
-    lb_for_crossing = np.zeros(len(crossing_indices))
-    for i, idx in enumerate(crossing_indices):
-        lb_val, _ = current_star.get_range(idx, lp_solver)
-        lb_for_crossing[i] = lb_val if lb_val is not None else lb_est[idx]
+    lb_for_crossing = current_star.get_mins(crossing_indices, lp_solver)
+    lb_for_crossing = np.where(np.isnan(lb_for_crossing), lb_est[crossing_indices],
+                               lb_for_crossing)
 
     actually_crossing = lb_for_crossing < 0
     final_indices = crossing_indices[actually_crossing]
@@ -367,7 +365,7 @@ def _apply_leakyrelu_approx_multi(
     C3 = np.hstack([-a.reshape(-1, 1) * I.V[indices, 1:n+1], np.eye(m)])
     d3 = (a * I.V[indices, 0] - b).reshape(-1, 1)
 
-    new_C = np.vstack([C0, C1, C2, C3])
+    new_C = append_rows(np.vstack([C0, C1, C2, C3]), I)
     new_d = np.vstack([d0, d1, d2, d3])
 
     # Predicate bounds: y_i in [gamma*lb_i, ub_i]

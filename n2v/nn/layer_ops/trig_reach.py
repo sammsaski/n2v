@@ -29,6 +29,7 @@ from typing import List, Optional
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.utils.predicate_cone import append_rows
 
 _PI = np.pi
 _TOL = 1e-12
@@ -75,14 +76,7 @@ def _trig_single_star(I: Star, kind: str, lp_solver: str) -> Optional[Star]:
     func, dfunc, crit_off, infl_off = _spec(kind)
     N, n = I.dim, I.nVar
 
-    lbs = np.zeros(N)
-    ubs = np.zeros(N)
-    for i in range(N):
-        lo, hi = I.get_range(i, lp_solver)
-        if lo is None or hi is None:
-            raise ValueError(
-                f"LP returned None for dim {i} of {kind} input (infeasible?)")
-        lbs[i], ubs[i] = lo, hi
+    lbs, ubs = I.get_exact_ranges(lp_solver, f"{kind} input")
 
     const_mask = np.abs(ubs - lbs) < 1e-12
     vary = np.where(~const_mask)[0]
@@ -144,7 +138,7 @@ def _trig_single_star(I: Star, kind: str, lp_solver: str) -> Optional[Star]:
             r[n + j] = -1.0
             _row(rows, rhs, r, secant * l - fl - secant * cval)
 
-    new_C = np.vstack(rows) if rows else np.zeros((0, n + m))
+    new_C = append_rows(np.vstack(rows), I) if rows else np.zeros((0, n + m))
     new_d = np.vstack(rhs) if rhs else np.zeros((0, 1))
 
     if I.predicate_lb is not None:

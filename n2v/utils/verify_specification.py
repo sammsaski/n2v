@@ -811,6 +811,22 @@ def _verify_specification_box(box: Box, halfspace: HalfSpace) -> bool:
     return not result.success
 
 
+def _interval_disjoint(star: Star, G: np.ndarray, g: np.ndarray) -> bool:
+    """
+    Check from the predicate bounds alone that some row of ``G x <= g`` cannot hold.
+
+    Cheap, and enough for most specifications with a margin. The LP decides the rest.
+    """
+    if star.predicate_lb is None or star.predicate_ub is None or star.nVar == 0:
+        return False
+    used = np.flatnonzero(G.any(axis=0))
+    GV = G[:, used] @ star.V[used]
+    low = (GV[:, 0] + np.maximum(GV[:, 1:], 0) @ star.predicate_lb.reshape(-1)
+           + np.minimum(GV[:, 1:], 0) @ star.predicate_ub.reshape(-1))
+    slack = 1e-7 * (1 + np.abs(GV[:, 0]) + np.abs(g.reshape(-1)))
+    return bool(np.any(low > g.reshape(-1) + slack))
+
+
 def _verify_specification_star(star: Star, halfspace: HalfSpace) -> bool:
     """
     Check if a Star is disjoint from a halfspace using LP-based intersection.
@@ -820,6 +836,9 @@ def _verify_specification_star(star: Star, halfspace: HalfSpace) -> bool:
     """
     G = halfspace.G.astype(np.float64)
     g = halfspace.g.astype(np.float64)
+
+    if _interval_disjoint(star, G, g):
+        return True
 
     S = star.intersect_half_space(G, g)
 
