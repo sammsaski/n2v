@@ -163,3 +163,8 @@ def test_the_initial_set_is_part_of_the_question():
 def test_an_unsafe_set_over_another_number_of_states_is_refused():
     with pytest.raises(ValueError, match="1 state"):
         HALVING.verify(START, n2v.HalfSpace([[1.0, 0.0]], [0.0]), steps=1)
+
+
+def test_a_single_layer_is_a_controller():
+    system = NNCS(nn.Linear(1, 1), DLinearODE([[1.0]], [[1.0]]))
+    assert system.reach(n2v.Box([0.0], [1.0]), steps=2).states[2]

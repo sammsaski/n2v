@@ -62,6 +62,9 @@ class NNCS:
         if isinstance(controller, (str, os.PathLike)):
             controller = NeuralNetwork.from_onnx(controller)
         elif isinstance(controller, nn.Module):
+            if next(controller.children(), None) is None:
+                # n2v reads the layers of a container, so a single layer needs one.
+                controller = nn.Sequential(controller).train(controller.training)
             controller = NeuralNetwork(controller)
         elif not isinstance(controller, NeuralNetwork):
             raise TypeError(
