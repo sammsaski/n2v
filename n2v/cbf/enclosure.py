@@ -20,6 +20,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from n2v.cbf import crown
 from n2v.nn.kan import KANLinear
 from n2v.nn.kan_bounds import EdgeFunctions
 
@@ -130,6 +131,20 @@ def _activation(m: nn.Module):
     if isinstance(m, nn.SiLU):
         return _silu_value, _silu_derivative
     return None
+
+
+def _derivatives(m: nn.Module):
+    """A smooth activation, its derivative, and bounds of the magnitude of its
+    second and third derivatives."""
+    if isinstance(m, nn.Tanh):
+        return np.tanh, _dtanh, (0.77, 2.0)
+    if isinstance(m, nn.Sigmoid):
+        return _sigmoid, _dsigmoid, (0.0963, 0.125)
+    if isinstance(m, nn.Softplus):
+        return _softplus, _sigmoid, (0.25, 0.0963)
+    if isinstance(m, nn.SiLU):
+        return _silu, _dsilu, (0.5, 0.52)
+    return None, None, None
 
 
 def _flatten(m: nn.Module) -> List[nn.Module]:
@@ -261,7 +276,10 @@ class NetworkEnclosure:
                         f"no value and gradient bounds for {type(m).__name__}; "
                         f"supported: Linear, ReLU, LeakyReLU, Tanh, Sigmoid, "
                         f"SiLU, Softplus, KANLinear")
-                step, sizes = ("act",) + act + (isinstance(m, (nn.ReLU, nn.LeakyReLU)),), None
+                kinked = isinstance(m, (nn.ReLU, nn.LeakyReLU))
+                step = ("act",) + act + (kinked, _derivatives(m),
+                                         float(getattr(m, "negative_slope", 0.0)))
+                sizes = None
             self._steps.append(step)
             if sizes is not None:
                 self.n_in = sizes[1] if self.n_in is None else self.n_in
@@ -274,6 +292,8 @@ class NetworkEnclosure:
                     for prev, step in zip(self._steps, self._steps[1:])
                     if step[0] == "act" and step[3])
         kinks += sum(st[1].n_in for st in self._steps if st[0] == "kan")
+        self._widest = max(len(s[1]) if s[0] == "linear" else s[1].n_out * s[1].n_in
+                           for s in self._steps if s[0] != "act")
         self._batch = max(1, _CHUNK // max(widest * self.n_in, 4 * kinks * int(widest ** 0.5 + 1)))
 
     # -------------------------------------------------------------- concrete
@@ -323,7 +343,65 @@ class NetworkEnclosure:
                          None if V is None else Jlo[..., n:],
                          None if V is None else Jhi[..., n:])
 
-    def _bounds(self, lo, hi, centred, V):
+    def linear_bounds(self, lo, hi, direction, queries, steps: int = 0):
+        """
+        Linear lower bounds of the output and its derivative along a direction.
+
+        For every query ``(a, b)`` this returns ``p, q`` with
+        ``a h(x) + b J(x) v >= p (x - c) + q`` on the whole box, ``c`` its centre.
+        They come from one CROWN pass through the network and its derivative, so
+        value, derivative and state stay correlated.
+
+        Args:
+            lo, hi: Arrays ``(B, n)``.
+            direction: One vector ``v`` per box, ``(B, n)``.
+            queries: Array ``(K, 2)`` of pairs ``(a, b)``.
+            steps: Gradient steps to optimise the slopes (alpha-CROWN).
+
+        Returns:
+            ``p`` of shape ``(B, K, n)`` and ``q`` of shape ``(B, K)``.
+        """
+        lo, hi = np.atleast_2d(np.asarray(lo, float)), np.atleast_2d(np.asarray(hi, float))
+        V = np.asarray(direction, float)[..., None]
+        return self._with_lines(lo, hi, V, queries, steps)[1:]
+
+    def _with_lines(self, lo, hi, V, queries, steps=0):
+        """:meth:`bounds` along ``V``, and :meth:`linear_bounds` along its last
+        column, from one forward pass."""
+        if self.n_out != 1:
+            raise ValueError("linear bounds need a scalar network")
+        n, K, parts = self.n_in, len(queries), []
+        size = min(self._batch, max(1, _CHUNK // (17 * K * self._widest)))
+        for i in range(0, max(1, len(lo)), size):
+            a, b, v = lo[i:i + size], hi[i:i + size], V[i:i + size]
+            trace = []
+            out = self._bounds(a, b, True, v, trace)
+            c = 0.5 * (a + b)
+            layers, sizes = self._relaxations(trace, K)
+            parts.append(out + crown.backward(
+                layers, sizes, c, np.maximum(b - c, c - a), v[..., -1], queries, steps))
+        vlo, vhi, Jlo, Jhi, p, q = (np.concatenate(x) for x in zip(*parts))
+        return Enclosure(vlo, vhi, Jlo[..., :n], Jhi[..., :n], Jlo[..., n:],
+                         Jhi[..., n:]), p, q
+
+    def _relaxations(self, trace, K):
+        layers, sizes = [], []
+        for step, (a, b, tl, tu) in zip(self._steps, trace):
+            sizes.append((_size(a, b), _size(tl, tu)))
+            if step[0] == "linear":
+                layers.append(crown._Linear(step[1], step[2]))
+            elif step[0] == "act":
+                f, df, curvatures = step[4]
+                layers.append(crown._Activation(f, df, curvatures, a, b, *step[2](a, b),
+                                                tl, tu, step[3], K, step[5]))
+            else:
+                e = step[1]
+                dlo, dhi = e.derivative_range(a, b)
+                layers.append(crown._Edges(e, a, b, dlo, dhi,
+                                           _edge_slopes(e, a, b, dlo, dhi), tl, tu))
+        return layers, sizes
+
+    def _bounds(self, lo, hi, centred, V, trace=None):
         B, n = lo.shape
         c = 0.5 * (lo + hi)
         # radius as seen from the rounded centre
@@ -336,6 +414,8 @@ class NetworkEnclosure:
         Jlo = Jhi = seed
         along = None if V is None else _Affine(V)
         for step in self._steps:
+            if trace is not None:
+                trace.append((a, b, Jlo[..., -1], Jhi[..., -1]))
             if step[0] == "linear":
                 W, bias = step[1], step[2]
                 P, N = np.maximum(W, 0), np.minimum(W, 0)

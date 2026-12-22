@@ -226,6 +226,15 @@ class EdgeFunctions:
     def forward(self, x: np.ndarray) -> np.ndarray:
         return self.evaluate(x).sum(axis=2)
 
+    def _derivative(self) -> "EdgeFunctions":
+        """``phi'`` of the polynomial part, as edge functions of their own."""
+        out = object.__new__(EdgeFunctions)
+        out.n_in, out.n_out, out.degree, out.knots = (
+            self.n_in, self.n_out, self.degree - 1, self.knots)
+        out.poly = self.poly[..., 1:] * np.arange(1, self.poly.shape[-1])
+        out.base = None
+        return out
+
     # ------------------------------------------------------------- sampling
 
     def _samples(self, pc: _Pieces, order: int = 0) -> Iterator[tuple]:
@@ -374,6 +383,20 @@ class EdgeFunctions:
         lo, hi, single = self._query(lo, hi)
         a, b = self._reduce(self.pieces(lo, hi), len(lo), order=1)
         return (a[0], b[0]) if single else (a, b)
+
+    def relax_derivative(self, lo, hi) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(slope, off_lo, off_hi)``, each ``(B, Q, P)``, with
+        ``slope*x + off_lo <= phi'(x) <= slope*x + off_hi`` on the interval."""
+        lo, hi, _ = self._query(lo, hi)
+        d = self._derivative()
+        ends = [d.evaluate(x) for x in (lo, hi)]
+        if self.base is not None:
+            ends = [v + self.base * _dsilu(x)[:, None] for v, x in zip(ends, (lo, hi))]
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            slope = (ends[1] - ends[0]) / (hi - lo)[:, None]
+        slope[~np.isfinite(slope)] = 0.0
+        a, b = self._reduce(self.pieces(lo, hi), len(lo), slope=slope, order=1)
+        return slope, a, b
 
     def slopes_at_knot(self, lo, hi) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Spline slopes on both sides of a knot, for degree-1 splines.

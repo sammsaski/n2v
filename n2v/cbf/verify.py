@@ -28,6 +28,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Union
 import numpy as np
 import torch.nn as nn
 
+from n2v.cbf.crown import Dual, NoDerivativeRule, minimum_on_box, _parts
 from n2v.cbf.enclosure import NetworkEnclosure
 from n2v.cbf.interval import Interval, _iv
 from n2v.sets import Box, HalfSpace
@@ -293,8 +294,10 @@ def _search(starts, margin, violated, scale, budget, rng) -> ConditionResult:
 class _Problem:
     """Interval and pointwise evaluation of every quantity in the conditions."""
 
-    def __init__(self, h, system, controller, alpha, sign, band) -> None:
+    def __init__(self, h, system, controller, alpha, sign, band, linear=True,
+                 steps=0) -> None:
         self.system, self.sign, self.band, self.alpha = system, sign, band, alpha
+        self.linear, self.steps = linear, steps
         self.h = NetworkEnclosure(h)
         if self.h.n_out != 1:
             raise ValueError(f"the barrier must be a scalar network, it has "
@@ -327,6 +330,19 @@ class _Problem:
         return self._oriented(e.value_lo[:, 0], e.value_hi[:, 0],
                               e.jac_lo[:, 0], e.jac_hi[:, 0])
 
+    def value(self, lo, hi, sign, steps=0):
+        """Lower bound of ``sign * h``, and the gradient, on boxes."""
+        s = self.sign * sign
+        if self.linear:
+            c = 0.5 * (lo + hi)
+            e, p, q = self.h._with_lines(lo, hi, np.zeros(lo.shape + (1,)),
+                                         [[s, 0.0]], steps)
+            low = minimum_on_box(p[:, 0], q[:, 0], np.maximum(hi - c, c - lo))
+        else:
+            e, low = self.h.bounds(lo, hi), -np.inf
+        plain = e.value_lo[:, 0] if s > 0 else -e.value_hi[:, 0]
+        return np.maximum(low, plain), Interval(e.jac_lo[:, 0], e.jac_hi[:, 0])
+
     def control(self, lo, hi):
         """Interval of the controller output, one entry per input."""
         if isinstance(self.controller, NetworkEnclosure):
@@ -340,9 +356,78 @@ class _Problem:
             raise ValueError(f"the controller returned {len(u)} inputs, g has {self.n_u}")
         return [u[j] for j in range(self.n_u)]
 
-    def slack(self, lo, hi):
-        """``h`` and a certified lower bound of ``dh/dt + alpha(h)`` on boxes.
+    def slack(self, lo, hi, boundary=False):
+        """``h``, a certified lower bound of ``dh/dt + alpha(h)`` on boxes, over the
+        states with ``h >= -band`` (and ``h <= 0`` if ``boundary``), and weights for
+        the split."""
+        h, low, weight = self._slack(lo, hi, boundary, 0)
+        again = (low < 0) & (h.hi >= -self.band)
+        if self.linear and self.steps and again.any():
+            low = low.copy()
+            low[again] = np.maximum(low[again], self._slack(
+                lo[again], hi[again], boundary, self.steps)[1])
+        return h, low, weight
 
+    def _field(self, lo, hi, u):
+        """The closed-loop vector field as ``F(c) + A (x - c) + e``.
+
+        Returns ``F(c)``, ``A`` and the bound of ``|e|``, or ``None`` if the
+        dynamics use a function without a derivative rule.  ``u`` is the input per
+        box, or ``None`` with a controller.
+        """
+        (B, n), c = lo.shape, 0.5 * (lo + hi)
+
+        def closed(x, u):
+            f, G = self.system.drift(x), self.system.input_matrix(x)
+            return [fi + sum((g * uj for g, uj in zip(row, u)), 0.0)
+                    for fi, row in zip(f, G)]
+        try:
+            x = Dual.variable(Interval(lo.T, hi.T))
+            if u is not None:
+                box = point = u.T
+            elif isinstance(self.controller, NetworkEnclosure):
+                e = self.controller.bounds(lo, hi)
+                box = [Dual(Interval(e.value_lo[:, j], e.value_hi[:, j]),
+                            Interval(e.jac_lo[:, j], e.jac_hi[:, j]))
+                       for j in range(self.n_u)]
+                point = self.controller.value(c).T
+            else:
+                box, point = self._user_control(x), self.point_control(c).T
+            slopes = [_parts(v, n)[1] for v in closed(x, box)]
+        except NoDerivativeRule:
+            return None
+        at_c = [_full(v, B) for v in closed(Interval(c.T, c.T), point)]
+        Fc = np.stack([_middle(v) for v in at_c], 1)
+        D = [Interval(np.broadcast_to(d.lo, (B, n)), np.broadcast_to(d.hi, (B, n)))
+             for d in slopes]
+        A = np.stack([_middle(d) for d in D], 1)                       # (B, n, n)
+        rad = np.stack([np.maximum(d.hi - m, m - d.lo)
+                        for d, m in zip(D, np.moveaxis(A, 1, 0))], 1)
+        r = np.maximum(hi - c, c - lo)
+        err = np.einsum("bij,bj->bi", rad, r)
+        err = err + np.stack([v.hi - v.lo for v in at_c], 1) + 1e-13 * (1.0 + np.abs(Fc))
+        return Fc, A, err
+
+    def _linear_slack(self, p, q, J, JA, err, r, h, boundary):
+        """Minimum over the box of the linear bound of the whole condition.
+
+        ``J F = J F(c) + (J A) (x - c) + J e``.  The backward pass bounds the first
+        term, ``JA`` encloses the products of the gradient with the columns of
+        ``A``, and the last two leave errors that are quadratic in the box.
+        """
+        mid, size = _middle(JA), np.maximum(np.abs(J.lo), np.abs(J.hi))
+        rad = np.maximum(JA.hi - mid, mid - JA.lo) + 1e-13 * (1.0 + np.abs(mid))
+        slope = p[:, 0] + mid
+        offset = q[:, 0] - (rad * r + size * err).sum(1)
+        if self.alpha is not None and callable(self.alpha):
+            offset = offset + _iv(self._alpha(h)).lo
+        low = minimum_on_box(slope, offset, r, p[:, 1], q[:, 1] - self.band)
+        if boundary:
+            low = np.maximum(low, minimum_on_box(slope, offset, r, p[:, 2], q[:, 2]))
+        return np.where(np.isnan(low), -np.inf, low)
+
+    def _slack(self, lo, hi, boundary, steps):
+        """
         The vector field is split into a fixed vector per box and a remainder.
         The derivative along the fixed one is propagated as such; the remainder,
         which vanishes with the box, is multiplied by the bounds of the gradient.
@@ -356,6 +441,7 @@ class _Problem:
                     for fi, row in zip(f, G)]
 
         if self.controller is not None or not self.n_u:
+            u = None if self.n_u else np.zeros((B, 0))
             fields = [closed(self.control(lo, hi) if self.n_u else [])]
         else:
             # The best input at the centre is a valid choice for the whole box,
@@ -369,7 +455,15 @@ class _Problem:
                       [_full(_iv(fi), B) for fi in f]]
             fields += [[_full(_iv(row[j]), B) for row in G] for j in range(self.n_u)]
         mid = np.stack([np.stack([_middle(c) for c in field], 1) for field in fields], 2)
-        e = self.h.bounds(lo, hi, directions=mid)
+        plant = self._field(lo, hi, u) if self.linear else None
+        if plant is None:
+            e = self.h.bounds(lo, hi, directions=mid)
+        else:
+            a = 0.0 if self.alpha is None or callable(self.alpha) else float(self.alpha)
+            s = self.sign
+            queries = [[s * a, s], [-s, 0.0]] + ([[s, 0.0]] if boundary else [])
+            e, p, q = self.h._with_lines(lo, hi, np.concatenate(
+                [mid, plant[1], plant[0][..., None]], 2), queries, steps)
         h, J = self._oriented(e.value_lo[:, 0], e.value_hi[:, 0],
                               e.jac_lo[:, 0], e.jac_hi[:, 0])
         along = self._oriented(None, None, e.dir_lo[:, 0], e.dir_hi[:, 0])[1]
@@ -388,7 +482,18 @@ class _Problem:
             low = np.maximum(low, t.lo)
         if self.alpha is not None:
             low = (Interval(low, low) + self._alpha(h)).lo
-        return h, low
+        if plant is not None:
+            c = 0.5 * (lo + hi)
+            low = np.maximum(np.where(np.isnan(low), -np.inf, low), self._linear_slack(
+                p, q, J, along[:, mid.shape[2]:-1], plant[2],
+                np.maximum(hi - c, c - lo), h, boundary))
+            # Split where the products of the gradient are most uncertain.
+            JA = along[:, mid.shape[2]:-1]
+            weight = self.system.ub - self.system.lb
+            weight = weight * (JA.hi - JA.lo + J.hi - J.lo)
+            weight = weight / np.maximum(weight.max(1, keepdims=True), 1e-300)
+            return h, low, 0.1 + weight
+        return h, low, np.ones_like(lo)
 
     def _oriented(self, vlo, vhi, Jlo, Jhi):
         if self.sign < 0:
@@ -475,8 +580,7 @@ def _region_search(prob, part, sign, budget, rng, strict):
     lo0, hi0, rows = part
 
     def margin(lo, hi):
-        h, J = prob.barrier(lo, hi)
-        m = h.lo if sign > 0 else -h.hi
+        m, J = prob.value(lo, hi, sign)
         if not strict:                           # equality is allowed: h >= 0
             m = np.where(m >= 0, np.maximum(m, 5e-324), m)
         if rows is not None:
@@ -499,15 +603,16 @@ def _region_search(prob, part, sign, budget, rng, strict):
 def _domain_search(prob, budget, rng, slack, violation, boundary=False):
     """``slack >= 0`` on ``{h >= -band}``, or on ``{-band <= h <= 0}``.
 
-    ``slack(lo, hi)`` returns the interval of ``h`` and a lower bound.
+    ``slack(lo, hi)`` returns the interval of ``h``, a lower bound, and weights
+    for choosing the dimension to split.
     """
     def margin(lo, hi):
-        h, s = slack(lo, hi)
+        h, s, weight = slack(lo, hi)
         skip = h.hi < -prob.band
         if boundary:
             skip |= h.lo > 0
         s = np.where(s >= 0, np.maximum(s, 5e-324), s)       # equality is allowed
-        return np.where(skip, np.inf, s), np.ones_like(lo)
+        return np.where(skip, np.inf, s), weight
 
     def violated(X, lo, hi):
         if boundary:
@@ -542,6 +647,8 @@ def verify_cbf(
     safe_when: str = "nonnegative",
     conditions: Optional[Sequence[str]] = None,
     band: float = 1e-6,
+    bounds: str = "crown",
+    slope_steps: int = 0,
     max_boxes: int = 1_000_000,
     timeout_s: float = 300.0,
     seed: int = 0,
@@ -569,6 +676,12 @@ def verify_cbf(
         conditions: Subset of ``'initial', 'unsafe', 'derivative', 'containment',
             'input'``. Default: every one that applies.
         band: Width of the neighbourhood of the safe set that is also checked.
+        bounds: ``'crown'`` bounds each condition as a whole by a linear function
+            of the state, propagated backwards through the barrier and its
+            derivative. ``'interval'`` bounds its parts separately, which is
+            cheaper per box and needs more boxes. Both are sound.
+        slope_steps: Gradient steps that optimise the slopes of the linear bounds
+            (alpha-CROWN), on the boxes that the default slopes leave open.
         max_boxes: Box budget per condition (per part of a region).
         timeout_s: Time budget for the whole call.
         seed: Seed of the random search for counterexamples.
@@ -594,6 +707,8 @@ def verify_cbf(
     """
     if safe_when not in ("nonnegative", "nonpositive"):
         raise ValueError(f"safe_when must be 'nonnegative' or 'nonpositive', got {safe_when!r}")
+    if bounds not in ("crown", "interval"):
+        raise ValueError(f"bounds must be 'crown' or 'interval', got {bounds!r}")
     if not band > 0:
         raise ValueError("band must be positive")
     if alpha is not None and not callable(alpha) and not alpha >= 0:
@@ -614,7 +729,8 @@ def verify_cbf(
     regions = {c: _Region(r, system, c, must_fit=c == "initial")
                for c, r in (("initial", initial), ("unsafe", unsafe)) if r is not None}
     prob = _Problem(h, system, controller, alpha,
-                    1.0 if safe_when == "nonnegative" else -1.0, band)
+                    1.0 if safe_when == "nonnegative" else -1.0, band,
+                    bounds == "crown", slope_steps)
     rng = np.random.default_rng(seed)
     budget = _Budget(max_boxes, time.monotonic() + timeout_s)
 
@@ -638,7 +754,7 @@ def verify_cbf(
         elif c == "derivative":
             out[c] = _domain_search(
                 prob, budget, rng,
-                slack=prob.slack,
+                slack=lambda lo, hi: prob.slack(lo, hi, alpha is None),
                 violation=lambda X, h_, J: -prob.point_slack(X, h_, J),
                 boundary=alpha is None)
         else:
@@ -647,7 +763,7 @@ def verify_cbf(
             def slack(lo, hi):
                 return prob.barrier(lo, hi)[0], np.min(
                     [np.minimum(_iv(u).lo - a, b - _iv(u).hi) + 0.0 * lo[:, 0]
-                     for u, a, b in zip(prob.control(lo, hi), u_lb, u_ub)], axis=0)
+                     for u, a, b in zip(prob.control(lo, hi), u_lb, u_ub)], axis=0), np.ones_like(lo)
 
             def excess(X, h_, J):
                 u = prob.point_control(X)
