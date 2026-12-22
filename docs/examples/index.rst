@@ -43,6 +43,14 @@ Examples
       Model-agnostic verification via conformal inference with formal
       coverage and confidence guarantees.
 
+   .. grid-item-card:: 5. Case Studies
+      :link: case-studies
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Certify a vision, a speech, a depth and a spiking network with the same
+      call.
+
 .. toctree::
    :maxdepth: 2
    :hidden:
@@ -51,3 +59,4 @@ Examples
    mnist-tutorial
    acasxu
    probabilistic-verification
+   case-studies

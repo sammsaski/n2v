@@ -25,6 +25,7 @@ python verify_fc.py
 | [ACASXu/](ACASXu/) | ACAS Xu benchmark (186 instances, VNN-COMP format) |
 | [VNN-COMP/](VNN-COMP/) | VNN-COMP 2025 infrastructure (28 benchmarks) |
 | [ProbVer/](ProbVer/) | Probabilistic verification via conformal inference |
+| [CaseStudies/](CaseStudies/) | Vision, speech, depth and spiking networks, certified with the same call |
 | [FlowConformal/](FlowConformal/) | Flow-matching probabilistic reachability (paper experiments, benchmarks, baselines) |
 | [GNN/](GNN/) | Graph neural network verification (GCN, SAGE, GINE; PyG and .mat models) |
 | [Octatope/](Octatope/) | Hexatope/Octatope set comparisons |
