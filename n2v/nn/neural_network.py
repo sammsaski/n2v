@@ -204,6 +204,10 @@ class NeuralNetwork:
                   :class:`ProbabilisticBox`. A model-agnostic free-function
                   alternative is
                   :func:`n2v.probabilistic.clopper_pearson_reach`.
+                - ``'scenario'`` (Box only): smallest box around all samples,
+                  certified by the scenario approach. Returns a
+                  :class:`ProbabilisticBox`. A model-agnostic free-function
+                  alternative is :func:`n2v.probabilistic.scenario_reach`.
             **kwargs: Method-specific arguments. Either bare kwargs (e.g.
                 ``parallel=True``, ``n_workers=8`` for sound; ``epsilon=...``,
                 ``m=...`` for flow_matching) **or** a typed config object

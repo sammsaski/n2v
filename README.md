@@ -115,13 +115,14 @@ See [docs/development_status.md](docs/development_status.md) for the full layer 
 | `approx` | Sound (over-approximate) | Triangle/S-curve relaxation, no splitting |
 | `conformal` | Probabilistic coverage with confidence | Surrogate-based conformal inference; model-agnostic |
 | `clopper_pearson` | Probabilistic coverage with confidence | Exact binomial bound on a candidate box; model-agnostic |
+| `scenario` | Probabilistic coverage with confidence | Smallest box around all samples, scenario-approach bound; model-agnostic |
 | `flow_matching` | Probabilistic coverage with confidence | Flow-matching + conformal calibration; model-agnostic |
 | `probabilistic` | Legacy alias | Calls `conformal` internally via the `_reach_probabilistic` branch |
 | `hybrid` | Mixed | Exact until threshold, then probabilistic fallback |
 
-The three probabilistic methods are also exposed as model-agnostic free
+The four probabilistic methods are also exposed as model-agnostic free
 functions (`n2v.conformal_reach`, `n2v.flow_reach`,
-`n2v.clopper_pearson_reach`) for callers with
+`n2v.clopper_pearson_reach`, `n2v.scenario_reach`) for callers with
 non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
 
 ### Falsification

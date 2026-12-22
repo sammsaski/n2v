@@ -54,7 +54,8 @@ class ProbabilisticBox(Box):
         ub: np.ndarray,
         m: int,
         ell: int,
-        epsilon: float
+        epsilon: float,
+        confidence: Optional[float] = None
     ):
         """
         Initialize a ProbabilisticBox.
@@ -65,9 +66,12 @@ class ProbabilisticBox(Box):
             m: Calibration set size (number of samples used)
             ell: Rank parameter (which order statistic, typically m-1)
             epsilon: Miscoverage level (e.g., 0.001 for 99.9% coverage)
+            confidence: δ₂, for methods whose confidence does not follow from
+                (m, ℓ, ε). By default it is computed from them.
 
         Raises:
-            ValueError: If m < 1, ell < 1, ell > m, or epsilon not in (0, 1)
+            ValueError: If m < 1, ell < 1, ell > m, epsilon not in (0, 1), or
+                confidence not in [0, 1]
         """
         # Validate guarantee parameters
         if m < 1:
@@ -76,6 +80,8 @@ class ProbabilisticBox(Box):
             raise ValueError(f"ell must be in [1, m], got ell={ell}, m={m}")
         if not 0 < epsilon < 1:
             raise ValueError(f"epsilon must be in (0, 1), got {epsilon}")
+        if confidence is not None and not 0 <= confidence <= 1:
+            raise ValueError(f"confidence must be in [0, 1], got {confidence}")
 
         # Initialize parent Box
         super().__init__(lb, ub)
@@ -87,7 +93,8 @@ class ProbabilisticBox(Box):
 
         # Compute derived guarantees
         self.coverage = 1 - epsilon
-        self.confidence = self._compute_confidence()
+        self._stated_confidence = confidence
+        self.confidence = self._compute_confidence() if confidence is None else confidence
 
     def _compute_confidence(self) -> float:
         """
@@ -134,15 +141,18 @@ class ProbabilisticBox(Box):
             new_m = min(self.m, other.m)
             new_ell = min(self.ell, other.ell)
             new_epsilon = max(self.epsilon, other.epsilon)
+            stated = [b.confidence for b in (self, other) if b._stated_confidence is not None]
+            new_confidence = min(self.confidence, other.confidence) if stated else None
         else:
             # Deterministic box doesn't affect guarantee
             new_m = self.m
             new_ell = self.ell
             new_epsilon = self.epsilon
+            new_confidence = self._stated_confidence
 
         return ProbabilisticBox(
             result.lb, result.ub,
-            m=new_m, ell=new_ell, epsilon=new_epsilon
+            m=new_m, ell=new_ell, epsilon=new_epsilon, confidence=new_confidence
         )
 
     def affine_map(self, W: np.ndarray, b: Optional[np.ndarray] = None) -> 'ProbabilisticBox':
@@ -162,7 +172,8 @@ class ProbabilisticBox(Box):
         result = super().affine_map(W, b)
         return ProbabilisticBox(
             result.lb, result.ub,
-            m=self.m, ell=self.ell, epsilon=self.epsilon
+            m=self.m, ell=self.ell, epsilon=self.epsilon,
+            confidence=self._stated_confidence
         )
 
     def to_star(self) -> 'Star':

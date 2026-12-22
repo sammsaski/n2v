@@ -2,7 +2,7 @@ Probabilistic Verification
 ==========================
 
 Model-agnostic probabilistic verification via conformal inference and exact
-binomial (Clopper-Pearson) bounds.
+binomial (Clopper-Pearson) and scenario-approach bounds.
 
 Main Interface
 --------------
@@ -14,6 +14,10 @@ Main Interface
 .. autofunction:: n2v.probabilistic.clopper_pearson_reach
 
 .. autofunction:: n2v.probabilistic.clopper_pearson_verify
+
+.. autofunction:: n2v.probabilistic.scenario_reach
+
+.. autofunction:: n2v.probabilistic.scenario_verify
 
 Clopper-Pearson Certificates
 ----------------------------
@@ -41,6 +45,21 @@ Clopper-Pearson Certificates
 .. autofunction:: n2v.probabilistic.nested_violation_bounds
 
 .. autofunction:: n2v.probabilistic.audited_violation_bound
+
+Scenario Approach
+-----------------
+
+.. autoclass:: n2v.probabilistic.ScenarioConfig
+   :no-index:
+
+.. autoclass:: n2v.probabilistic.ScenarioReachConfig
+   :no-index:
+
+.. autofunction:: n2v.probabilistic.scenario_upper
+
+.. autofunction:: n2v.probabilistic.scenario_max_violations
+
+.. autofunction:: n2v.probabilistic.scenario_min_samples
 
 Conformal Guarantee
 -------------------

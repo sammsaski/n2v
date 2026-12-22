@@ -34,3 +34,4 @@ Theoretical Foundations
    theoretical-foundations
    probabilistic-verification
    clopper-pearson
+   scenario-approach

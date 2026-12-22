@@ -87,6 +87,7 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 | `probabilistic` | Coverage with confidence | Conformal inference, model-agnostic |
 | `conformal` | Coverage with confidence | Calibrated conformal reach via `conformal_reach` / `ConformalReachConfig` |
 | `clopper_pearson` | Coverage with confidence | Exact binomial bound via `clopper_pearson_reach`; `clopper_pearson_verify` certifies a property directly |
+| `scenario` | Coverage with confidence | Scenario-approach bound via `scenario_reach`, no held-out draws; `scenario_verify` certifies a property |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
 | `hybrid` | Mixed | Exact until star/time threshold, then probabilistic fallback |
 

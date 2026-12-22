@@ -35,6 +35,10 @@ from n2v.sets.probabilistic_box import ProbabilisticBox
 
 Sampler = Callable[[int, np.random.Generator], np.ndarray]
 _ORACLE_CHECK_DRAWS = 32
+_BATCH_DEPENDENT = (
+    "the outcome of a draw changes with the batch it is evaluated in, so it is not a function of "
+    "the draw alone and the guarantee does not apply. Put the model in eval mode, set "
+    "batch_size=1, or pass check_oracle=False to skip this check")
 
 
 # ===================================================================== bounds
@@ -81,6 +85,28 @@ def clopper_pearson_lower(k, n: int, beta: float):
     return float(out) if out.ndim == 0 else out
 
 
+def _max_violations(bound, n, beta, tau):
+    if bound(0, n, beta) > tau:
+        return None
+    lo, hi = 0, n                                  # bound(lo) <= tau < bound(hi) = 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (mid, hi) if bound(mid, n, beta) <= tau else (lo, mid)
+    return lo
+
+
+def _min_samples(bound, tau, beta, k):
+    if not 0.0 < tau < 1.0:
+        raise ValueError(f"tau must be in (0, 1), got {tau}")
+    lo, hi = k, k + 1                              # lo fails, hi is the candidate
+    while bound(k, hi, beta) > tau:
+        lo, hi = hi, 2 * hi
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if bound(k, mid, beta) <= tau else (mid, hi)
+    return hi
+
+
 def max_violations(n: int, beta: float, tau: float) -> Optional[int]:
     """Largest violation count that still certifies a rate of at most ``tau``.
 
@@ -91,21 +117,12 @@ def max_violations(n: int, beta: float, tau: float) -> Optional[int]:
         >>> max_violations(1000, 1e-6, 0.05)
         20
     """
-    ok = clopper_pearson_upper(np.arange(n), n, beta) <= tau
-    return int(np.count_nonzero(ok)) - 1 if ok[0] else None
+    return _max_violations(clopper_pearson_upper, n, beta, tau)
 
 
 def min_samples(tau: float, beta: float, k: int = 0) -> int:
     """Fewest draws for which ``k`` violations certify a rate of at most ``tau``."""
-    if not 0.0 < tau < 1.0:
-        raise ValueError(f"tau must be in (0, 1), got {tau}")
-    lo, hi = k, k + 1                              # lo fails, hi is the candidate
-    while clopper_pearson_upper(k, hi, beta) > tau:
-        lo, hi = hi, 2 * hi
-    while hi - lo > 1:
-        mid = (lo + hi) // 2
-        lo, hi = (lo, mid) if clopper_pearson_upper(k, mid, beta) <= tau else (mid, hi)
-    return hi
+    return _min_samples(clopper_pearson_upper, tau, beta, k)
 
 
 # =============================================================== certificates
@@ -302,24 +319,33 @@ def _unsafe_indicator(spec) -> Callable[[np.ndarray], np.ndarray]:
     return lambda y: np.all([np.any([inside(h, y) for h in g], axis=0) for g in groups], axis=0)
 
 
-def _decide(model_fn, violates, x, batch_size):
-    g = np.asarray(violates(_batched_inference(model_fn, x, batch_size)))
-    if g.shape != (x.shape[0],):
+def _as_flags(violates, y):
+    g = np.asarray(violates(y))
+    if g.shape != (y.shape[0],):
         raise ValueError(f"the specification must return one value per draw, "
-                         f"got shape {g.shape} for {x.shape[0]} draws")
+                         f"got shape {g.shape} for {y.shape[0]} draws")
     return g.astype(bool)
 
 
 def _count(model_fn, violates, x, config):
-    g = _decide(model_fn, violates, x, config.batch_size)
+    g = _as_flags(violates, _batched_inference(model_fn, x, config.batch_size))
     if config.check_oracle:
         head = x[:_ORACLE_CHECK_DRAWS]
-        if np.any(_decide(model_fn, violates, head, 1) != g[:head.shape[0]]):
-            raise RuntimeError(
-                "the outcome of a draw changes with the batch it is evaluated in, so it is not "
-                "a function of the draw alone and the count is not binomial. Put the model in "
-                "eval mode, set batch_size=1, or pass check_oracle=False to skip this check")
+        again = _as_flags(violates, _batched_inference(model_fn, head, 1))
+        if np.any(again != g[:head.shape[0]]):
+            raise RuntimeError(_BATCH_DEPENDENT)
     return g
+
+
+def _verify(model, inputs, spec, config, bound) -> ViolationCertificate:
+    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
+    sampler = _uniform(inputs) if isinstance(inputs, Box) else inputs
+    x = np.asarray(sampler(config.n_samples, np.random.default_rng(config.seed)))
+    g = _count(model_fn, _unsafe_indicator(spec), x, config)
+    k = int(g.sum())
+    return ViolationCertificate(k, config.n_samples, config.beta, config.tau,
+                                bound(k, config.n_samples, config.beta),
+                                x[np.argmax(g)].copy() if k else None)
 
 
 def clopper_pearson_verify(
@@ -348,16 +374,8 @@ def clopper_pearson_verify(
         ...                               lambda y: y.argmax(1) != label)
         >>> cert.certified, cert.violation_bound
     """
-    config = _resolve(ClopperPearsonConfig, config, kwargs)
-    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
-    sampler = _uniform(inputs) if isinstance(inputs, Box) else inputs
-    x = np.asarray(sampler(config.n_samples, np.random.default_rng(config.seed)))
-    g = _count(model_fn, _unsafe_indicator(spec), x, config)
-    k = int(g.sum())
-    return ViolationCertificate(
-        k, config.n_samples, config.beta, config.tau,
-        clopper_pearson_upper(k, config.n_samples, config.beta),
-        x[np.argmax(g)].copy() if k else None)
+    return _verify(model, inputs, spec, _resolve(ClopperPearsonConfig, config, kwargs),
+                   clopper_pearson_upper)
 
 
 def clopper_pearson_reach(

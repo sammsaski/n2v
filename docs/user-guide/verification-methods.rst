@@ -1,7 +1,7 @@
 Verification Methods
 ====================
 
-n2v supports five verification methods, each offering different trade-offs
+n2v supports six verification methods, each offering different trade-offs
 between precision, completeness, and scalability.
 
 .. list-table::
@@ -28,6 +28,10 @@ between precision, completeness, and scalability.
      - Coverage + confidence
      - Constant-time
      - Exact binomial bound, for reach sets and yes/no properties
+   * - ``scenario``
+     - Coverage + confidence
+     - Constant-time
+     - Box certified by the samples that built it, no held-out draws
    * - ``hybrid``
      - Mixed
      - Adaptive
@@ -141,6 +145,27 @@ hard to interpret, and properties that may fail on a few draws. A few violations
 weaken the certificate but do not void it.
 
 See :doc:`/theory/clopper-pearson` for the bound and its assumptions.
+
+Scenario Approach
+-----------------
+
+The scenario approach certifies a set with the same samples that built it, so no
+draws are held out:
+
+.. code-block:: python
+
+   prob_box = net.reach(input_box, method='scenario',
+                        n_samples=4000, beta=1e-6)
+   print(prob_box.get_guarantee_string())
+
+``scenario_verify`` takes the arguments of ``clopper_pearson_verify`` and
+certifies a property around one input region.
+
+**When to use:** A tight box from a limited number of model evaluations. If a
+wider box is acceptable, ``clopper_pearson`` with a ``margin`` certifies a higher
+coverage, and it is also the better choice for a property fixed in advance.
+
+See :doc:`/theory/scenario-approach` for the bound and its assumptions.
 
 Hybrid Verification
 -------------------

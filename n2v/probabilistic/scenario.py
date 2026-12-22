@@ -1,0 +1,192 @@
+"""
+Scenario-approach probabilistic verification.
+
+The scenario approach bounds the risk of a decision that was made from random
+samples. The more samples the decision really depends on (its *complexity* k),
+the larger the bound. With ``eps = scenario_upper(k, N, beta)``,
+
+    P[ risk > eps ] <= beta
+
+for every model and input distribution, where ``1 - eps`` is the root in (0, 1) of
+
+    beta/N * sum_{i=k}^{N-1} C(i, k) t^(i-k) = C(N, k) t^(N-k).
+
+  * :func:`scenario_reach` fits the smallest box around all output samples and
+    certifies it with the same samples (also ``net.reach(box, method='scenario')``).
+  * :func:`scenario_verify` certifies a specification at one input region, where
+    the complexity is the number of violating draws.
+
+For a fixed specification the violation count is binomial and
+:func:`~n2v.probabilistic.clopper_pearson_verify` gives a slightly smaller bound.
+The scenario bound also covers sets that are chosen from the samples, which
+Clopper-Pearson does not.
+
+References: Campi and Garatti, "Wait-and-judge scenario optimization",
+Mathematical Programming, 2018; Garatti and Campi, "Non-convex scenario
+optimization", Mathematical Programming, 2025.
+"""
+
+from dataclasses import dataclass
+from typing import Callable, Optional, Union
+
+import numpy as np
+import torch.nn as nn
+from scipy.optimize import brentq
+from scipy.special import gammaln
+from scipy.stats import beta as _beta_dist
+
+from n2v.probabilistic.clopper_pearson import (
+    _BATCH_DEPENDENT,
+    _ORACLE_CHECK_DRAWS,
+    ClopperPearsonConfig,
+    Sampler,
+    ViolationCertificate,
+    _check_counts,
+    _max_violations,
+    _min_samples,
+    _resolve,
+    _uniform,
+    _verify,
+)
+from n2v.probabilistic.conformal_reach import _batched_inference, _module_as_numpy_callable
+from n2v.sets.box import Box
+from n2v.sets.probabilistic_box import ProbabilisticBox
+
+
+def _solve(k: int, n: int, beta: float) -> float:
+    if k == n:
+        return 1.0
+    # sum_{i=k}^{n-1} C(i,k) t^(i-k) = eps^-(k+1) * BetaCDF(eps; k+1, n-k) with t = 1 - eps,
+    # so the equation is solved in logarithms with O(1) work per step.
+    log_binom = gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)
+
+    def g(eps):
+        return (np.log(beta / n) - (k + 1) * np.log(eps) + _beta_dist.logcdf(eps, k + 1, n - k)
+                - log_binom - (n - k) * np.log1p(-eps))
+
+    lo, hi = max(k, 1e-6) / n, 1.0 - 1e-15          # the root lies above the observed rate
+    return float(brentq(g, lo, hi, xtol=1e-15, rtol=1e-13)) if g(hi) > 0 else 1.0
+
+
+def scenario_upper(k, n: int, beta: float):
+    """Scenario (wait-and-judge) upper bound on the risk of a decision.
+
+    Args:
+        k: Complexity: the number of samples the decision depends on. For a fixed
+            specification this is the number of violating draws. Scalar or array.
+        n: Number of i.i.d. samples.
+        beta: Failure probability of the bound.
+
+    Returns:
+        ``eps`` such that the risk exceeds it with probability at most ``beta``.
+        A complexity that is overestimated still gives a valid bound.
+    """
+    k_arr = _check_counts(k, n, beta)
+    eps = np.vectorize(lambda j: _solve(int(j), n, beta), otypes=[float])(k_arr)
+    return float(eps) if np.ndim(k) == 0 else eps
+
+
+def scenario_max_violations(n: int, beta: float, tau: float) -> Optional[int]:
+    """Largest complexity that ``n`` draws still certify at tolerance ``tau``, or
+    ``None`` when even zero violations do not."""
+    return _max_violations(scenario_upper, n, beta, tau)
+
+
+def scenario_min_samples(tau: float, beta: float, k: int = 0) -> int:
+    """Smallest number of draws that certifies tolerance ``tau`` at complexity ``k``."""
+    return _min_samples(scenario_upper, tau, beta, k)
+
+
+@dataclass(frozen=True)
+class ScenarioConfig(ClopperPearsonConfig):
+    """Configuration for :func:`scenario_verify`. The fields are those of
+    :class:`~n2v.probabilistic.ClopperPearsonConfig`."""
+
+
+@dataclass(frozen=True)
+class ScenarioReachConfig(ClopperPearsonConfig):
+    """Configuration for :func:`scenario_reach` and
+    ``net.reach(box, method='scenario')``. The fields are those of
+    :class:`~n2v.probabilistic.ClopperPearsonConfig`; ``tau`` is unused."""
+
+
+def scenario_verify(
+    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
+    inputs: Union[Box, Sampler],
+    spec,
+    config: Optional[ScenarioConfig] = None,
+    **kwargs,
+) -> ViolationCertificate:
+    """Bound the probability that a random input violates a specification.
+
+    Takes the arguments of :func:`~n2v.probabilistic.clopper_pearson_verify` and
+    returns the same certificate, with the scenario bound in place of the exact
+    binomial one.
+
+    Example:
+        >>> cert = scenario_verify(model, Box(lb, ub), lambda y: y.argmax(1) != label)
+        >>> cert.certified, cert.violation_bound
+    """
+    return _verify(model, inputs, spec, _resolve(ScenarioConfig, config, kwargs), scenario_upper)
+
+
+def _support_size(y: np.ndarray, lb: np.ndarray, ub: np.ndarray) -> int:
+    """Size of a set of samples that spans the same bounding box (greedy cover of
+    its faces, so an upper bound on the complexity)."""
+    on_face = np.concatenate([y == lb, y == ub], axis=1)
+    k = 0
+    while on_face.shape[1]:
+        on_face = on_face[:, ~on_face[np.argmax(on_face.sum(axis=1))]]
+        k += 1
+    return k
+
+
+def scenario_reach(
+    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
+    input_box: Box,
+    config: Optional[ScenarioReachConfig] = None,
+    **kwargs,
+) -> ProbabilisticBox:
+    """Probabilistic reach set certified by the scenario approach.
+
+    Returns the smallest box that contains all ``N`` output samples. The box
+    depends only on the few samples that touch its faces, at most two per output.
+    With ``k`` of them, a new output lies in the box with probability at least
+    ``1 - scenario_upper(k, N, beta)``, with confidence ``1 - beta``. No draws are
+    held out.
+
+    The bound grows with ``k``, and so with the number of outputs. To trade a wider
+    box for a higher coverage, use ``margin`` in
+    :func:`~n2v.probabilistic.clopper_pearson_reach`.
+
+    Args:
+        model: A numpy callable ``y = model(x)`` on batches, or an ``nn.Module``.
+        input_box: Input region, sampled uniformly.
+        config: :class:`ScenarioReachConfig`, or pass its fields as kwargs.
+
+    Returns:
+        A :class:`ProbabilisticBox` with ``m = N`` and ``ell = N - k``.
+
+    Raises:
+        ValueError: If every sample supports the box, so nothing is certified.
+    """
+    config = _resolve(ScenarioReachConfig, config, kwargs)
+    if not isinstance(input_box, Box):
+        raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
+    n = config.n_samples
+    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
+    x = _uniform(input_box)(n, np.random.default_rng(config.seed))
+    y = _batched_inference(model_fn, x, config.batch_size)
+    if config.check_oracle:
+        head = y[:_ORACLE_CHECK_DRAWS]
+        again = _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1)
+        # rounding differs a little between batch sizes, which is harmless here
+        if not np.allclose(again, head, rtol=1e-3, atol=1e-5 + 1e-3 * np.abs(head).max()):
+            raise RuntimeError(_BATCH_DEPENDENT)
+    lb, ub = y.min(axis=0), y.max(axis=0)
+    k = _support_size(y, lb, ub)
+    if k == n:
+        raise ValueError(f"all {n} samples support the box, so there is nothing to certify; "
+                         "increase n_samples or use method='clopper_pearson'")
+    return ProbabilisticBox(lb, ub, m=n, ell=n - k, epsilon=scenario_upper(k, n, config.beta),
+                            confidence=1.0 - config.beta)
