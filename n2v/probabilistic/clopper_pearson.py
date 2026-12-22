@@ -21,6 +21,7 @@ Reference: Wooding and Johnson, "Roger? Probabilistic Certificates for
 Safety-Critical ATC Speech Recognition", TMLR, 2026.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable, NamedTuple, Optional, Union
 
@@ -31,7 +32,7 @@ from scipy.stats import beta as _beta_dist
 from n2v.probabilistic.conformal_reach import _batched_inference, _module_as_numpy_callable
 from n2v.sets.box import Box
 from n2v.sets.halfspace import HalfSpace
-from n2v.sets.probabilistic_box import ProbabilisticBox
+from n2v.sets.probabilistic_box import ProbabilisticBox, _percent_up
 
 Sampler = Callable[[int, np.random.Generator], np.ndarray]
 _ORACLE_CHECK_DRAWS = 32
@@ -39,6 +40,9 @@ _BATCH_DEPENDENT = (
     "the outcome of a draw changes with the batch it is evaluated in, so it is not a function of "
     "the draw alone and the guarantee does not apply. Put the model in eval mode, set "
     "batch_size=1, or pass check_oracle=False to skip this check")
+# Every use of a seed draws from its own stream. Otherwise a set built with a seed
+# would be certified with the draws it was built from when the seed is reused.
+_VERIFY_STREAM, _TRAINING_STREAM, _CERTIFICATION_STREAM, _SCENARIO_STREAM = 1, 2, 3, 4
 
 
 # ===================================================================== bounds
@@ -52,6 +56,11 @@ def _check_counts(k, n, beta):
     if not 0.0 < beta < 1.0:
         raise ValueError(f"beta must be in (0, 1), got {beta}")
     return k_arr
+
+
+def _check_tau(tau):
+    if not 0.0 < tau < 1.0:
+        raise ValueError(f"tau must be in (0, 1), got {tau}")
 
 
 def clopper_pearson_upper(k, n: int, beta: float):
@@ -86,6 +95,7 @@ def clopper_pearson_lower(k, n: int, beta: float):
 
 
 def _max_violations(bound, n, beta, tau):
+    _check_tau(tau)
     if bound(0, n, beta) > tau:
         return None
     lo, hi = 0, n                                  # bound(lo) <= tau < bound(hi) = 1
@@ -96,8 +106,7 @@ def _max_violations(bound, n, beta, tau):
 
 
 def _min_samples(bound, tau, beta, k):
-    if not 0.0 < tau < 1.0:
-        raise ValueError(f"tau must be in (0, 1), got {tau}")
+    _check_tau(tau)
     lo, hi = k, k + 1                              # lo fails, hi is the candidate
     while bound(k, hi, beta) > tau:
         lo, hi = hi, 2 * hi
@@ -164,7 +173,7 @@ class ViolationCertificate:
     def get_guarantee_string(self) -> str:
         """One-sentence reading of the certificate."""
         return (f"With confidence 1 - {self.beta:g}, the violation probability is at most "
-                f"{self.violation_bound:.2%} ({self.n_violations} of {self.n_samples} "
+                f"{_percent_up(self.violation_bound)} ({self.n_violations} of {self.n_samples} "
                 f"draws violated)")
 
 
@@ -182,8 +191,12 @@ def certify_violations(violations, n: Optional[int] = None, beta: float = 1e-6,
     The draws must be i.i.d., and must not have been used to pick the property.
     To certify K properties jointly at level ``beta``, pass ``beta / K`` to each.
     """
+    _check_tau(tau)
     if n is None:
-        g = np.asarray(violations).reshape(-1)
+        g = np.asarray(violations)
+        if g.ndim != 1:
+            raise ValueError(f"violations must be a vector with one entry per draw, got shape "
+                             f"{g.shape}; certify each property on its own")
         if not np.all((g == 0) | (g == 1)):
             raise ValueError("violations must be a 0/1 vector; pass n with a count")
         violations, n = int(np.count_nonzero(g)), g.size
@@ -240,7 +253,9 @@ class ClopperPearsonConfig:
         beta: Failure probability of the certificate. Default ``1e-6``.
         tau: Tolerated violation rate. Default ``0.05``.
         batch_size: Inference batch size. Default ``100``.
-        seed: Seed for the draws; NumPy's global state is never touched.
+        seed: Seed for the draws; NumPy's global state is never touched. Running
+            again with new seeds until a certificate appears weakens it: for up to
+            ``R`` attempts, use ``beta / R``.
         check_oracle: Evaluate a few draws again one at a time and raise if a
             decision changes. The counts are binomial only when each outcome
             depends on its own draw alone. Default ``True``.
@@ -300,6 +315,26 @@ def _resolve(cls, config, kwargs):
     return config
 
 
+def _stream(seed, stream: int) -> np.random.Generator:
+    return np.random.default_rng(None if seed is None else [seed, stream])
+
+
+@contextmanager
+def _as_callable(model):
+    """NumPy view of a model. An ``nn.Module`` is evaluated in eval mode, and every
+    submodule gets its previous mode back."""
+    if not isinstance(model, nn.Module):
+        yield model
+        return
+    modes = [(m, m.training) for m in model.modules()]
+    model.eval()
+    try:
+        yield _module_as_numpy_callable(model)
+    finally:
+        for m, training in modes:
+            m.training = training
+
+
 def _uniform(box: Box) -> Sampler:
     lb, ub = box.lb.reshape(-1), box.ub.reshape(-1)
     return lambda n, rng: rng.uniform(lb, ub, size=(n, lb.size)).astype(np.float32)
@@ -314,7 +349,8 @@ def _unsafe_indicator(spec) -> Callable[[np.ndarray], np.ndarray]:
     groups = _parse_property_groups(spec)
 
     def inside(hs: HalfSpace, y):
-        return np.all(y @ hs.G.T <= hs.g.reshape(1, -1), axis=1)
+        # NaN compares false, so an undefined output counts as inside
+        return ~np.any(y @ hs.G.T > hs.g.reshape(1, -1), axis=1)
 
     return lambda y: np.all([np.any([inside(h, y) for h in g], axis=0) for g in groups], axis=0)
 
@@ -324,7 +360,10 @@ def _as_flags(violates, y):
     if g.shape != (y.shape[0],):
         raise ValueError(f"the specification must return one value per draw, "
                          f"got shape {g.shape} for {y.shape[0]} draws")
-    return g.astype(bool)
+    g = g.astype(bool)
+    if np.issubdtype(y.dtype, np.floating):
+        g |= np.isnan(y).any(axis=1)               # an undefined output is a violation
+    return g
 
 
 def _count(model_fn, violates, x, config):
@@ -338,10 +377,12 @@ def _count(model_fn, violates, x, config):
 
 
 def _verify(model, inputs, spec, config, bound) -> ViolationCertificate:
-    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
     sampler = _uniform(inputs) if isinstance(inputs, Box) else inputs
-    x = np.asarray(sampler(config.n_samples, np.random.default_rng(config.seed)))
-    g = _count(model_fn, _unsafe_indicator(spec), x, config)
+    x = np.asarray(sampler(config.n_samples, _stream(config.seed, _VERIFY_STREAM)))
+    if x.shape[:1] != (config.n_samples,):
+        raise ValueError(f"the sampler must return {config.n_samples} draws, got shape {x.shape}")
+    with _as_callable(model) as model_fn:
+        g = _count(model_fn, _unsafe_indicator(spec), x, config)
     k = int(g.sum())
     return ViolationCertificate(k, config.n_samples, config.beta, config.tau,
                                 bound(k, config.n_samples, config.beta),
@@ -358,7 +399,8 @@ def clopper_pearson_verify(
     """Bound the probability that a random input violates a specification.
 
     Args:
-        model: A numpy callable ``y = model(x)`` on batches, or an ``nn.Module``.
+        model: A numpy callable ``y = model(x)`` on batches, or an ``nn.Module``,
+            which is evaluated in eval mode. NaN outputs count as violations.
         inputs: A :class:`Box` (sampled uniformly) or a sampler
             ``sampler(n, rng) -> (n, ...)`` for any other input distribution.
         spec: The unsafe region, as for :func:`verify_specification` (a
@@ -410,20 +452,19 @@ def clopper_pearson_reach(
     config = _resolve(ClopperPearsonReachConfig, config, kwargs)
     if not isinstance(input_box, Box):
         raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
-    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
-    sampler, rng = _uniform(input_box), np.random.default_rng(config.seed)
+    sampler, n = _uniform(input_box), config.n_samples
 
-    if config.candidate is not None:
-        lb, ub = config.candidate.lb.reshape(-1), config.candidate.ub.reshape(-1)
-    else:
-        y = _batched_inference(model_fn, sampler(config.training_samples, rng), config.batch_size)
-        lb, ub = y.min(axis=0).astype(np.float64), y.max(axis=0).astype(np.float64)
-        pad = config.margin * (ub - lb)
-        lb, ub = lb - pad, ub + pad
-
-    n = config.n_samples
-    outside = _count(model_fn, lambda y: np.any((y < lb) | (y > ub), axis=1),
-                     sampler(n, rng), config)
+    with _as_callable(model) as model_fn:
+        if config.candidate is not None:
+            lb, ub = config.candidate.lb.reshape(-1), config.candidate.ub.reshape(-1)
+        else:
+            x = sampler(config.training_samples, _stream(config.seed, _TRAINING_STREAM))
+            y = _batched_inference(model_fn, x, config.batch_size)
+            lb, ub = y.min(axis=0).astype(np.float64), y.max(axis=0).astype(np.float64)
+            pad = config.margin * (ub - lb)
+            lb, ub = lb - pad, ub + pad
+        outside = _count(model_fn, lambda y: ~np.all((y >= lb) & (y <= ub), axis=1),
+                         sampler(n, _stream(config.seed, _CERTIFICATION_STREAM)), config)
     k = int(outside.sum())
     if k == n:
         raise ValueError("every certification output lies outside the candidate box, so there "

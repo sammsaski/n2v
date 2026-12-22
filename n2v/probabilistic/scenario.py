@@ -38,17 +38,20 @@ from scipy.stats import beta as _beta_dist
 from n2v.probabilistic.clopper_pearson import (
     _BATCH_DEPENDENT,
     _ORACLE_CHECK_DRAWS,
+    _SCENARIO_STREAM,
     ClopperPearsonConfig,
     Sampler,
     ViolationCertificate,
+    _as_callable,
     _check_counts,
     _max_violations,
     _min_samples,
     _resolve,
+    _stream,
     _uniform,
     _verify,
 )
-from n2v.probabilistic.conformal_reach import _batched_inference, _module_as_numpy_callable
+from n2v.probabilistic.conformal_reach import _batched_inference
 from n2v.sets.box import Box
 from n2v.sets.probabilistic_box import ProbabilisticBox
 
@@ -168,18 +171,23 @@ def scenario_reach(
         A :class:`ProbabilisticBox` with ``m = N`` and ``ell = N - k``.
 
     Raises:
-        ValueError: If every sample supports the box, so nothing is certified.
+        ValueError: If every sample supports the box, so nothing is certified, or if an
+            output is not finite.
     """
     config = _resolve(ScenarioReachConfig, config, kwargs)
     if not isinstance(input_box, Box):
         raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
     n = config.n_samples
-    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
-    x = _uniform(input_box)(n, np.random.default_rng(config.seed))
-    y = _batched_inference(model_fn, x, config.batch_size)
+    x = _uniform(input_box)(n, _stream(config.seed, _SCENARIO_STREAM))
+    with _as_callable(model) as model_fn:
+        y = _batched_inference(model_fn, x, config.batch_size)
+        if config.check_oracle:
+            again = _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1)
+    if not np.all(np.isfinite(y)):
+        raise ValueError("the model returned NaN or infinite outputs, so no box contains them; "
+                         "use scenario_verify, which counts NaN as a violation")
     if config.check_oracle:
         head = y[:_ORACLE_CHECK_DRAWS]
-        again = _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1)
         # rounding differs a little between batch sizes, which is harmless here
         if not np.allclose(again, head, rtol=1e-3, atol=1e-5 + 1e-3 * np.abs(head).max()):
             raise RuntimeError(_BATCH_DEPENDENT)
