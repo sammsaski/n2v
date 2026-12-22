@@ -5,7 +5,7 @@ import pytest
 
 from n2v.nn import GraphNeuralNetwork
 from n2v.sets import GraphStar
-from n2v.utils import load_gnn_mat, GCNLayerSpec, SAGELayerSpec, GINELayerSpec
+from n2v.utils import load_gnn_mat, GCNLayerSpec, SAGELayerSpec, GINELayerSpec, GlobalAddPoolSpec
 from tests.fixtures.gnn import checkpoint
 
 
@@ -22,6 +22,16 @@ def test_rejects_mixed_layer_types():
             [GCNLayerSpec(np.eye(2), None), SAGELayerSpec(np.eye(2), np.eye(2), None)],
             adjacency=np.eye(3),
         )
+
+
+def test_refuses_a_layer_that_passes_no_messages():
+    """Soundness test: a pool layer reads every node, so the k-hop subgraph
+    of a target node does not hold the output of a network of pool layers,
+    and reach_subgraph of such a network gives bounds that miss it. The
+    constructor refuses a layer that is no GCNLayerSpec, SAGELayerSpec or
+    GINELayerSpec."""
+    with pytest.raises(TypeError, match="GlobalAddPoolSpec"):
+        GraphNeuralNetwork([GlobalAddPoolSpec()], adjacency=np.eye(3), relu_layers=[False])
 
 
 def test_requires_graph_structure():

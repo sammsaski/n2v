@@ -212,6 +212,9 @@ class GraphNeuralNetwork:
         kinds = {type(l).__name__ for l in layers}
         if len(kinds) != 1:
             raise ValueError(f"All layers must be the same type, got {sorted(kinds)}")
+        if not isinstance(layers[0], (GCNLayerSpec, SAGELayerSpec, GINELayerSpec)):
+            raise TypeError(f"the layers of a GraphNeuralNetwork are GCNLayerSpec, SAGELayerSpec "
+                            f"or GINELayerSpec, got {type(layers[0]).__name__}")
 
         self.layers = list(layers)
         self.layer_kind = next(iter(kinds))
