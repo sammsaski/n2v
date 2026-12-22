@@ -6,7 +6,8 @@ checkpoint can be verified with both tools.  To verify a PyTorch Geometric
 model directly, use `n2v.nn.GraphNeuralNetwork.from_pyg` instead.
 
 **File schema.**  All weights are stored in NNV orientation, `(F_in, F_out)` (the transpose
-of `torch.nn.Linear.weight`); biases are `(F_out, 1)` and optional.
+of `torch.nn.Linear.weight`); biases are `(F_out, 1)`, and a layer whose
+bias field is missing or empty has none.
 Layers are numbered from 1 and applied in index order.
 
 `model_type` (string) selects the layer family:
@@ -192,7 +193,9 @@ def _opt_bias(block, name: str, out_dim: int) -> Optional[np.ndarray]:
     if name not in (block.dtype.names or []):
         return None
     raw = np.asarray(block[name], dtype=np.float64).reshape(-1)
-    return raw if raw.size == out_dim else None
+    if raw.size not in (0, out_dim):
+        raise ValueError(f"{name} has size {raw.size} for a layer of {out_dim} outputs")
+    return raw if raw.size else None
 
 
 # ============================================================ per-type parsers
@@ -267,7 +270,8 @@ def _edge_index_from_mat(raw) -> np.ndarray:
 def load_gnn_mat(path) -> GNNModel:
     """Load a GNN .mat checkpoint (schema in the module docstring).
 
-    Dispatches on `model_type`; raises NotImplementedError for other types.
+    Dispatches on `model_type`; raises NotImplementedError for other types,
+    and ValueError for a bias whose size differs from the width of its layer.
     """
     path = Path(path)
     if not path.exists():

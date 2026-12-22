@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from scipy.io import savemat
 
 from n2v.nn import GraphNeuralNetwork
 from n2v.sets import GraphStar
@@ -32,6 +33,16 @@ def test_refuses_a_layer_that_passes_no_messages():
     GINELayerSpec."""
     with pytest.raises(TypeError, match="GlobalAddPoolSpec"):
         GraphNeuralNetwork([GlobalAddPoolSpec()], adjacency=np.eye(3), relu_layers=[False])
+
+
+def test_from_mat_refuses_a_bias_of_another_size(tmp_path):
+    """Soundness test: a bias whose size differs from the width of its layer
+    was dropped, and the network was read without it."""
+    path = tmp_path / "gcn.mat"
+    layer = {"Weights": np.eye(2), "Bias": np.ones((3, 1))}
+    savemat(str(path), {"model_type": "gcn", "ANorm_g": np.eye(3), "best_params": {"mult1": layer}})
+    with pytest.raises(ValueError, match="Bias has size 3 for a layer of 2 outputs"):
+        GraphNeuralNetwork.from_mat(path)
 
 
 def test_requires_graph_structure():

@@ -132,7 +132,8 @@ def convert_pyg(
         edge_index: (2, m) 0-indexed edge list (tensor or array), PyG convention
             (row 0 = source, row 1 = target).
         num_nodes: Number of nodes N.
-        edge_attr: (m, E_in) edge features; required for GINEConv.
+        edge_attr: (m, E_in) edge features, required for GINEConv. GCNConv
+            and SAGEConv layers take none.
         edge_weight: Optional (m,) edge weights for GCNConv. SAGEConv and
             GINEConv layers take none.
 
@@ -149,6 +150,8 @@ def convert_pyg(
     kind = type(convs[0]).__name__
     if edge_weight is not None and kind != "GCNConv":
         raise ValueError(f"{kind} layers take no edge weights, pass edge_weight=None")
+    if edge_attr is not None and kind != "GINEConv":
+        raise ValueError(f"{kind} layers take no edge features, pass edge_attr=None")
 
     if kind == "GCNConv":
         settings = {(c.improved, c.add_self_loops, c.normalize) for c in convs}

@@ -131,6 +131,14 @@ def test_extract_subgraph_random_coupled_constraints_sound():
             assert np.all(slb[li] <= full_lb[gi] + 1e-6)
 
 
+def test_extract_subgraph_refuses_a_boolean_mask():
+    """Soundness test: a boolean mask was read as the node indices 0 and 1,
+    and the result held other nodes than the mask selects."""
+    gs = GraphStar.from_bounds(np.zeros((4, 2)), np.ones((4, 2)))
+    with pytest.raises(TypeError, match="np.flatnonzero"):
+        gs.extract_subgraph(np.array([True, False, True, False]))
+
+
 def test_edge_khop_num_nodes_allows_trailing_isolated_nodes():
     edge_index = np.array([[0, 1], [1, 0]])
     with pytest.raises(ValueError):

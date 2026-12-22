@@ -314,7 +314,8 @@ class GraphNeuralNetwork:
                 indices from 0, the source nodes in row 0 and the target
                 nodes in row 1.
             num_nodes: The number of nodes.
-            edge_attr: The edge features (m, E_in), for GINEConv layers.
+            edge_attr: The edge features (m, E_in) of GINEConv layers, or
+                None. GCNConv and SAGEConv layers take none.
             edge_weight: The edge weights (m,) of GCNConv layers, or None.
                 SAGEConv and GINEConv layers take none.
             relu_hidden: Whether the model applies a ReLU after every layer
@@ -589,12 +590,17 @@ class GraphNeuralNetwork:
         Raises:
             TypeError: A bound cannot be read as numbers.
             ValueError: The input bounds are not two finite matrices of one
-                shape with lower bounds below upper bounds, or the options of
+                shape with lower bounds below upper bounds, the output bounds
+                are not of the shape (num_nodes, F_out), or the options of
                 the reach are refused (`reach`).
             UnsupportedError: A layer has no rule for the method.
         """
         started = time.perf_counter()
         input_set = GraphStar.from_bounds(input_lb, input_ub, adjacency=self.adjacency)
+        shape = (input_set.num_nodes, _features_out(self.layers[-1]))
+        for name, bound in (("output_lb", output_lb), ("output_ub", output_ub)):
+            if np.shape(bound) != shape:
+                raise ValueError(f"{name} must have the shape {shape} of the output, got {np.shape(bound)}")
         stages = []
 
         began = time.perf_counter()
@@ -661,13 +667,18 @@ class GraphNeuralNetwork:
 
         Raises:
             TypeError: The input set is no GraphStar.
-            ValueError, UnsupportedError: As in `reach`.
+            ValueError: The input set is over another number of nodes than
+                the adjacency matrix, or as in `reach`.
+            UnsupportedError: As in `reach`.
         """
         if not isinstance(input_set, GraphStar):
             raise TypeError(f"reach_subgraph takes a GraphStar, got {type(input_set).__name__}")
 
         k = self.num_layers                      # all layers are message-passing
         is_gine = self.layer_kind == "GINELayerSpec"
+        if not is_gine and input_set.num_nodes != self.adjacency.shape[0]:
+            raise ValueError(f"reach_subgraph needs an input set over the {self.adjacency.shape[0]} nodes "
+                             f"of the graph, got one over {input_set.num_nodes} nodes")
         results: List[SubgraphResult] = []
 
         for t in target_nodes:

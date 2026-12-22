@@ -56,9 +56,15 @@ def box_violation_halfspaces(
     Returns:
         The half-spaces over the N * F flat outputs, in the order of the
         nodes and of the features, the lower side first.
+
+    Raises:
+        ValueError: lb or ub is not of the shape (N, F).
     """
-    lb = np.asarray(lb, dtype=np.float64).reshape(N, F)
-    ub = np.asarray(ub, dtype=np.float64).reshape(N, F)
+    lb = np.asarray(lb, dtype=np.float64)
+    ub = np.asarray(ub, dtype=np.float64)
+    for name, bound in (("lb", lb), ("ub", ub)):
+        if bound.shape != (N, F):
+            raise ValueError(f"{name} must have the shape ({N}, {F}) of the output, got {bound.shape}")
     nodes = range(N) if target_nodes is None else target_nodes
     dim = N * F
 
@@ -143,7 +149,8 @@ def verify_node_bounds(
         point: both are answered 'UNSAT'.
 
     Raises:
-        ValueError: reach_sets is a bare empty list.
+        ValueError: reach_sets is a bare empty list, or lb or ub is not of
+            the shape (N, F).
     """
     if len(reach_sets) == 0:
         if isinstance(reach_sets, ReachResult):

@@ -51,6 +51,16 @@ def test_verify_node_bounds_target_subset():
     assert res == "UNSAT"
 
 
+def test_output_bounds_of_another_shape_are_refused():
+    """Soundness test: output bounds of another shape were reshaped to
+    (N, F), so bounds given transposed were read as another property."""
+    gs = _box_graph_star(np.zeros((3, 2)), np.ones((3, 2)))
+    lb, ub = np.full((3, 2), -0.5), np.full((3, 2), 1.5)
+    for bad_lb, bad_ub in ((lb.T, ub.T), (lb.ravel(), ub.ravel()), (lb, ub.T)):
+        with pytest.raises(ValueError, match=r"must have the shape \(3, 2\)"):
+            verify_node_bounds([gs], bad_lb, bad_ub)
+
+
 def test_verify_graph_output_rejects_non_graphstar():
     with pytest.raises(TypeError):
         verify_graph_output([object()], box_violation_halfspaces(1, 1, [[0.0]], [[1.0]]))

@@ -766,10 +766,13 @@ class GraphStar(ReachableSet):
             A GraphStar over the kept nodes, without edge data.
 
         Raises:
-            TypeError: sub_adjacency cannot be read as numbers.
+            TypeError: node_indices is a boolean mask, or sub_adjacency
+                cannot be read as numbers.
             ValueError: sub_adjacency holds NaN or an infinite entry, or it
                 does not have one row and one column per kept node.
         """
+        if np.asarray(node_indices).dtype == bool:
+            raise TypeError("node_indices is a boolean mask, pass np.flatnonzero(node_indices)")
         node_indices = np.asarray(node_indices, dtype=np.int64)
         sub_V = self.V[node_indices, :, :]
         radius = self.rounding_radius[node_indices]

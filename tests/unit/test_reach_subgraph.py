@@ -82,6 +82,17 @@ def test_subgraph_exact_for_gine_synthetic():
     assert all(r.n_sub_nodes < N for r in res)
 
 
+def test_refuses_an_input_set_over_another_number_of_nodes():
+    """Soundness test: for an input set over more nodes than the adjacency
+    matrix, reach_subgraph read the first rows of the set and answered, where
+    reach refuses."""
+    N, F = 8, 3
+    net = GraphNeuralNetwork([GCNLayerSpec(np.eye(F), None)], adjacency=_ring_adjacency(N))
+    gs = GraphStar.from_bounds(np.zeros((N + 2, F)), np.ones((N + 2, F)))
+    with pytest.raises(ValueError, match="over the 8 nodes"):
+        net.reach_subgraph(gs, [0])
+
+
 @pytest.mark.parametrize("case", ["gcn", "sage", "gine_pretrain"])
 def test_subgraph_exact_on_ieee118(case):
     path = checkpoint(case, "ieee118")

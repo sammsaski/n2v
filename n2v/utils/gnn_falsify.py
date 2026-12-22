@@ -75,6 +75,9 @@ def falsify_node_bounds(
         The Counterexample that check_witness accepted: the flat input and
         the flat output as `forward` computed it. None where the search found
         none, which proves nothing.
+
+    Raises:
+        ValueError: output_lb or output_ub is not of the shape of the output.
     """
     input_lb = np.asarray(input_lb, dtype=np.float64)
     input_ub = np.asarray(input_ub, dtype=np.float64)
@@ -94,8 +97,8 @@ def falsify_node_bounds(
 
     center = 0.5 * (input_lb + input_ub)
     Y = run(center)
-    output_lb = np.asarray(output_lb, dtype=np.float64).reshape(Y.shape)
-    output_ub = np.asarray(output_ub, dtype=np.float64).reshape(Y.shape)
+    output_lb = np.asarray(output_lb, dtype=np.float64)
+    output_ub = np.asarray(output_ub, dtype=np.float64)
     halfspaces = box_violation_halfspaces(Y.shape[0], Y.shape[1], output_lb, output_ub, target_nodes)
     if not halfspaces:
         return None       # an output box with no finite side cannot be left

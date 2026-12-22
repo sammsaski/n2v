@@ -84,6 +84,18 @@ def test_falsify_target_nodes_subset():
     assert np.any(net.evaluate(cx.x.reshape(lb.shape))[2] < spec_lb[2])
 
 
+def test_output_bounds_of_another_shape_are_refused():
+    """Soundness test: output bounds given transposed were reshaped, and the
+    search and verify answered for another property."""
+    net, rng = _toy_net(1)
+    base = rng.normal(size=(5, 3))
+    Yc = net.evaluate(base)
+    with pytest.raises(ValueError, match=r"must have the shape \(5, 3\)"):
+        falsify_node_bounds(net.evaluate, base, base, (Yc - 1.0).T, (Yc + 1.0).T)
+    with pytest.raises(ValueError, match=r"output_lb must have the shape \(5, 3\)"):
+        net.verify(base, base, (Yc - 1.0).T, (Yc + 1.0).T)
+
+
 # ================================================================ net.verify
 
 
