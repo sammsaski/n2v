@@ -186,7 +186,7 @@ The methods implemented in n2v are based upon or used in the following papers:
 
 To cite n2v, use the competition contribution paper below. It will be replaced by the tool paper of n2v once that paper is published.
 
-Samuel Sasaki, Ben Wooding, Hanchen David Wang, Anne M. Tumlin, Meiyi Ma, Taylor T. Johnson, "n2v: Neural Network Verification in Python (Competition Contribution)". In: Avni, G., Schilling, C. (eds) AI Verification. Springer, Cham, 2027, pp. 394-400. [https://doi.org/10.1007/978-3-032-32357-6_21]
+Samuel Sasaki, Ben Wooding, Hanchen David Wang, Anne M. Tumlin, Meiyi Ma, Taylor T. Johnson, "n2v: Neural Network Verification in Python (Competition Contribution)". In: Avni, G., Schilling, C. (eds) AI Verification. Springer, Cham, 2026, pp. 394-400. [https://doi.org/10.1007/978-3-032-32357-6_21]
 
 ```bibtex
 @InProceedings{10.1007/978-3-032-32357-6_21,
@@ -200,8 +200,8 @@ editor="Avni, Guy
 and Schilling, Christian",
 title="n2v: Neural Network Verification in Python (Competition Contribution)",
 booktitle="AI Verification",
-year="2027",
-publisher="Springer Nature Switzerland",
+year="2026",
+publisher="Springer",
 address="Cham",
 pages="394--400",
 isbn="978-3-032-32357-6"

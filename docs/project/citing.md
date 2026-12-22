@@ -14,8 +14,8 @@ editor="Avni, Guy
 and Schilling, Christian",
 title="n2v: Neural Network Verification in Python (Competition Contribution)",
 booktitle="AI Verification",
-year="2027",
-publisher="Springer Nature Switzerland",
+year="2026",
+publisher="Springer",
 address="Cham",
 pages="394--400",
 isbn="978-3-032-32357-6"
