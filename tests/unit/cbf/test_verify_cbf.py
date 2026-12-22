@@ -82,6 +82,37 @@ class TestKnownAnswers:
         assert r.conditions["containment"].verdict == "FALSIFIED"
 
 
+def ridge(a):
+    """h(x) = 0.5 - |a . x|, whose kink is not aligned with the axes."""
+    net = nn.Sequential(nn.Linear(2, 2), nn.ReLU(), nn.Linear(2, 1)).double()
+    with torch.no_grad():
+        net[0].weight.copy_(torch.tensor([a, [-a[0], -a[1]]], dtype=torch.float64))
+        net[0].bias.zero_()
+        net[2].weight.fill_(-1.0)
+        net[2].bias.fill_(0.5)
+    return net
+
+
+class TestObliqueKinks:
+    """Along x1 = x2 the gradient jumps between (1, -1) and (-1, 1).  Bounding
+    its components separately also allows (-1, -1), for which the condition is
+    false however small the box, so that alone can never prove these."""
+
+    def test_flow_along_the_kink(self):
+        flow = autonomous(lambda x: [1 - (x[0] - x[1]), 1 + (x[0] - x[1])], half=1)
+        r = verify_cbf(ridge([1.0, -1.0]), flow, conditions=["derivative"],
+                       max_boxes=20_000)
+        assert r.verdict == "VERIFIED", r.summary()
+
+    def test_with_the_best_input(self):
+        plant = ControlAffineSystem(lambda x: [1 + 0 * x[0], 1 + 0 * x[0]],
+                                    lambda x: [[-1.0], [1.0]],
+                                    lb=[-1, -1], ub=[1, 1], u_lb=[-1], u_ub=[1])
+        r = verify_cbf(ridge([1.0, -1.0]), plant, conditions=["derivative"],
+                       max_boxes=20_000)
+        assert r.verdict == "VERIFIED", r.summary()
+
+
 class TestInputs:
     # x' = (0, 0) + u, |u_i| <= 1: the best input always points inwards
     SYSTEM = ControlAffineSystem(

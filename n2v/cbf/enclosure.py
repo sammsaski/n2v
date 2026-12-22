@@ -14,7 +14,7 @@ every limit of nearby gradients from inside the box.
 
 import copy
 from dataclasses import dataclass
-from typing import Callable, List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -33,12 +33,15 @@ _CHUNK = 4_000_000
 
 @dataclass
 class Enclosure:
-    """Bounds over ``B`` boxes: values ``(B, m)`` and Jacobians ``(B, m, n)``."""
+    """Bounds over ``B`` boxes: values ``(B, m)``, Jacobians ``(B, m, n)`` and, if
+    ``k`` directions were given, derivatives along them ``(B, m, k)``."""
 
     value_lo: np.ndarray
     value_hi: np.ndarray
     jac_lo: np.ndarray
     jac_hi: np.ndarray
+    dir_lo: Optional[np.ndarray] = None
+    dir_hi: Optional[np.ndarray] = None
 
 
 def _sigmoid(x):
@@ -135,6 +138,86 @@ def _flatten(m: nn.Module) -> List[nn.Module]:
     return [m]
 
 
+class _Affine:
+    """Derivatives along fixed directions as ``c + G e +- R``, ``|e_i| <= 1``.
+
+    A piecewise-linear unit whose kink lies in the box has an unknown but single
+    slope, however many later units read it.  It gets one symbol ``e_i``, so that
+    those uses stay correlated.  The uncertainty of smooth units vanishes with
+    the box and goes to the independent radius ``R``.
+
+    Shapes: ``c, R: (B, m, k)`` and ``G: (B, m, k, symbols)``.
+    """
+
+    def __init__(self, V: np.ndarray) -> None:
+        self.c, self.R = V, np.zeros_like(V)
+        self.G = np.zeros(V.shape + (0,))
+
+    def size(self) -> np.ndarray:
+        return np.abs(self.c) + np.abs(self.G).sum(-1) + self.R
+
+    def linear(self, W: np.ndarray) -> None:
+        self.c, self.R = W @ self.c, np.abs(W) @ self.R
+        self.G = np.einsum("qp,bpkg->bqkg", W, self.G)
+
+    def scale(self, dlo, dhi, bound, kinks: bool) -> None:
+        """Multiply unit ``i`` by its slope in ``[dlo_i, dhi_i]``; ``bound`` is
+        another upper bound of the magnitude of the derivative before that."""
+        mid, rad = 0.5 * (dlo + dhi)[..., None], 0.5 * (dhi - dlo)[..., None]
+        err = rad * np.minimum(self.size(), bound)
+        self.c, self.R, self.G = mid * self.c, mid * self.R, mid[..., None] * self.G
+        self.R = np.abs(self.R)
+        if kinks:
+            self._append(err)
+        else:
+            self.R = self.R + err
+
+    def edges(self, mid, rad, half, shared, bound) -> None:
+        """Multiply by the edge slopes of a KAN layer, arrays ``(B, Q, P)``.
+
+        The slope of edge ``(q, p)`` is ``mid + e_p half +- rad``.  Its symbol
+        ``e_p`` says on which side of a knot the input ``p`` lies, so all ``Q``
+        edges leaving ``p`` have it in common.  ``shared (B, P)`` marks the
+        inputs that need one.
+        """
+        rest = np.abs(self.G).sum(-1) + self.R                 # |z - c|
+        size = np.minimum(np.abs(self.c) + rest, bound)
+        p = np.nonzero(shared.any(axis=0))[0]
+        # e_p half z_p = e_p half c_p, and the rest of z_p is at most |half| rest
+        new = half[:, :, p, None] * self.c[:, None, p]                 # (B, Q, p, k)
+        radius = np.abs(mid) @ self.R + rad @ size + np.abs(half) @ rest
+        self.G = np.concatenate([np.einsum("bqp,bpkg->bqkg", mid, self.G),
+                                 np.moveaxis(new, 2, 3)], axis=-1)
+        self.c, self.R = mid @ self.c, radius
+
+    def _append(self, err: np.ndarray) -> None:
+        """One new symbol per unit with a non-zero error somewhere."""
+        i = np.nonzero(err.any(axis=(0, 2)))[0]
+        new = np.zeros(err.shape + (len(i),))
+        new[:, i, :, np.arange(len(i))] = np.moveaxis(err[:, i], 1, 0)
+        self.G = np.concatenate([self.G, new], axis=-1)
+
+
+def _size(lo, hi) -> np.ndarray:
+    return np.maximum(np.abs(lo), np.abs(hi))
+
+
+def _edge_slopes(e: EdgeFunctions, a, b, dlo, dhi):
+    """``(mid, rad, half, shared)`` for :meth:`_Affine.edges`."""
+    mid, rad = 0.5 * (dlo + dhi), 0.5 * (dhi - dlo)
+    left, right, shared = e.slopes_at_knot(a, b)
+    if not shared.any():
+        return mid, rad, np.zeros_like(mid), shared
+    s, r = 0.5 * (left + right), 0.0
+    if e.base is not None:                       # silu' on top of the two slopes
+        lo, hi = _silu_derivative(a, b)
+        s = s + e.base * 0.5 * (lo + hi)[:, None]
+        r = np.abs(e.base) * 0.5 * (hi - lo)[:, None]
+    k = shared[:, None]
+    return (np.where(k, s, mid), np.where(k, r, rad),
+            np.where(k, 0.5 * (right - left), 0.0), shared)
+
+
 def _product(alo, ahi, jlo, jhi) -> Tuple[np.ndarray, np.ndarray]:
     """Element-wise interval product."""
     p = (alo * jlo, alo * jhi, ahi * jlo, ahi * jhi)
@@ -178,7 +261,7 @@ class NetworkEnclosure:
                         f"no value and gradient bounds for {type(m).__name__}; "
                         f"supported: Linear, ReLU, LeakyReLU, Tanh, Sigmoid, "
                         f"SiLU, Softplus, KANLinear")
-                step, sizes = ("act",) + act, None
+                step, sizes = ("act",) + act + (isinstance(m, (nn.ReLU, nn.LeakyReLU)),), None
             self._steps.append(step)
             if sizes is not None:
                 self.n_in = sizes[1] if self.n_in is None else self.n_in
@@ -186,7 +269,12 @@ class NetworkEnclosure:
                 widest = max(widest, sizes[0] * sizes[1])
         if self.n_in is None:
             raise ValueError("the network has no layer with weights")
-        self._batch = max(1, _CHUNK // (widest * self.n_in))
+        # entries per box: interval Jacobians, and symbols for up to a few directions
+        kinks = sum(len(prev[1]) if prev[0] == "linear" else prev[1].n_out
+                    for prev, step in zip(self._steps, self._steps[1:])
+                    if step[0] == "act" and step[3])
+        kinks += sum(st[1].n_in for st in self._steps if st[0] == "kan")
+        self._batch = max(1, _CHUNK // max(widest * self.n_in, 4 * kinks * int(widest ** 0.5 + 1)))
 
     # -------------------------------------------------------------- concrete
 
@@ -204,7 +292,8 @@ class NetworkEnclosure:
 
     # ---------------------------------------------------------------- bounds
 
-    def bounds(self, lo: np.ndarray, hi: np.ndarray, centred: bool = True) -> Enclosure:
+    def bounds(self, lo: np.ndarray, hi: np.ndarray, centred: bool = True,
+               directions: Optional[np.ndarray] = None) -> Enclosure:
         """
         Bound the network over the boxes ``[lo[i], hi[i]]``.
 
@@ -212,21 +301,40 @@ class NetworkEnclosure:
             lo, hi: Arrays ``(B, n)``.
             centred: Intersect the interval bounds with the mean-value form after
                 every layer. Turning it off is only useful for comparison.
+            directions: Array ``(B, n, k)`` of fixed vectors per box. Also bounds
+                the derivatives ``J(x) v`` along them, which is tighter than
+                multiplying the bounds of ``J`` by ``v``. At a kink the
+                components of the gradient jump together, and only this form
+                sees it.
         """
         lo, hi = np.atleast_2d(np.asarray(lo, float)), np.atleast_2d(np.asarray(hi, float))
         if lo.shape != hi.shape or lo.shape[1] != self.n_in:
             raise ValueError(f"expected boxes of shape (B, {self.n_in}), got {lo.shape}")
-        parts = [self._bounds(lo[i:i + self._batch], hi[i:i + self._batch], centred)
-                 for i in range(0, max(1, len(lo)), self._batch)]
-        return Enclosure(*(np.concatenate(p) for p in zip(*parts)))
+        V = None if directions is None else np.asarray(directions, float)
+        if V is not None and V.shape[:2] != lo.shape:
+            raise ValueError(f"directions must have shape (B, {self.n_in}, k), got {V.shape}")
+        parts = []
+        for i in range(0, max(1, len(lo)), self._batch):
+            j = slice(i, i + self._batch)
+            parts.append(self._bounds(lo[j], hi[j], centred, None if V is None else V[j]))
+        a, b, Jlo, Jhi = (np.concatenate(p) for p in zip(*parts))
+        n = self.n_in
+        return Enclosure(a, b, Jlo[..., :n], Jhi[..., :n],
+                         None if V is None else Jlo[..., n:],
+                         None if V is None else Jhi[..., n:])
 
-    def _bounds(self, lo, hi, centred):
+    def _bounds(self, lo, hi, centred, V):
         B, n = lo.shape
         c = 0.5 * (lo + hi)
         # radius as seen from the rounded centre
         r = np.maximum(hi - c, c - lo)
         a, b, z = lo, hi, c                       # interval and centre value
-        Jlo = Jhi = np.broadcast_to(np.eye(n), (B, n, n))
+        # derivatives along the unit vectors, then along the given directions
+        seed = np.broadcast_to(np.eye(n), (B, n, n))
+        if V is not None:
+            seed = np.concatenate([seed, V], axis=2)
+        Jlo = Jhi = seed
+        along = None if V is None else _Affine(V)
         for step in self._steps:
             if step[0] == "linear":
                 W, bias = step[1], step[2]
@@ -235,15 +343,22 @@ class NetworkEnclosure:
                 a, b = a @ P.T + b @ N.T + bias, b @ P.T + a @ N.T + bias
                 z = z @ W.T + bias
                 Jlo, Jhi = P @ Jlo + N @ Jhi, P @ Jhi + N @ Jlo
+                if along is not None:
+                    along.linear(W)
             elif step[0] == "act":
                 dlo, dhi = step[2](a, b)
                 z = step[1](z, z)[0]
                 a, b = step[1](a, b)
+                if along is not None:
+                    along.scale(dlo, dhi, _size(Jlo, Jhi)[..., n:], kinks=step[3])
                 Jlo, Jhi = _product(dlo[..., None], dhi[..., None], Jlo, Jhi)
                 size = np.maximum(np.abs(a), np.abs(b))
             else:
                 e = step[1]
                 dlo, dhi = e.derivative_range(a, b)                  # (B, Q, P)
+                if along is not None:
+                    along.edges(*_edge_slopes(e, a, b, dlo, dhi),
+                                bound=_size(Jlo, Jhi)[..., n:])
                 vlo, vhi = e.range(a, b)
                 size = np.maximum(np.abs(vlo), np.abs(vhi)).sum(-1)
                 a, b, z = vlo.sum(-1), vhi.sum(-1), e.forward(z)
@@ -252,9 +367,14 @@ class NetworkEnclosure:
                 Jlo, Jhi = Jlo.sum(2), Jhi.sum(2)
             pad = _ROUND * (1.0 + size)
             a, b = a - pad, b + pad
-            jpad = _ROUND * (1.0 + np.maximum(np.abs(Jlo), np.abs(Jhi)))
+            jpad = _ROUND * (1.0 + _size(Jlo, Jhi))
             Jlo, Jhi = Jlo - jpad, Jhi + jpad
+            if along is not None:
+                along.R = along.R + _ROUND * (1.0 + along.size())
+                r_ = along.size() - np.abs(along.c)
+                Jlo[..., n:] = np.maximum(Jlo[..., n:], along.c - r_)
+                Jhi[..., n:] = np.minimum(Jhi[..., n:], along.c + r_)
             if centred:
-                dev = (np.maximum(np.abs(Jlo), np.abs(Jhi)) * r[:, None]).sum(-1) + pad
+                dev = (_size(Jlo, Jhi)[..., :n] * r[:, None]).sum(-1) + pad
                 a, b = np.maximum(a, z - dev), np.minimum(b, z + dev)
         return a, b, Jlo, Jhi

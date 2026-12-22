@@ -375,6 +375,29 @@ class EdgeFunctions:
         a, b = self._reduce(self.pieces(lo, hi), len(lo), order=1)
         return (a[0], b[0]) if single else (a, b)
 
+    def slopes_at_knot(self, lo, hi) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Spline slopes on both sides of a knot, for degree-1 splines.
+
+        Returns ``(left, right, shared)`` of shapes ``(B, Q, P)`` twice and
+        ``(B, P)``.  ``shared`` marks the inputs whose interval contains exactly
+        one knot; the slopes are zero elsewhere, and everywhere for a smoother
+        spline, whose slope does not jump.
+        """
+        lo, hi = np.atleast_2d(lo), np.atleast_2d(hi)
+        left, right = np.zeros((2, len(lo), self.n_out, self.n_in))
+        shared = np.zeros(lo.shape, dtype=bool)
+        if self.degree == 1:
+            pc = self.pieces(lo, hi)
+            key = pc.box * self.n_in + pc.p      # sorted: pieces come in order
+            shared = (np.bincount(key, minlength=lo.size) == 2).reshape(lo.shape)
+            first = np.nonzero(shared[pc.box, pc.p]
+                               & np.concatenate([[True], key[1:] != key[:-1]]))[0]
+            for i, out in ((first, left), (first + 1, right)):
+                g = pc.cell[i]
+                s = np.where(g >= 0, self.poly[:, pc.p[i], np.maximum(g, 0), 1], 0.0)
+                out[pc.box[i], :, pc.p[i]] = s.T
+        return left, right, shared
+
     def relax(self, lo, hi) -> EdgeRelaxation:
         """Parallel linear relaxation at the chord slope of every edge.
 

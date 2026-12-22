@@ -324,17 +324,15 @@ class _Problem:
     def barrier(self, lo, hi):
         """``h`` and its gradient in the ``h >= 0 is safe`` convention."""
         e = self.h.bounds(lo, hi)
-        v = (e.value_lo[:, 0], e.value_hi[:, 0])
-        J = (e.jac_lo[:, 0], e.jac_hi[:, 0])
-        if self.sign < 0:
-            v, J = (-v[1], -v[0]), (-J[1], -J[0])
-        return Interval(*v), Interval(*J)
+        return self._oriented(e.value_lo[:, 0], e.value_hi[:, 0],
+                              e.jac_lo[:, 0], e.jac_hi[:, 0])
 
-    def _control(self, x, lo, hi):
+    def control(self, lo, hi):
+        """Interval of the controller output, one entry per input."""
         if isinstance(self.controller, NetworkEnclosure):
             e = self.controller.bounds(lo, hi)
             return [Interval(e.value_lo[:, j], e.value_hi[:, j]) for j in range(self.n_u)]
-        return self._user_control(x)
+        return self._user_control(Interval(lo.T, hi.T))
 
     def _user_control(self, x):
         u = self.controller(x)
@@ -342,30 +340,62 @@ class _Problem:
             raise ValueError(f"the controller returned {len(u)} inputs, g has {self.n_u}")
         return [u[j] for j in range(self.n_u)]
 
-    def control(self, lo, hi):
-        return self._control(Interval(lo.T, hi.T), lo, hi)
+    def slack(self, lo, hi):
+        """``h`` and a certified lower bound of ``dh/dt + alpha(h)`` on boxes.
 
-    def slack(self, h, J, lo, hi):
-        """Interval of ``dh/dt + alpha(h)``, with the best input if there is no
-        controller."""
+        The vector field is split into a fixed vector per box and a remainder.
+        The derivative along the fixed one is propagated as such; the remainder,
+        which vanishes with the box, is multiplied by the bounds of the gradient.
+        """
+        B = len(lo)
         x = Interval(lo.T, hi.T)
         f, G = self.system.drift(x), self.system.input_matrix(x)
-        if self.controller is not None:
-            u = self._control(x, lo, hi)
-            f = [fi + sum((_iv(gij) * uj for gij, uj in zip(row, u)), _iv(0.0))
-                 for fi, row in zip(f, G)]
-        total = _iv(np.zeros(len(lo)))
-        for i, fi in enumerate(f):
-            total = total + J[:, i] * _iv(fi)
-        if self.controller is None:
+
+        def closed(u):
+            return [_full(fi + sum((_iv(gij) * uj for gij, uj in zip(row, u)), _iv(0.0)), B)
+                    for fi, row in zip(f, G)]
+
+        if self.controller is not None or not self.n_u:
+            fields = [closed(self.control(lo, hi) if self.n_u else [])]
+        else:
+            # The best input at the centre is a valid choice for the whole box,
+            # and combining it with the drift keeps their correlation. The bound
+            # below, which optimises the input per gradient, covers the rest.
+            c = 0.5 * (lo + hi)
+            _, Jc = self.point(c)
+            v = np.einsum("bi,bij->bj", Jc, self._matrix(c))
+            u = np.where(v >= 0, self.system.u_ub, self.system.u_lb)
+            fields = [closed([u[:, j] for j in range(self.n_u)]),
+                      [_full(_iv(fi), B) for fi in f]]
+            fields += [[_full(_iv(row[j]), B) for row in G] for j in range(self.n_u)]
+        mid = np.stack([np.stack([_middle(c) for c in field], 1) for field in fields], 2)
+        e = self.h.bounds(lo, hi, directions=mid)
+        h, J = self._oriented(e.value_lo[:, 0], e.value_hi[:, 0],
+                              e.jac_lo[:, 0], e.jac_hi[:, 0])
+        along = self._oriented(None, None, e.dir_lo[:, 0], e.dir_hi[:, 0])[1]
+
+        total = []
+        for k, field in enumerate(fields):
+            t = along[:, k]
+            for i, c in enumerate(field):
+                t = t + J[:, i] * (c - mid[:, i, k])
+            total.append(t)
+        low = total[0].lo
+        if len(fields) > 1:
+            t = total[1]
             for j in range(self.n_u):
-                v = _iv(np.zeros(len(lo)))
-                for i, row in enumerate(G):
-                    v = v + J[:, i] * _iv(row[j])
-                total = total + self._best(v, self.system.u_lb[j], self.system.u_ub[j])
+                t = t + self._best(total[2 + j], self.system.u_lb[j], self.system.u_ub[j])
+            low = np.maximum(low, t.lo)
         if self.alpha is not None:
-            total = total + self._alpha(h)
-        return total
+            low = (Interval(low, low) + self._alpha(h)).lo
+        return h, low
+
+    def _oriented(self, vlo, vhi, Jlo, Jhi):
+        if self.sign < 0:
+            Jlo, Jhi = -Jhi, -Jlo
+            if vlo is not None:
+                vlo, vhi = -vhi, -vlo
+        return (None if vlo is None else Interval(vlo, vhi)), Interval(Jlo, Jhi)
 
     @staticmethod
     def _best(v, a, b):
@@ -393,14 +423,16 @@ class _Problem:
             return self.controller.value(X)
         return np.stack([np.broadcast_to(u, len(X)) for u in self._user_control(X.T)], 1)
 
+    def _matrix(self, X):
+        """``g`` at points, ``(B, n, m)``."""
+        return np.stack([np.stack([np.broadcast_to(v, len(X)) for v in row], 1)
+                         for row in self.system.input_matrix(X.T)], 1)
+
     def point_slack(self, X, h, J):
-        B = len(X)
-        F = np.stack([np.broadcast_to(v, B) for v in self.system.drift(X.T)], 1)
-        G = self.system.input_matrix(X.T)
+        F = np.stack([np.broadcast_to(v, len(X)) for v in self.system.drift(X.T)], 1)
         total = (J * F).sum(1)
         if self.n_u:
-            G = np.stack([np.stack([np.broadcast_to(v, B) for v in row], 1) for row in G], 1)
-            v = np.einsum("bi,bij->bj", J, G)
+            v = np.einsum("bi,bij->bj", J, self._matrix(X))
             if self.controller is not None:
                 total = total + (v * self.point_control(X)).sum(1)
             else:
@@ -418,6 +450,18 @@ class _Problem:
             step = (h - target)[:, None] * J / np.maximum((J ** 2).sum(1), 1e-300)[:, None]
             X[todo] = np.clip(X - step, lo, hi)[todo]
         return X
+
+
+def _full(x, B: int) -> Interval:
+    """A component of the vector field as an interval per box."""
+    x = _iv(x)
+    return Interval(np.broadcast_to(x.lo, B), np.broadcast_to(x.hi, B))
+
+
+def _middle(x: Interval) -> np.ndarray:
+    with np.errstate(invalid="ignore"):
+        m = 0.5 * (x.lo + x.hi)
+    return np.where(np.isfinite(m), m, 0.0)
 
 
 def _weight(J: Interval) -> np.ndarray:
@@ -453,18 +497,17 @@ def _region_search(prob, part, sign, budget, rng, strict):
 
 
 def _domain_search(prob, budget, rng, slack, violation, boundary=False):
-    """``slack >= 0`` on ``{h >= -band}``, or on ``{-band <= h <= 0}``."""
+    """``slack >= 0`` on ``{h >= -band}``, or on ``{-band <= h <= 0}``.
+
+    ``slack(lo, hi)`` returns the interval of ``h`` and a lower bound.
+    """
     def margin(lo, hi):
-        h, J = prob.barrier(lo, hi)
+        h, s = slack(lo, hi)
         skip = h.hi < -prob.band
         if boundary:
             skip |= h.lo > 0
-        m = np.full(len(lo), np.inf)
-        k = np.nonzero(~skip)[0]
-        if len(k):
-            s = slack(h[k], J[k], lo[k], hi[k])
-            m[k] = np.where(s >= 0, np.maximum(s, 5e-324), s)
-        return m, np.ones_like(lo)
+        s = np.where(s >= 0, np.maximum(s, 5e-324), s)       # equality is allowed
+        return np.where(skip, np.inf, s), np.ones_like(lo)
 
     def violated(X, lo, hi):
         if boundary:
@@ -595,15 +638,16 @@ def verify_cbf(
         elif c == "derivative":
             out[c] = _domain_search(
                 prob, budget, rng,
-                slack=lambda h_, J, lo, hi: prob.slack(h_, J, lo, hi).lo,
+                slack=prob.slack,
                 violation=lambda X, h_, J: -prob.point_slack(X, h_, J),
                 boundary=alpha is None)
         else:
             u_lb, u_ub = system.u_lb, system.u_ub
 
-            def slack(h_, J, lo, hi):
-                return np.min([np.minimum(_iv(u).lo - a, b - _iv(u).hi) + 0.0 * lo[:, 0]
-                               for u, a, b in zip(prob.control(lo, hi), u_lb, u_ub)], axis=0)
+            def slack(lo, hi):
+                return prob.barrier(lo, hi)[0], np.min(
+                    [np.minimum(_iv(u).lo - a, b - _iv(u).hi) + 0.0 * lo[:, 0]
+                     for u, a, b in zip(prob.control(lo, hi), u_lb, u_ub)], axis=0)
 
             def excess(X, h_, J):
                 u = prob.point_control(X)
