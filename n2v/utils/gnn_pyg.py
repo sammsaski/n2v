@@ -133,7 +133,8 @@ def convert_pyg(
             (row 0 = source, row 1 = target).
         num_nodes: Number of nodes N.
         edge_attr: (m, E_in) edge features; required for GINEConv.
-        edge_weight: Optional (m,) edge weights for GCNConv.
+        edge_weight: Optional (m,) edge weights for GCNConv. SAGEConv and
+            GINEConv layers take none.
 
     Returns:
         `(layers, graph)` where `graph` holds the keyword arguments for
@@ -146,6 +147,8 @@ def convert_pyg(
     if ei.ndim != 2 or ei.shape[0] != 2:
         raise ValueError(f"edge_index must have shape (2, m), got {ei.shape}")
     kind = type(convs[0]).__name__
+    if edge_weight is not None and kind != "GCNConv":
+        raise ValueError(f"{kind} layers take no edge weights, pass edge_weight=None")
 
     if kind == "GCNConv":
         settings = {(c.improved, c.add_self_loops, c.normalize) for c in convs}

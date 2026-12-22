@@ -172,6 +172,13 @@ def test_rejects_unsupported_configurations():
             edge_attr=np.zeros((EDGES.shape[1], EDGE_DIM)))
     with pytest.raises(ValueError):
         GraphNeuralNetwork.from_pyg(tnn.Linear(F, 2), EDGES, N)
+    weights = np.ones(EDGES.shape[1])
+    with pytest.raises(ValueError, match="edge_weight=None"):
+        GraphNeuralNetwork.from_pyg([SAGEConv(F, 2)], EDGES, N, edge_weight=weights)
+    with pytest.raises(ValueError, match="edge_weight=None"):
+        GraphNeuralNetwork.from_pyg(
+            [GINEConv(_mlp(F, 2), edge_dim=EDGE_DIM)], EDGES, N,
+            edge_attr=np.zeros((EDGES.shape[1], EDGE_DIM)), edge_weight=weights)
 
 
 class TanhSkipNet(tnn.Module):

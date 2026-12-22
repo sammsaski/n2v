@@ -313,6 +313,7 @@ class GraphNeuralNetwork:
             num_nodes: The number of nodes.
             edge_attr: The edge features (m, E_in), for GINEConv layers.
             edge_weight: The edge weights (m,) of GCNConv layers, or None.
+                SAGEConv and GINEConv layers take none.
             relu_hidden: Whether the model applies a ReLU after every layer
                 but the last.
             relu_output: Whether the model applies a ReLU after the last
@@ -329,7 +330,8 @@ class GraphNeuralNetwork:
 
         Raises:
             ImportError: torch_geometric is not installed.
-            ValueError, TypeError: convert_pyg refuses a layer or a setting.
+            ValueError, TypeError: convert_pyg refuses a layer, a setting or
+                an argument.
             UnsupportedError: The model holds a Dropout or a BatchNorm in
                 training mode, or its parameters do not share one floating
                 type.
