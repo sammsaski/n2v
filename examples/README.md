@@ -1,6 +1,6 @@
 # n2v examples
 
-Programs that run n2v from start to end. The quickstart and the four tutorial steps teach the tool in order, and three extended tutorials apply it to further cases. The other scripts each show one topic in more depth.
+Programs that run n2v from start to end. The quickstart and the four tutorial steps teach the tool in order, and four extended tutorials apply it to further cases. The other scripts each show one topic in more depth.
 
 ## How to run
 
@@ -26,13 +26,15 @@ The times below were measured on one machine with 4 threads. Each includes about
 | [`tutorial/extended_convolutional_network.py`](tutorial/extended_convolutional_network.py) | The specification of step 4 on a convolutional classifier, with an ImageStar as the input set. | 12 s |
 | [`tutorial/extended_acasxu_benchmark.py`](tutorial/extended_acasxu_benchmark.py) | Verify ACAS Xu instances given as an ONNX file and a VNN-LIB file. | 29 s |
 | [`tutorial/extended_probabilistic_reachability.py`](tutorial/extended_probabilistic_reachability.py) | Bound the outputs of a model with a stated coverage and confidence, and see what such a bound does not promise. | 14 s |
+| [`tutorial/extended_graph_neural_network.py`](tutorial/extended_graph_neural_network.py) | Verify the voltages that a graph neural network predicts for a power grid, with a GraphStar as the input set and the reach set of one node. | 7 s |
 | [`set_types/compare_set_types.py`](set_types/compare_set_types.py) | One small network run with Box, Zono, Star (exact and approximate), Hexatope and Octatope, with bounds, widths, number of sets and time in one table, and a check that every approximate result holds the exact one. | 9 s |
 | [`probabilistic/conformal_reach.py`](probabilistic/conformal_reach.py) | The conformal method on a model that n2v can only call. It shows reading the probabilistic box, a check of its coverage on fresh samples, and the same method through `n2v.reach` beside the exact and the approximate method. | 8 s |
 | [`probabilistic/surrogates_and_pca.py`](probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate of the conformal method, the number of training samples, and the PCA option on a network with 100 outputs. Draws one figure. | 31 s |
 | [`control/cruise_control.py`](control/cruise_control.py) | Verify an adaptive cruise control with an ONNX controller: a proof for 5 seconds of driving, also between the samples, a trajectory that breaks the safe distance when the cars start closer, and a figure of the reachable sets over time. | 19 s |
 | [`control/pendulum.py`](control/pendulum.py) | Verify a pendulum whose dynamics are a Python function, with an ONNX controller: a proof for one second at every time, a trajectory that leaves the safe range from a larger initial set, and a figure of the sets of both states. | 12 s |
 | [`settings/solver_and_parallel.py`](settings/solver_and_parallel.py) | Choose the LP solver for the process, a block, one run or one query, worker processes for the exact method, and threads for a bounds query. | 30 s |
-| [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method. Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
+| [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method, after [FairNNV](https://doi.org/10.1145/3677052.3698677) (Tumlin et al., 2024). Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
+| [`GNN/`](GNN/) | Two further scripts on graph neural networks. One loads a model of PyTorch Geometric and compares the approximate and the exact method. The other runs any checkpoint in the `.mat` format, with the reach set of single nodes. Its [README](GNN/README.md) gives how to run them. | see its README |
 
 The tutorial folder also holds the shared helpers of the steps (`tiny_network.py`, `plotting.py`, `mnist.py`), the trained MNIST classifiers and sample data, and two optional training scripts. Its [README](tutorial/README.md) lists them.
 
@@ -45,3 +47,4 @@ The tutorial folder also holds the shared helpers of the steps (`tiny_network.py
 5. `control/cruise_control.py`, then `control/pendulum.py`, for a network that steers a system.
 6. `settings/solver_and_parallel.py`, when runs get long.
 7. `FairN2V/`, a complete study on a real dataset.
+8. `GNN/`, after the extended tutorial on a graph neural network.

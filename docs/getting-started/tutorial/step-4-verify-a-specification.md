@@ -266,7 +266,7 @@ A tighter approximate stage is a third way to settle an `UNKNOWN`. An [`n2v.Reac
 
 ## Next
 
-This is the last step of the main tutorial. The [extended tutorials](../extended-tutorials/index.md) apply the same pipeline to further cases. [A convolutional network](../extended-tutorials/convolutional-network.md) verifies the specification of this step on a convolutional classifier, [An ACAS Xu benchmark instance](../extended-tutorials/acas-xu-benchmark.md) verifies a benchmark given as an ONNX file and a VNN-LIB file, and [Probabilistic reachability](../extended-tutorials/probabilistic-reachability.md) bounds the outputs of a model by sampling.
+This is the last step of the main tutorial. The [extended tutorials](../extended-tutorials/index.md) apply the same pipeline to further cases. [A convolutional network](../extended-tutorials/convolutional-network.md) verifies the specification of this step on a convolutional classifier, [An ACAS Xu benchmark instance](../extended-tutorials/acas-xu-benchmark.md) verifies a benchmark given as an ONNX file and a VNN-LIB file, [Probabilistic reachability](../extended-tutorials/probabilistic-reachability.md) bounds the outputs of a model by sampling, and [A graph neural network](../extended-tutorials/graph-neural-network.md) verifies a model that works on the nodes of a graph.
 
 Related pages:
 

@@ -407,9 +407,10 @@ def _own_subspace(A: np.ndarray, b: np.ndarray):
 
 
 def _not_measured(error: Exception) -> RuntimeError:
+    first = str(error).strip().partition("\n")[0]
     return RuntimeError(
         f"method='exact' could not list the corners of the star and measure their hull "
-        f"({str(error).strip().splitlines()[0]}); method='mc' estimates the volume by sampling")
+        f"({first}); method='mc' estimates the volume by sampling")
 
 
 def _corners(A: np.ndarray, b: np.ndarray) -> np.ndarray:

@@ -15,6 +15,7 @@ from n2v.sets.halfspace import HalfSpace
 from n2v.sets.hexatope import Hexatope
 from n2v.sets.octatope import Octatope
 from n2v.sets.probabilistic_box import ProbabilisticBox
+from n2v.sets.graph_star import GraphStar
 
 __all__ = [
     "ReachableSet",
@@ -27,4 +28,5 @@ __all__ = [
     "Hexatope",
     "Octatope",
     "ProbabilisticBox",
+    "GraphStar",
 ]
