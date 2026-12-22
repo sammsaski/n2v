@@ -33,7 +33,8 @@ class ImageStar(ReachableSet):
     A 4D Star set designed for image data, where V is stored as (H, W, C, nVar+1).
     This enables efficient spatial operations (convolution, pooling) without reshaping.
 
-    Representation:
+    Representation::
+
         x(h, w, c) = V[h, w, c, 0] + sum_{i=1}^{nVar} alpha_i * V[h, w, c, i]
         subject to: C * alpha <= d
                     predicate_lb <= alpha <= predicate_ub

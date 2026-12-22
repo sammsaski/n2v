@@ -21,18 +21,22 @@ def load_vnnlib(property_file: str) -> Dict:
         property_file: path of the property file
 
     Returns:
-        A dict. For a linear property of one network:
-            - 'pairs': one dict per input region with
-                - 'lb', 'ub': the ends of the input box, flat float64 arrays
-                - 'prop': the unsafe set of the region, a list of groups
-                  `{'Hg': HalfSpace}` or `{'Hg': [HalfSpace, ...]}`. An
-                  output is unsafe when it lies in every group, and it lies
-                  in a list when it lies in one of its HalfSpaces.
-            - 'lb', 'ub': the ends of the one region, or a list per region
-            - 'prop': the unsafe set, only when every region has the same
-            - 'assertions': the asserts as expression trees, when the
-              stored rows can accept a point that the text rejects (see
-              `n2v.utils.vnnlib2.evaluate_nonlinear`)
+        dict: For a linear property of one network:
+
+        - 'pairs': one dict per input region with
+
+          - 'lb', 'ub': the ends of the input box, flat float64 arrays
+          - 'prop': the unsafe set of the region, a list of groups
+            `{'Hg': HalfSpace}` or `{'Hg': [HalfSpace, ...]}`. An
+            output is unsafe when it lies in every group, and it lies
+            in a list when it lies in one of its HalfSpaces.
+
+        - 'lb', 'ub': the ends of the one region, or a list per region
+        - 'prop': the unsafe set, only when every region has the same
+        - 'assertions': the asserts as expression trees, when the
+          stored rows can accept a point that the text rejects (see
+          `n2v.utils.vnnlib2.evaluate_nonlinear`)
+
         A property outside the linear form has 'format' equal to
         'nonlinear' and is stated by its 'assertions'. A property over
         several networks has 'format' equal to 'relational'.

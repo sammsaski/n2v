@@ -31,8 +31,10 @@ class Octatope(ReachableSet):
     """
     Octatope class.
 
-    An Octatope is defined by:
+    An Octatope is defined by::
+
         O = {c + G x | x satisfies the rows of utvpi}
+
     where c is the center, G = [g1, g2, ..., gp] are generators, and every
     row of utvpi is ai x_i + aj x_j <= b with ai and aj in {-1, 0, 1}.
 
@@ -193,7 +195,7 @@ class Octatope(ReachableSet):
         cut set that the certified LP layer gives
         (n2v.sets._constraints.cut_system), which is larger than the cut
         set. An Octatope with a rounding radius r is cut by
-        H y <= g + |H| r.
+        `H y <= g + |H| r`.
 
         Args:
             H: Half-space matrix, (rows, dim), or one row of dim entries

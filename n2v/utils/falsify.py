@@ -620,6 +620,7 @@ def falsify(
             'input_type': the bounds are rounded to the model's number type
             first, which is how the VNN-COMP 2026 checker compares them.
         **kwargs: The options of the attacks. An attack reads its own:
+
             'random':
                 - n_samples (int): Number of samples (default: 500)
             'pgd' and 'apgd':

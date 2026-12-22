@@ -290,7 +290,7 @@ def set_lp_solver(solver: str) -> None:
 
 def get_config() -> dict:
     """The five settings as a dictionary. It is a copy: changing it changes
-    no setting. config_context(**get_config()) sets them again."""
+    no setting. `config_context(**get_config())` sets them again."""
     return dict(_settings)
 
 

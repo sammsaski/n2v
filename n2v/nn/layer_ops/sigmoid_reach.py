@@ -30,7 +30,7 @@ from n2v.utils.ns_certificate import _mul_dir, _widen_relative
 def sigmoid(x: np.ndarray) -> np.ndarray:
     """The logistic function 1 / (1 + exp(-x)) in float64, entry by entry.
 
-    Only exp(-|x|) is evaluated, which cannot overflow, so no input raises
+    Only `exp(-|x|)` is evaluated, which cannot overflow, so no input raises
     a float warning: +inf gives 1 and -inf gives 0. Below about -745 the
     value underflows to 0, without a warning.
     """

@@ -31,8 +31,10 @@ class Hexatope(ReachableSet):
     """
     Hexatope class.
 
-    A Hexatope is defined by:
+    A Hexatope is defined by::
+
         H = {c + G x | x satisfies the rows of dcs}
+
     where c is the center, G = [g1, g2, ..., gp] are generators, and every
     row of dcs is x_i - x_j <= b, x_i <= b or -x_i <= b.
 
@@ -192,7 +194,7 @@ class Hexatope(ReachableSet):
         other row is no difference row: the result is then the tightest
         Hexatope around the cut set that the certified LP layer gives
         (n2v.sets._constraints.cut_system), which is larger than the cut
-        set. A Hexatope with a rounding radius r is cut by H y <= g + |H| r.
+        set. A Hexatope with a rounding radius r is cut by `H y <= g + |H| r`.
 
         Args:
             H: Half-space matrix, (rows, dim), or one row of dim entries

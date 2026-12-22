@@ -11,7 +11,7 @@ Hexatope and the Octatope splits each crossing neuron into an active and an
 inactive piece.
 
 The rounding radius: ReLU has slope at most 1, so ReLU(x + e) lies within
-|e| of ReLU(x) in every entry. Every rule decides the phases on the stored
+`|e|` of ReLU(x) in every entry. Every rule decides the phases on the stored
 set and returns sets that carry the rounding radius of their input, entry by
 entry, a zeroed entry included; the zonotope rule adds the rounding of its
 own arithmetic and keeps less in a zeroed entry (see `relu_zono_approx`). A
@@ -76,7 +76,7 @@ def relu_star_exact(
 
     The result is exact up to documented slivers: a neuron with one LP bound
     within the LP pad of 0 and the other outside it is kept in one star with
-    an extra predicate variable of width at most about 2e-7 * (1 + |bound|)
+    an extra predicate variable of width at most about `2e-7 * (1 + |bound|)`
     (`_step_relu`). The phases are decided on the stored star, from LP
     ranges moved outward by their pad. Every returned star carries the
     rounding radius of its input star, entry by entry; that holds the exact

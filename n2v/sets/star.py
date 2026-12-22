@@ -495,7 +495,7 @@ class Star(ReachableSet):
         The rows are written over the predicate variables,
         (H V) a <= g - H c, and rounded outward, so the result holds every
         point of the star that satisfies them. A star with a rounding radius
-        r is cut by H x <= g + |H| r: a point of the exact set that satisfies
+        r is cut by `H x <= g + |H| r`: a point of the exact set that satisfies
         the rows can sit r away from its stored point (n2v.sets._rounding).
         The outward rounding needs a bound on every predicate variable, so a
         star whose predicate box is not finite gets its proven finite box
@@ -668,7 +668,7 @@ class Star(ReachableSet):
         Each bound is the optimum of the entry over the predicate system, as
         the certified query of the LP layer returns it (lpsolver.lp_bounds):
         moved outward to the value that the solver's multipliers prove, where
-        they prove one, and then by the safety margin 1e-7 (1 + |value|). So
+        they prove one, and then by the safety margin `1e-7 (1 + |value|)`. So
         every point of the star lies inside the bounds, and a bound lies
         outside the exact range by about that margin. Where the interval
         estimate (estimate_bounds) is tighter, it is returned. Both sides

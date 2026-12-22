@@ -4,7 +4,7 @@ The reach rules of LeakyReLU.
 LeakyReLU(x) = x for x >= 0 and gamma x for x < 0, entry by entry, where
 gamma is the layer's negative_slope, any finite number. For gamma <= 1 the
 function is max(x, gamma x), convex; for gamma >= 1 it is min(x, gamma x),
-concave. It is max(1, |gamma|)-Lipschitz.
+concave. It is `max(1, |gamma|)`-Lipschitz.
 
 - leakyrelu_star_exact: the image of a Star or ImageStar, split at 0 in
   each neuron whose range crosses 0.
@@ -17,10 +17,10 @@ concave. It is max(1, |gamma|)-Lipschitz.
 
 An image set is processed as its flat view and returned as an image set of
 the same shape. Every star and zonotope that a rule returns carries a
-rounding radius: max(1, |gamma|) times the radius of its input, plus the
+rounding radius: `max(1, |gamma|)` times the radius of its input, plus the
 rounding of the rule's own products (the term of a diagonal affine map,
 n2v.sets._rounding). The phase of a neuron is decided on the stored set; the
-factor max(1, |gamma|) also covers an exact input across 0 from a decided
+factor `max(1, |gamma|)` also covers an exact input across 0 from a decided
 range.
 """
 
@@ -98,11 +98,11 @@ def leakyrelu_star_exact(
     is at least 0. In real arithmetic the union of the returned stars is the
     image. In floating point an LP range can end at 0 with a bound just past
     0. An end that is proven within the error of its proof of 0 is taken as
-    0, and what that can move an output, |1 - gamma| times that end, goes
+    0, and what that can move an output, `|1 - gamma|` times that end, goes
     into the rounding radius of the entry (`_step_leakyrelu`). Where an end
     within its LP pad of 0 has no proof, the neuron is kept in one star with
     a new variable over a band, and the result can then hold points within
-    |1 - gamma| times that end of the image. A piece is dropped only where
+    `|1 - gamma|` times that end of the image. A piece is dropped only where
     it is proven empty.
 
     Args:
@@ -129,7 +129,7 @@ def leakyrelu_star_exact(
     Sound in floating point: the rows of a split copy stored numbers, the
     products by gamma are rounded to nearest and their error goes into the
     rounding radius, and the radius of the input is carried times
-    max(1, |gamma|). Any other star without a finite predicate box, which
+    `max(1, |gamma|)`. Any other star without a finite predicate box, which
     only a direct call can hand over, is answered the same way; the radius
     is then infinite in a scaled entry that an unbounded variable enters.
     """
@@ -383,10 +383,12 @@ def leakyrelu_star_approx(
     0 (the LP range of the stored star moved outward by its LP pad, cut by
     the given bounds) becomes a new predicate variable y, its output, with
     three rows. With s = 1 for gamma <= 1 (convex) and s = -1 for gamma > 1
-    (concave):
+    (concave)::
+
       s (gamma x - y) <= 0
       s (x - y) <= 0
       s (y - a (x - l) - gamma l) <= 0
+
     where a is the slope (u - gamma l) / (u - l) of the secant through
     (l, gamma l) and (u, u), rounded up for s = 1 and down for s = -1. When
     the star has a predicate box, y is also bounded by the range of the
@@ -418,7 +420,7 @@ def leakyrelu_star_approx(
     their right-hand sides get the slack of `stored_row_slack` over the
     star's predicate box; the bounds of y are rounded outward; the products
     of the scaled entries go into the rounding radius, and the radius of
-    the input is carried times max(1, |gamma|).
+    the input is carried times `max(1, |gamma|)`.
     """
     gamma = _slope(layer)
     lp_solver = resolve_lp_solver(options.lp_solver)
@@ -659,7 +661,7 @@ def leakyrelu_zono_approx(layer, sets: List[Zono], node: NodeInputs, options: Ru
     with its ends rounded outward; the rounding of the products and of the
     sum A c + m of every crossing entry, also one whose A is 1, goes into
     the rounding radius, and the radius of the input is carried times
-    max(1, |gamma|).
+    `max(1, |gamma|)`.
     """
     gamma = _slope(layer)
 

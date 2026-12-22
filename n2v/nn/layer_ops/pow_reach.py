@@ -22,12 +22,14 @@ The rules, per entry with range [l, u]:
   * Star: one new predicate variable z per entry that varies, bounded by
     the range of x ** p over [l, u], and tied to the entry where x ** p has
     one curvature there:
+
       - convex (p even, or p odd with l >= 0): z lies above the tangent
         lines at l and u (a convex function lies above its tangents) and
         below the chord from (l, l ** p) to (u, u ** p);
       - concave (p odd with u <= 0): the mirror, tangents above and the
         chord below;
       - p odd with l < 0 < u: the box of z alone.
+
     An entry with no generator is the constant c, and its value is c ** p.
 
 Rounding. Every number of a result holds the real image in exact
@@ -38,16 +40,16 @@ and by the rounding of its stored coefficients and right-hand side
 (ns_certificate.stored_row_slack). A constant entry is the float64 value of
 c ** p with a rounding radius that covers that evaluation. Where the input
 carries a rounding radius r, an entry's radius is multiplied by an upper
-bound of the slope p |x| ** (p - 1) over the range widened by r.
+bound of the slope `p |x| ** (p - 1)` over the range widened by r.
 
 The accuracy of `**` is an assumption, the one place where this file trusts
 a library function: for a float64 number x and a whole number k that float64
 holds exactly, the float64 value v of x ** k, as numpy computes it for a
 float64 scalar, is within 2 units of roundoff (u = 2**-53) of x ** k
 relative to it where x ** k is at least 2**-1022 in size, and within 2**-1074
-of it below. The rules charge 4 gamma_3 |v| + 2**-1074 (about 12 u relative,
+of it below. The rules charge `4 gamma_3 |v| + 2**-1074` (about 12 u relative,
 six times the assumption), and for a slope k * x ** (k - 1), one more
-rounded product, 4 gamma_3 |v| + (k + 1) 2**-1074: the absolute part of a
+rounded product, `4 gamma_3 |v| + (k + 1) 2**-1074`: the absolute part of a
 subnormal power is multiplied by k. Measured on this machine against exact
 rationals (k from 2 to 1100, 10,120 bases at both signs, normal and
 subnormal results): the power within 0.99 u relative and 0.5 times 2**-1074

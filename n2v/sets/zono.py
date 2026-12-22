@@ -18,8 +18,10 @@ class Zono(ReachableSet):
     """
     Zonotope class.
 
-    A Zonotope is defined by:
+    A Zonotope is defined by::
+
         Z = {c + V*alpha | -1 <= alpha_i <= 1 for all i}
+
     where c is the center and V = [v1, v2, ..., vm] are generators.
 
     Attributes:
@@ -367,7 +369,7 @@ class Zono(ReachableSet):
         """
         The lower and the upper bound of every entry.
 
-        The bounds are c_i -+ sum_j |V_ij|, rounded outward and moved
+        The bounds are `c_i -+ sum_j |V_ij|`, rounded outward and moved
         outward by the rounding radius, so every point of the zonotope lies
         inside them, and every point of the exact set that the zonotope
         was computed for.

@@ -1318,7 +1318,8 @@ def solve_lp(
     """
     Solve linear programming problem.
 
-    Solves:
+    Solves::
+
         min/max f^T * x
         subject to:
             A * x <= b       (inequality constraints)
@@ -1334,6 +1335,7 @@ def solve_lp(
         lb: Lower bounds (n,) or (n, 1)
         ub: Upper bounds (n,) or (n, 1)
         lp_solver: Solver to use:
+
             - None: the solver set with n2v.set_lp_solver
             - 'highs': HiGHS, through highspy where installed
             - 'highs-ds': HiGHS dual simplex
@@ -1347,18 +1349,19 @@ def solve_lp(
 
     Returns:
         Tuple of (x, fval, status, info):
-            x: Optimal solution vector (or None)
-            fval: Optimal objective value (or None). The HiGHS routes
-                (highspy and scipy) return the more outward of the solver's
-                value and a proven bound built from the solver's multipliers
-                (see ``_outward_optimum``), where that bound exists; the
-                value then never lies inside the true optimum.
-            status: How the solve ended: one of the six strings of
-                LPStatus
-            info: Dictionary with solver information. With an optimum, under
-                ``'proven'`` whether ``fval`` is such a proven bound (never
-                on the CVXPY route). Under ``'detail'`` the reason of a
-                solve that gave no answer.
+
+        - x: Optimal solution vector (or None)
+        - fval: Optimal objective value (or None). The HiGHS routes
+          (highspy and scipy) return the more outward of the solver's
+          value and a proven bound built from the solver's multipliers
+          (see ``_outward_optimum``), where that bound exists; the
+          value then never lies inside the true optimum.
+        - status: How the solve ended: one of the six strings of
+          LPStatus
+        - info: Dictionary with solver information. With an optimum, under
+          ``'proven'`` whether ``fval`` is such a proven bound (never
+          on the CVXPY route). Under ``'detail'`` the reason of a
+          solve that gave no answer.
 
     Raises:
         UnsupportedError: the solver is not installed.

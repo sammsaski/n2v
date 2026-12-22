@@ -211,6 +211,7 @@ class NeuralNetwork:
                 ``Star``/``Zono``/``Box``/``Hexatope``/``Octatope``.
                 Probabilistic methods (``'flow_matching'``) require a ``Box``.
             method: Reachability method to use:
+
                 - ``'exact'`` (Star only): exact reachability with splitting.
                   A layer whose only rule is an over-approximation stops the
                   run before the first layer; `layer_methods` names the

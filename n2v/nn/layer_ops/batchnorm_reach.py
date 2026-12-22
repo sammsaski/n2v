@@ -329,7 +329,7 @@ def batchnorm_box_exact(
     Each end is the float64 image of the input end that gives it (the upper
     one where the scale is negative). The result is sound in floating point
     because each end is moved outward by a bound on the rounding of its
-    product and sum and by es |x| + et for the distance of the float64 scale
+    product and sum and by `es |x| + et` for the distance of the float64 scale
     and shift from the real ones; an end with only exact zero terms stays
     exact, and 0 times an infinite input end is 0.
 
