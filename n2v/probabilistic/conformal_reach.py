@@ -422,7 +422,7 @@ def _batched_inference(
     inputs: np.ndarray,
     batch_size: int,
 ) -> np.ndarray:
-    """Run model inference in batches. Flattens non-2D outputs.
+    """Run model inference in batches. Outputs are flattened to one row per input.
 
     Args:
         model: Numpy-callable model.
@@ -436,8 +436,9 @@ def _batched_inference(
     outputs = []
     for i in range(0, n, batch_size):
         batch = inputs[i:i + batch_size]
-        batch_output = model(batch)
-        if batch_output.ndim > 2:
-            batch_output = batch_output.reshape(batch_output.shape[0], -1)
-        outputs.append(batch_output)
+        batch_output = np.asarray(model(batch))
+        if len(batch) > 1 and batch_output.shape[:1] != (len(batch),):
+            raise ValueError(f"the model must return one output per input, got shape "
+                             f"{batch_output.shape} for {len(batch)} inputs")
+        outputs.append(batch_output.reshape(len(batch), -1))
     return np.vstack(outputs)

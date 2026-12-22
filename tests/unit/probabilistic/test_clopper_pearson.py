@@ -121,7 +121,7 @@ class TestCertificate:
 
     def test_guarantee_string(self):
         s = certify_violations(0, 1000, beta=1e-6, tau=.05).get_guarantee_string()
-        assert "0 of 1000" in s and "1.37%" in s
+        assert "0 of 1000" in s and "1.38%" in s
 
     def test_nested_specifications(self):
         """Theorem 3: k_strict - k_loose is the count for the gap."""

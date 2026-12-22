@@ -15,6 +15,18 @@ if TYPE_CHECKING:
     from n2v.sets.star import Star
 
 
+def _percent_up(p: float) -> str:
+    """Percentage that is never below ``p``, with at least two decimals."""
+    digits = 2 if p >= 1e-3 or p <= 0 else 1 - int(np.floor(np.log10(100 * p)))
+    return f"{np.ceil(100 * p * 10 ** digits - 1e-9) / 10 ** digits:.{digits}f}%"
+
+
+def _percent_down(p: float) -> str:
+    """Percentage that is never above ``p``, so that a guarantee is not overstated."""
+    up = _percent_up(1 - p)[:-1]
+    return f"{100 - float(up):.{len(up.split('.')[1])}f}%"
+
+
 class ProbabilisticBox(Box):
     """
     Hyper-rectangle with probabilistic coverage guarantee.
@@ -206,8 +218,8 @@ class ProbabilisticBox(Box):
             String describing the probabilistic guarantee
         """
         return (
-            f"With {self.confidence:.2%} confidence, "
-            f"at least {self.coverage:.2%} of outputs are contained in this set"
+            f"With {_percent_down(self.confidence)} confidence, "
+            f"at least {_percent_down(self.coverage)} of outputs are contained in this set"
         )
 
     @staticmethod
