@@ -146,10 +146,6 @@ class GNNModel:
         return len(self.X_test)
 
 
-# GCNModel kept as an alias so existing imports/annotations keep working.
-GCNModel = GNNModel
-
-
 # ============================================================ scipy helpers
 
 def _decode_model_type(raw) -> str:

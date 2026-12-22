@@ -20,7 +20,7 @@ from n2v.utils.model_preprocessing import strip_final_softmax
 # (which is what every existing caller in the tree does anyway).
 
 from n2v.utils.gnn_loader import (
-    load_gnn_mat, GNNModel, GCNModel,
+    load_gnn_mat, GNNModel,
     GCNLayerSpec, SAGELayerSpec, GINELayerSpec, GlobalAddPoolSpec, GlobalMeanPoolSpec, NormStats,
 )
 from n2v.utils.gnn_verify import (
@@ -41,7 +41,6 @@ __all__ = [
     "strip_final_softmax",
     "load_gnn_mat",
     "GNNModel",
-    "GCNModel",
     "GCNLayerSpec",
     "SAGELayerSpec",
     "GINELayerSpec",
