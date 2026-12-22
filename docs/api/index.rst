@@ -41,6 +41,12 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
 
       conformal_reach, ConformalReachConfig, ProbabilisticBox, flow_reach, FlowReachConfig, ProbabilisticSet
 
+   .. grid-item-card:: Control systems
+      :link: control-systems
+      :link-type: doc
+
+      n2v.nncs: NNCS, LinearODE, DLinearODE, and the results of a closed loop
+
    .. grid-item-card:: Settings
       :link: settings
       :link-type: doc
@@ -89,6 +95,7 @@ The pages of the reference section beside this one hold the tables that are read
    properties
    sets
    probabilistic
+   control-systems
    settings
    loading
    errors

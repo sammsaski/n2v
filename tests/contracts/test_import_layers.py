@@ -42,7 +42,7 @@ RANK = {
     "reachability": 7,
     "verification": 8,
     "nn": 8.5,
-    "refine": 9, "probabilistic": 9,
+    "refine": 9, "probabilistic": 9, "nncs": 9,
     "top": 10, "_api": 10,
     "cli": 11,
 }
@@ -86,6 +86,7 @@ MOVES = {
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path
     "n2v.nn.relational": "verification",
+    "n2v.nncs": "nncs",
     "n2v.refine": "refine",
     "n2v.probabilistic": "probabilistic",
     "n2v.probabilistic.flow.star_viz": "sets",   # -> sets/plot.py

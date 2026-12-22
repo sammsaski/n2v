@@ -12,6 +12,10 @@ The method `'approx'`: every layer runs a rule that returns the image of its inp
 
 The set $[l, u] = \{\, x : l \le x \le u \,\}$ of all points between a lower and an upper bound in every entry, the class [`n2v.Box`](#n2v.Box). Its bounds are read off directly. See [Set representations](../overview/set-representations.md).
 
+### Closed loop
+
+A plant and a controller that act on each other. The controller reads the output of the plant at every sample, and its answer is the control until the next one. See [Control systems](../overview/control-systems.md).
+
 ### Confidence
 
 The probability $\delta_2$, over the random samples of the conformal method, that a probabilistic box reaches its coverage. It depends only on the number of calibration samples, the rank of the threshold and the miscoverage level. See [Probabilistic reachability](../overview/probabilistic-reachability.md).
@@ -67,6 +71,10 @@ A set $\{\, c + V\alpha : C\alpha \le d \,\}$ whose rows on the variables $\alph
 ### Over-approximation
 
 A set $\hat{Y}$ that contains the set $Y$ it stands for, $\hat{Y} \supseteq Y$, and may hold more points. A sound method returns an over-approximation of the reachable set or the reachable set itself. See [Reachability, layer by layer](../overview/reachability.md).
+
+### Plant
+
+The system that a controller acts on, given by how its state changes over time under a control. n2v takes linear plants, [`n2v.nncs.LinearODE`](#n2v.nncs.LinearODE) in continuous and [`n2v.nncs.DLinearODE`](#n2v.nncs.DLinearODE) in discrete time. See [Control systems](../overview/control-systems.md).
 
 ### Predicate variable
 

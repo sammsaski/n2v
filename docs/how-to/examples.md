@@ -38,6 +38,7 @@ These scripts go deeper into one topic. They have no page of their own. The scri
 | [set_types/compare_set_types.py](https://github.com/sammsaski/n2v/blob/main/examples/set_types/compare_set_types.py) | One small network run with Box, Zono, Star (exact and approximate), Hexatope and Octatope, with output bounds, their widths, the number of sets and the time in one table, which rule ran at each ReLU layer, and a check that every approximate result holds the exact one. | [How to choose a set type and a method](reachability/choose-a-set-type-and-a-method.md), [How to check support before a run](reachability/check-support-before-a-run.md) | 9 s |
 | [probabilistic/conformal_reach.py](https://github.com/sammsaski/n2v/blob/main/examples/probabilistic/conformal_reach.py) | The conformal method on a model that n2v can only call. It shows reading the probabilistic box (bounds, coverage, confidence, membership, an affine map, what it refuses), a check of its coverage on fresh samples, and the same method through `n2v.reach` beside the exact and the approximate method. | [How to bound a black-box model](probabilistic/bound-a-black-box-model.md) | 8 s |
 | [probabilistic/surrogates_and_pca.py](https://github.com/sammsaski/n2v/blob/main/examples/probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate on the tiny network, with a figure of their boxes over the exact reachable set, the number of training samples, and the clipping block with and without PCA on a network with 100 outputs. Every box is checked on fresh samples. | [How to choose the surrogate and the sample sizes](probabilistic/choose-the-surrogate-and-the-sample-sizes.md) | 31 s |
+| [control/cruise_control.py](https://github.com/sammsaski/n2v/blob/main/examples/control/cruise_control.py) | Verify an adaptive cruise control with an ONNX controller: a proof for 5 seconds of driving, also between the samples, a trajectory that breaks the safe distance when the cars start closer, and a figure of the reachable sets over time. | [How to verify a closed loop](control-systems/verify-a-closed-loop.md), [How to handle a long run](control-systems/handle-a-long-run.md) | 19 s |
 | [settings/solver_and_parallel.py](https://github.com/sammsaski/n2v/blob/main/examples/settings/solver_and_parallel.py) | The three HiGHS methods timed on one exact run, naming a solver for the process, a block, one run or one query, a CVXPY solver, worker processes for the exact method, and threads for a bounds query over 100 outputs. | [How to choose an LP solver](performance/choose-an-lp-solver.md), [How to run in parallel](performance/run-in-parallel.md) | 30 s |
 | [FairN2V/](https://github.com/sammsaski/n2v/tree/main/examples/FairN2V) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method. Its README gives how to run it and its run time. | | see its README |
 
@@ -47,7 +48,8 @@ These scripts go deeper into one topic. They have no page of their own. The scri
 2. The tutorial, steps 1 to 4 in order, then the extended tutorials.
 3. `compare_set_types.py`, to see what each set type and method gives on the same network.
 4. `conformal_reach.py`, then `surrogates_and_pca.py`, for models that the sound methods do not reach.
-5. `solver_and_parallel.py`, when runs get long.
-6. `FairN2V/`, a complete study on a real dataset.
+5. `cruise_control.py`, for a network that steers a system.
+6. `solver_and_parallel.py`, when runs get long.
+7. `FairN2V/`, a complete study on a real dataset.
 
 For one specific task, the [how-to guides](index.md) give a short answer each. For the settings of every function, see [Settings](../reference/settings.md).
