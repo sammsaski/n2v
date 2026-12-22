@@ -15,12 +15,16 @@ from typing import Optional
 import torch
 from torch import nn
 
+from onnx2torch.node_converters.reduce import OnnxReduceStaticAxes
 from onnx2torch.node_converters.registry import _CONVERTER_REGISTRY, OperationDescription
+from onnx2torch.node_converters.reshape import OnnxReshape
 from onnx2torch.onnx_graph import OnnxGraph
 from onnx2torch.onnx_node import OnnxNode
 from onnx2torch.utils.common import (
+    OnnxMapping,
     OnnxToTorchModule,
     OperationConverterResult,
+    get_const_value,
     onnx_mapping_from_node,
 )
 
@@ -89,11 +93,60 @@ def _convert_slice(node: OnnxNode, graph: OnnxGraph) -> OperationConverterResult
     return OperationConverterResult(torch_module=OnnxSlice(), onnx_mapping=onnx_mapping_from_node(node))
 
 
-# The versions are the ones the vendored converters are registered for.
+def _constant_integers(name: str, graph: OnnxGraph) -> Optional[list]:
+    """The entries of a constant integer tensor, or None where the value is
+    computed by the graph."""
+    try:
+        return [int(v) for v in torch.as_tensor(get_const_value(name, graph)).reshape(-1)]
+    except KeyError:
+        return None
+
+
+def _convert_reshape(node: OnnxNode, graph: OnnxGraph) -> OperationConverterResult:
+    """Reshape, with allowzero=1 read where it changes nothing: the attribute
+    gives a 0 in the target shape another meaning, and a constant shape
+    without a 0 has the same meaning with and without it."""
+    if node.attributes.get('allowzero', 0) == 1:
+        shape = _constant_integers(node.input_values[1], graph)
+        if shape is None or 0 in shape:
+            raise NotImplementedError(
+                'Reshape with "allowzero=1" is only read with a constant shape without a 0; '
+                f'the shape here is {"computed" if shape is None else shape}')
+    return OperationConverterResult(torch_module=OnnxReshape(), onnx_mapping=onnx_mapping_from_node(node))
+
+
+def _convert_reduce_18(node: OnnxNode, graph: OnnxGraph) -> OperationConverterResult:
+    """The reductions of opset 18, whose axes are an input and not an
+    attribute. Constant axes give the module of the older versions."""
+    word = node.operation_type
+    axes = None
+    if len(node.input_values) > 1 and node.input_values[1]:
+        axes = _constant_integers(node.input_values[1], graph)
+        if axes is None:
+            raise NotImplementedError(f'{word} with axes that the graph computes is not implemented')
+    if not axes and node.attributes.get('noop_with_empty_axes', 0) == 1:
+        if word not in ('ReduceMax', 'ReduceMean', 'ReduceMin', 'ReduceProd'):
+            raise NotImplementedError(f'{word} with "noop_with_empty_axes=1" and no axes is not implemented')
+        module = nn.Identity()
+    else:
+        module = OnnxReduceStaticAxes(
+            operation_type=word, axes=axes or None, keepdims=node.attributes.get('keepdims', 1))
+    return OperationConverterResult(
+        torch_module=module,
+        onnx_mapping=OnnxMapping(inputs=(node.input_values[0],), outputs=node.output_values))
+
+
+# The versions of Flatten, Slice and Reshape are the ones the vendored
+# converters are registered for; the reductions of opset 18 have none there.
 _REPLACEMENTS = (
     ('Flatten', (1, 9, 11, 13), _convert_flatten),
     ('Slice', (10, 11, 13), _convert_slice),
-)
+    ('Reshape', (5, 13, 14), _convert_reshape),
+    ('ReduceMax', (18, 20), _convert_reduce_18),
+    ('ReduceMin', (18, 20), _convert_reduce_18),
+) + tuple((word, (18,), _convert_reduce_18) for word in (
+    'ReduceL1', 'ReduceL2', 'ReduceLogSum', 'ReduceLogSumExp', 'ReduceMean', 'ReduceProd',
+    'ReduceSumSquare'))
 
 
 def _register() -> None:

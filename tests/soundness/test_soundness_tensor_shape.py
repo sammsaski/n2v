@@ -46,8 +46,6 @@ Defects of today's library marked here:
   the batch axis, without ``input_shape``, is read as the tensor (1, dim).
 - GRAPH-8: a graph output that is directly one output of a Split comes back
   as a list holding lists.
-- LOAD-1: an opset-18 Reduce node other than ReduceSum (axes given as a second
-  input) cannot be loaded; the converter's ``TypeError`` comes out.
 - SHAPE-9: a reach changes the model it is
   given, because the shape pass runs vendored forwards that store what they
   resolve; marked here for a ReduceMean over every axis (the row names the
@@ -57,7 +55,7 @@ Every marked cell has passing neighbours built by the same builder, replayed
 by the same onnxruntime call and checked by the same oracle: negative axes,
 the same model with a batch axis, the same call with ``input_shape``, the
 (1, 6) model without ``input_shape``, the same graph with a Relu after the
-Split output, the attribute form of Reduce.
+Split output.
 
 Not here: the handlers' own cells (their files: ``test_soundness_softmax.py``,
 ``test_soundness_reduce.py``, ``test_soundness_concat.py``,
@@ -1271,28 +1269,17 @@ def test_a_split_output_as_the_graph_output_is_a_flat_list(models, key,
 
 
 # =========================================================================== #
-# 5. Reduce with its axes as a second input (LOAD-1)                           #
+# 5. Reduce with its axes as an attribute and as a second input               #
 # =========================================================================== #
-@pytest.mark.parametrize("op,keepdims", [
-    pytest.param(op, kd, id=f"{op}-{kd}")
-    for op, kd in (("ReduceMean", 0), ("ReduceMean", 1), ("ReduceMax", 0),
-                   ("ReduceL1", 1))])
-def test_an_opset18_reduce_with_axes_as_input_is_refused_at_load(
-        models, op, keepdims):
-    """A legal opset-18 Reduce node, axes given as a second input, over the
-    width of a (1, 2, 3, 4) input. The promise is a clear refusal at load
-    (``NotImplementedError``); catches the converter's ``TypeError``
-    ('AttributeProto' object is not iterable) escaping instead (LOAD-1).
-    The nine Reduce operators other than ReduceSum share one converter
-    function, so these four cases stand for all of them."""
-    graph = models.get(f"opset18-{op}-{keepdims}", (1, 2, 3, 4), 18,
-                       _reduce_input(op, [3], keepdims))
-    with pytest.raises(NotImplementedError):
-        load_onnx(graph.path)
-
-
 _REDUCE_LOADS = {
-    # key: (opset, builder, set kinds, linear): the forms that load today
+    # key: (opset, builder, set kinds, linear)
+    "ReduceMean-opset18-input": (18, _reduce_input("ReduceMean", [3], 0),
+                                 ("ImageStar", "Star", "Box"), True),
+    "ReduceMean-opset18-input-keepdims": (
+        18, _reduce_input("ReduceMean", [2], 1),
+        ("ImageStar", "Star", "Box"), True),
+    "ReduceMax-opset18-input": (18, _reduce_input("ReduceMax", [3], 0),
+                                ("Star", "Box"), False),
     "ReduceMean-opset13-attribute": (13, _reduce_attr("ReduceMean", [3], 0),
                                      ("ImageStar", "Star", "Box"), True),
     "ReduceMean-opset13-attribute-keepdims": (
@@ -1321,8 +1308,9 @@ _REDUCE_LOADS = {
     pytest.param(key, kind, id=f"{key}-{kind}")
     for key in sorted(_REDUCE_LOADS) for kind in _REDUCE_LOADS[key][2]])
 def test_a_reduce_that_loads_holds_every_output(models, key, kind):
-    """The neighbours of the opset-18 refusal: the attribute form (opset 13)
-    and ReduceSum with axes as an input (opsets 13 and 18) load. The loaded
+    """The attribute form (opset 13) and the form with the axes as an input
+    (ReduceSum from opset 13, the others from opset 18) load; the refusals
+    are in ``test_soundness_opset18_loading.py``. The loaded
     module computes onnxruntime's outputs (torch in float64, on the member
     points), and the reach result holds every onnxruntime output (or is
     refused: ReduceMax and ReduceL2 are refused by the kernel, so their
