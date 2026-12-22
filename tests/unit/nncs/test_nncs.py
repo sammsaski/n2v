@@ -168,3 +168,17 @@ def test_an_unsafe_set_over_another_number_of_states_is_refused():
 def test_a_single_layer_is_a_controller():
     system = NNCS(nn.Linear(1, 1), DLinearODE([[1.0]], [[1.0]]))
     assert system.reach(n2v.Box([0.0], [1.0]), steps=2).states[2]
+
+
+def test_the_default_bounds_every_neuron_by_a_linear_program():
+    """The estimates of n2v's default lose the sets of a closed loop within a few steps."""
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(2, 20), nn.ReLU(), nn.Linear(20, 20), nn.ReLU(), nn.Linear(20, 1)).double().eval()
+    system = NNCS(net, DLinearODE([[1.0, 0.3], [-0.3, 1.0]], [[0.0], [1.0]]))
+    start = n2v.Box([-0.5, -0.5], [0.5, 0.5])
+
+    def width(**options):
+        lb, ub = system.reach(start, steps=8, **options).bounds()
+        return np.max(ub[-1] - lb[-1])
+    quick, prepass = (n2v.ReachConfig(method="approx", bounds_prepass=way) for way in ("none", "zonotope"))
+    assert width() < 0.99 * min(width(config=quick), width(config=prepass))

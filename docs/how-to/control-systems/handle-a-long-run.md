@@ -4,34 +4,32 @@ Every control step passes the sets through the network once more, so they gain p
 
 | Settings | Time | Final range of the margin |
 |---|---|---|
-| the default | 3.5 s | 23.9 to 45.8 m |
-| zonotope prepass | 3.8 s | 23.9 to 45.3 m |
-| bounds from linear programs | 8.1 s | 24.1 to 44.3 m |
-| bounds from linear programs, `max_variables=60` | 3.0 s | 20.6 to 47.2 m |
+| the default | 6.1 s | 24.1 to 44.3 m |
+| `max_variables=60` | 2.6 s | 20.6 to 47.2 m |
+| zonotope prepass | 3.2 s | 23.9 to 45.3 m |
+| quick estimates | 2.6 s | 23.9 to 45.8 m |
 
-## Tighten the sets first
-
-The approximate rule needs a range for the input of every ReLU. By default it takes a quick estimate, and the estimates get worse as the sets gain variables. After about 60 steps of the cruise control they are too wide to be of use, and the sets then grow quickly. Two options of [`n2v.ReachConfig`](#n2v.ReachConfig) give better ranges.
-
-```python
-fast = n2v.ReachConfig(method="approx", bounds_prepass="zonotope")
-tight = n2v.ReachConfig(method="approx", relax_method="area", relax_factor=1e-9)
-result = system.verify(initial, unsafe, steps=70, config=tight)
-```
-
-The zonotope prepass costs almost nothing. Bounds from linear programs are tighter and take longer. Over 70 steps the lower end of the margin is 10.3 m with the first and 14.4 m with the second, while the default loses it altogether.
-
-For the second option, `relax_factor` is the share of the neurons that go without a linear program. It has to be above 0, and a number as small as this one leaves no neuron out.
-
-## Then limit the variables
+## Limit the variables
 
 `max_variables` replaces a star that has more variables than the limit by a simpler star that holds it.
 
 ```python
-result = system.verify(initial, unsafe, steps=70, config=tight, max_variables=60)
+result = system.verify(initial, unsafe, steps=70, max_variables=60)
 ```
 
-The simpler star forgets part of how the states depend on each other, so the sets get wider. Choose the largest limit that is fast enough. Use it together with the bounds from linear programs.
+The simpler star forgets part of how the states depend on each other, so the sets get wider. Choose the largest limit that is fast enough.
+
+## Use a quicker range for the neurons
+
+The approximate rule needs a range for the input of every ReLU. `NNCS` finds it with linear programs by default, because the loop feeds a loose set back into the network. A large network can need too many of them. Two settings of [`n2v.ReachConfig`](#n2v.ReachConfig) are quicker and looser.
+
+```python
+prepass = n2v.ReachConfig(method="approx", bounds_prepass="zonotope")
+estimates = n2v.ReachConfig(method="approx")
+result = system.verify(initial, unsafe, steps=50, config=prepass)
+```
+
+Try the zonotope prepass first. The estimates get worse as the sets gain variables, and after about 60 steps of the cruise control they are too wide to be of use. Over 70 steps the lower end of the margin is 14.4 m with the default and 10.3 m with the prepass.
 
 ## With the exact method
 

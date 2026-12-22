@@ -27,15 +27,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import systems  # noqa: E402
 
 ZONOTOPE = n2v.ReachConfig(method="approx", bounds_prepass="zonotope")
-LP = n2v.ReachConfig(method="approx", relax_method="area", relax_factor=1e-9)
+# What NNCS uses by default: a linear program for the input of every ReLU.
+TIGHT = n2v.ReachConfig(method="approx", relax_method="area", relax_factor=1e-9)
+ESTIMATES = n2v.ReachConfig(method="approx")
 EXPRESSIONS = {"cruise_control": ("distance margin (m)", np.array([[1, 0, 0, -1, -1.4, 0]]), 10.0),
                "inverted_pendulum": ("state 1", np.array([[1.0, 0, 0, 0]]), 0.0)}
 
 RUNS = [
     ("cruise_control", 50, "approx", {}),
+    ("cruise_control", 50, "approx, max_variables=60", dict(max_variables=60)),
     ("cruise_control", 50, "approx, zonotope prepass", dict(config=ZONOTOPE)),
-    ("cruise_control", 50, "approx, LP bounds at the ReLUs", dict(config=LP)),
-    ("cruise_control", 50, "approx, LP bounds, max_variables=60", dict(config=LP, max_variables=60)),
+    ("cruise_control", 50, "approx, estimates", dict(config=ESTIMATES)),
     ("cruise_control", 10, "exact", dict(method="exact")),
     ("inverted_pendulum", 30, "approx", {}),
     ("inverted_pendulum", 30, "exact", dict(method="exact")),
@@ -79,7 +81,7 @@ def widths(name, way):
             # One step from a box, through the public class: nothing is shared with the step before.
             state, = system.reach(state, 1, reference=reference).states[1]
         else:
-            control, = n2v.reach(system.controller, state.affine_map(reads, offset), "approx")
+            control, = n2v.reach(system.controller, state.affine_map(reads, offset), "approx", config=TIGHT)
             held = control.affine_map(np.vstack([np.zeros((n, m)), np.eye(m)]))
             state, _ = plant.reach_step(state.affine_map(np.eye(n + m, n)).minkowski_sum(held), k)
         if k in STEPS[name]:

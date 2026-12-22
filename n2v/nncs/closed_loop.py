@@ -31,6 +31,10 @@ def _positive_integer(name: str, value, least: int = 1) -> int:
     return int(value)
 
 
+# relax_factor is the share of the neurons without a linear program and must be above 0; this one leaves none out.
+_TIGHT = ReachConfig(method='approx', relax_method='area', relax_factor=1e-9)
+
+
 class NNCS:
     """A neural network control system: a plant and a network that steers it.
 
@@ -179,7 +183,10 @@ class NNCS:
                 the network. 'exact' splits the stars at the ReLUs, and their
                 number can grow at every step.
             config: The options of the network's reach, a `ReachConfig` with
-                the same method.
+                the same method. By default 'approx' bounds the input of
+                every ReLU by a linear program, since the loop feeds a loose
+                set back into the network. For a large network,
+                `ReachConfig(method='approx')` uses quick estimates instead.
             max_variables: Replace a star by a simpler one that holds it when
                 it has more predicate variables than this. Each step adds
                 some, so a long run gets slower without a limit.
@@ -206,7 +213,7 @@ class NNCS:
         if method not in ('approx', 'exact'):
             raise ValueError(f"method must be 'approx' or 'exact', got {method!r}")
         if config is None:
-            config = ReachConfig(method=method)
+            config = _TIGHT if method == 'approx' else ReachConfig(method='exact')
         elif config.method != method:
             raise ValueError(f"config is for the method {config.method!r}, and the method is {method!r}")
         if reference is None:

@@ -28,7 +28,7 @@ $$
 \left\{ \begin{pmatrix} x \\ u \end{pmatrix} = \begin{pmatrix} c_x \\ c_u \end{pmatrix} + \begin{pmatrix} V_x \\ V_u \end{pmatrix} \alpha \ :\ C\alpha \le d \right\}.
 $$
 
-The next set is an affine map of this star, so no error is added. On the cruise control of the examples the margin to the safe distance has a width of 21.9 m after 50 steps. If the states are replaced by their box after every step, it is 30.4 m.
+The next set is an affine map of this star, so no error is added. On the cruise control of the examples the margin to the safe distance has a width of 20.3 m after 50 steps. If the states are replaced by their box after every step, it is 29.5 m.
 
 A few rules write their output over new variables. n2v notices that, and pairs every state with every control. This holds the true pairs and is wider.
 
