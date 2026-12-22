@@ -75,3 +75,6 @@ examples/Research
 *.vnnlib.compiled
 # Benchmark runs written by benchmarks/run.py (the stored baselines are in benchmarks/baselines/)
 benchmarks/runs/
+
+# Figures that an example writes when it is run
+examples/**/outputs/

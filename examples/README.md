@@ -1,36 +1,44 @@
-# n2v Examples
+# n2v examples
 
-Examples demonstrating neural network verification with n2v.
+Programs that run n2v from start to end. The quickstart and the four tutorial steps teach the tool in order, and three extended tutorials apply it to further cases. The other scripts each show one topic in more depth.
 
-## Getting Started
+## How to run
+
+Install n2v as the [installation page](../docs/getting-started/installation.md) describes, then run a script from the root of the repository, for example:
 
 ```bash
-pip install -e .  # from the n2v root directory
-
-# Simplest example
-python examples/simple_verification.py
-
-# MNIST tutorial (run in order)
-cd examples/Tutorial
-python train_fc.py
-python verify_fc.py
+python examples/quickstart.py
 ```
 
-## Examples
+Every script listed below builds what it needs, uses fixed seeds and downloads nothing. A script that draws a figure writes it to an `outputs/` folder beside itself (git ignores these folders). The tutorial steps also take `--save-dir DIR`. `FairN2V/` writes its tables and figures to its own `results/` folder.
 
-| Directory | Description |
-|-----------|-------------|
-| [simple_verification.py](simple_verification.py) | Basic feedforward verification with Star sets |
-| [Tutorial/](Tutorial/) | Train and verify MNIST classifiers (FC and CNN) |
-| [ACASXu/](ACASXu/) | ACAS Xu benchmark (186 instances, VNN-COMP format) |
-| [ProbVer/](ProbVer/) | Probabilistic verification via conformal inference |
-| [Octatope/](Octatope/) | Hexatope/Octatope set comparisons |
-| [CompareNNV/](CompareNNV/) | Comparison with MATLAB NNV |
-| [CompareReachability/](CompareReachability/) | Reachability method comparisons |
+The times below were measured on one machine with 4 threads. Each includes about 4.5 seconds to import n2v.
 
-## Recommended Order
+## The scripts
 
-1. **simple_verification.py** -- Understand Star sets and basic reachability
-2. **Tutorial/** -- Train and verify MNIST models (FC then CNN)
-3. **ACASXu/** -- Real-world benchmark with falsification + verification
-4. **ProbVer/** -- Probabilistic verification for large models
+| Script | What it shows | Time |
+|---|---|---|
+| [`quickstart.py`](quickstart.py) | A first run on a tiny network, with its layers, a specification read from a VNN-LIB file, the reachable set with the record of the run, one specification proved and one with a counterexample. | 5 s |
+| [`tutorial/step_1_load_a_network.py`](tutorial/step_1_load_a_network.py) | Load a network into `n2v.NeuralNetwork` from a PyTorch model or an ONNX file, read the table of its layers, and ask `n2v.check_support` which methods are supported. | 5 s |
+| [`tutorial/step_2_reachable_sets.py`](tutorial/step_2_reachable_sets.py) | Read the input set of a specification from a VNN-LIB file, compute its reachable set with `n2v.reach` and the exact method, and read the record of the run. | 8 s |
+| [`tutorial/step_3_exact_and_approximate.py`](tutorial/step_3_exact_and_approximate.py) | The exact and the approximate method, a method per layer, `n2v.check_support`, and a layer without an exact rule. | 6 s |
+| [`tutorial/step_4_verify_a_specification.py`](tutorial/step_4_verify_a_specification.py) | Verify the robustness of an MNIST classifier around one image with `n2v.verify`: all three verdicts. | 28 s |
+| [`tutorial/extended_convolutional_network.py`](tutorial/extended_convolutional_network.py) | The specification of step 4 on a convolutional classifier, with an ImageStar as the input set. | 12 s |
+| [`tutorial/extended_acasxu_benchmark.py`](tutorial/extended_acasxu_benchmark.py) | Verify ACAS Xu instances given as an ONNX file and a VNN-LIB file. | 29 s |
+| [`tutorial/extended_probabilistic_reachability.py`](tutorial/extended_probabilistic_reachability.py) | Bound the outputs of a model with a stated coverage and confidence, and see what such a bound does not promise. | 14 s |
+| [`set_types/compare_set_types.py`](set_types/compare_set_types.py) | One small network run with Box, Zono, Star (exact and approximate), Hexatope and Octatope, with bounds, widths, number of sets and time in one table, and a check that every approximate result holds the exact one. | 9 s |
+| [`probabilistic/conformal_reach.py`](probabilistic/conformal_reach.py) | The conformal method on a model that n2v can only call. It shows reading the probabilistic box, a check of its coverage on fresh samples, and the same method through `n2v.reach` beside the exact and the approximate method. | 8 s |
+| [`probabilistic/surrogates_and_pca.py`](probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate of the conformal method, the number of training samples, and the PCA option on a network with 100 outputs. Draws one figure. | 31 s |
+| [`settings/solver_and_parallel.py`](settings/solver_and_parallel.py) | Choose the LP solver for the process, a block, one run or one query, worker processes for the exact method, and threads for a bounds query. | 30 s |
+| [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method. Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
+
+The tutorial folder also holds the shared helpers of the steps (`tiny_network.py`, `plotting.py`, `mnist.py`), the trained MNIST classifiers and sample data, and two optional training scripts. Its [README](tutorial/README.md) lists them.
+
+## Recommended order
+
+1. `quickstart.py`, for a first run.
+2. The tutorial, steps 1 to 4 in order, then the extended tutorials. Each script has a page in the documentation that goes through it part by part (sources in [`docs/getting-started/`](../docs/getting-started/)).
+3. `set_types/compare_set_types.py`, to choose a set type and a method.
+4. `probabilistic/conformal_reach.py`, then `probabilistic/surrogates_and_pca.py`, for models that the sound methods do not reach.
+5. `settings/solver_and_parallel.py`, when runs get long.
+6. `FairN2V/`, a complete study on a real dataset.

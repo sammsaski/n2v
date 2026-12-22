@@ -1,33 +1,31 @@
-Probabilistic Verification
+Probabilistic reachability
 ==========================
 
-Model-agnostic probabilistic verification via conformal inference.
+Methods that sample the model instead of mapping sets through its layers. Their result is a set that holds the output of a random input of the input box with the probability of its coverage, at its confidence. It is not a sound set: it can miss outputs.
 
-Main Interface
---------------
+.. automodule:: n2v.probabilistic
+   :no-members:
 
-.. autofunction:: n2v.probabilistic.conformal_reach
+Conformal reachability
+----------------------
 
-.. autofunction:: n2v.probabilistic.flow_reach
+.. autofunction:: n2v.conformal_reach
 
-Conformal Guarantee
--------------------
+.. autoclass:: n2v.ConformalReachConfig
+   :no-members:
+   :no-show-inheritance:
 
-.. autoclass:: n2v.probabilistic.ConformalGuarantee
+.. autoclass:: n2v.ProbabilisticBox
    :members:
-   :no-index:
 
-Conformal Inference Functions
------------------------------
+Flow-matching reachability
+--------------------------
 
-.. autofunction:: n2v.probabilistic.conformal_inference
+.. autofunction:: n2v.flow_reach
 
-.. autofunction:: n2v.probabilistic.compute_confidence
+.. autoclass:: n2v.FlowReachConfig
+   :no-members:
+   :no-show-inheritance:
 
-.. autofunction:: n2v.probabilistic.compute_normalization
-
-.. autofunction:: n2v.probabilistic.compute_nonconformity_scores
-
-.. autofunction:: n2v.probabilistic.compute_threshold
-
-.. autofunction:: n2v.probabilistic.compute_inflation
+.. autoclass:: n2v.ProbabilisticSet
+   :members:

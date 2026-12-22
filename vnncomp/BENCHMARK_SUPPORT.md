@@ -5,8 +5,6 @@ _Status snapshot: 2026-06-13. Supersedes the 2026-06-10 snapshot
 
 This document records which VNN-COMP 2026 benchmarks n2v can handle, and
 documents the layer and specification types that are not yet supported.
-The companion internal doc `docs/layer_soundness_coverage.md` records the
-per-operator soundness validation that backs the "sound reach" claims.
 
 ## What "support" means
 

@@ -39,9 +39,13 @@ exclude_patterns = [
     "_build",
     "Thumbs.db",
     ".DS_Store",
-    # Exclude original markdown files that have been copied into subdirectories
     "development_status.md",
+    # Notes on parts that are not finished
+    "theory",
 ]
+
+# A name in single backticks, in a docstring or an API page, is shown as code.
+default_role = "code"
 
 # -- Autodoc configuration --------------------------------------------------
 
@@ -57,6 +61,7 @@ autodoc_mock_imports = [
     "onnx2torch",
     "onnx",
     "onnxruntime",
+    "onnxsim",
     "cvxpy",
     "torch",
     "numpy",
@@ -69,6 +74,11 @@ autodoc_mock_imports = [
 napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 napoleon_include_init_with_doc = True
+# The fields of a class are listed once, in the class text. As entries of their own they would repeat the
+# entries that autodoc writes for the same fields.
+napoleon_use_ivar = True
+# A Returns entry names the values it returns, for example (lb, ub), which is not a type to link.
+napoleon_use_rtype = False
 
 # -- MyST configuration -----------------------------------------------------
 
