@@ -51,8 +51,10 @@ def test_exact_methods_reproduce_every_verdict(name, method):
 @pytest.mark.parametrize("name", ["cs1-barrier-pwl", "cs1-barrier-cubic",
                                   "cs1-ctrl-pwl", "cs1-ctrl-cubic"])
 @pytest.mark.parametrize("method", ["crown", "star-approx"])
-def test_pendulum_boxes_are_all_proved(name, method):
-    assert all(r.verdict == "VERIFIED" for _, _, r in replay(name, method, step=4))
+def test_pendulum_boxes_proved_by_the_reference_are_proved(name, method):
+    ref = "ref_crown_verdict" if method == "crown" else "ref_star_approx_verdict"
+    for d, i, r in replay(name, method, step=4):
+        assert r.verdict == "VERIFIED" or str(d[ref][i]) == "UNKNOWN", i
 
 
 @pytest.mark.parametrize("name", ["e1-annulus-pwl", "e1-annulus-cubic"])

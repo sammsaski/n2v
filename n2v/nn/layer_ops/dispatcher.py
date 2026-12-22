@@ -59,6 +59,8 @@ from . import sign_reach
 from . import round_reach
 from . import softmax_reach
 from . import trig_reach
+from . import kan_reach
+from n2v.nn.kan import KANLinear
 
 # ONNX types (onnx2torch is a required dependency)
 from onnx2torch.node_converters.global_average_pool import (
@@ -170,6 +172,8 @@ def reach_layer(
             - n_workers: Number of workers
             - relax_factor: Relaxation factor for approx methods
             - relax_method: Relaxation strategy
+            - kan_split, kan_max_stars, kan_tighten: KAN layers on Star sets
+              (see :mod:`n2v.nn.layer_ops.kan_reach`)
 
     Returns:
         List of output sets (same type as input)
@@ -339,6 +343,16 @@ def _reach_layer_star(layer: nn.Module, input_sets: List, method: str, **kwargs)
     elif isinstance(layer, _PASSTHROUGH_TYPES):
         return input_sets
 
+    elif isinstance(layer, KANLinear):
+        return kan_reach.kan_star(
+            layer, input_sets, method=method,
+            lp_solver=_resolve_lp(kwargs.get('lp_solver', LPSolver.DEFAULT)),
+            kan_split=kwargs.get('kan_split', None),
+            kan_max_stars=kwargs.get('kan_max_stars', None),
+            kan_tighten=kwargs.get('kan_tighten', None),
+            precomputed_bounds=kwargs.get('precomputed_bounds', None),
+        )
+
     elif isinstance(layer, nn.Sequential):
         # Recursively handle Sequential
         current_sets = input_sets
@@ -428,6 +442,9 @@ def _reach_layer_zono(layer: nn.Module, input_sets: List, method: str, **kwargs)
     elif isinstance(layer, _PASSTHROUGH_TYPES):
         return input_sets
 
+    elif isinstance(layer, KANLinear):
+        return kan_reach.kan_zono(layer, input_sets)
+
     elif isinstance(layer, nn.Sequential):
         current_sets = input_sets
         for sublayer in layer:
@@ -496,6 +513,9 @@ def _reach_layer_box(layer: nn.Module, input_sets: List, method: str, **kwargs) 
 
     elif isinstance(layer, _PASSTHROUGH_TYPES):
         return input_sets
+
+    elif isinstance(layer, KANLinear):
+        return kan_reach.kan_box(layer, input_sets)
 
     elif isinstance(layer, nn.Sequential):
         current_sets = input_sets

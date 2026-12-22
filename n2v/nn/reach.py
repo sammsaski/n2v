@@ -23,6 +23,8 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.nn.layer_ops.kan_reach import validate_options as _validate_kan_options
+from n2v.nn.tracing import symbolic_trace
 from n2v.nn.layer_ops.linear_reach import linear_hexatope, linear_octatope
 from n2v.utils.model_preprocessing import fuse_batchnorm, has_batchnorm
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
@@ -87,6 +89,15 @@ class ReachConfig:
             emitted if set to a non-default with ``method='exact'``).
         relax_method: Relaxation strategy for ``method='approx'``. Default
             ``'standard'``. Ignored for ``method='exact'``.
+        kan_split: KAN layers on Star sets only. ``True`` splits at the spline
+            knots before relaxing, ``False`` never splits, ``None`` (default)
+            splits for ``'exact'`` and not for ``'approx'``.
+        kan_max_stars: KAN layers only. Most stars one input star may be split
+            into per layer. ``'exact'`` on a piecewise-affine KAN raises if this
+            is not enough; other modes relax what is left, which stays sound.
+        kan_tighten: KAN layers only. Constrain each relaxed edge by its own
+            certified range: tighter, with one predicate variable per edge.
+            ``None`` decides by layer size.
 
     Example:
         >>> # Pass directly to .reach():
@@ -105,6 +116,9 @@ class ReachConfig:
     n_workers: int = 1
     relax_factor: float = 0.5
     relax_method: str = 'standard'
+    kan_split: Optional[bool] = None
+    kan_max_stars: Optional[int] = None
+    kan_tighten: Optional[bool] = None
 
     def __post_init__(self):
         if self.method not in ('exact', 'approx'):
@@ -129,6 +143,7 @@ class ReachConfig:
                 f"ReachConfig.relax_factor must be in [0, 1], "
                 f"got {self.relax_factor}"
             )
+        _validate_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)
 
 
 def _validate_reach_config(method, config, **kwargs):
@@ -243,6 +258,8 @@ def reach_pytorch_model(
             - n_workers: Number of parallel workers
             - relax_factor: Relaxation factor for approx methods
             - relax_method: Relaxation strategy
+            - kan_split, kan_max_stars, kan_tighten: KAN layers on Star sets
+              (see :class:`ReachConfig`)
 
             For 'probabilistic' and 'hybrid' methods:
             - m: int - Calibration set size (default: 8000)
@@ -318,6 +335,9 @@ def reach_pytorch_model(
             'n_workers': config.n_workers,
             'relax_factor': config.relax_factor,
             'relax_method': config.relax_method,
+            'kan_split': config.kan_split,
+            'kan_max_stars': config.kan_max_stars,
+            'kan_tighten': config.kan_tighten,
         }
 
     # Auto-fuse BatchNorm layers if present
@@ -352,7 +372,7 @@ def reach_pytorch_model(
     # Trace non-GraphModule models with torch.fx
     if not isinstance(model, fx.GraphModule):
         try:
-            model = torch.fx.symbolic_trace(model)
+            model = symbolic_trace(model)
         except Exception as e:
             raise TypeError(
                 f"n2v requires models to be traceable by torch.fx. "
@@ -824,7 +844,11 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
                 candidates = [(1, int(s0.dim)), (int(s0.dim),)]
         for dummy_shape in candidates:
             try:
-                ShapeProp(graph_module).propagate(torch.zeros(dummy_shape))
+                # match the model's precision, or a float64 model fails here
+                dtype = next((p.dtype for p in graph_module.parameters()
+                              if p.is_floating_point()), None)
+                ShapeProp(graph_module).propagate(
+                    torch.zeros(dummy_shape, dtype=dtype))
             except Exception:  # noqa: BLE001 — try the next candidate shape
                 continue
             shapes = {}
@@ -3609,7 +3633,7 @@ def _reach_hybrid(model: nn.Module, input_set: Any, **kwargs: Any) -> List:
     # Trace the model if needed
     if not isinstance(model, fx.GraphModule):
         try:
-            model = torch.fx.symbolic_trace(model)
+            model = symbolic_trace(model)
         except Exception as e:
             raise TypeError(
                 f"n2v requires models to be traceable by torch.fx. "

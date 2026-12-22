@@ -89,8 +89,8 @@ def test_bounds_get_tighter():
 
 
 def test_beta_crown_closes_what_crown_leaves_open():
-    d = fixture("e1-annulus-cubic")
-    net = load_kan(fixture_path("e1-annulus-cubic"))
+    d = fixture("e1-annulus-pwl")
+    net = load_kan(fixture_path("e1-annulus-pwl"))
     crown = beta = 0
     for i in range(len(d["q_lo"])):
         if str(d["ref_crown_best_verdict"][i]) != "UNKNOWN":

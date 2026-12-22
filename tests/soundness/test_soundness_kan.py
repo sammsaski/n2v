@@ -11,7 +11,7 @@ import torch
 from n2v import NeuralNetwork
 from n2v.nn import kan_crown
 from n2v.nn.kan_bounds import EdgeFunctions
-from n2v.sets import Box, Star, Zono
+from n2v.sets import Box, HalfSpace, Star, Zono
 from tests.fixtures.kan.helpers import (forward, in_union, random_kan,
                                         sample_box)
 
@@ -125,3 +125,31 @@ def test_silu_curvature_constant():
     d2 = 2 * s * (1 - s) + x * s * (1 - s) * (1 - 2 * s)
     assert np.all(np.abs(d2) <= silu_curvature_bound(np.abs(x)) + 1e-12)
     assert silu_curvature_bound(0.0) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("smooth", [True, False], ids=["cubic", "pwl"])
+def test_no_certified_margin_exceeds_the_sampled_one(seed, smooth):
+    """The margin of every method is a lower bound of the true one.
+
+    The unsafe set sits at the edge of the sampled outputs, where a slightly
+    wrong bound changes the verdict.  ``branch='node'`` forces the hidden splits
+    and their multipliers, which ``'auto'`` skips for so few inputs.
+    """
+    from n2v.nn import verify_kan
+    kw = {} if smooth else {"spline_order": 1, "use_base": False}
+    net = random_kan([2, 3, 3, 2], seed=seed, scale=0.5, **kw)
+    lb, ub = np.array([-0.4, -0.3]), np.array([0.3, 0.5])
+    y = forward(net, sample_box(lb, ub, 20_000, seed=seed))
+    C = np.random.default_rng(seed).normal(size=(1, 2))
+    v = (y @ C.T).ravel()
+    spec = HalfSpace(C, np.array([[v.min() - 0.02 * np.ptp(v)]]))
+    truth = 0.02 * np.ptp(v)
+    runs = [("ibp", {}), ("crown", {}), ("alpha-crown", {}), ("star-approx", {}),
+            ("beta-crown", {"branch": "input"}), ("beta-crown", {"branch": "node"})]
+    if not smooth:
+        runs += [("star-exact", {}), ("milp", {})]
+    for method, extra in runs:
+        r = verify_kan(net, lb, ub, spec, method=method, attack=False,
+                       timeout_s=4, **extra)
+        assert r.verdict == "FALSIFIED" or r.margin <= truth + 1e-9, (method, extra)

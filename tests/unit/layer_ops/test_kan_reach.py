@@ -92,11 +92,17 @@ class TestApprox:
         assert len(out) == 1
         pytest.assert_star_valid(out[0])
 
-    def test_split_is_tighter(self):
+    def test_one_layer_hull_needs_no_split(self):
+        """One layer is separable, so per-edge ranges already add up exactly."""
         layer, star = random_kan([2, 2], seed=4)[0], Star.from_bounds(LB, UB)
-        lo_a, hi_a = hull(reach_layer(layer, [star], "approx"))
-        lo_s, hi_s = hull(reach_layer(layer, [star], "approx", kan_split=True))
-        assert np.all(lo_s >= lo_a - 1e-6) and np.all(hi_s <= hi_a + 1e-6)
+        a = hull(reach_layer(layer, [star], "approx"))
+        s = hull(reach_layer(layer, [star], "approx", kan_split=True))
+        np.testing.assert_allclose(a, s, atol=1e-3)
+
+    def test_split_is_tighter_through_two_layers(self):
+        net, star = random_kan([2, 3, 1], seed=4), Star.from_bounds(LB, UB)
+        lo_a, hi_a = hull(NeuralNetwork(net).reach(star, method="approx"))
+        lo_s, hi_s = hull(NeuralNetwork(net).reach(star, method="approx", kan_split=True))
         assert np.sum(hi_s - lo_s) < 0.99 * np.sum(hi_a - lo_a)
 
     def test_split_cap_falls_back_to_relaxation(self):

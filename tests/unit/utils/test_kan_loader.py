@@ -114,7 +114,7 @@ class TestPykan:
         net = convert_kan(source)
         x = np.random.default_rng(1).uniform(-2.5, 2.5, size=(200, 2))
         want = source.double()(torch.as_tensor(x)).detach().numpy()
-        np.testing.assert_allclose(forward(net, x), want, atol=1e-6)
+        np.testing.assert_allclose(forward(net.double(), x), want, atol=1e-6)
 
     def test_symbolic_edges_are_refused(self, source):
         source.fix_symbolic(0, 0, 0, "sin", fit_params_bool=False, verbose=False)

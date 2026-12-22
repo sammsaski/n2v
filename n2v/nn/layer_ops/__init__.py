@@ -25,6 +25,7 @@ from n2v.nn.layer_ops import reduce_reach
 from n2v.nn.layer_ops import leakyrelu_reach
 from n2v.nn.layer_ops import sigmoid_reach
 from n2v.nn.layer_ops import tanh_reach
+from n2v.nn.layer_ops import kan_reach
 from n2v.nn.layer_ops.dispatcher import reach_layer
 
 __all__ = [
@@ -41,6 +42,7 @@ __all__ = [
     "leakyrelu_reach",
     "sigmoid_reach",
     "tanh_reach",
+    "kan_reach",
     "gcn_reach",
     "sage_reach",
     "gine_reach",

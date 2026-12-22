@@ -31,6 +31,7 @@ from n2v.utils.gnn_verify import (
 from n2v.utils.subgraph import khop_subgraph_matrix, khop_subgraph_edges
 from n2v.utils.gnn_pyg import convert_pyg
 from n2v.utils.gnn_falsify import falsify_node_bounds, FalsifyResult
+from n2v.utils.kan_loader import load_kan, save_kan, convert_kan
 
 __all__ = [
     "solve_lp",
@@ -60,4 +61,7 @@ __all__ = [
     "convert_pyg",
     "falsify_node_bounds",
     "FalsifyResult",
+    "load_kan",
+    "save_kan",
+    "convert_kan",
 ]

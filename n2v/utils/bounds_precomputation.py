@@ -19,10 +19,11 @@ from typing import Dict, Tuple, Union, Optional, Any
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.nn.kan import KANLinear
 
 
 # Layer types that are nonlinear and benefit from pre-computed bounds
-NONLINEAR_TYPES = (nn.ReLU, nn.LeakyReLU, nn.Sigmoid, nn.Tanh)
+NONLINEAR_TYPES = (nn.ReLU, nn.LeakyReLU, nn.Sigmoid, nn.Tanh, KANLinear)
 
 
 def compute_intermediate_bounds(
@@ -503,6 +504,11 @@ def _ibp_propagate_layer(
     elif isinstance(layer, nn.Tanh):
         new_lb, new_ub = _ibp_tanh(lb, ub)
         return new_lb, new_ub, spatial_shape
+
+    elif isinstance(layer, KANLinear):
+        from n2v.nn.kan_bounds import EdgeFunctions
+        new_lb, new_ub = EdgeFunctions(layer).range(lb, ub)
+        return new_lb.sum(axis=1), new_ub.sum(axis=1), None
 
     elif isinstance(layer, (nn.Conv2d, nn.Conv1d)):
         if spatial_shape is None:

@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.fx as fx
 
 from n2v.nn.reach import _function_node_to_module, reach_pytorch_model
+from n2v.nn.tracing import symbolic_trace
 
 
 class NeuralNetwork:
@@ -90,7 +91,7 @@ class NeuralNetwork:
             return self._extract_layers_from_graph(model)
 
         try:
-            gm = torch.fx.symbolic_trace(model)
+            gm = symbolic_trace(model)
             return self._extract_layers_from_graph(gm)
         except Exception as e:
             raise TypeError(
