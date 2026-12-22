@@ -27,6 +27,8 @@ python verify_fc.py
 | [ProbVer/](ProbVer/) | Probabilistic verification via conformal inference |
 | [FlowConformal/](FlowConformal/) | Flow-matching probabilistic reachability (paper experiments, benchmarks, baselines) |
 | [GNN/](GNN/) | Graph neural network verification (GCN, SAGE, GINE; PyG and .mat models) |
+| [KAN/](KAN/) | Kolmogorov-Arnold network verification: tour and benchmark of all methods |
+| [NeuralCBF/](NeuralCBF/) | Neural control barrier functions: MLP and KAN barriers on three plants |
 | [Octatope/](Octatope/) | Hexatope/Octatope set comparisons |
 | [CompareNNV/](CompareNNV/) | Comparison with MATLAB NNV |
 | [CompareReachability/](CompareReachability/) | Reachability method comparisons |
