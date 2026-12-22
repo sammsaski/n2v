@@ -1,0 +1,272 @@
+"""
+Interval arithmetic for plant dynamics written in plain NumPy.
+
+``f(x)`` written with ordinary NumPy functions can be called on an
+:class:`Interval` as it is, and returns bounds of ``f`` over the whole box.
+Anything without an interval rule raises instead of returning a wrong bound.
+"""
+
+
+import numpy as np
+
+__all__ = ["Interval"]
+
+_EPS = 8 * np.finfo(np.float64).eps
+_TINY = np.finfo(np.float64).tiny
+
+
+def _out(lo, hi):
+    """Widen by a few units in the last place to absorb rounding."""
+    with np.errstate(invalid="ignore"):
+        lo = np.where(lo == 0, lo, lo - _EPS * np.abs(lo) - _TINY)
+        hi = np.where(hi == 0, hi, hi + _EPS * np.abs(hi) + _TINY)
+    return Interval(np.where(np.isnan(lo), -np.inf, lo),
+                    np.where(np.isnan(hi), np.inf, hi))
+
+
+def _times(a, b):
+    """Product with ``0 * inf = 0``, the right rule for interval end points."""
+    with np.errstate(invalid="ignore", over="ignore"):
+        c = a * b
+    return np.where((a == 0) | (b == 0), 0.0, c)
+
+
+class Interval(np.lib.mixins.NDArrayOperatorsMixin):
+    """
+    Array of closed intervals ``[lo, hi]``.
+
+    Supports ``+ - * /``, integer powers, ``constant_matrix @ x``, ``sin``,
+    ``cos``, ``tan``, ``exp``, ``log``, ``sqrt``, ``tanh``, ``abs``, ``square``,
+    ``minimum``, ``maximum``, ``clip``, ``stack``, ``concatenate`` and ``sum``.
+    Every occurrence of a variable is treated as independent, so ``x * x`` is
+    looser than ``x ** 2``.
+
+    Args:
+        lo, hi: Arrays of equal shape with ``lo <= hi``.
+    """
+
+    def __init__(self, lo, hi) -> None:
+        self.lo, self.hi = np.broadcast_arrays(np.asarray(lo, dtype=np.float64),
+                                               np.asarray(hi, dtype=np.float64))
+        if not np.all(self.lo <= self.hi):                  # also catches NaN
+            raise ValueError("Interval needs lo <= hi")
+
+    # ---------------------------------------------------------------- arrays
+
+    @property
+    def shape(self):
+        return self.lo.shape
+
+    @property
+    def ndim(self):
+        return self.lo.ndim
+
+    def __len__(self):
+        return len(self.lo)
+
+    def __getitem__(self, key):
+        return Interval(self.lo[key], self.hi[key])
+
+    def reshape(self, *shape):
+        return Interval(self.lo.reshape(*shape), self.hi.reshape(*shape))
+
+    def __repr__(self):
+        return f"Interval(lo={self.lo!r}, hi={self.hi!r})"
+
+    def __array__(self, dtype=None, copy=None):
+        raise TypeError("an Interval is not an array of numbers. In dynamics, "
+                        "use np.stack([...]) or return a list, not np.array([...])")
+
+    def __bool__(self):
+        raise TypeError("the truth value of an Interval is undefined: dynamics "
+                        "with data-dependent branches are not supported")
+
+    # -------------------------------------------------------------- dispatch
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        rule = _RULES.get(ufunc)
+        if method != "__call__" or kwargs or rule is None:
+            raise TypeError(f"no interval rule for np.{ufunc.__name__}"
+                            f"{'' if method == '__call__' else '.' + method}; "
+                            f"supported: {', '.join(sorted(u.__name__ for u in _RULES))}")
+        return rule(*inputs)
+
+    def __array_function__(self, func, types, args, kwargs):
+        rule = _FUNCTIONS.get(func)
+        if rule is None:
+            raise TypeError(f"no interval rule for np.{func.__name__}")
+        return rule(*args, **kwargs)
+
+
+def _iv(x) -> Interval:
+    if isinstance(x, Interval):
+        return x
+    x = np.asarray(x)
+    if x.dtype == object:
+        raise TypeError("mix of intervals and numbers in one array; use np.stack")
+    return Interval(x, x)
+
+
+# ----------------------------------------------------------------- arithmetic
+
+def _add(x, y):
+    x, y = _iv(x), _iv(y)
+    return _out(x.lo + y.lo, x.hi + y.hi)
+
+
+def _neg(x):
+    return Interval(-x.hi, -x.lo)
+
+
+def _mul(x, y):
+    x, y = _iv(x), _iv(y)
+    p = [_times(a, b) for a in (x.lo, x.hi) for b in (y.lo, y.hi)]
+    return _out(np.minimum.reduce(p), np.maximum.reduce(p))
+
+
+def _reciprocal(x):
+    zero = (x.lo <= 0) & (x.hi >= 0)
+    with np.errstate(divide="ignore"):
+        lo, hi = 1.0 / x.hi, 1.0 / x.lo
+    return _out(np.where(zero, -np.inf, lo), np.where(zero, np.inf, hi))
+
+
+def _power(x, n):
+    if isinstance(n, Interval) or not isinstance(x, Interval):
+        raise TypeError("no interval rule for an uncertain exponent")
+    n = np.asarray(n)
+    if n.ndim:
+        raise TypeError("interval powers need a single exponent")
+    n = float(n)
+    if n == 0.5:
+        return _sqrt(x)
+    if n != int(n):
+        raise TypeError(f"interval powers need an integer exponent, got {n}")
+    n = int(n)
+    if n < 0:
+        return _reciprocal(_power(x, -n))
+    a, b = x.lo ** n, x.hi ** n
+    if n % 2 or n == 0:
+        return _out(a, b)
+    lo = np.where((x.lo <= 0) & (x.hi >= 0), 0.0, np.minimum(a, b))
+    return _out(lo, np.maximum(a, b))
+
+
+def _matmul(A, x):
+    if isinstance(A, Interval) or not isinstance(x, Interval):
+        raise TypeError("interval rule for @ needs a constant matrix on the left")
+    A = np.asarray(A, dtype=np.float64)
+    P, N = np.maximum(A, 0), np.minimum(A, 0)
+    lo, hi = P @ x.lo + N @ x.hi, P @ x.hi + N @ x.lo
+    # sums of many terms: scale the pad by the terms, not by the result
+    pad = _EPS * A.shape[-1] * (np.abs(A) @ np.maximum(np.abs(x.lo), np.abs(x.hi)))
+    return Interval(lo - pad, hi + pad)
+
+
+def _sum(x, axis=None):
+    n = x.lo.size if axis is None else x.lo.shape[axis]
+    pad = _EPS * n * np.maximum(np.abs(x.lo), np.abs(x.hi)).sum(axis)
+    return Interval(x.lo.sum(axis) - pad, x.hi.sum(axis) + pad)
+
+
+# ------------------------------------------------------------------ functions
+
+def _monotone(f, floor=None):
+    def rule(x):
+        if floor is not None and np.any(x.lo < floor):
+            raise ValueError(f"np.{f.__name__} of an interval below {floor}; "
+                             f"shrink the domain or rewrite the dynamics")
+        with np.errstate(divide="ignore", over="ignore"):
+            return _out(f(x.lo), f(x.hi))
+    return rule
+
+
+_sqrt = _monotone(np.sqrt, floor=0.0)
+
+
+def _hits(x, start, period):
+    """Whether ``start + k * period`` lies in the interval, erring towards yes."""
+    pad = 1e-12 * (1.0 + np.maximum(np.abs(x.lo), np.abs(x.hi)))
+    with np.errstate(invalid="ignore"):
+        k = np.ceil((x.lo - pad - start) / period)
+        return ~(start + k * period > x.hi + pad)
+
+
+def _wave(f, top):
+    def rule(x):
+        with np.errstate(invalid="ignore"):
+            a, b = f(x.lo), f(x.hi)
+        r = _out(np.minimum(a, b), np.maximum(a, b))
+        return Interval(np.where(_hits(x, top + np.pi, 2 * np.pi), -1.0, r.lo),
+                        np.where(_hits(x, top, 2 * np.pi), 1.0, r.hi))
+    return rule
+
+
+def _tan(x):
+    pole = _hits(x, np.pi / 2, np.pi)
+    r = _out(np.where(pole, 0.0, np.tan(x.lo)), np.where(pole, 1.0, np.tan(x.hi)))
+    return Interval(np.where(pole, -np.inf, r.lo), np.where(pole, np.inf, r.hi))
+
+
+def _abs(x):
+    a, b = np.abs(x.lo), np.abs(x.hi)
+    return Interval(np.where((x.lo <= 0) & (x.hi >= 0), 0.0, np.minimum(a, b)),
+                    np.maximum(a, b))
+
+
+def _minimum(x, y):
+    x, y = _iv(x), _iv(y)
+    return Interval(np.minimum(x.lo, y.lo), np.minimum(x.hi, y.hi))
+
+
+def _maximum(x, y):
+    x, y = _iv(x), _iv(y)
+    return Interval(np.maximum(x.lo, y.lo), np.maximum(x.hi, y.hi))
+
+
+_RULES = {
+    np.add: _add,
+    np.subtract: lambda x, y: _add(x, _neg(_iv(y))),
+    np.negative: _neg,
+    np.positive: lambda x: x,
+    np.multiply: _mul,
+    np.true_divide: lambda x, y: _mul(x, _reciprocal(_iv(y))),
+    np.power: _power,
+    np.float_power: _power,
+    np.square: lambda x: _power(x, 2),
+    np.reciprocal: _reciprocal,
+    np.matmul: _matmul,
+    np.sin: _wave(np.sin, np.pi / 2),
+    np.cos: _wave(np.cos, 0.0),
+    np.tan: _tan,
+    np.exp: _monotone(np.exp),
+    np.log: _monotone(np.log, floor=0.0),
+    np.sqrt: _sqrt,
+    np.tanh: _monotone(np.tanh),
+    np.absolute: _abs,
+    np.fabs: _abs,
+    np.minimum: _minimum,
+    np.maximum: _maximum,
+}
+
+
+def _join(f):
+    def rule(xs, axis=0):
+        xs = [_iv(x) for x in xs]
+        if f is np.stack:                       # let constants sit next to batches
+            shape = np.broadcast_shapes(*(x.shape for x in xs))
+            xs = [Interval(np.broadcast_to(x.lo, shape), np.broadcast_to(x.hi, shape))
+                  for x in xs]
+        return Interval(f([x.lo for x in xs], axis=axis), f([x.hi for x in xs], axis=axis))
+    return rule
+
+
+_FUNCTIONS = {
+    np.stack: _join(np.stack),
+    np.concatenate: _join(np.concatenate),
+    np.sum: _sum,
+    np.zeros_like: lambda x: np.zeros(x.shape),
+    np.ones_like: lambda x: np.ones(x.shape),
+    np.clip: lambda x, a, b: _minimum(_maximum(x, a), b),
+}
+

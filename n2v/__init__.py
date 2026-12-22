@@ -21,6 +21,7 @@ from n2v.probabilistic import (
 )
 from n2v import utils
 from n2v import probabilistic
+from n2v import cbf
 from n2v.config import config, set_parallel, set_lp_solver, get_config
 from n2v.utils.lp_solver_enum import Backend, LPSolver
 
@@ -48,6 +49,7 @@ __all__ = [
     # Sub-packages
     "utils",
     "probabilistic",
+    "cbf",
     # Config
     "config",
     "set_parallel",

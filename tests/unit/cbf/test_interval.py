@@ -37,7 +37,8 @@ def test_unary_contains_samples_and_is_tight(name):
     rng = np.random.default_rng(0)
     lo, hi = np.sort(rng.uniform(a, b, size=(2, 200)), axis=0)
     out = f(Interval(lo, hi))
-    y = f(lo + (hi - lo) * np.linspace(0, 1, 2001)[:, None])
+    # clipped: lo + (hi - lo) * 1 can round to just above hi
+    y = f(np.clip(lo + (hi - lo) * np.linspace(0, 1, 2001)[:, None], lo, hi))
     assert np.all(out.lo <= y.min(0)) and np.all(out.hi >= y.max(0))
     # a function of one occurrence of x has no dependency problem
     scale = 1 + np.abs(y).max(0)
