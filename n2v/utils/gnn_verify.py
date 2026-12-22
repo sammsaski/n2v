@@ -118,7 +118,7 @@ def verify_node_bounds(
     """
     if len(reach_sets) == 0:
         raise ValueError("reach_sets is empty")
-    N, F = reach_sets[0].N, reach_sets[0].F
+    N, F = reach_sets[0].num_nodes, reach_sets[0].num_features
     hs = box_violation_halfspaces(N, F, lb, ub, target_nodes)
     if not hs:
         return "verified"

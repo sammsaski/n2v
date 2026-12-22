@@ -72,7 +72,7 @@ def test_n2v_contains_matlab_box(cross_tool_case, reference, model):
     outs = gine_stack_reach(gs_in, model.E, model.edge_index, model.layers,
                             variant=model.gine_variant, edge_weights=model.edge_weights)
     assert len(outs) == 1
-    lb_n2v, ub_n2v = outs[0].get_ranges()
+    lb_n2v, ub_n2v = outs[0].bounds()
 
     lb_mat = np.asarray(reference["lb"][ii, jj], dtype=float)
     ub_mat = np.asarray(reference["ub"][ii, jj], dtype=float)

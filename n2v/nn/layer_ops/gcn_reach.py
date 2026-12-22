@@ -13,7 +13,7 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
-from n2v.sets import GraphStar, Star
+from n2v.sets import GraphStar
 from n2v.nn.layer_ops.relu_reach import relu_star_approx, relu_star_exact
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -120,7 +120,7 @@ def relu_graph_star(
         out_stars = relu_star_approx(None, [flat], NodeInputs(), options)
 
     return [
-        GraphStar.from_star(s, in_set.N, in_set.F, adjacency=in_set.adjacency)
+        GraphStar._from_star(s, in_set.num_nodes, in_set.num_features, adjacency=in_set.adjacency)
         for s in out_stars
     ]
 

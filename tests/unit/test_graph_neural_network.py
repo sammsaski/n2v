@@ -42,7 +42,7 @@ def test_synthetic_sage_wrapper_matches_layer_ops():
     base = rng.normal(size=(N, F))
     gs = GraphStar.from_bounds(base - 0.02, base + 0.02, adjacency=A)
     out = net.reach(gs)[0]
-    olb, oub = out.get_ranges()
+    olb, oub = out.bounds()
     for _ in range(60):
         Xi = base + rng.uniform(-0.02, 0.02, size=base.shape)
         assert np.all(net.evaluate(Xi) >= olb - 1e-7)
@@ -83,7 +83,7 @@ def test_wrapper_reach_is_sound_real_checkpoints(name):
     eps = 1e-3
     gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.adjacency)
     out = net.reach(gs)[0]
-    olb, oub = out.get_ranges()
+    olb, oub = out.bounds()
     for _ in range(40):
         Xi = X + rng.uniform(-eps, eps, size=X.shape)
         Yi = net.evaluate(Xi)

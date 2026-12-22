@@ -108,8 +108,8 @@ def _build_edge_message(in_set, E_set, src, W_edge, b_edge):
     Returns (V_msg, C, d, lb, ub, V_self_full) where V_self_full lifts the node
     state X into the combined predicate space (zeros on the edge predicates).
     """
-    n_node, n_edge = in_set.nVar, E_set.nVar
-    N, F_in = in_set.N, in_set.F
+    n_node, n_edge = in_set.num_generators, E_set.num_generators
+    N, F_in = in_set.num_nodes, in_set.num_features
     m = src.shape[0]
 
     E_proj_V = _map_features(E_set.V, W_edge)              # (m, F_in, 1+n_edge)
@@ -221,7 +221,7 @@ def gine_graph_star(
 
     N, F_in, K_in = in_set.V.shape
     edge_perturbed = isinstance(E, GraphStar)
-    m = E.N if edge_perturbed else np.asarray(E).shape[0]
+    m = E.num_nodes if edge_perturbed else np.asarray(E).shape[0]
     src, dst, w = _normalize_edges(edge_index, edge_weights, m)
 
     if edge_perturbed:

@@ -79,17 +79,17 @@ def main() -> int:
     adj = None if is_gine else model.adjacency
     gs_in = GraphStar.from_bounds(X - args.eps, X + args.eps, adjacency=adj)
     out = net.reach(gs_in)[0]
-    print(f"  output shape ({N}, {out.F}), predicates {out.nVar}")
+    print(f"  output shape ({N}, {out.num_features}), predicates {out.num_generators}")
 
     # Extracting tight LP bounds for *all* outputs is one LP per output entry and
     # does not scale; only do it (and the full-graph spec/soundness) on small graphs.
     small = N <= args.full_graph_max_nodes
     lb = ub = None
     if small:
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         print(f"  bound width: mean = {(ub - lb).mean():.4e}, max = {(ub - lb).max():.4e}")
     else:
-        print(f"  full-graph get_ranges skipped (N={N} > {args.full_graph_max_nodes}; "
+        print(f"  full-graph bounds skipped (N={N} > {args.full_graph_max_nodes}; "
               f"use per-target subgraphs)")
 
     # ---- k-hop subgraph reach (exact per target, always scalable) ----------
@@ -98,7 +98,7 @@ def main() -> int:
     sub_results = net.reach_subgraph(gs_in, targets)
     for r in sub_results:
         line = (f"  node {r.target_node:3d}: subgraph {r.n_sub_nodes:3d} nodes / "
-                f"{r.n_sub_edges:3d} edges, predicates {r.output.nVar}")
+                f"{r.n_sub_edges:3d} edges, predicates {r.output.num_generators}")
         if small:
             slb, sub_ub = r.target_ranges()
             exact = max(float(np.max(np.abs(slb - lb[r.target_node]))),
@@ -111,7 +111,7 @@ def main() -> int:
     Y_nom = net.evaluate(X)
     print(f"\nlocal robustness: target outputs within +/- {args.delta} of f(X)")
     for r in sub_results:
-        n_sub, F_out = r.output.N, r.output.F
+        n_sub, F_out = r.output.num_nodes, r.output.num_features
         spec_lb, spec_ub = np.full((n_sub, F_out), -np.inf), np.full((n_sub, F_out), np.inf)
         spec_lb[r.target_local_idx] = Y_nom[r.target_node] - args.delta
         spec_ub[r.target_local_idx] = Y_nom[r.target_node] + args.delta

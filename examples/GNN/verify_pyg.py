@@ -49,7 +49,7 @@ def main() -> None:
     gs = GraphStar.from_bounds(X - eps, X + eps)
     for method in ("approx", "exact"):
         sets = net.reach(gs, method=method)
-        ranges = [s.get_ranges() for s in sets]
+        ranges = [s.bounds() for s in sets]
         lb = np.min([r[0] for r in ranges], axis=0)
         ub = np.max([r[1] for r in ranges], axis=0)
         print(f"{method:6s} reach: {len(sets):3d} set(s), max output width {np.max(ub - lb):.3f}")

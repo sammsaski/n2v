@@ -72,10 +72,10 @@ def test_extract_subgraph_prunes_dead_predicates():
     lb = np.array([[-1.0, -1.0], [2.0, 3.0]])
     ub = np.array([[1.0, 1.0], [2.0, 3.0]])
     gs = GraphStar.from_bounds(lb, ub)
-    assert gs.nVar == 2                              # two live entries on node 0
+    assert gs.num_generators == 2                              # two live entries on node 0
     sub = gs.extract_subgraph([1])
-    assert sub.N == 1 and sub.nVar == 0             # node 1 is constant
-    np.testing.assert_allclose(sub.center(), [[2.0, 3.0]])
+    assert sub.num_nodes == 1 and sub.num_generators == 0             # node 1 is constant
+    np.testing.assert_allclose(sub.center, [[2.0, 3.0]])
 
 
 def test_extract_subgraph_keeps_relevant_predicates_and_bounds():
@@ -83,7 +83,7 @@ def test_extract_subgraph_keeps_relevant_predicates_and_bounds():
     ub = np.array([[1.0, 1.0], [2.0, 2.0], [5.0, 5.0]])
     gs = GraphStar.from_bounds(lb, ub)
     sub = gs.extract_subgraph([0, 1])               # keep perturbed nodes
-    slb, sub_ub = sub.get_ranges()
+    slb, sub_ub = sub.bounds()
     np.testing.assert_allclose(slb, lb[[0, 1]], atol=1e-9)
     np.testing.assert_allclose(sub_ub, ub[[0, 1]], atol=1e-9)
 
@@ -104,9 +104,9 @@ def test_extract_subgraph_sound_with_coupled_constraints():
     V[1, 0, 0], V[1, 0, 2] = 7.0, 1.0
     gs = GraphStar(V, np.array([[1.0, 1.0]]), np.array([[0.5]]),
                    np.array([[-1.0], [-1.0]]), np.array([[1.0], [1.0]]))
-    full_lb, full_ub = gs.get_ranges()
+    full_lb, full_ub = gs.bounds()
     sub = gs.extract_subgraph([0])
-    slb, sub_ub = sub.get_ranges()
+    slb, sub_ub = sub.bounds()
     # subgraph reach for the kept node must CONTAIN the full-graph reach
     assert sub_ub[0, 0] >= full_ub[0, 0] - 1e-9
     assert slb[0, 0] <= full_lb[0, 0] + 1e-9
@@ -124,8 +124,8 @@ def test_extract_subgraph_random_coupled_constraints_sound():
         gs = GraphStar(V, rng.normal(size=(nc, n)), rng.uniform(0.5, 2.0, size=(nc, 1)),
                        -np.ones((n, 1)), np.ones((n, 1)))
         keep = sorted(rng.choice(n, size=int(rng.integers(1, n)), replace=False))
-        full_lb, full_ub = gs.get_ranges()
-        slb, sub_ub = gs.extract_subgraph(keep).get_ranges()
+        full_lb, full_ub = gs.bounds()
+        slb, sub_ub = gs.extract_subgraph(keep).bounds()
         for li, gi in enumerate(keep):
             assert np.all(sub_ub[li] >= full_ub[gi] - 1e-6)
             assert np.all(slb[li] <= full_lb[gi] + 1e-6)

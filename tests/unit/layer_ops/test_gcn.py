@@ -66,7 +66,7 @@ def test_gcn_graph_star_center_matches_evaluate():
 
     gs = GraphStar.from_bounds(X - 0.05, X + 0.05, adjacency=A)
     out = gcn_graph_star(gs, W, b)
-    np.testing.assert_allclose(out.center(), gcn_evaluate(X, A, W, b), atol=1e-10)
+    np.testing.assert_allclose(out.center, gcn_evaluate(X, A, W, b), atol=1e-10)
 
 
 def test_gcn_graph_star_uses_attached_adjacency():
@@ -92,7 +92,7 @@ def test_gcn_graph_star_soundness_against_samples():
 
     gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
     out = gcn_graph_star(gs, W, b)
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
 
     for _ in range(64):
         delta = rng.uniform(-eps, eps, size=X.shape)
@@ -110,7 +110,7 @@ def test_relu_graph_star_exact_zero_perturbation_returns_relu_of_center():
     outs = relu_graph_star(gs, method="exact")
     # No perturbation -> single output set whose center is ReLU(X).
     assert len(outs) == 1
-    np.testing.assert_allclose(outs[0].center(), np.maximum(X, 0))
+    np.testing.assert_allclose(outs[0].center, np.maximum(X, 0))
 
 
 def test_relu_graph_star_approx_is_sound():
@@ -121,7 +121,7 @@ def test_relu_graph_star_approx_is_sound():
     outs = relu_graph_star(gs, method="approx")
     assert len(outs) == 1
     out = outs[0]
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
 
     for _ in range(64):
         delta = rng.uniform(-eps, eps, size=X.shape)
@@ -159,7 +159,7 @@ def test_ieee24_pf_reach_zero_perturbation_recovers_prediction():
     gs_in = GraphStar.from_bounds(X, X, adjacency=model.A_norm)
     out_sets = gcn_stack_reach(gs_in, model.gcn_layers, has_relu=model.has_relu)
     assert len(out_sets) == 1
-    np.testing.assert_allclose(out_sets[0].center(), expected, atol=1e-5)
+    np.testing.assert_allclose(out_sets[0].center, expected, atol=1e-5)
 
 
 @NEEDS_IEEE24_GCN_PF
@@ -171,7 +171,7 @@ def test_ieee24_pf_reach_soundness_small_perturbation():
     gs_in = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_norm)
     out_sets = gcn_stack_reach(gs_in, model.gcn_layers, has_relu=model.has_relu)
     assert len(out_sets) == 1
-    lb, ub = out_sets[0].get_ranges()
+    lb, ub = out_sets[0].bounds()
 
     rng = np.random.default_rng(123)
     for _ in range(16):

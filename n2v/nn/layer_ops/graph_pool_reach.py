@@ -9,8 +9,6 @@ Mirrors AddPoolLayer.m in NNV's MATLAB GNN implementation, with mean pooling
 added.
 """
 
-from typing import Optional
-
 import numpy as np
 
 from n2v.sets import GraphStar, Star
@@ -40,7 +38,7 @@ def sum_pool_graph_star(in_set: GraphStar) -> GraphStar:
     if not isinstance(in_set, GraphStar):
         raise TypeError(f"sum_pool_graph_star expects GraphStar, got {type(in_set).__name__}")
 
-    # V has shape (N, F, nVar+1); collapse the node axis.
+    # V has shape (num_nodes, num_features, 1 + num_generators); collapse the node axis.
     new_V = in_set.V.sum(axis=0, keepdims=True)
     return GraphStar(
         new_V,
@@ -60,7 +58,7 @@ def mean_pool_graph_star(in_set: GraphStar) -> GraphStar:
     """
     if not isinstance(in_set, GraphStar):
         raise TypeError(f"mean_pool_graph_star expects GraphStar, got {type(in_set).__name__}")
-    if in_set.N == 0:
+    if in_set.num_nodes == 0:
         raise ValueError("Cannot mean-pool a GraphStar with zero nodes")
 
     new_V = in_set.V.mean(axis=0, keepdims=True)
@@ -82,8 +80,8 @@ def graph_star_to_star(in_set: GraphStar) -> Star:
     """
     if not isinstance(in_set, GraphStar):
         raise TypeError(f"graph_star_to_star expects GraphStar, got {type(in_set).__name__}")
-    if in_set.N != 1:
+    if in_set.num_nodes != 1:
         raise ValueError(
-            f"graph_star_to_star requires a pooled GraphStar with N==1; got N={in_set.N}"
+            f"graph_star_to_star needs a pooled GraphStar with one node, got {in_set.num_nodes} nodes"
         )
     return in_set.to_star()

@@ -45,7 +45,7 @@ class TestSingleSAGELayerSoundness:
         eps = 0.05
         gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
         out = sage_graph_star(gs, Wn, We, b, A)
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 200):
             Y = sage_evaluate(X, A, Wn, We, b)
             assert np.all(Y >= lb - 1e-9) and np.all(Y <= ub + 1e-9)
@@ -64,7 +64,7 @@ class TestSAGEStackSoundness:
         base = rng.normal(size=(N, F))
         gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
         out = sage_stack_reach(gs, layers, has_relu=True, A=A)[0]
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 150):
             Y = sage_stack_evaluate(X, A, layers, has_relu=True)
             assert np.all(Y >= lb - 1e-7) and np.all(Y <= ub + 1e-7)
@@ -79,7 +79,7 @@ class TestSAGEIEEE24Soundness:
         X = model.X_test[0]
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_adj)
         out = sage_stack_reach(gs, model.layers, has_relu=model.has_relu, A=model.A_adj)[0]
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for Xi in _samples(rng, X, eps, 60):
             Y = sage_stack_evaluate(Xi, model.A_adj, model.layers, model.has_relu)
             assert np.all(Y >= lb - 1e-6) and np.all(Y <= ub + 1e-6)

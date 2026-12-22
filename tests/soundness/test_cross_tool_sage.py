@@ -71,7 +71,7 @@ def test_n2v_contains_matlab_box(cross_tool_case, reference, model):
     gs_in = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_adj)
     outs = sage_stack_reach(gs_in, model.layers, has_relu=model.has_relu, A=model.A_adj)
     assert len(outs) == 1
-    lb_n2v, ub_n2v = outs[0].get_ranges()
+    lb_n2v, ub_n2v = outs[0].bounds()
 
     lb_mat = np.asarray(reference["lb"][ii, jj], dtype=float)
     ub_mat = np.asarray(reference["ub"][ii, jj], dtype=float)

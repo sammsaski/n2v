@@ -48,7 +48,7 @@ def _samples(net, base, n=1000, seed=0):
 
 
 def _hull(sets):
-    ranges = [s.get_ranges() for s in sets]
+    ranges = [s.bounds() for s in sets]
     return (np.min([r[0] for r in ranges], axis=0),
             np.max([r[1] for r in ranges], axis=0))
 
@@ -58,7 +58,7 @@ def test_exact_reach_union_contains_samples(kind):
     net, gs, base = _toy(kind)
     sets = net.reach(gs, method="exact")
     assert len(sets) > 1
-    boxes = [s.get_ranges() for s in sets]
+    boxes = [s.bounds() for s in sets]
     for Y in _samples(net, base):
         assert any(np.all(Y >= lb - 1e-7) and np.all(Y <= ub + 1e-7) for lb, ub in boxes)
 
@@ -67,7 +67,7 @@ def test_exact_reach_union_contains_samples(kind):
 def test_exact_hull_within_approx(kind):
     net, gs, _ = _toy(kind)
     ex_lb, ex_ub = _hull(net.reach(gs, method="exact"))
-    ap_lb, ap_ub = net.reach(gs)[0].get_ranges()
+    ap_lb, ap_ub = net.reach(gs)[0].bounds()
     # Both boxes come from Star.bounds, which moves every LP optimum outward by
     # _lp_pad, so the comparison allows one pad on each side.
     assert np.all(ex_lb >= ap_lb - 2.0 * _lp_pad(ap_lb))
@@ -81,7 +81,7 @@ def test_verify_exact_no_false_verified(kind, opts):
     """A spec fitted to one exact piece is violated by real outputs -> never 'verified'."""
     net, gs, base = _toy(kind)
     # relax_factor=0 yields the exact pieces too (and predates method='exact')
-    lb0, ub0 = net.reach(gs, relax_factor=0.0)[0].get_ranges()
+    lb0, ub0 = net.reach(gs, relax_factor=0.0)[0].bounds()
     spec_lb, spec_ub = lb0 - 1e-6, ub0 + 1e-6        # strictly contains piece 0
     Y = _samples(net, base)
     assert np.any((Y < spec_lb) | (Y > spec_ub))       # spec really is violated

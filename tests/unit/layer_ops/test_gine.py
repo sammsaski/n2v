@@ -108,9 +108,9 @@ def test_gine_reach_contains_forward_center(variant):
     base = rng.normal(size=(N, F_in))
     gs = GraphStar.from_bounds(base - 0.01, base + 0.01)
     out = gine_graph_star(gs, E, edge_index, L, variant=variant)
-    Yc = gine_evaluate(gs.center(), E, edge_index, L, variant=variant)
+    Yc = gine_evaluate(gs.center, E, edge_index, L, variant=variant)
     assert out.contains(Yc)
-    assert out.F == F_out and out.N == N
+    assert out.num_features == F_out and out.num_nodes == N
 
 
 @pytest.mark.parametrize("variant", ["hugine", "pyg"])
@@ -127,9 +127,9 @@ def test_gine_edge_perturbation_combines_predicate_spaces(variant):
     node_gs = GraphStar.from_bounds(Xb - 0.01, Xb + 0.01)
     edge_gs = GraphStar.from_bounds(Eb - 0.02, Eb + 0.02)   # uncertain edges
     out = gine_graph_star(node_gs, edge_gs, edge_index, layer, variant=variant)
-    assert out.N == N and out.F == F_out
+    assert out.num_nodes == N and out.num_features == F_out
     # node + edge predicates both feed the output (before any ReLU growth)
-    assert out.nVar >= node_gs.nVar + edge_gs.nVar
+    assert out.num_generators >= node_gs.num_generators + edge_gs.num_generators
 
 
 @pytest.mark.parametrize("variant", ["hugine", "pyg"])
@@ -146,7 +146,7 @@ def test_gine_edge_perturbation_is_sound(variant):
     node_gs = GraphStar.from_bounds(Xb - en, Xb + en)
     edge_gs = GraphStar.from_bounds(Eb - ee, Eb + ee)
     out = gine_graph_star(node_gs, edge_gs, edge_index, layer, variant=variant)
-    olb, oub = out.get_ranges()
+    olb, oub = out.bounds()
     for _ in range(150):
         Xi = Xb + rng.uniform(-en, en, size=Xb.shape)
         Ei = Eb + rng.uniform(-ee, ee, size=Eb.shape)   # edges perturbed too
@@ -169,7 +169,7 @@ def test_gine_stack_reach_contains_sampled_forward(variant):
     eps = 0.01
     gs = GraphStar.from_bounds(base - eps, base + eps)
     out = gine_stack_reach(gs, E, edge_index, layers, variant=variant)[0]
-    olb, oub = out.get_ranges()
+    olb, oub = out.bounds()
     for _ in range(80):
         Xi = base + rng.uniform(-eps, eps, size=base.shape)
         Yi = gine_stack_evaluate(Xi, E, edge_index, layers, variant=variant)

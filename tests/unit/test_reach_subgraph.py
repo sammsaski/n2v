@@ -31,7 +31,7 @@ def _ring_edges(n):
 
 def _assert_subgraph_matches_full(net, gs, targets):
     full = net.reach(gs)[0]
-    flb, fub = full.get_ranges()
+    flb, fub = full.bounds()
     results = net.reach_subgraph(gs, targets)
     assert all(isinstance(r, SubgraphResult) for r in results)
     for r in results:

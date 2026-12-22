@@ -14,7 +14,6 @@ import pytest
 
 from n2v.sets import GraphStar
 from n2v.nn.layer_ops.gine_reach import (
-    gine_evaluate,
     gine_stack_evaluate,
     gine_stack_reach,
 )
@@ -62,7 +61,7 @@ class TestGINESingleLayerSoundness:
         base = rng.normal(size=(N, F_in))
         gs = GraphStar.from_bounds(base - eps, base + eps)
         out = gine_stack_reach(gs, E, edge_index, [layer], variant=variant)[0]
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 120):
             Y = gine_stack_evaluate(X, E, edge_index, [layer], variant=variant)
             assert np.all(Y >= lb - 1e-6) and np.all(Y <= ub + 1e-6)
@@ -82,7 +81,7 @@ class TestGINEStackSoundness:
         eps = 5e-3
         gs = GraphStar.from_bounds(base - eps, base + eps)
         out = gine_stack_reach(gs, E, edge_index, layers, variant=variant)[0]
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 100):
             Y = gine_stack_evaluate(X, E, edge_index, layers, variant=variant)
             assert np.all(Y >= lb - 1e-6) and np.all(Y <= ub + 1e-6)
@@ -105,7 +104,7 @@ class TestGINEEdgePerturbationSoundness:
         node_gs = GraphStar.from_bounds(Xb - en, Xb + en)
         edge_gs = GraphStar.from_bounds(Eb - ee, Eb + ee)
         out = gine_stack_reach(node_gs, edge_gs, edge_index, layers, variant=variant)[0]
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for _ in range(100):
             Xi = Xb + rng.uniform(-en, en, size=Xb.shape)
             Ei = Eb + rng.uniform(-ee, ee, size=Eb.shape)
@@ -124,7 +123,7 @@ class TestGINEIEEE24Soundness:
         gs = GraphStar.from_bounds(X - eps, X + eps)
         out = gine_stack_reach(gs, model.E, model.edge_index, model.layers,
                                variant=v, edge_weights=model.edge_weights)[0]
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for Xi in _samples(rng, X, eps, 50):
             Y = gine_stack_evaluate(Xi, model.E, model.edge_index, model.layers,
                                     variant=v, edge_weights=model.edge_weights)

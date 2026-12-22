@@ -91,7 +91,7 @@ def test_verify_method_verified():
     net, rng = _toy_net(5)
     base = rng.normal(size=(5, 3))
     gs = GraphStar.from_bounds(base - 0.02, base + 0.02, adjacency=net.adjacency)
-    lb, ub = net.reach(gs)[0].get_ranges()
+    lb, ub = net.reach(gs)[0].bounds()
     r = net.verify(gs, lb - 0.5, ub + 0.5)
     assert r.status == "verified" and r.counterexample is None
 
@@ -138,7 +138,7 @@ def test_verify_falsify_requires_box_input():
     base = rng.normal(size=(5, 3))
     box = GraphStar.from_bounds(base - 0.05, base + 0.05, adjacency=net.adjacency)
     # couple two predicates: the bounding box now contains points outside the set
-    coupled = GraphStar(box.V, np.vstack([box.C, np.ones((1, box.nVar))]),
+    coupled = GraphStar(box.V, np.vstack([box.C, np.ones((1, box.num_generators))]),
                         np.vstack([box.d, [[0.0]]]), box.predicate_lb, box.predicate_ub,
                         adjacency=net.adjacency)
     spec_lb, spec_ub = -np.full((5, 3), 1e3), np.full((5, 3), 1e3)

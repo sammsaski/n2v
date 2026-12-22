@@ -122,7 +122,7 @@ def test_reach_contains_pyg_outputs(case):
     rng = np.random.default_rng(3)
     base, eps = rng.normal(size=(N, F)), 0.1
     out = net.reach(GraphStar.from_bounds(base - eps, base + eps))
-    lb, ub = out[0].get_ranges()
+    lb, ub = out[0].bounds()
     samples = [base + rng.uniform(-eps, eps, size=base.shape) for _ in range(150)]
     samples += [base + eps * rng.choice([-1.0, 1.0], size=base.shape) for _ in range(150)]
     for X in samples:
@@ -136,7 +136,7 @@ def test_exact_reach_contains_pyg_outputs(case):
     net = _n2v_net(case, model, edge)
     rng = np.random.default_rng(4)
     base, eps = rng.normal(size=(N, F)), 0.05
-    boxes = [s.get_ranges() for s in net.reach(GraphStar.from_bounds(base - eps, base + eps),
+    boxes = [s.bounds() for s in net.reach(GraphStar.from_bounds(base - eps, base + eps),
                                                method="exact")]
     for _ in range(200):
         Y = _pyg_forward(model, base + eps * rng.choice([-1.0, 1.0], size=base.shape), edge)

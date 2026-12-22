@@ -69,9 +69,9 @@ def test_sage_graph_star_is_exact_affine():
     base = rng.normal(size=(N, F_in))
     gs = GraphStar.from_bounds(base - 0.1, base + 0.1, adjacency=A)
     out = sage_graph_star(gs, Wn, We, b, A)
-    np.testing.assert_allclose(out.center(), sage_evaluate(gs.center(), A, Wn, We, b), atol=1e-10)
-    assert out.nVar == gs.nVar          # no new predicates introduced
-    assert out.V.shape == (N, F_out, gs.nVar + 1)
+    np.testing.assert_allclose(out.center, sage_evaluate(gs.center, A, Wn, We, b), atol=1e-10)
+    assert out.num_generators == gs.num_generators          # no new predicates introduced
+    assert out.V.shape == (N, F_out, gs.num_generators + 1)
 
 
 def test_sage_graph_star_uses_attached_adjacency():
@@ -82,7 +82,7 @@ def test_sage_graph_star_uses_attached_adjacency():
     Wn = rng.normal(size=(2, 3))
     We = rng.normal(size=(2, 3))
     out = sage_graph_star(gs, Wn, We, None)             # A taken from set
-    np.testing.assert_allclose(out.center(), sage_evaluate(gs.center(), A, Wn, We, None), atol=1e-10)
+    np.testing.assert_allclose(out.center, sage_evaluate(gs.center, A, Wn, We, None), atol=1e-10)
 
 
 def test_sage_stack_reach_contains_sampled_forward():
@@ -97,7 +97,7 @@ def test_sage_stack_reach_contains_sampled_forward():
     eps = 0.02
     gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
     out = sage_stack_reach(gs, layers, has_relu=True, A=A)[0]
-    olb, oub = out.get_ranges()
+    olb, oub = out.bounds()
     for _ in range(100):
         Xi = base + rng.uniform(-eps, eps, size=base.shape)
         Yi = sage_stack_evaluate(Xi, A, layers, has_relu=True)

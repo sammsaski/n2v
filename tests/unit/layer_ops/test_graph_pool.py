@@ -39,9 +39,9 @@ def test_sum_pool_collapses_node_axis():
     X = rng.normal(size=(5, 3))
     gs = GraphStar.from_bounds(X - 0.1, X + 0.1)
     out = sum_pool_graph_star(gs)
-    assert out.N == 1
-    assert out.F == 3
-    assert out.V.shape == (1, 3, gs.nVar + 1)
+    assert out.num_nodes == 1
+    assert out.num_features == 3
+    assert out.V.shape == (1, 3, gs.num_generators + 1)
 
 
 def test_mean_pool_collapses_node_axis():
@@ -49,8 +49,8 @@ def test_mean_pool_collapses_node_axis():
     X = rng.normal(size=(4, 6))
     gs = GraphStar.from_bounds(X - 0.05, X + 0.05)
     out = mean_pool_graph_star(gs)
-    assert out.N == 1
-    assert out.F == 6
+    assert out.num_nodes == 1
+    assert out.num_features == 6
 
 
 # ================================================== Center matches forward pass
@@ -61,7 +61,7 @@ def test_sum_pool_center_matches_evaluate():
     X = rng.normal(size=(4, 3))
     gs = GraphStar.from_bounds(X - 0.05, X + 0.05)
     out = sum_pool_graph_star(gs)
-    np.testing.assert_allclose(out.center(), sum_pool_evaluate(X))
+    np.testing.assert_allclose(out.center, sum_pool_evaluate(X))
 
 
 def test_mean_pool_center_matches_evaluate():
@@ -69,7 +69,7 @@ def test_mean_pool_center_matches_evaluate():
     X = rng.normal(size=(7, 2))
     gs = GraphStar.from_bounds(X - 0.05, X + 0.05)
     out = mean_pool_graph_star(gs)
-    np.testing.assert_allclose(out.center(), mean_pool_evaluate(X))
+    np.testing.assert_allclose(out.center, mean_pool_evaluate(X))
 
 
 # ==================================== Pooling preserves predicate constraints
@@ -78,8 +78,8 @@ def test_mean_pool_center_matches_evaluate():
 def test_pool_preserves_predicate_count(simple_graph_star):
     out_sum = sum_pool_graph_star(simple_graph_star)
     out_mean = mean_pool_graph_star(simple_graph_star)
-    assert out_sum.nVar == simple_graph_star.nVar
-    assert out_mean.nVar == simple_graph_star.nVar
+    assert out_sum.num_generators == simple_graph_star.num_generators
+    assert out_mean.num_generators == simple_graph_star.num_generators
     np.testing.assert_array_equal(out_sum.C, simple_graph_star.C)
     np.testing.assert_array_equal(out_sum.d, simple_graph_star.d)
 
@@ -96,7 +96,7 @@ def test_sum_pool_is_exact_under_sampling():
     gs = GraphStar.from_bounds(X - eps, X + eps)
 
     out = sum_pool_graph_star(gs)
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
     expected_lb = (X - eps).sum(axis=0, keepdims=True)
     expected_ub = (X + eps).sum(axis=0, keepdims=True)
     np.testing.assert_allclose(lb, expected_lb, atol=1e-9)
@@ -112,7 +112,7 @@ def test_mean_pool_is_exact_under_sampling():
     gs = GraphStar.from_bounds(X - eps, X + eps)
 
     out = mean_pool_graph_star(gs)
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
     expected_lb = (X - eps).mean(axis=0, keepdims=True)
     expected_ub = (X + eps).mean(axis=0, keepdims=True)
     np.testing.assert_allclose(lb, expected_lb, atol=1e-9)
@@ -126,7 +126,7 @@ def test_sum_pool_contains_all_samples():
     X = rng.normal(size=(N, F))
     gs = GraphStar.from_bounds(X - eps, X + eps)
     out = sum_pool_graph_star(gs)
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
 
     for _ in range(64):
         delta = rng.uniform(-eps, eps, size=X.shape)

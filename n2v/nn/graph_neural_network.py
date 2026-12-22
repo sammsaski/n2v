@@ -100,7 +100,7 @@ class SubgraphResult:
 
     def target_ranges(self, **kwargs):
         """(lb, ub) feature vectors for the target node only (hull over all outputs)."""
-        ranges = [s.get_ranges(**kwargs) for s in self.outputs]
+        ranges = [s.bounds(**kwargs) for s in self.outputs]
         lb = np.min([r[0][self.target_local_idx] for r in ranges], axis=0)
         ub = np.max([r[1][self.target_local_idx] for r in ranges], axis=0)
         return lb, ub
@@ -352,7 +352,7 @@ class GraphNeuralNetwork:
         if status == "verified" or not falsify:
             return VerifyResult(status=status, reach_sets=outs)
 
-        in_lb, in_ub = input_set.get_ranges()
+        in_lb, in_ub = input_set.bounds()
         res = falsify_node_bounds(self.evaluate, in_lb, in_ub, spec_lb, spec_ub,
                                   target_nodes=target_nodes, **falsify_kwargs)
         if res.found:
@@ -396,7 +396,7 @@ class GraphNeuralNetwork:
             if is_gine:
                 sub_nodes, sub_ei, sub_E, sub_ew, t_local = khop_subgraph_edges(
                     int(t), k, self.edge_index, self.E, self.edge_weights,
-                    num_nodes=input_set.N)
+                    num_nodes=input_set.num_nodes)
                 sub_gs = input_set.extract_subgraph(sub_nodes)
                 sub_net = GraphNeuralNetwork(
                     self.layers, edge_index=sub_ei, E=sub_E, edge_weights=sub_ew,
