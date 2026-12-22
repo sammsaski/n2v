@@ -44,3 +44,9 @@ Octatope
 
 .. autoclass:: n2v.Octatope
    :members:
+
+GraphStar
+---------
+
+.. autoclass:: n2v.GraphStar
+   :members:

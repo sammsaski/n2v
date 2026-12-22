@@ -28,7 +28,7 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install torch==2.8.0+cpu torchvision==0.23.0+cpu --index-url https://download.pytorch.org/whl/cpu
-          pip install -e ".[dev]"
+          pip install -e ".[dev,gnn]"
           pip install -e third_party/onnx2torch
 
       # The default tier: pytest.ini deselects slow, gpu and corpus. One run,
@@ -38,6 +38,16 @@ jobs:
         if: github.event_name != 'schedule'
         run: pytest
 
+      # The tests of the FairN2V example sit beside it, outside the test
+      # suite, so the runs of the suite do not collect them.
+      - name: Run the tests of the FairN2V example
+        if: github.event_name != 'schedule'
+        run: pytest examples/FairN2V/tests
+
       - name: Run the slow tier
         if: github.event_name == 'schedule'
         run: pytest -m slow
+
+      - name: Run the slow tests of the FairN2V example
+        if: github.event_name == 'schedule'
+        run: pytest examples/FairN2V/tests -m slow

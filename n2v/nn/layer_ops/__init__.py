@@ -10,6 +10,11 @@ rather than directly.
 
 from n2v.nn.layer_ops import linear_reach
 from n2v.nn.layer_ops import relu_reach
+from n2v.nn.layer_ops import gcn_reach
+from n2v.nn.layer_ops import sage_reach
+from n2v.nn.layer_ops import gine_reach
+from n2v.nn.layer_ops import global_add_pool_reach
+from n2v.nn.layer_ops import global_mean_pool_reach
 from n2v.nn.layer_ops import flatten_reach
 from n2v.nn.layer_ops import conv2d_reach
 from n2v.nn.layer_ops import maxpool2d_reach
@@ -35,5 +40,10 @@ __all__ = [
     "leakyrelu_reach",
     "sigmoid_reach",
     "tanh_reach",
+    "gcn_reach",
+    "sage_reach",
+    "gine_reach",
+    "global_add_pool_reach",
+    "global_mean_pool_reach",
     "reach_layer",
 ]

@@ -43,7 +43,8 @@ Verification addresses this gap in two ways. A proof covers every input of the i
 
 - **Robustness of image classifiers.** Prove that every image within a perturbation bound of a given image receives the same class, for fully connected and convolutional networks. [Step 4](tutorial/step-4-verify-a-specification.md) of the tutorial and the extended tutorial [A convolutional network](extended-tutorials/convolutional-network.md) verify two MNIST classifiers.
 - **Safety of neural network controllers.** Prove that a controller never issues an unsafe command on a region of its inputs. The extended tutorial [An ACAS Xu benchmark instance](extended-tutorials/acas-xu-benchmark.md) verifies properties of the ACAS Xu networks for aircraft collision avoidance.
-- **Fairness of classifiers.** Prove that a decision does not change when a protected attribute of the input changes. The [FairN2V example](https://github.com/sammsaski/n2v/tree/main/examples/FairN2V) verifies counterfactual and individual fairness of two classifiers trained on the Adult-Income dataset.
+- **Fairness of classifiers.** Prove that a decision does not change when a protected attribute of the input changes. The [FairN2V example](https://github.com/sammsaski/n2v/tree/main/examples/FairN2V) verifies counterfactual and individual fairness of two classifiers trained on the Adult-Income dataset, with the method of FairNNV (Tumlin et al., 2024).
+- **Graph neural networks.** Prove that the predictions on the nodes of a graph stay within limits while the node features vary (Tumlin et al., 2026). The extended tutorial [A graph neural network](extended-tutorials/graph-neural-network.md) verifies the voltages that a model predicts for a power grid.
 - **Output ranges.** Compute the reachable set of a network on a set of inputs, and read exact or guaranteed bounds of every output from it, as [step 2](tutorial/step-2-reachable-sets.md) of the tutorial does.
 - **Counterexamples.** Search for an input that violates a specification, and receive it confirmed on the model.
 - **Benchmark instances.** Verify a network in an ONNX file against a specification in a VNN-LIB file, the formats of the International Verification of Neural Networks Competition (VNN-COMP).
@@ -59,3 +60,5 @@ Verification addresses this gap in two ways. A proof covers every input of the i
 ## References
 
 - Goodfellow, I.J., Shlens, J., Szegedy, C. "Explaining and Harnessing Adversarial Examples." *ICLR 2015*. [arXiv:1412.6572](https://arxiv.org/abs/1412.6572).
+- Tumlin, A., Manzanas Lopez, D., Robinette, P.K., Zhao, Y., Derr, T., Johnson, T.T. "FairNNV: The Neural Network Verification Tool For Certifying Fairness." *ICAIF 2024*. [doi:10.1145/3677052.3698677](https://doi.org/10.1145/3677052.3698677).
+- Tumlin, A.M., Wooding, B., Shao, Z., Manzanas Lopez, D., Derr, T., Johnson, T.T. "Reachability-Based Formal Verification of Graph Neural Networks with Node and Edge Features." *SAIV 2026*. [arXiv:2609.30079](https://arxiv.org/abs/2609.30079).

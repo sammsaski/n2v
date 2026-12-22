@@ -54,9 +54,10 @@ class RunRecord:
     """The record of one reach run: what was asked, one row per layer in
     the order the layers ran, and what came out.
 
-    The walk fills it as the layers finish and writes each line to the
-    logger `n2v.nn.reach` at level INFO. Printing the record prints the
-    whole table.
+    The walk fills it as the layers finish and writes each line at level
+    INFO to the logger of its module: `n2v.nn.reach` for a torch network,
+    `n2v.nn.graph_neural_network` for a graph network. Printing the record
+    prints the whole table.
 
     Attributes:
         header: The method, the per-layer methods, the input set with its

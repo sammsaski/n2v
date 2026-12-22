@@ -95,6 +95,13 @@ The method `'exact'` for a whole run takes a Star or an ImageStar. With a Zono, 
 ```{include} ../_generated/reference/layer_support_rounding.md
 ```
 
+### Graph layers
+
+The layers of a graph neural network take a GraphStar, the set type of [`n2v.nn.GraphNeuralNetwork`](#n2v.nn.GraphNeuralNetwork). Its `reach` looks up the rule of each layer in the same table of rules and refuses a method without a rule before the first layer runs. The chapter [Graph neural networks](../overview/graph-neural-networks.md) explains the rules.
+
+```{include} ../_generated/reference/layer_support_graph.md
+```
+
 The row of Pow is that of the exponents 2 and 3. See [Pow by its exponent](#pow-by-its-exponent). The rows of Add, Sub, Mul, Div, MatMul and Concat hold where one operand is a constant. See [Operations of two computed operands](#operations-of-two-computed-operands). These rows are those of the ONNX operators of the same names. In the forward of a PyTorch model, arithmetic such as `x + 1` or `x * 2` is refused by the run. See [Calls inside a forward](#calls-inside-a-forward).
 
 ## Conditions inside a rule

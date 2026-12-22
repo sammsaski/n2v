@@ -1,6 +1,6 @@
 # The n2v tutorial
 
-The scripts of the four tutorial steps and of the three extended tutorials. Each script has a page in the documentation, under Get Started, that goes through it part by part, with the printed output and the figures. The sources of the pages are in `docs/getting-started/tutorial/` and `docs/getting-started/extended-tutorials/`.
+The scripts of the four tutorial steps and of the four extended tutorials. Each script has a page in the documentation, under Get Started, that goes through it part by part, with the printed output and the figures. The sources of the pages are in `docs/getting-started/tutorial/` and `docs/getting-started/extended-tutorials/`.
 
 | Step | Script | What it shows |
 |---|---|---|
@@ -11,6 +11,7 @@ The scripts of the four tutorial steps and of the three extended tutorials. Each
 | extended | `extended_convolutional_network.py` | Verify the specification of step 4 on a convolutional classifier, with an ImageStar as the input set. |
 | extended | `extended_acasxu_benchmark.py` | Verify ACAS Xu benchmark instances given as an ONNX network and a VNN-LIB specification. |
 | extended | `extended_probabilistic_reachability.py` | Bound the outputs of any model with a stated coverage and confidence, and compare the bound with the exact reachable set. |
+| extended | `extended_graph_neural_network.py` | Verify the voltages that a graph neural network predicts for a power grid, with a GraphStar as the input set and the reach set of one node. |
 
 ## How to run a step
 
@@ -30,5 +31,5 @@ Each script prints what its page shows and builds everything it needs, so any st
 | `plotting.py` | The drawing helpers that the steps and the figures of the documentation share. |
 | `mnist.py` | The two MNIST classifiers of steps 4 and 5, the loading of the sample images, and the robustness property of an image with the check of its margins on reachable sets. |
 | `train_fc.py`, `train_cnn.py` | Optional scripts that train the two classifiers again. They download MNIST. The trained models are already in `models/`. |
-| `models/` | The trained classifiers. |
+| `models/` | The trained classifiers, and the power-flow model of the graph tutorial as a `.mat` checkpoint. |
 | `data/` | The tiny network as an ONNX file with two VNN-LIB specifications, ten MNIST test images, one per digit, and the ACAS Xu files of the extended tutorial. |

@@ -57,9 +57,11 @@ from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import reach_pytorch_model
 from n2v.reachability.registry import RULES, support_table
 from n2v.reachability.rule import NodeInputs
-from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.utils import (GCNLayerSpec, GINELayerSpec, GlobalAddPoolSpec,
+                       GlobalMeanPoolSpec, SAGELayerSpec)
 from n2v.utils.model_loader import load_onnx
 from tests._oracles.membership import hwc
 from tests.cell_support import (assert_covered, flat_set, image_set, pixel_box,
@@ -522,72 +524,85 @@ def test_a_torch_function_without_a_reach_rule_refuses_or_is_sound(
 # --------------------------------------------------------------------------- #
 # The support table                                                             #
 # --------------------------------------------------------------------------- #
-_TABLE_SETS = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope)
+_TABLE_SETS = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope,
+               GraphStar)
 
 # What n2v answers, cell by cell: a layer word on a set class, with the
 # methods that have a rule of their own there. "E" is a rule of the exact
 # method (the image of the set in real arithmetic), "A" a rule of the approx
 # method (a set that holds the image), "EA" both, "-" no rule: the cell is
-# refused. The columns are Star, ImageStar, Zono, ImageZono, Box, Hexatope and
-# Octatope.
+# refused. The columns are Star, ImageStar, Zono, ImageZono, Box, Hexatope,
+# Octatope and GraphStar.
 _SUPPORT = {
-    "Linear":          "E  -  E  -  A  E  E",
-    "ReLU":            "EA EA A  A  E  A  A",
-    "LeakyReLU":       "EA EA A  A  E  -  -",
-    "Sigmoid":         "A  A  A  A  E  -  -",
-    "Tanh":            "A  A  A  A  E  -  -",
-    "Sin":             "A  A  A  A  E  -  -",
-    "Cos":             "A  A  A  A  E  -  -",
-    "Softmax":         "A  -  A  -  A  -  -",
-    "Conv2d":          "-  E  -  E  -  -  -",
-    "Conv1d":          "E  -  E  -  A  -  -",
-    "ConvTranspose2d": "-  E  -  E  -  -  -",
-    "MaxPool2d":       "-  EA -  A  -  -  -",
-    "AvgPool2d":       "-  E  -  E  -  -  -",
-    "GlobalAvgPool":   "-  E  -  E  -  -  -",
-    "Flatten":         "E  E  E  E  E  E  E",
-    "BatchNorm":       "E  E  E  E  E  E  E",
-    "Pad":             "-  E  -  E  -  -  -",
-    "ReduceSum":       "E  E  E  E  E  -  -",
-    "ReduceMean":      "E  E  E  E  E  -  -",
-    "ReduceMax":       "E  E  E  E  E  -  -",
-    "ReduceMin":       "E  E  E  E  E  -  -",
-    "ReduceProd":      "E  E  E  E  E  -  -",
-    "ReduceLogSumExp": "E  E  E  E  E  -  -",
-    "Upsample":        "-  E  -  E  -  -  -",
-    "Neg":             "E  E  E  E  E  E  E",
-    "Round":           "A  A  A  A  A  -  -",
-    "Floor":           "A  A  A  A  A  -  -",
-    "Ceil":            "A  A  A  A  A  -  -",
-    "Cast":            "E  E  E  E  E  E  E",
-    "Transpose":       "E  E  E  E  E  -  -",
-    "Sign":            "EA EA A  A  A  -  -",
-    "Squeeze":         "E  -  E  -  E  E  E",
-    "Unsqueeze":       "E  -  E  -  E  E  E",
-    "Identity":        "E  E  E  E  E  E  E",
-    "Dropout":         "E  E  E  E  E  E  E",
-    "Reshape":         "E  E  E  E  E  E  E",
-    "Slice":           "E  E  E  E  E  -  -",
-    "Gather":          "E  E  E  E  E  -  -",
-    "Split":           "E  E  E  E  E  -  -",
-    "Concat":          "EA EA A  A  A  -  -",
-    "Add":             "EA EA EA EA EA E  E",
-    "Sub":             "EA EA EA EA EA E  E",
-    "Mul":             "EA EA EA EA EA -  -",
-    "Div":             "EA EA E  E  EA -  -",
-    "MatMul":          "EA -  EA -  A  E  E",
-    "Pow":             "EA EA EA EA E  -  -",
+    "Linear":          "E  -  E  -  A  E  E  -",
+    "ReLU":            "EA EA A  A  E  A  A  EA",
+    "LeakyReLU":       "EA EA A  A  E  -  -  -",
+    "Sigmoid":         "A  A  A  A  E  -  -  -",
+    "Tanh":            "A  A  A  A  E  -  -  -",
+    "Sin":             "A  A  A  A  E  -  -  -",
+    "Cos":             "A  A  A  A  E  -  -  -",
+    "Softmax":         "A  -  A  -  A  -  -  -",
+    "Conv2d":          "-  E  -  E  -  -  -  -",
+    "Conv1d":          "E  -  E  -  A  -  -  -",
+    "ConvTranspose2d": "-  E  -  E  -  -  -  -",
+    "MaxPool2d":       "-  EA -  A  -  -  -  -",
+    "AvgPool2d":       "-  E  -  E  -  -  -  -",
+    "GlobalAvgPool":   "-  E  -  E  -  -  -  -",
+    "Flatten":         "E  E  E  E  E  E  E  -",
+    "BatchNorm":       "E  E  E  E  E  E  E  -",
+    "Pad":             "-  E  -  E  -  -  -  -",
+    "ReduceSum":       "E  E  E  E  E  -  -  -",
+    "ReduceMean":      "E  E  E  E  E  -  -  -",
+    "ReduceMax":       "E  E  E  E  E  -  -  -",
+    "ReduceMin":       "E  E  E  E  E  -  -  -",
+    "ReduceProd":      "E  E  E  E  E  -  -  -",
+    "ReduceLogSumExp": "E  E  E  E  E  -  -  -",
+    "Upsample":        "-  E  -  E  -  -  -  -",
+    "Neg":             "E  E  E  E  E  E  E  -",
+    "Round":           "A  A  A  A  A  -  -  -",
+    "Floor":           "A  A  A  A  A  -  -  -",
+    "Ceil":            "A  A  A  A  A  -  -  -",
+    "Cast":            "E  E  E  E  E  E  E  -",
+    "Transpose":       "E  E  E  E  E  -  -  -",
+    "Sign":            "EA EA A  A  A  -  -  -",
+    "Squeeze":         "E  -  E  -  E  E  E  -",
+    "Unsqueeze":       "E  -  E  -  E  E  E  -",
+    "Identity":        "E  E  E  E  E  E  E  -",
+    "Dropout":         "E  E  E  E  E  E  E  -",
+    "Reshape":         "E  E  E  E  E  E  E  -",
+    "Slice":           "E  E  E  E  E  -  -  -",
+    "Gather":          "E  E  E  E  E  -  -  -",
+    "Split":           "E  E  E  E  E  -  -  -",
+    "Concat":          "EA EA A  A  A  -  -  -",
+    "Add":             "EA EA EA EA EA E  E  -",
+    "Sub":             "EA EA EA EA EA E  E  -",
+    "Mul":             "EA EA EA EA EA -  -  -",
+    "Div":             "EA EA E  E  EA -  -  -",
+    "MatMul":          "EA -  EA -  A  E  E  -",
+    "Pow":             "EA EA EA EA E  -  -  -",
+    "GCNConv":         "-  -  -  -  -  -  -  E",
+    "SAGEConv":        "-  -  -  -  -  -  -  E",
+    "GINEConv":        "-  -  -  -  -  -  -  A",
+    "GlobalAddPool":   "-  -  -  -  -  -  -  E",
+    "GlobalMeanPool":  "-  -  -  -  -  -  -  E",
 }
 
 _TH, _TW, _TC = 2, 4, 2                 # the image of the table's cells
 _TN = _TH * _TW * _TC
 _IMAGE_SETS = (ImageStar, ImageZono)
 
+# The graph of a graph star of the table, whose nodes are its _TN entries: a
+# path with a self loop at every node, as an adjacency matrix and as an edge
+# list (row 0 the source, row 1 the target of each edge).
+_PATH = np.eye(_TN) + np.eye(_TN, k=1) + np.eye(_TN, k=-1)
+_PATH_EDGES = np.vstack(np.nonzero(_PATH))
+
 
 def _table_set(set_class):
     """A set of the class over a box of 16 entries, 14 of them in
     [1/4, 3/4] and two in [-1/2, 3/4], so that a rule that splits makes few
-    pieces; an image set is a 2 x 4 image of 2 channels."""
+    pieces; an image set is a 2 x 4 image of 2 channels, and a graph star
+    16 nodes of one feature."""
     lo, hi = np.full(_TN, 0.25), np.full(_TN, 0.75)
     lo[[3, 8]] = -0.5
     if set_class in _IMAGE_SETS:
@@ -605,7 +620,8 @@ def _table_layer(word, set_class):
     reads it: the tracked shape of the tensor, the other operand of the
     node (a constant, or for Concat a second set of the class) and the
     constants of the node. The power is x ** 1, which both methods
-    answer."""
+    answer. A layer of a graph network is a layer spec, for graph stars of
+    one feature, and its node gives the graph of `_PATH`."""
     image = set_class in _IMAGE_SETS
     shape = (1, _TC, _TH, _TW) if image else (1, _TN)
     tracked = NodeInputs(shapes=(shape,))
@@ -644,6 +660,22 @@ def _table_layer(word, set_class):
         return OnnxReduceStaticAxes(word, [0], 1), tracked
     if word == "Transpose":
         return OnnxTranspose([0, 1, 3, 2] if image else [1, 0]), tracked
+    if word in ("GCNConv", "SAGEConv"):
+        spec = (GCNLayerSpec(np.ones((1, 2)), np.full(2, 0.5)) if word == "GCNConv"
+                else SAGELayerSpec(np.ones((1, 2)), np.full((1, 2), -0.5),
+                                   np.full(2, 0.5)))
+        return spec, NodeInputs(constants={"adjacency": _PATH})
+    if word == "GINEConv":
+        spec = GINELayerSpec(np.ones((1, 2)), np.full(2, -0.5), np.ones((2, 1)),
+                             np.zeros(1), np.ones((1, 1)), np.zeros(1), 0.5)
+        return spec, NodeInputs(
+            operands=(np.full((_PATH_EDGES.shape[1], 1), 0.25),),
+            constants={"edge_index": _PATH_EDGES},
+            arguments={"variant": "pyg", "output_relu": True})
+    if word == "GlobalAddPool":
+        return GlobalAddPoolSpec(), None
+    if word == "GlobalMeanPool":
+        return GlobalMeanPoolSpec(), None
     layers = {
         "Linear": lambda: nn.Linear(_TN, 3),
         "ReLU": nn.ReLU,
@@ -717,7 +749,7 @@ def test_every_rule_is_filed_under_its_own_name():
     word, of another set type or of the other method."""
     set_words = {Star: "star", ImageStar: "star", Zono: "zono",
                  ImageZono: "zono", Box: "box", Hexatope: "hexatope",
-                 Octatope: "octatope"}
+                 Octatope: "octatope", GraphStar: "star"}
     layer_parts = {}
     for (word, set_class, method), rule in RULES.items():
         layer_part, set_word, method_word = rule.__name__.rsplit("_", 2)
