@@ -101,6 +101,10 @@ Read the times with care. They include the start of a Python process, about 4 se
 
 `python benchmarks/nncs/run_nonlinear.py` runs seven nonlinear plants from NNV's examples in the same way, in under a minute. It sets the widths of the sets beside the spread of simulated trajectories.
 
+## Neural ODEs
+
+`python benchmarks/neural_ode/run.py` runs the layer `n2v.nn.NeuralODE` on two spirals from NNV's examples and on random blocks of up to 676 states, in about a minute. It sets the mean width of the set at the end beside the spread of 500 trajectories, and counts the trajectories that end outside, which must be 0.
+
 ## Baselines
 
 `baselines/pre-redesign/` holds the smoke and the standard run of the library before the API redesign, at a 120 s cap. Its `run.json` files name the commit and the machine.

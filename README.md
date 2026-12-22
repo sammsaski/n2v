@@ -117,6 +117,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **Affine and shape layers** (exact rules on a star): Linear, Conv1d, Conv2d, ConvTranspose2d, BatchNorm, AvgPool2d, GlobalAvgPool, Flatten, Pad, Upsample, Reshape, Transpose, Squeeze, Unsqueeze, Slice, Gather, Split, Neg, Cast, Identity, Dropout, ReduceSum, ReduceMean, and ReduceMax, ReduceMin, ReduceProd and ReduceLogSumExp over axes of size 1
 - **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
+- **Neural ODEs** (`n2v.nn.NeuralODE`): exact for linear dynamics, approximate for dynamics with Tanh or Sigmoid layers
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
 
 [docs/reference/layer-support.md](docs/reference/layer-support.md) has the full table of layer types against set types and methods, generated from `n2v.check_support`.

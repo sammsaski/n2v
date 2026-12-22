@@ -169,6 +169,14 @@ from n2v.reachability.layers.neg import (
     neg_star_exact,
     neg_zono_exact,
 )
+from n2v.reachability.layers.neural_ode import (
+    linear_neural_ode_box_approx,
+    linear_neural_ode_star_exact,
+    linear_neural_ode_zono_exact,
+    neural_ode_box_approx,
+    neural_ode_star_approx,
+    neural_ode_zono_approx,
+)
 from n2v.reachability.layers.reduce_log_sum_exp import (
     reduce_log_sum_exp_box_exact,
     reduce_log_sum_exp_star_exact,
@@ -215,6 +223,7 @@ from n2v.reachability.layers.unsqueeze import (
     unsqueeze_star_exact,
     unsqueeze_zono_exact,
 )
+from n2v.nn.neural_ode import NeuralODE
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.utils import onnx_modules
 from n2v.sets.image_star import ImageStar
@@ -258,6 +267,8 @@ def layer_word(layer: nn.Module) -> Optional[str]:
         return 'Sigmoid'
     if isinstance(layer, nn.Tanh):
         return 'Tanh'
+    if isinstance(layer, NeuralODE):
+        return 'LinearNeuralODE' if layer.is_linear else 'NeuralODE'
     if isinstance(layer, OnnxFunction):
         function = getattr(layer, 'function', None)
         for known, word in _FUNCTION_WORDS:
@@ -367,6 +378,12 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Tanh', Zono, 'approx'): tanh_zono_approx,
     ('Tanh', ImageZono, 'approx'): tanh_zono_approx,
     ('Tanh', Box, 'exact'): tanh_box_exact,
+    ('LinearNeuralODE', Star, 'exact'): linear_neural_ode_star_exact,
+    ('LinearNeuralODE', Zono, 'exact'): linear_neural_ode_zono_exact,
+    ('LinearNeuralODE', Box, 'approx'): linear_neural_ode_box_approx,
+    ('NeuralODE', Star, 'approx'): neural_ode_star_approx,
+    ('NeuralODE', Zono, 'approx'): neural_ode_zono_approx,
+    ('NeuralODE', Box, 'approx'): neural_ode_box_approx,
 
     ('Sin', Star, 'approx'): sin_star_approx,
     ('Sin', ImageStar, 'approx'): sin_star_approx,

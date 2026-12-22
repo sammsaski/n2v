@@ -28,6 +28,7 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
+from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
                                          with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
@@ -61,7 +62,7 @@ _OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow')
 # The layer words whose rules return sets over the predicate variables of
 # their input: affine maps and selections of entries.
 _KEEPS_PREDICATES = frozenset({
-    'Linear', 'Conv1d', 'Conv2d', 'ConvTranspose2d', 'AvgPool2d', 'GlobalAvgPool', 'BatchNorm',
+    'Linear', 'LinearNeuralODE', 'Conv1d', 'Conv2d', 'ConvTranspose2d', 'AvgPool2d', 'GlobalAvgPool', 'BatchNorm',
     'Flatten', 'Reshape', 'Transpose', 'Squeeze', 'Unsqueeze', 'Slice', 'Gather', 'Split', 'Pad',
     'Upsample', 'Identity', 'Dropout', 'Cast', 'Neg', 'ReduceSum', 'ReduceMean',
     'Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat',
@@ -545,6 +546,13 @@ def reach_pytorch_model(
     return output_sets if output_sets else ProvenEmpty()
 
 
+class _Tracer(fx.Tracer):
+    """torch's tracer, with a NeuralODE as one layer of the graph."""
+
+    def is_leaf_module(self, module: nn.Module, name: str) -> bool:
+        return isinstance(module, NeuralODE) or super().is_leaf_module(module, name)
+
+
 def trace_model(model: nn.Module) -> fx.GraphModule:
     """
     The model as a torch.fx graph: the model itself when it is a
@@ -556,6 +564,8 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
     if isinstance(model, fx.GraphModule):
         return model
     try:
+        if any(isinstance(module, NeuralODE) for module in model.modules()):
+            return fx.GraphModule(model, _Tracer().trace(model), type(model).__name__)
         return fx.symbolic_trace(model)
     except Exception as e:
         raise TypeError(

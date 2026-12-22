@@ -52,6 +52,8 @@ Activations
 
 .. automodule:: n2v.nn.layer_ops.sign_reach
 
+.. automodule:: n2v.reachability.layers.neural_ode
+
 .. automodule:: n2v.reachability.layers.sin
 
 .. automodule:: n2v.reachability.layers.cos

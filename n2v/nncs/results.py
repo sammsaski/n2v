@@ -5,7 +5,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from n2v.nncs.plants import Segment
+from n2v.reachability.ode.flow import Segment
 from n2v.sets import Star
 
 

@@ -5,7 +5,7 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 import scipy.linalg
 
-from n2v.nncs.plants import widen_star
+from n2v.reachability.ode.flow import widen_star
 from n2v.sets import Box, Star
 from n2v.sets._rounding import abs_times
 from n2v.sets.star import fresh_predicate_tag
