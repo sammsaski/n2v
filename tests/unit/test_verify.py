@@ -1,5 +1,6 @@
 """API unit tests of the top-level functions: one test each for n2v.verify,
-n2v.falsify and n2v.check_support.
+n2v.falsify and n2v.check_support, and one for the image set that n2v.verify
+builds for a convolutional network.
 
 The network of the first two is y = relu(x0) + relu(x1), so that on a box of
 nonnegative inputs y = x0 + x1 and every answer is known by hand.
@@ -93,6 +94,26 @@ def test_verify_decides_a_property_of_each_kind(tmp_path, kind):
     assert result.verdict == "UNSAT", str(result)
     assert result.counterexample is None
     assert [stage.method for stage in result.stages] == ["falsify", "approx"]
+
+
+def test_verify_builds_an_image_star_for_a_convolutional_network():
+    # y is the sum over the four pixels of (channel 0 - channel 1). Channel 0
+    # lies in [0, 1] and channel 1 in [2, 3], so y ranges over [-12, -4]. With
+    # the bounds laid out in another order the largest y would be 4.
+    net = nn.Sequential(nn.Conv2d(2, 1, 1, bias=False), nn.Flatten(), nn.Linear(4, 1)).double()
+    with torch.no_grad():
+        net[0].weight.copy_(torch.tensor([1.0, -1.0]).reshape(1, 2, 1, 1))
+        net[2].weight.fill_(1.0)
+        net[2].bias.zero_()
+    handle = n2v.NeuralNetwork(net.eval(), input_size=(2, 2, 2))
+    lb, ub = np.repeat([0.0, 2.0], 4), np.repeat([1.0, 3.0], 4)
+
+    proved = n2v.verify(handle, Spec.from_box(lb, ub, _at_least(-3.5)), methods="exact")
+    assert proved.verdict == "UNSAT", str(proved)
+    assert [stage.outcome for stage in proved.stages] == ["UNSAT"]
+    # y reaches -4, and a reach stage alone never answers SAT.
+    reached = n2v.verify(handle, Spec.from_box(lb, ub, _at_least(-4.5)), methods="exact")
+    assert reached.verdict == "UNKNOWN", str(reached)
 
 
 def test_falsify_returns_a_counterexample_or_unknown():

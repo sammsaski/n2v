@@ -20,8 +20,9 @@ from n2v.errors import UnsupportedError
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import ReachConfig, reach
 from n2v.nn.relational import falsify_relational, verify_relational
+from n2v.reachability.registry import RULES, layer_word
 from n2v.results import Counterexample, Stage, VerifyResult
-from n2v.sets import Star
+from n2v.sets import ImageStar, Star
 from n2v.specs.types import Spec
 from n2v.utils.falsify import FalsifyConfig
 from n2v.utils.falsify import falsify as search_box
@@ -143,6 +144,40 @@ def _box_star(lb: np.ndarray, ub: np.ndarray) -> Star:
     return Star.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1))
 
 
+def _image_shape(net: NeuralNetwork, size: int) -> Optional[Tuple[int, int, int]]:
+    """The shape (channels, height, width) of one input of a network that
+    takes an image set, else None.
+
+    A network takes an image set when one of its layers has a rule for an
+    ImageStar and none for a Star, as a convolution or a pooling layer has,
+    and one input has three axes: the input size of the handle, else what an
+    ONNX file declares after its first axis.
+    """
+    if net.input_size is not None:
+        shape = tuple(net.input_size)
+    else:
+        declared = getattr(net.model, 'meta', {}).get('onnx_input_shape')
+        shape = () if declared is None else tuple(declared[1:])
+    if len(shape) != 3 or None in shape or int(np.prod(shape)) != size:
+        return None
+    flat = {word for word, set_class, _ in RULES if set_class is Star}
+    image = {word for word, set_class, _ in RULES if set_class is ImageStar}
+    words = {layer_word(layer) for layer in net.model.modules()}
+    return shape if words & (image - flat) else None
+
+
+def _input_star(net: NeuralNetwork, lb: np.ndarray, ub: np.ndarray) -> Star:
+    """The star of the box `[lb, ub]`, whose entries are in the order of the
+    model's input: an ImageStar for a network that takes an image set (see
+    `_image_shape`), else a flat star."""
+    shape = _image_shape(net, lb.size)
+    if shape is None:
+        return _box_star(lb, ub)
+    # The model's input is (channels, height, width) and an image set is
+    # written (height, width, channels).
+    return ImageStar.from_bounds(lb.reshape(shape).transpose(1, 2, 0), ub.reshape(shape).transpose(1, 2, 0))
+
+
 class _Linear:
     """A linear property of one network, decided region by region."""
 
@@ -171,8 +206,8 @@ class _Linear:
         input_type = _input_type(self.net.model)
         for index in list(self.open):
             region = self.spec.regions[index]
-            sets = reach(self.net, _box_star(*_proof_box(region.lb, region.ub, input_type, self.proof_box)),
-                         config.method, config=config)
+            lb, ub = _proof_box(region.lb, region.ub, input_type, self.proof_box)
+            sets = reach(self.net, _input_star(self.net, lb, ub), config.method, config=config)
             if verify_specification(sets, region.prop).verdict == 'UNSAT':
                 self.open.remove(index)
         total = len(self.spec.regions)
@@ -265,8 +300,12 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         methods: The methods, run in this order up to the first that
             decides. 'falsify' searches a counterexample and answers SAT or
             UNKNOWN. 'approx' and 'exact' compute reach sets and answer
-            UNSAT or UNKNOWN. A FalsifyConfig or a ReachConfig in place of
-            a name runs that method with its options. `verify` runs no
+            UNSAT or UNKNOWN. Their input set is a star of the input region,
+            an ImageStar for a linear property of a network that has a
+            layer with a rule for an image star only, such as a convolution
+            or a pooling layer, and whose input has the three axes
+            (channels, height, width). A FalsifyConfig or a ReachConfig in
+            place of a name runs that method with its options. `verify` runs no
             method that is not named. For a property kept as expression
             trees and for a property over two networks the search draws
             `n_samples` points and reads no other option of a FalsifyConfig.
