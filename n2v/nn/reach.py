@@ -77,7 +77,8 @@ def _run_header(input_set, method: str, layer_methods: Mapping[str, str],
     text = f"reach: method {method!r}"
     if layer_methods:
         text += f", layer_methods {dict(layer_methods)!r}"
-    text += f"; input {type(input_set).__name__}, dimension {entry_count(input_set)}"
+    count = entry_count(input_set)
+    text += f"; input {type(input_set).__name__}, {count} dimension{'' if count == 1 else 's'}"
     bounds = None
     if isinstance(input_set, Star):
         bounds = input_set.estimate_bounds()
@@ -100,13 +101,21 @@ def _run_header(input_set, method: str, layer_methods: Mapping[str, str],
 
 
 def _run_result(output_sets: List, record: RunRecord) -> str:
-    """The last line of the record of a run."""
+    """The last line of the record of a run: the output sets, and whether
+    their union is exact."""
+    count = len(output_sets)
     kinds = sorted({type(s).__name__ for s in output_sets})
-    text = f"result: {len(output_sets)} {' and '.join(kinds) if kinds else 'sets'}. "
-    loose = next((row for row in record.layers if not row.exact), None)
-    if loose is None:
-        return text + "Exact in real arithmetic: every layer ran an exact rule."
-    return text + f"An over-approximation: {loose.reference} ran {loose.rule}."
+    if len(kinds) == 1:
+        name = kinds[0]
+        if count != 1:
+            name += 'es' if name.endswith('x') else 's'
+        text = f"result: {count} {name}"
+    else:
+        text = f"result: {count} sets" + (f" ({' and '.join(kinds)})" if kinds else "")
+    loose = sum(not row.exact for row in record.layers)
+    if not loose:
+        return text + ", exact"
+    return text + f", over-approximation at {loose} of {len(record.layers)} layers"
 
 
 def network_breakdown(graph_module: fx.GraphModule, input_shape: Optional[tuple] = None) -> str:

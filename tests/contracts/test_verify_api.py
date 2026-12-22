@@ -716,7 +716,7 @@ def test_reach_returns_the_sets_with_the_record_of_the_run():
     relaxed = n2v.reach(NeuralNetwork(model), star, "approx")
     assert len(relaxed) == 1 and not relaxed.exact
     assert relaxed.record.layers[1].rule == "relu_star_approx"
-    assert "ReLU_2 ran relu_star_approx" in relaxed.record.result
+    assert relaxed.record.result == "result: 1 Star, over-approximation at 1 of 3 layers"
     with pytest.raises(TypeError):
         n2v.reach("model.onnx", star, "approx")
 

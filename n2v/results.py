@@ -64,8 +64,8 @@ class RunRecord:
             types of the weights.
         layers: One LayerRecord per layer.
         result: The number and the type of the output sets, and whether
-            they are exact in real arithmetic; where not, the first layer
-            that ran an over-approximating rule.
+            they are exact in real arithmetic. Where they are not, the
+            number of layers that ran an over-approximating rule.
         output_shape: The shape of the tensor the model returns for one
             input, as the forward gives it (with its batch axis of 1 where
             the model has one). None when the run does not know the
@@ -271,5 +271,7 @@ class SupportReport:
         lines = [f"  {reference:<{width}}  {method:<6}  "
                  f"{rule or ('no rule' if reference in missing else 'decided by the walk')}"
                  for reference, _, method, rule in self.layers]
-        head = "every layer has a rule" if self.supported else f"{len(self.gaps)} layers without a rule"
+        count = len(self.gaps)
+        head = ("every layer has a rule" if self.supported
+                else f"{count} layer{'' if count == 1 else 's'} without a rule")
         return '\n'.join([head] + lines + list(self.gaps))
