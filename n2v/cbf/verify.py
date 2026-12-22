@@ -52,7 +52,8 @@ class ControlAffineSystem:
 
     ``f`` and ``g`` are ordinary NumPy functions of a state array whose *first*
     axis is the state, so ``x[0]`` is the first coordinate of every point in a
-    batch. They are evaluated on numbers and on :class:`~n2v.cbf.Interval`
+    batch; reduce over coordinates with ``np.sum(..., axis=0)``, since a plain
+    ``np.sum`` would add up different states. They are evaluated on numbers and on :class:`~n2v.cbf.Interval`
     boxes; return a list or ``np.stack([...])`` rather than ``np.array([...])``.
 
     Args:
@@ -615,6 +616,12 @@ def _domain_search(prob, budget, rng, slack, violation, boundary=False):
         return np.where(skip, np.inf, s), weight
 
     def violated(X, lo, hi):
+        if prob.h.has_kinks:
+            # Autograd's value on a kink need not be a limit of nearby gradients,
+            # and box centres and faces often lie on one: stay just inside the box.
+            t = 1e-3 * rng.uniform(0.5, 1.0, (2,) + X.shape)
+            lo, hi = lo + t[0] * (hi - lo), hi - t[1] * (hi - lo)
+            X = np.clip(X + t[0] * (lo - X), lo, hi)
         if boundary:
             X = prob.to_boundary(X, lo, hi)
         h, J = prob.point(X)
@@ -625,6 +632,34 @@ def _domain_search(prob, budget, rng, slack, violation, boundary=False):
 
     return _search([(prob.system.lb, prob.system.ub)], margin, violated,
                    prob.system.ub - prob.system.lb, budget, rng)
+
+
+def _check_pointwise(function, system, name, rng, scalar=False) -> None:
+    """Raise if ``function`` computes the value at one state from other states of
+    the batch, which would silently invalidate every bound."""
+    size = 3 if scalar else system.dim + 3             # no accidental broadcasting
+    X = (rng.uniform(0.0, 1.0, size) if scalar else
+         rng.uniform(system.lb, system.ub, (size, system.dim)).T)
+
+    def entries(x, n):                                 # nested lists -> (entries, n)
+        def flat(v):
+            return [e for w in v for e in flat(w)] if isinstance(v, (list, tuple)) else [v]
+        rows = [np.asarray(v, dtype=np.float64) for v in flat(function(x))]
+        return np.concatenate([np.broadcast_to(r, r.shape[:-1] + (n,) if r.ndim else (n,))
+                               .reshape(-1, n) for r in rows])
+    try:
+        together = entries(X, size)
+        alone = np.concatenate([entries(X[..., i:i + 1], 1) for i in range(size)], axis=1)
+        same = together.shape == alone.shape and np.allclose(
+            together, alone, rtol=1e-6, atol=1e-9, equal_nan=True)
+    except ValueError as e:
+        raise ValueError(f"{name} cannot be evaluated on a batch of states: {e}") from e
+    if not same:
+        raise ValueError(
+            f"{name} gives other values for a batch of states than for each state "
+            f"alone. The first axis is the state and the second one the batch: use "
+            f"np.sum(..., axis=0) rather than np.sum(...), and return g as n rows "
+            f"of m entries, [[g11], [g21]] for a single input")
 
 
 def _merge(results: List[ConditionResult]) -> ConditionResult:
@@ -715,6 +750,8 @@ def verify_cbf(
         raise ValueError("alpha must be >= 0, a function, or None")
     given = {"initial": initial is not None, "unsafe": unsafe is not None,
              "input": controller is not None and system.u_lb is not None}
+    if conditions is not None and not len(conditions):
+        raise ValueError("conditions is empty, so nothing would be checked")
     if conditions is None:
         names = [c for c in CONDITIONS if given.get(c, True)]
     else:
@@ -726,12 +763,22 @@ def verify_cbf(
                 need = ("a controller and u_lb, u_ub" if c == "input"
                         else f"the {c} region")
                 raise ValueError(f"condition {c!r} needs {need}")
+    rng = np.random.default_rng(seed)
+    functions = [("f", system.drift), ("g", system.g and system.input_matrix),
+                 ("the controller", controller)]
+    for c, spec in (("initial", initial), ("unsafe", unsafe)):
+        functions += [(f"the {c} region", r)
+                      for r in (spec if isinstance(spec, (list, tuple)) else [spec])]
+    for name, function in functions:
+        if callable(function) and not isinstance(function, nn.Module):
+            _check_pointwise(function, system, name, rng)
+    if callable(alpha):
+        _check_pointwise(alpha, system, "alpha", rng, scalar=True)
     regions = {c: _Region(r, system, c, must_fit=c == "initial")
                for c, r in (("initial", initial), ("unsafe", unsafe)) if r is not None}
     prob = _Problem(h, system, controller, alpha,
                     1.0 if safe_when == "nonnegative" else -1.0, band,
                     bounds == "crown", slope_steps)
-    rng = np.random.default_rng(seed)
     budget = _Budget(max_boxes, time.monotonic() + timeout_s)
 
     out: Dict[str, ConditionResult] = {}

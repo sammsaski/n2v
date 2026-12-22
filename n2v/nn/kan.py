@@ -127,6 +127,22 @@ class KANLinear(nn.Module):
                 f"use_base={self.base_weight is not None}")
 
 
+def sequential_layers(model: nn.Module) -> List[nn.Module]:
+    """The layers of a possibly nested ``nn.Sequential``, in order.
+
+    Raises:
+        NotImplementedError: If a module overrides ``forward``: its layers alone
+            do not say what it computes.
+    """
+    if not str(getattr(model.forward, "__module__", "")).startswith(("torch.", "n2v.")):
+        raise NotImplementedError(
+            f"{type(model).__name__} defines its own forward(), so its layers alone "
+            f"do not say what it computes; write the network as a plain nn.Sequential")
+    if isinstance(model, nn.Sequential):
+        return [x for child in model for x in sequential_layers(child)]
+    return [model]
+
+
 class KAN(nn.Sequential):
     """A stack of :class:`KANLinear` layers.
 

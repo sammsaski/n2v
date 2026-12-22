@@ -21,7 +21,7 @@ import torch
 import torch.nn as nn
 
 from n2v.cbf import crown
-from n2v.nn.kan import KANLinear
+from n2v.nn.kan import KANLinear, sequential_layers
 from n2v.nn.kan_bounds import EdgeFunctions
 
 __all__ = ["NetworkEnclosure", "Enclosure"]
@@ -147,12 +147,6 @@ def _derivatives(m: nn.Module):
     return None, None, None
 
 
-def _flatten(m: nn.Module) -> List[nn.Module]:
-    if isinstance(m, nn.Sequential):
-        return [x for child in m for x in _flatten(child)]
-    return [m]
-
-
 class _Affine:
     """Derivatives along fixed directions as ``c + G e +- R``, ``|e_i| <= 1``.
 
@@ -259,7 +253,7 @@ class NetworkEnclosure:
         self._steps: list = []
         self.n_in = self.n_out = None
         widest = 1
-        for m in _flatten(self.net):
+        for m in sequential_layers(self.net):
             if isinstance(m, _IGNORED):
                 continue
             if isinstance(m, nn.Linear):
@@ -295,6 +289,11 @@ class NetworkEnclosure:
         self._widest = max(len(s[1]) if s[0] == "linear" else s[1].n_out * s[1].n_in
                            for s in self._steps if s[0] != "act")
         self._batch = max(1, _CHUNK // max(widest * self.n_in, 4 * kinks * int(widest ** 0.5 + 1)))
+
+    @property
+    def has_kinks(self) -> bool:
+        """Whether the gradient jumps somewhere (ReLU, LeakyReLU, order-1 KAN)."""
+        return any(s[3] if s[0] == "act" else s[0] == "kan" for s in self._steps)
 
     # -------------------------------------------------------------- concrete
 

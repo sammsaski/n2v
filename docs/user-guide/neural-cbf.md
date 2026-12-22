@@ -77,6 +77,11 @@ list or `np.stack([...])`. Unsupported functions and data-dependent branches
 raise an error instead of giving a wrong bound. Prefer `x[0] ** 2` to
 `x[0] * x[0]`: it gives tighter intervals.
 
+States come in batches: the first axis is the state and the second one the batch.
+Reduce over the coordinates with `np.sum(..., axis=0)`, and return `g` as rows, as in
+`[[0.0], [1.0]]` for a single input. Functions that mix the states of a batch are
+rejected.
+
 Barriers and controllers can use `Linear`, `ReLU`, `LeakyReLU`, `Tanh`, `Sigmoid`,
 `SiLU`, `Softplus` and `KANLinear` layers in an `nn.Sequential`.
 

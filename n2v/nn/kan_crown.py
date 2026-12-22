@@ -30,7 +30,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from n2v.nn.kan import KANLinear
+from n2v.nn.kan import KANLinear, sequential_layers
 from n2v.nn.kan_bounds import EdgeFunctions
 
 __all__ = ["KANBounder", "crown_bounds", "branch_and_bound", "BaBOutcome"]
@@ -60,12 +60,6 @@ class _Bounds:
     infeasible: bool = False
 
 
-def _flatten(model: nn.Module) -> List[nn.Module]:
-    if isinstance(model, nn.Sequential):
-        return [m for child in model for m in _flatten(child)]
-    return [model]
-
-
 class KANBounder:
     """Bounds for one network, with its edge polynomials prepared once.
 
@@ -76,7 +70,7 @@ class KANBounder:
 
     def __init__(self, model: nn.Module) -> None:
         self.layers: list = []
-        for m in _flatten(model):
+        for m in sequential_layers(model):
             if isinstance(m, KANLinear):
                 self.layers.append(EdgeFunctions(m))
             elif isinstance(m, nn.Linear):
