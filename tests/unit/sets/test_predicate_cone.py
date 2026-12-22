@@ -328,3 +328,65 @@ def test_can_be_switched_off():
         np.testing.assert_allclose(off, on, atol=TOL)
     finally:
         n2v.config.cone_lp = True
+
+
+class TestCutsOnOnePredicate:
+    """A cut with a single coefficient must not be divided by it: that magnifies
+    rounding errors, and the solver's tolerance applies to the row as it is."""
+
+    @staticmethod
+    def both(query):
+        from n2v.config import config
+        out = []
+        for config.cone_lp in (True, False):
+            out.append(query())
+        config.cone_lp = True
+        return out
+
+    def test_rounding_noise_does_not_cut_the_star(self):
+        """The first output is exactly 0 for every input, but its computed row is
+        noise. The unsafe region {y0 <= 0, y1 >= 0.5} is reached at x0 = 0.75."""
+        for seed in range(20):
+            a, b, c = np.float32(np.random.default_rng(seed).uniform(0.1, 1, 3)).astype(float)
+            star = Star.from_bounds(-np.ones(20), np.ones(20))
+            W = np.zeros((3, 20))
+            W[:, 0] = a, b, 1
+            for M in (W, np.diag([b, c, 1.0]), np.array([[c, -a, 0], [0, 0, 1.0]])):
+                star = star.affine_map(M)
+            unsafe = star.intersect_half_space(np.array([[1.0, 0], [0, -1]]), np.array([0, -0.5]))
+            assert not unsafe.is_empty_set()
+
+    def test_a_reachable_corner_of_a_narrow_box_is_not_lost(self):
+        rng = np.random.default_rng(0)
+        for _ in range(60):
+            centre, w, b = 1000 * (1 + rng.random()), rng.normal(), rng.normal()
+            lo, hi = np.full(20, centre - 1e-6), np.full(20, centre + 1e-6)
+            W = np.zeros((2, 20))
+            W[0, 0], W[1, 1] = w, 1
+            star = Star.from_bounds(lo, hi).affine_map(W, np.array([b, 0]))
+            top = w * (hi[0] if w > 0 else lo[0]) + b
+            cone, full = self.both(lambda: star.intersect_half_space(
+                np.array([[-1.0, 0]]), np.array([-top])).is_empty_set())
+            assert cone == full
+
+    def test_ranges_after_a_cut_made_of_noise(self):
+        H = np.zeros((1, 20))
+        star = Star.from_bounds(-np.ones(20), np.ones(20))
+        star = star.affine_map(np.vstack([np.eye(20), 0.1 * np.eye(20)[0] + 0.2 * np.eye(20)[0]
+                                          - 0.3 * np.eye(20)[0]]))
+        H = np.zeros((1, 21))
+        H[0, -1] = 1
+        lb, ub = star.intersect_half_space(H, np.zeros(1)).get_range(0)
+        assert lb == pytest.approx(-1) and ub == pytest.approx(1)
+
+    def test_half_space_as_a_vector(self):
+        star = Star.from_bounds(-np.ones(3), np.ones(3)).intersect_half_space(
+            np.ones(3), np.array([-1.0]))
+        assert star.nVar == 3 and star.C.shape[0] == star.d.shape[0]
+
+    def test_an_edited_constraint_matrix_is_read_again(self):
+        star = Star.from_bounds(-np.ones(20), np.ones(20)).intersect_half_space(
+            np.eye(20)[:1] + np.eye(20)[1:2], np.array([-1.5]))
+        assert star.get_range(0)[1] == pytest.approx(-0.5)
+        star.C[-1] = np.eye(20)[2] + np.eye(20)[3]
+        assert star.get_range(0)[1] == pytest.approx(1)

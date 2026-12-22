@@ -291,7 +291,7 @@ class Star:
         Returns:
             New Star object
         """
-        H = np.asarray(H, dtype=np.float64)
+        H = np.atleast_2d(np.asarray(H, dtype=np.float64))
         g = np.asarray(g, dtype=np.float64).reshape(-1, 1)
 
         # Transform constraint to predicate space: H*(V*[1;alpha]) <= g
@@ -299,7 +299,7 @@ class Star:
         # H*V[:, 0] + H*V[:, 1:]*alpha <= g
         # H*V[:, 1:]*alpha <= g - H*V[:, 0]
 
-        used = np.flatnonzero(H.any(axis=0)) if H.ndim == 2 else slice(None)
+        used = np.flatnonzero(H.any(axis=0))
         HV = H[..., used] @ self.V[used]
         H_alpha = HV[:, 1:]  # Coefficient matrix for alpha
         g_alpha = g - HV[:, 0:1]  # New constraint bound

@@ -59,6 +59,10 @@ class ConstraintMatrix(np.ndarray):
         self.owner = None
         self._index = None
 
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.owner = self._index = None          # the structure may have changed
+
 
 def as_constraint_array(C) -> np.ndarray:
     """``C`` as float64, keeping its row owners when it has them."""
@@ -130,8 +134,10 @@ def _gather(indptr, data, keys):
 class ConeIndex:
     """Dependency structure of a :class:`ConstraintMatrix`.
 
-    Rows with a single coefficient are predicate bounds and never enter an LP as
-    rows; :meth:`bounds` folds them in.
+    Rows that belong to a predicate and mention no other are bounds on it and never
+    enter an LP as rows; :meth:`bounds` folds them in. A shared row stays a row even
+    with one coefficient. The coefficient can be tiny, or rounding noise, and dividing
+    by it would cut the star where the solver, with its tolerance, does not.
     """
 
     def __init__(self, C: ConstraintMatrix):
@@ -140,12 +146,12 @@ class ConeIndex:
         self.C.eliminate_zeros()
         nnz = np.diff(self.C.indptr)
         self._empty = np.flatnonzero(nnz == 0)
-        simple = np.flatnonzero(nnz == 1)
+        simple = np.flatnonzero((nnz == 1) & (C.owner != SHARED))
         self._bound_col = self.C.indices[self.C.indptr[simple]]
         self._bound_coef = self.C.data[self.C.indptr[simple]]
         self._bound_row = simple
 
-        coupling = nnz > 1
+        coupling = (nnz > 1) | ((nnz == 1) & (C.owner == SHARED))
         order = np.argsort(C.owner, kind='stable')
         order = order[coupling[order]]
         owner = C.owner[order]
@@ -176,7 +182,9 @@ class ConeIndex:
         return self.C[rows][:, cols], rows
 
     def bounds(self, d, pred_lb, pred_ub) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-        """Predicate bounds including single-coefficient rows, None if they clash."""
+        """Predicate bounds including the rows that are bounds, None if they clash.
+
+        A clash can come from rounding, so it is left to the full LP to decide."""
         lb = np.full(self.n, -np.inf) if pred_lb is None else np.array(pred_lb, float).reshape(-1)
         ub = np.full(self.n, np.inf) if pred_ub is None else np.array(pred_ub, float).reshape(-1)
         if np.any(d[self._empty] < -_FEASIBILITY_TOL):
@@ -241,8 +249,7 @@ def solve_star_lps(C, d, pred_lb, pred_ub, objectives: Sequence[np.ndarray],
     if index is not None:
         d_flat = np.asarray(d, dtype=np.float64).reshape(-1)
         bounds = index.bounds(d_flat, pred_lb, pred_ub)
-        if bounds is None:
-            return results
+    if index is not None and bounds is not None:
         lb, ub = bounds
         whole, groups = [], {}
         objectives = [np.asarray(f, dtype=np.float64).reshape(-1) for f in objectives]
@@ -280,18 +287,17 @@ def star_is_feasible(C, d, pred_lb, pred_ub, lp_solver) -> bool:
 
     Only shared rows can make a star empty, so only their cone is checked.
     """
-    index = _usable_index(C)
-    if index is None:
+    index, bounds = _usable_index(C), None
+    if index is not None:
+        d_flat = np.asarray(d, dtype=np.float64).reshape(-1)
+        bounds = index.bounds(d_flat, pred_lb, pred_ub)
+    if bounds is None:
         rows = C is not None and C.size > 0
         return check_feasibility(A=C if rows else None, b=d if rows else None,
                                  lb=pred_lb, ub=pred_ub, lp_solver=lp_solver)
-    d = np.asarray(d, dtype=np.float64).reshape(-1)
-    bounds = index.bounds(d, pred_lb, pred_ub)
-    if bounds is None:
-        return False
     cols = index.shared_cone
     A, rows = index.restrict(cols)
     if not rows.size:
         return True
-    return check_feasibility(A=A, b=d[rows], lb=bounds[0][cols], ub=bounds[1][cols],
+    return check_feasibility(A=A, b=d_flat[rows], lb=bounds[0][cols], ub=bounds[1][cols],
                              lp_solver=lp_solver)

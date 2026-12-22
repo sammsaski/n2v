@@ -40,7 +40,7 @@ until S does not change
 solve  min f·α  over the predicates S, subject to R and the shared rows
 ```
 
-- Rows with one coefficient are treated as variable bounds. If nothing else is left, the optimum is read off without an LP.
+- Rows that belong to a predicate and mention no other are treated as variable bounds. If nothing else is left, the optimum is read off without an LP. Shared rows always stay in the LP, because dividing a cut by a tiny coefficient would magnify rounding errors.
 - Queries with the same support, such as the channels of one pixel, share one solver model. Different cones are solved in parallel.
 - When a cone covers more than half of the predicates, the query uses the full LP. A dense network is therefore solved as before.
 
