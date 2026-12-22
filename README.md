@@ -111,6 +111,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **ImageStar / ImageZono**: Stars and zonotopes whose points are images (height, width, channels), for convolutional networks
 - **Hexatope / Octatope**: Affine images of sets cut out by difference constraints (hexatope) or by constraints with unit coefficients on at most two variables (octatope). Their bounds come from linear programs, and a minimum-cost flow solver is included as an experimental option that is not certified
 - **ProbabilisticBox**: A box of outputs with a conformal coverage statement. It is not a sound set
+- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks
 
 ### Layer Support
 
@@ -118,6 +119,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
+- **Graph layers** (through `GraphNeuralNetwork`): GCNConv and SAGEConv with exact and approximate rules, GINEConv with an approximate rule, and sum and mean pooling over the nodes. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model, see [examples/GNN](examples/GNN/)
 
 [docs/reference/layer-support.md](docs/reference/layer-support.md) has the full table of layer types against set types and methods, generated from `n2v.check_support`.
 

@@ -33,7 +33,7 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
       :link: sets
       :link-type: doc
 
-      Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope
+      Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, GraphStar
 
    .. grid-item-card:: Probabilistic reachability
       :link: probabilistic

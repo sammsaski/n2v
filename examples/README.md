@@ -31,6 +31,7 @@ The times below were measured on one machine with 4 threads. Each includes about
 | [`probabilistic/surrogates_and_pca.py`](probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate of the conformal method, the number of training samples, and the PCA option on a network with 100 outputs. Draws one figure. | 31 s |
 | [`settings/solver_and_parallel.py`](settings/solver_and_parallel.py) | Choose the LP solver for the process, a block, one run or one query, worker processes for the exact method, and threads for a bounds query. | 30 s |
 | [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method. Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
+| [`GNN/`](GNN/) | Verification of graph neural networks with GCN, SAGE and GINE layers, from a `.mat` checkpoint and from a PyTorch Geometric model. Its [README](GNN/README.md) gives how to run it. | see its README |
 
 The tutorial folder also holds the shared helpers of the steps (`tiny_network.py`, `plotting.py`, `mnist.py`), the trained MNIST classifiers and sample data, and two optional training scripts. Its [README](tutorial/README.md) lists them.
 
