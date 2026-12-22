@@ -56,6 +56,13 @@ Nonlinear Layers
    :members:
    :undoc-members: False
 
+KAN Layers
+----------
+
+.. automodule:: n2v.nn.layer_ops.kan_reach
+   :members: kan_star, kan_zono, kan_box
+   :undoc-members: False
+
 Pooling Layers
 --------------
 

@@ -104,6 +104,7 @@ for star in output_stars:
 - **Nonlinear**: ReLU (exact/approx), LeakyReLU (exact/approx), Sigmoid (approx), Tanh (approx), Sign (exact/approx), MaxPool2D (exact/approx)
 - **ONNX**: Add, Sub, Mul, Div, MatMul, Neg, Cast, and more via graph execution
 - **Graph (GNN)**: GCNConv and SAGEConv (exact/approx), GINEConv (approx), sum/mean graph pooling; PyTorch Geometric models via `GraphNeuralNetwork.from_pyg` (see [examples/GNN](examples/GNN/))
+- **KAN**: Kolmogorov-Arnold layers with B-spline edges of any order (exact for order 1 without base branch); efficient-kan and pykan models via `n2v.utils.convert_kan` (see [examples/KAN](examples/KAN/))
 
 See [docs/development_status.md](docs/development_status.md) for the full layer support matrix.
 
@@ -122,6 +123,14 @@ The two probabilistic methods are also exposed as model-agnostic free
 functions (`n2v.conformal_reach`, `n2v.flow_reach`) for callers with
 non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
 
+### Kolmogorov-Arnold Networks
+
+`n2v.nn.verify_kan(net, lb, ub, spec)` verifies KANs with star sets, IBP, CROWN, alpha-CROWN, beta-CROWN or an exact MILP. See the [user guide](docs/user-guide/kan.md).
+
+### Neural Control Barrier Functions
+
+`n2v.cbf.verify_cbf(h, system, initial=..., unsafe=...)` proves or refutes the conditions of a control barrier function given by an MLP or a KAN, on dynamics written in plain NumPy. See the [user guide](docs/user-guide/neural-cbf.md) and [examples/NeuralCBF](examples/NeuralCBF/).
+
 ### Falsification
 
 Counterexample search via random sampling and Projected Gradient Descent (PGD) to quickly identify property violations before running expensive reachability analysis.
@@ -139,6 +148,8 @@ Counterexample search via random sampling and Projected Gradient Descent (PGD) t
 The methods implemented in n2v are based upon or used in the following papers:
 
 - Diego Manzanas Lopez, Sung Woo Choi, Hoang-Dung Tran, Taylor T. Johnson, "NNV 2.0: The Neural Network Verification Tool". In: Enea, C., Lal, A. (eds) Computer Aided Verification. CAV 2023. Lecture Notes in Computer Science, vol 13965. Springer, Cham. [https://doi.org/10.1007/978-3-031-37703-7_19]
+
+- Ben Wooding, Taylor T. Johnson, "Formal Verification of Kolmogorov-Arnold Networks", International Conference on Learning Representations (ICLR), 2027.
 
 - Navid Hashemi, Samuel Sasaki, Ipek Oguz, Meiyi Ma, Taylor T. Johnson, "Scaling Data-Driven Probabilistic Robustness Analysis for Semantic Segmentation Neural Networks", 39th Conference on Neural Information Processing Systems (NeurIPS), 2025.
 

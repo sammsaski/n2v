@@ -55,6 +55,21 @@ User Guide
 
       Load ONNX models, parse VNNLIB specs, and run VNN-COMP benchmarks.
 
+   .. grid-item-card:: Kolmogorov-Arnold Networks
+      :link: kan
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Verify spline-edge networks: exact and approximate reach, CROWN
+      bounds and MILP behind one call.
+
+   .. grid-item-card:: Neural Control Barrier Functions
+      :link: neural-cbf
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Prove or refute control barrier functions given by MLPs or KANs.
+
 .. toctree::
    :maxdepth: 2
    :hidden:
@@ -65,3 +80,5 @@ User Guide
    lp-solvers
    falsification
    onnx-support
+   kan
+   neural-cbf

@@ -38,6 +38,20 @@ n2v: Neural Network Verification Toolbox
       Conformal inference for model-agnostic verification
       with coverage and confidence guarantees.
 
+   .. grid-item-card:: Kolmogorov-Arnold Networks
+      :class-card: sd-border-0 sd-shadow-sm
+      :text-align: center
+
+      Exact and approximate verification of networks with
+      learned splines on their edges.
+
+   .. grid-item-card:: Neural Barrier Functions
+      :class-card: sd-border-0 sd-shadow-sm
+      :text-align: center
+
+      Prove or refute control barrier functions
+      represented by MLPs or KANs.
+
    .. grid-item-card:: ONNX & VNN-COMP
       :class-card: sd-border-0 sd-shadow-sm
       :text-align: center
@@ -174,6 +188,21 @@ User Guide
 
       Load ONNX models, parse VNNLIB specs, and run VNN-COMP benchmarks.
 
+   .. grid-item-card:: Kolmogorov-Arnold Networks
+      :link: user-guide/kan
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Verify spline-edge networks: exact and approximate reach, CROWN
+      bounds and MILP behind one call.
+
+   .. grid-item-card:: Neural Control Barrier Functions
+      :link: user-guide/neural-cbf
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Prove or refute control barrier functions given by MLPs or KANs.
+
 ----
 
 Theoretical Foundations
@@ -202,6 +231,20 @@ Theoretical Foundations
 
       Conformal inference, nonconformity scores, surrogate models,
       and the coverage-confidence guarantee framework.
+
+   .. grid-item-card:: KAN Verification
+      :link: theory/kan-verification
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Certified spline bounds, shared branching, CROWN and MILP for KANs.
+
+   .. grid-item-card:: Neural CBF Verification
+      :link: theory/neural-cbf
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Barrier conditions, the invariance argument, and gradient bounds.
 
 ----
 
@@ -257,6 +300,13 @@ API Reference
       :class-card: sd-border-0 sd-shadow-sm
 
       Global settings for parallelization and solver selection
+
+   .. grid-item-card:: Neural CBFs
+      :link: api/cbf
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      ``verify_cbf`` and control-affine systems
 
 ----
 
@@ -325,6 +375,10 @@ The methods implemented in n2v are based upon or used in the following publicati
    "Robustness Verification of Video Classification Neural Networks,"
    in *IEEE/ACM 13th International Conference on Formal Methods in Software Engineering (FormaliSE)*, 2025.
    `DOI: 10.1109/FormaliSE66629.2025.00009 <https://doi.org/10.1109/FormaliSE66629.2025.00009>`__
+
+   B.\  Wooding, T.T. Johnson,
+   "Formal Verification of Kolmogorov-Arnold Networks,"
+   in *International Conference on Learning Representations (ICLR)*, 2027.
 
    H.-D.\  Tran, P. Musau, D. Manzanas Lopez, X. Yang, L.V. Nguyen, W. Xiang, T.T. Johnson,
    "Star-Based Reachability Analysis for Deep Neural Networks,"

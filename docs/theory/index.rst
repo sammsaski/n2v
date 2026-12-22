@@ -27,9 +27,25 @@ Theoretical Foundations
       Conformal inference, nonconformity scores, surrogate models,
       and the coverage-confidence guarantee framework.
 
+   .. grid-item-card:: KAN Verification
+      :link: kan-verification
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Certified spline bounds, shared branching, CROWN and MILP for KANs.
+
+   .. grid-item-card:: Neural CBF Verification
+      :link: neural-cbf
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Barrier conditions, the invariance argument, and gradient bounds.
+
 .. toctree::
    :maxdepth: 2
    :hidden:
 
    theoretical-foundations
    probabilistic-verification
+   kan-verification
+   neural-cbf

@@ -22,3 +22,21 @@ models (see ``examples/GNN``).
 
 .. autoclass:: n2v.nn.SubgraphResult
    :members:
+
+Kolmogorov-Arnold Networks
+--------------------------
+
+See the :doc:`user guide </user-guide/kan>` for an introduction.
+
+.. autoclass:: n2v.nn.KAN
+   :members: from_layers
+
+.. autoclass:: n2v.nn.KANLinear
+   :members: is_piecewise_affine
+
+.. autofunction:: n2v.nn.verify_kan
+
+.. autoclass:: n2v.nn.KANVerifyResult
+   :no-members:
+
+.. autofunction:: n2v.nn.kan_crown.crown_bounds

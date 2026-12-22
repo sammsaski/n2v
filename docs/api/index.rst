@@ -23,7 +23,8 @@ API Reference
       :link-type: doc
       :class-card: sd-border-0 sd-shadow-sm
 
-      ``NeuralNetwork`` and ``GraphNeuralNetwork`` for reachability analysis
+      ``NeuralNetwork``, ``GraphNeuralNetwork`` and ``KAN`` for reachability
+      analysis
 
    .. grid-item-card:: Layer Operations
       :link: layer-ops
@@ -53,6 +54,13 @@ API Reference
 
       Global settings for parallelization and solver selection
 
+   .. grid-item-card:: Neural CBFs
+      :link: cbf
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      ``verify_cbf`` and control-affine systems
+
 .. toctree::
    :maxdepth: 2
    :hidden:
@@ -61,5 +69,6 @@ API Reference
    neural-network
    layer-ops
    probabilistic
+   cbf
    utils
    config

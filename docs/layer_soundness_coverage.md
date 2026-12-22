@@ -25,6 +25,7 @@ supported op is checked on **every set-type path it implements**
 | Relu, LeakyRelu, Sigmoid, Tanh | activation (relaxation) | matrix + dedicated |
 | Sign | activation (relaxation) | matrix + test_soundness_sign |
 | Softmax | activation (relaxation) | matrix (star+box) |
+| KANLinear (PyTorch only, not ONNX) | spline edges (exact for order 1 without base, else relaxation) | test_soundness_kan (all set types, on and off the grid) |
 | MaxPool | nonlinear pooling | matrix + test_soundness_maxpool2d |
 | AveragePool, GlobalAveragePool | affine pooling | matrix + dedicated |
 | Conv | affine | matrix + test_soundness_conv2d/1d |

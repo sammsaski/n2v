@@ -10,6 +10,10 @@ GNN tests use trimmed IEEE power-flow checkpoints and NNV reference bounds
 bundled in `fixtures/gnn/` (see `fixtures/gnn/make_fixtures.py`).  Set
 `N2V_GNN_CHECKPOINTS` to a full checkpoint directory to test the untrimmed models.
 
+KAN tests use trained networks, queries and reference verdicts bundled in
+`fixtures/kan/` (see `fixtures/kan/make_fixtures.py`).  The pykan parity tests run
+only if `pykan` is installed.
+
 ### 1. Unit Tests (`unit/`)
 
 **~620 tests** that verify correct implementation and edge case handling.
@@ -25,6 +29,7 @@ These tests check that:
 - `layer_ops/` - Tests for layer operations (Linear, ReLU, Conv2D, MaxPool2D, AvgPool2D, Flatten, GCN/SAGE/GINE graph convolutions, graph pooling)
 - `core/` - Tests for dispatcher and parallel processing
 - `utils/` - Tests for VNN-LIB parsing, differentiable solvers, and GNN verify/falsify/subgraph helpers
+- `cbf/` - Tests for neural CBF verification: interval arithmetic, value and gradient enclosures, `verify_cbf`
 - `probabilistic/` - Tests for probabilistic verification (conformal inference, surrogates, conformal_reach); includes `probabilistic/flow/` for flow-matching reach (AMLS, importance sampling, calibration, scenario verification)
 - `fairness/` - Tests for group-fairness verification (`examples/FairN2V/group_fairness/`): Clopper–Pearson interval soundness, parity/equalized-odds verdict logic, flow-population plumbing and end-to-end rate recovery (see `fairness/README.md`)
 - `integration/` - Integration tests for complete workflows
@@ -49,6 +54,8 @@ These tests check that:
 
 **Files:**
 - `test_soundness_linear.py` - Linear/fully-connected layers
+- `test_soundness_kan.py` - KAN layers and networks, every method, on and off the spline grid
+- `test_soundness_cbf.py` - Neural CBF verdicts against dense sampling
 - `test_soundness_relu.py` - ReLU activation (exact & approximate)
 - `test_soundness_conv2d.py` - 2D convolution layers
 - `test_soundness_maxpool2d.py` - Max pooling (exact & approximate)

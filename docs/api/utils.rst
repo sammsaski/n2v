@@ -50,3 +50,12 @@ Graph Neural Networks
 .. autofunction:: n2v.utils.khop_subgraph_matrix
 
 .. autofunction:: n2v.utils.khop_subgraph_edges
+
+Kolmogorov-Arnold Networks
+--------------------------
+
+.. autofunction:: n2v.utils.convert_kan
+
+.. autofunction:: n2v.utils.load_kan
+
+.. autofunction:: n2v.utils.save_kan

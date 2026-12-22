@@ -75,6 +75,7 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 | LeakyReLU (`nn.LeakyReLU`) | 2-way split | Modified triangle | Interval over-approx | Elementwise | -- |
 | Sigmoid (`nn.Sigmoid`) | -- (approx only) | Tangent/secant S-curve | Interval over-approx | Monotone | -- |
 | Tanh (`nn.Tanh`) | -- (approx only) | S-curve (shared w/ sigmoid) | Interval over-approx | Monotone | -- |
+| KAN (`n2v.nn.KANLinear`) | Knot splitting (order 1, no base branch) | Certified edge relaxation, optional knot splitting | Chord slope + error generators | Certified edge ranges | -- |
 | Sign | 2-way split | Parallelogram relaxation | Interval over-approx | Elementwise | -- |
 | MaxPool2D (`nn.MaxPool2d`) | Split + LP candidates | New predicate variables | Bounds over-approx | -- | Bounds over-approx |
 
@@ -88,6 +89,8 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 | `conformal` | Coverage with confidence | Calibrated conformal reach via `conformal_reach` / `ConformalReachConfig` |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
 | `hybrid` | Mixed | Exact until star/time threshold, then probabilistic fallback |
+| `verify_kan` | Sound; complete for piecewise-affine KANs | Star, IBP, CROWN, alpha/beta-CROWN and MILP for Kolmogorov-Arnold networks |
+| `verify_cbf` | Sound | Neural control barrier functions (MLP or KAN) by branch and bound |
 
 ### Falsification
 
@@ -149,7 +152,7 @@ Element-wise multiplication between two computed (non-constant) Star operands us
 | Soundness tests | ~190 | Mathematical correctness: exact contains approx, bounds valid, ground truth |
 | Skipped tests | 2 | Conv2d Zonotope (not implemented), sklearn PCA (optional dep) |
 
-Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv2D, Conv1D, MaxPool2D, AvgPool2D, Flatten, Sign, Upsample, BatchNorm, Probabilistic.
+Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv2D, Conv1D, MaxPool2D, AvgPool2D, Flatten, Sign, Upsample, BatchNorm, KAN, neural CBF, Probabilistic.
 
 ### Documentation
 
@@ -176,9 +179,11 @@ Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv
 
 5. **Conv2D requires image-aware sets** — Cannot apply Conv2D to a flat Star or Box; must use ImageStar or ImageZono with known spatial dimensions.
 
-6. **Sigmoid/Tanh have no exact Star method** — Only approximation is available. A warning is emitted if `method='exact'` is requested.
+6. **KAN layers are exact only for order 1 without base branch** — Other KAN layers are split at the knots and relaxed; `method='exact'` warns. KAN layers are not available for Hexatope/Octatope, and ONNX has no KAN operator, so load them with `load_kan` or `convert_kan`.
 
-7. **Approx ReLU neuron classification strategy** — The approximate Star ReLU currently uses `estimate_ranges()` (predicate bounds, no LP solves) to classify neurons as active/inactive/unstable. This is fast but may over-count unstable neurons, adding unnecessary triangle relaxation constraints. An alternative is using `get_range()` (LP per neuron) for tighter classification, which MATLAB NNV uses in `reach_star_approx2`. Investigating the speed-tightness trade-off between these approaches is future work, especially for deep networks where over-approximation error compounds across layers.
+7. **Sigmoid/Tanh have no exact Star method** — Only approximation is available. A warning is emitted if `method='exact'` is requested.
+
+8. **Approx ReLU neuron classification strategy** — The approximate Star ReLU currently uses `estimate_ranges()` (predicate bounds, no LP solves) to classify neurons as active/inactive/unstable. This is fast but may over-count unstable neurons, adding unnecessary triangle relaxation constraints. An alternative is using `get_range()` (LP per neuron) for tighter classification, which MATLAB NNV uses in `reach_star_approx2`. Investigating the speed-tightness trade-off between these approaches is future work, especially for deep networks where over-approximation error compounds across layers.
 
 ---
 
@@ -227,7 +232,7 @@ These are operations that work for Star/ImageStar but not yet for other set type
 - [ ] **GitHub Actions CI/CD** — Automated test runs on push/PR.
 - [ ] **Gurobi LP solver backend** — 10-100x faster than open-source solvers. Free for academics.
 - [ ] **LP strategy benchmarking** — Benchmark parallel-only vs batch-only vs parallel+batch on high-core-count machines to determine optimal default strategy for `get_ranges()`.
-- [ ] **Approx ReLU neuron classification** — Evaluate using `estimate_ranges()` instead of LP-based `get_range()` for neuron classification in approximate Star ReLU. Compare speed and tightness trade-off against current hybrid approach. See Known Limitations #7.
+- [ ] **Approx ReLU neuron classification** — Evaluate using `estimate_ranges()` instead of LP-based `get_range()` for neuron classification in approximate Star ReLU. Compare speed and tightness trade-off against current hybrid approach. See Known Limitations #8.
 
 ### Documentation
 
