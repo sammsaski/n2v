@@ -120,3 +120,30 @@ class TestPykan:
         source.fix_symbolic(0, 0, 0, "sin", fit_params_bool=False, verbose=False)
         with pytest.raises(NotImplementedError, match="symbolic"):
             convert_kan(source)
+
+
+class TestMatFiles:
+    """The ``.mat`` layout shared with NNV's ``load_KAN_from_mat``."""
+
+    @pytest.mark.parametrize("order,base", [(1, False), (3, True)])
+    def test_round_trip(self, tmp_path, order, base):
+        net = KAN([1, 3, 2], grid_size=4, spline_order=order, use_base=base).double()
+        save_kan(net, tmp_path / "net.mat")
+        back = load_kan(tmp_path / "net.mat")
+        x = 3 * torch.rand(50, 1, dtype=torch.float64) - 1.5
+        assert torch.equal(net(x), back(x))
+
+    def test_layout(self, tmp_path):
+        from scipy.io import loadmat
+        save_kan(KAN([2, 3, 1], grid_size=4, spline_order=1, use_base=False),
+                 tmp_path / "net.mat")
+        m = loadmat(tmp_path / "net.mat")
+        assert m["coef"].shape == (1, 2) and m["coef"][0, 0].shape == (3, 2, 5)
+        assert m["grid"][0, 0].shape == (2, 7) and m["base"][0, 0].size == 0
+        assert m["order"].ravel().tolist() == [1, 1]
+
+    def test_other_mat_file_is_refused(self, tmp_path):
+        from scipy.io import savemat
+        savemat(tmp_path / "x.mat", {"W": np.eye(2)})
+        with pytest.raises(ValueError, match="not a KAN file"):
+            load_kan(tmp_path / "x.mat")

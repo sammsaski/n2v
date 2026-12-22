@@ -3,7 +3,8 @@ Load and convert Kolmogorov-Arnold networks.
 
 * :func:`load_kan` / :func:`save_kan`: the ``.npz`` layout of the KAN
   verification benchmark (Wooding and Johnson, ICLR 2027), which stores the grid
-  next to the weights because the grid is part of the function.
+  next to the weights because the grid is part of the function, or a ``.mat``
+  file that NNV's ``load_KAN_from_mat`` reads as well.
 * :func:`convert_kan`: turn an ``efficient-kan`` or ``pykan`` model into an
   :class:`n2v.nn.KAN`.  Neither package has to be installed to import this file.
 """
@@ -24,10 +25,11 @@ if TYPE_CHECKING:
 
 def load_kan(path: Union[str, Path]) -> "KAN":
     """
-    Load a KAN from an ``.npz`` file.
+    Load a KAN from an ``.npz`` or ``.mat`` file.
 
     Args:
-        path: File with ``n_layers`` and, per layer ``i``, ``coef{i}`` of shape
+        path: For ``.mat``, a file written by :func:`save_kan`. For ``.npz``, a
+            file with ``n_layers`` and, per layer ``i``, ``coef{i}`` of shape
             ``(n_out, n_in, G + k)``, ``base{i}`` of shape ``(n_out, n_in)`` and
             ``meta{i} = [n_in, n_out, grid_min, grid_max, G, k, use_base]``. An
             optional ``grid{i}`` overrides the uniform grid of ``meta{i}``.
@@ -37,6 +39,8 @@ def load_kan(path: Union[str, Path]) -> "KAN":
         The network in float64 and evaluation mode.
     """
     from n2v.nn.kan import KAN, KANLinear
+    if Path(path).suffix == ".mat":
+        return _load_mat(path)
     layers = []
     with np.load(path, allow_pickle=False) as z:
         if "n_layers" not in z.files:
@@ -57,11 +61,19 @@ def load_kan(path: Union[str, Path]) -> "KAN":
 
 
 def save_kan(model: nn.Module, path: Union[str, Path]) -> None:
-    """Write a sequence of :class:`KANLinear` layers for :func:`load_kan`."""
+    """Write a sequence of :class:`KANLinear` layers for :func:`load_kan`.
+
+    The suffix of ``path`` selects the format. A ``.mat`` file holds one cell per
+    layer in ``coef`` (outputs x inputs x basis functions), ``grid`` (inputs x
+    knots) and ``base`` (empty without base branch), and the spline orders in
+    ``order``. NNV loads it with ``load_KAN_from_mat``.
+    """
     from n2v.nn.kan import KANLinear
     layers = list(model) if isinstance(model, nn.Sequential) else [model]
     if not all(isinstance(m, KANLinear) for m in layers):
         raise TypeError("save_kan writes networks made of KANLinear layers only")
+    if Path(path).suffix == ".mat":
+        return _save_mat(layers, path)
     out = {"n_layers": np.array(len(layers))}
     for i, m in enumerate(layers):
         g = m.grid.detach().cpu().double().numpy()
@@ -74,6 +86,40 @@ def save_kan(model: nn.Module, path: Union[str, Path]) -> None:
         out[f"meta{i}"] = np.array([m.in_features, m.out_features, g[0, k], g[0, -k - 1],
                                     m.grid_size, k, m.base_weight is not None], float)
     np.savez_compressed(path, **out)
+
+
+def _save_mat(layers, path) -> None:
+    from scipy.io import savemat
+
+    def cells(arrays):
+        out = np.empty((1, len(arrays)), dtype=object)
+        for i, a in enumerate(arrays):
+            out[0, i] = (np.zeros((0, 0)) if a is None
+                         else a.detach().cpu().double().numpy())
+        return out
+    savemat(path, {"coef": cells([m.spline_weight for m in layers]),
+                   "grid": cells([m.grid for m in layers]),
+                   "base": cells([m.base_weight for m in layers]),
+                   "order": np.array([[float(m.spline_order) for m in layers]])},
+            do_compression=True)
+
+
+def _load_mat(path) -> "KAN":
+    from scipy.io import loadmat
+    from n2v.nn.kan import KAN, KANLinear
+    z = loadmat(path)
+    if not all(k in z for k in ("coef", "grid", "base", "order")):
+        raise ValueError(f"{path} is not a KAN file: it needs the variables "
+                         f"coef, grid, base and order")
+    layers = []
+    for coef, grid, base, order in zip(z["coef"].ravel(), z["grid"].ravel(),
+                                       z["base"].ravel(), z["order"].ravel()):
+        k = int(order)
+        layer = KANLinear(coef.shape[1], coef.shape[0], coef.shape[2] - k, k,
+                          base.size > 0).double()
+        _fill(layer, coef, base if base.size else None, grid)
+        layers.append(layer)
+    return KAN.from_layers(layers).eval()
 
 
 def convert_kan(model: nn.Module) -> nn.Sequential:
