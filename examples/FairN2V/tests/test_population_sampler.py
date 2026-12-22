@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 import torch
 
-from tests.unit.fairness.conftest import SEED
 from flow_population import FlowGroupModel, _group_labels, make_favorable_classifier
+
+SEED = 12345        # the seed of the fixtures in conftest.py
 
 
 def test_classifier_matches_manual_decision(binary_adapter):

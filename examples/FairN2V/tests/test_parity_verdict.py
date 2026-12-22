@@ -14,8 +14,9 @@ Four things are checked:
 import numpy as np
 import pytest
 
-from tests.unit.fairness.conftest import SEED
 from verify_parity import parity_verdict
+
+SEED = 12345        # the seed of the fixtures in conftest.py
 
 
 def _counts(rates, n):

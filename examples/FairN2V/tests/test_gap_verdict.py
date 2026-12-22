@@ -12,8 +12,9 @@ intervals. Checked:
 import numpy as np
 import pytest
 
-from tests.unit.fairness.conftest import SEED
 from verify_eqodds import gap_verdict, _combine
+
+SEED = 12345        # the seed of the fixtures in conftest.py
 
 
 def _counts(rates, n):

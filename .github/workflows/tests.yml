@@ -38,6 +38,16 @@ jobs:
         if: github.event_name != 'schedule'
         run: pytest
 
+      # The tests of the FairN2V example sit beside it, outside the test
+      # suite, so the runs of the suite do not collect them.
+      - name: Run the tests of the FairN2V example
+        if: github.event_name != 'schedule'
+        run: pytest examples/FairN2V/tests
+
       - name: Run the slow tier
         if: github.event_name == 'schedule'
         run: pytest -m slow
+
+      - name: Run the slow tests of the FairN2V example
+        if: github.event_name == 'schedule'
+        run: pytest examples/FairN2V/tests -m slow

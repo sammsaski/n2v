@@ -2,13 +2,14 @@
 
 Validates that swapping VeriFair's exact method for **n2v's normalizing flow +
 Clopper–Pearson** yields a verifier that (1) works and (2) is sound and
-mathematically correct. The code under test lives in
-`examples/FairN2V/group_fairness/` (imported via a `sys.path` insertion in
-`conftest.py`, like the other example-code tests in this suite).
+mathematically correct. The code under test lives in `group_fairness/`, one
+folder up, and `conftest.py` puts it on `sys.path`. The tests sit beside the
+example and are not part of the n2v test suite. Run them from the root of the
+repository:
 
 ```bash
-pytest tests/unit/fairness/                 # everything (~40s)
-pytest tests/unit/fairness/ -m "not slow"   # pure logic/statistics core (~0.1s)
+pytest examples/FairN2V/tests              # the logic and statistics core
+pytest examples/FairN2V/tests -m slow      # flow training and large Monte Carlo runs
 ```
 
 ## What "sound" means here (and what the tests must show)

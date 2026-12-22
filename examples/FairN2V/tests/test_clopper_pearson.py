@@ -14,8 +14,9 @@ import numpy as np
 import pytest
 from scipy.stats import binom
 
-from tests.unit.fairness.conftest import SEED
 from intervals import clopper_pearson
+
+SEED = 12345        # the seed of the fixtures in conftest.py
 
 
 @pytest.mark.parametrize("s,n,alpha", [

@@ -1,8 +1,7 @@
 """Shared fixtures + helpers for the group-fairness test suite.
 
-The code under test lives in ``examples/FairN2V/group_fairness/`` (put on
-``sys.path`` below, following the pattern of the other example-code tests
-in this suite, e.g. ``tests/unit/test_prepare_instance.py``).
+The code under test lives in `group_fairness/`, one folder up, and is put on
+`sys.path` below.
 
 The suite is split into two soundness layers (see README.md in this directory):
 
@@ -23,8 +22,7 @@ import pytest
 import torch
 
 # group_fairness/ (the modules under test) and FairN2V/ (adapter.py) on the path.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_FAIRN2V_DIR = _REPO_ROOT / 'examples' / 'FairN2V'
+_FAIRN2V_DIR = Path(__file__).resolve().parents[1]
 _GF_DIR = _FAIRN2V_DIR / 'group_fairness'
 for _p in (str(_GF_DIR), str(_FAIRN2V_DIR)):
     if _p not in sys.path:

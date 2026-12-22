@@ -15,10 +15,11 @@ reproducibility.
 import numpy as np
 import pytest
 
-from tests.unit.fairness.conftest import SEED
 from flow_population import FlowGroupModel, make_favorable_classifier
 from intervals import clopper_pearson
 from verify_parity import parity_verdict
+
+SEED = 12345        # the seed of the fixtures in conftest.py
 
 
 def test_bypass_flow_recovers_known_rates(known_rate_adapter):
