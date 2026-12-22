@@ -20,7 +20,7 @@ pendulum = ControlAffineSystem(
     u_lb=[-14.0], u_ub=[14.0])
 
 result = verify_cbf(h, pendulum,                       # h: a scalar network
-                    initial=Box([-0.1, -0.1], [0.1, 0.1]),
+                    initial=Box([-0.05, -0.05], [0.05, 0.05]),
                     unsafe=[Box([0.7, -0.8], [0.8, 0.8]),
                             Box([-0.8, -0.8], [-0.7, 0.8])],
                     controller=policy)                 # optional
@@ -29,11 +29,11 @@ print(result.summary())
 
 ```text
 CBF verification: VERIFIED
-  initial      VERIFIED          1 boxes    0.02 s
-  unsafe       VERIFIED         70 boxes    0.16 s
-  derivative   VERIFIED        955 boxes    0.36 s
-  containment  VERIFIED         38 boxes    0.12 s
-  input        VERIFIED         19 boxes    0.05 s
+  initial      VERIFIED          3 boxes    0.00 s
+  unsafe       VERIFIED          2 boxes    0.01 s
+  derivative   VERIFIED       1143 boxes    0.07 s
+  containment  VERIFIED         40 boxes    0.02 s
+  input        VERIFIED         19 boxes    0.01 s
 ```
 
 A `FALSIFIED` condition comes with `result.conditions[name].counterexample`, a
