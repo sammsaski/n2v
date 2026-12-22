@@ -29,6 +29,7 @@ from n2v.utils.bounds_precomputation import compute_intermediate_bounds
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, PHASE
+from n2v.probabilistic.clopper_pearson import ClopperPearsonReachConfig, clopper_pearson_reach
 from n2v.probabilistic.conformal_reach import ConformalReachConfig, conformal_reach
 from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
 from onnx2torch.node_converters.reshape import OnnxReshape
@@ -66,8 +67,9 @@ class ReachConfig:
 
     Used with sound methods ``'exact'`` (Star-only) and ``'approx'``
     (Star, Box, Zono, Hexatope, Octatope). Probabilistic methods use
-    their own config classes: ``'flow_matching'`` -> ``FlowReachConfig``
-    and ``'conformal'`` -> ``ConformalReachConfig``.
+    their own config classes: ``'flow_matching'`` -> ``FlowReachConfig``,
+    ``'conformal'`` -> ``ConformalReachConfig`` and ``'clopper_pearson'`` ->
+    ``ClopperPearsonReachConfig``.
 
     Attributes:
         method: ``'exact'`` for exact star reachability with splitting
@@ -173,10 +175,13 @@ def _validate_reach_config(method, config, **kwargs):
         expected_cls = FlowReachConfig
     elif method == 'conformal':
         expected_cls = ConformalReachConfig
+    elif method == 'clopper_pearson':
+        expected_cls = ClopperPearsonReachConfig
     else:
         raise ValueError(
             f"unknown reach method: {method!r}. "
-            f"Known: 'exact', 'approx', 'flow_matching', 'conformal'."
+            f"Known: 'exact', 'approx', 'flow_matching', 'conformal', "
+            f"'clopper_pearson'."
         )
 
     if config is None:
@@ -299,6 +304,17 @@ def reach_pytorch_model(
         config = kwargs.pop('config', None)
         config = _validate_reach_config(method, config, **kwargs)
         return conformal_reach(model, input_set, config)
+
+    if method == 'clopper_pearson':
+        # Candidate box certified by the exact binomial tail bound.
+        if not isinstance(input_set, Box):
+            raise TypeError(
+                f"method='clopper_pearson' requires Box input, "
+                f"got {type(input_set).__name__}"
+            )
+        config = kwargs.pop('config', None)
+        config = _validate_reach_config(method, config, **kwargs)
+        return clopper_pearson_reach(model, input_set, config)
 
     # Sound dispatch ('exact' / 'approx'): if the caller passed
     # ``config=ReachConfig(...)`` (the documented form), validate it and

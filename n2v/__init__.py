@@ -13,9 +13,13 @@ __author__ = "NNV Team"
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, HalfSpace, ProbabilisticBox, GraphStar
 from n2v.nn import NeuralNetwork, ReachConfig
 from n2v.probabilistic import (
+    ClopperPearsonConfig,
+    ClopperPearsonReachConfig,
     ConformalReachConfig,
     FlowReachConfig,
     ProbabilisticSet,
+    clopper_pearson_reach,
+    clopper_pearson_verify,
     conformal_reach,
     flow_reach,
 )
@@ -45,6 +49,10 @@ __all__ = [
     "FlowReachConfig",
     "conformal_reach",
     "ConformalReachConfig",
+    "clopper_pearson_reach",
+    "ClopperPearsonReachConfig",
+    "clopper_pearson_verify",
+    "ClopperPearsonConfig",
     # Sub-packages
     "utils",
     "probabilistic",

@@ -1,0 +1,414 @@
+"""
+Clopper-Pearson probabilistic verification.
+
+Draw N inputs i.i.d., count the k that violate a property, and invert the
+binomial tail: with confidence ``1 - beta`` the violation probability is at most
+
+    CP+(k, N, beta) = inf { p : P[Bin(N, p) <= k] <= beta }.
+
+The bound is exact for a binomial count, holds for every model and sampling
+distribution, and tolerates violations, so a property that fails on a few draws
+still gets a certificate.
+
+Three entry points:
+
+  * :func:`clopper_pearson_verify` certifies a specification directly.
+  * :func:`clopper_pearson_reach` certifies a reach set (also available as
+    ``net.reach(box, method='clopper_pearson')``).
+  * :func:`certify_violations` certifies a count or a 0/1 vector you already have.
+
+Reference: Wooding and Johnson, "Roger? Probabilistic Certificates for
+Safety-Critical ATC Speech Recognition", TMLR, 2026.
+"""
+
+from dataclasses import dataclass
+from typing import Callable, NamedTuple, Optional, Union
+
+import numpy as np
+import torch.nn as nn
+from scipy.stats import beta as _beta_dist
+
+from n2v.probabilistic.conformal_reach import _batched_inference, _module_as_numpy_callable
+from n2v.sets.box import Box
+from n2v.sets.halfspace import HalfSpace
+from n2v.sets.probabilistic_box import ProbabilisticBox
+
+Sampler = Callable[[int, np.random.Generator], np.ndarray]
+_ORACLE_CHECK_DRAWS = 32
+
+
+# ===================================================================== bounds
+
+def _check_counts(k, n, beta):
+    k_arr = np.asarray(k)
+    if n < 1:
+        raise ValueError(f"n must be >= 1, got {n}")
+    if np.any(k_arr != np.floor(k_arr)) or np.any(k_arr < 0) or np.any(k_arr > n):
+        raise ValueError(f"k must be an integer in [0, {n}], got {k}")
+    if not 0.0 < beta < 1.0:
+        raise ValueError(f"beta must be in (0, 1), got {beta}")
+    return k_arr
+
+
+def clopper_pearson_upper(k, n: int, beta: float):
+    """Upper confidence limit ``CP+(k, n, beta)`` on a violation probability.
+
+    With ``k`` violations in ``n`` i.i.d. draws, the violation probability
+    exceeds the returned value with probability at most ``beta``.
+
+    Args:
+        k: Violation count, or an array of counts.
+        n: Number of draws.
+        beta: Allowed failure probability of the bound, in ``(0, 1)``.
+
+    Returns:
+        The ``1 - beta`` quantile of ``Beta(k + 1, n - k)``, and 1 when ``k == n``.
+
+    Example:
+        >>> round(clopper_pearson_upper(0, 1000, 1e-6), 4)
+        0.0137
+    """
+    k = _check_counts(k, n, beta)
+    out = np.where(k == n, 1.0, _beta_dist.isf(beta, k + 1, np.maximum(n - k, 1)))
+    return float(out) if out.ndim == 0 else out
+
+
+def clopper_pearson_lower(k, n: int, beta: float):
+    """Lower confidence limit: the violation probability is below it with
+    probability at most ``beta``. See :func:`clopper_pearson_upper`."""
+    k = _check_counts(k, n, beta)
+    out = np.where(k == 0, 0.0, _beta_dist.ppf(beta, np.maximum(k, 1), n - k + 1))
+    return float(out) if out.ndim == 0 else out
+
+
+def max_violations(n: int, beta: float, tau: float) -> Optional[int]:
+    """Largest violation count that still certifies a rate of at most ``tau``.
+
+    Returns ``None`` when ``n`` draws cannot certify ``tau`` even without a
+    violation; :func:`min_samples` gives the number of draws needed.
+
+    Example:
+        >>> max_violations(1000, 1e-6, 0.05)
+        20
+    """
+    ok = clopper_pearson_upper(np.arange(n), n, beta) <= tau
+    return int(np.count_nonzero(ok)) - 1 if ok[0] else None
+
+
+def min_samples(tau: float, beta: float, k: int = 0) -> int:
+    """Fewest draws for which ``k`` violations certify a rate of at most ``tau``."""
+    if not 0.0 < tau < 1.0:
+        raise ValueError(f"tau must be in (0, 1), got {tau}")
+    lo, hi = k, k + 1                              # lo fails, hi is the candidate
+    while clopper_pearson_upper(k, hi, beta) > tau:
+        lo, hi = hi, 2 * hi
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if clopper_pearson_upper(k, mid, beta) <= tau else (mid, hi)
+    return hi
+
+
+# =============================================================== certificates
+
+@dataclass(frozen=True)
+class ViolationCertificate:
+    """Outcome of a Clopper-Pearson certification.
+
+    Attributes:
+        n_violations: Number of violating draws ``k``.
+        n_samples: Number of draws ``N``.
+        beta: Failure probability of the certificate.
+        tau: Tolerated violation rate.
+        violation_bound: ``CP+(k, N, beta)``; the violation probability is at
+            most this value with confidence ``1 - beta``.
+        counterexample: A violating input, when the inputs are known.
+    """
+    n_violations: int
+    n_samples: int
+    beta: float
+    tau: float
+    violation_bound: float
+    counterexample: Optional[np.ndarray] = None
+
+    @property
+    def certified(self) -> bool:
+        """True when the bound is within the tolerance. False is an abstention,
+        not a proof that the property fails."""
+        return self.violation_bound <= self.tau
+
+    @property
+    def confidence(self) -> float:
+        return 1.0 - self.beta
+
+    @property
+    def empirical_rate(self) -> float:
+        return self.n_violations / self.n_samples
+
+    def get_guarantee_string(self) -> str:
+        """One-sentence reading of the certificate."""
+        return (f"With confidence 1 - {self.beta:g}, the violation probability is at most "
+                f"{self.violation_bound:.2%} ({self.n_violations} of {self.n_samples} "
+                f"draws violated)")
+
+
+def certify_violations(violations, n: Optional[int] = None, beta: float = 1e-6,
+                       tau: float = 0.05) -> ViolationCertificate:
+    """Certificate from outcomes that are already available.
+
+    Args:
+        violations: A 0/1 vector with one entry per draw, or the violation count
+            (then ``n`` is required).
+        n: Number of draws, when ``violations`` is a count.
+        beta: Failure probability of the certificate.
+        tau: Tolerated violation rate.
+
+    The draws must be i.i.d., and must not have been used to pick the property.
+    To certify K properties jointly at level ``beta``, pass ``beta / K`` to each.
+    """
+    if n is None:
+        g = np.asarray(violations).reshape(-1)
+        if not np.all((g == 0) | (g == 1)):
+            raise ValueError("violations must be a 0/1 vector; pass n with a count")
+        violations, n = int(np.count_nonzero(g)), g.size
+    return ViolationCertificate(int(violations), int(n), beta, tau,
+                                clopper_pearson_upper(violations, n, beta))
+
+
+class NestedBounds(NamedTuple):
+    """Joint bounds for a pair of nested specifications, see
+    :func:`nested_violation_bounds`."""
+    loose: float
+    gap: float
+    confidence: float
+
+
+def nested_violation_bounds(k_strict: int, k_loose: int, n: int, beta: float) -> NestedBounds:
+    """Bound a loose specification and its gap to a stricter one from one sample.
+
+    When every violation of the loose specification also violates the strict one,
+    the difference of the counts is itself binomial. ``loose`` bounds the loose
+    violation probability, ``gap`` the probability of violating only the strict
+    specification, and both hold together with confidence ``1 - 2 * beta``.
+    """
+    if k_loose > k_strict:
+        raise ValueError(
+            f"the specifications are not nested: k_loose={k_loose} > k_strict={k_strict}")
+    return NestedBounds(clopper_pearson_upper(k_loose, n, beta),
+                        clopper_pearson_upper(k_strict - k_loose, n, beta), 1.0 - 2.0 * beta)
+
+
+def audited_violation_bound(k_strict: int, k_loose: int, n: int, beta: float,
+                            rho_fp: float) -> float:
+    """Bound the true violation probability when the loose check is imperfect.
+
+    A loose (e.g. semantic) check can forgive a draw that is a real violation.
+    If an audit shows that at most a fraction ``rho_fp`` of the forgiven draws
+    are, the true violation probability is at most ``loose + rho_fp * gap`` with
+    confidence ``1 - 2 * beta``. The audit must be representative of the draws.
+    """
+    if not 0.0 <= rho_fp <= 1.0:
+        raise ValueError(f"rho_fp must be in [0, 1], got {rho_fp}")
+    b = nested_violation_bounds(k_strict, k_loose, n, beta)
+    return min(1.0, b.loose + rho_fp * b.gap)
+
+
+# ==================================================================== configs
+
+@dataclass(frozen=True)
+class ClopperPearsonConfig:
+    """Configuration for :func:`clopper_pearson_verify`.
+
+    Attributes:
+        n_samples: Number of i.i.d. draws ``N``. Default ``1000``.
+        beta: Failure probability of the certificate. Default ``1e-6``.
+        tau: Tolerated violation rate. Default ``0.05``.
+        batch_size: Inference batch size. Default ``100``.
+        seed: Seed for the draws; NumPy's global state is never touched.
+        check_oracle: Evaluate a few draws again one at a time and raise if a
+            decision changes. The counts are binomial only when each outcome
+            depends on its own draw alone. Default ``True``.
+    """
+    n_samples: int = 1000
+    beta: float = 1e-6
+    tau: float = 0.05
+    batch_size: int = 100
+    seed: Optional[int] = None
+    check_oracle: bool = True
+
+    def __post_init__(self):
+        name = type(self).__name__
+        for field in ('n_samples', 'batch_size'):
+            if getattr(self, field) < 1:
+                raise ValueError(f"{name}.{field} must be >= 1, got {getattr(self, field)}")
+        for field in ('beta', 'tau'):
+            if not 0.0 < getattr(self, field) < 1.0:
+                raise ValueError(f"{name}.{field} must be in (0, 1), got {getattr(self, field)}")
+
+
+@dataclass(frozen=True)
+class ClopperPearsonReachConfig(ClopperPearsonConfig):
+    """Configuration for :func:`clopper_pearson_reach` and
+    ``net.reach(box, method='clopper_pearson')``.
+
+    Adds to :class:`ClopperPearsonConfig` (``tau`` is unused for reach sets):
+
+    Attributes:
+        training_samples: Draws used to build the candidate box, separate from
+            the ``n_samples`` that certify it. Default ``1000``.
+        margin: Relative widening of the candidate box on each side. Default ``0``.
+        candidate: Box to certify instead of one built from training draws. It
+            must not depend on the certification draws.
+    """
+    training_samples: int = 1000
+    margin: float = 0.0
+    candidate: Optional[Box] = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.training_samples < 1:
+            raise ValueError("ClopperPearsonReachConfig.training_samples must be >= 1, "
+                             f"got {self.training_samples}")
+        if self.margin < 0:
+            raise ValueError(f"ClopperPearsonReachConfig.margin must be >= 0, got {self.margin}")
+
+
+# =============================================================== entry points
+
+def _resolve(cls, config, kwargs):
+    if config is None:
+        return cls(**kwargs)
+    if kwargs:
+        raise TypeError(f"pass either config= or {cls.__name__} kwargs, not both "
+                        f"(got kwargs={list(kwargs)})")
+    return config
+
+
+def _uniform(box: Box) -> Sampler:
+    lb, ub = box.lb.reshape(-1), box.ub.reshape(-1)
+    return lambda n, rng: rng.uniform(lb, ub, size=(n, lb.size)).astype(np.float32)
+
+
+def _unsafe_indicator(spec) -> Callable[[np.ndarray], np.ndarray]:
+    """0/1 indicator over a batch of outputs; ``spec`` is an unsafe region in any
+    form :func:`n2v.utils.verify_specification.verify_specification` accepts."""
+    if callable(spec):
+        return spec
+    from n2v.utils.verify_specification import _parse_property_groups
+    groups = _parse_property_groups(spec)
+
+    def inside(hs: HalfSpace, y):
+        return np.all(y @ hs.G.T <= hs.g.reshape(1, -1), axis=1)
+
+    return lambda y: np.all([np.any([inside(h, y) for h in g], axis=0) for g in groups], axis=0)
+
+
+def _decide(model_fn, violates, x, batch_size):
+    g = np.asarray(violates(_batched_inference(model_fn, x, batch_size)))
+    if g.shape != (x.shape[0],):
+        raise ValueError(f"the specification must return one value per draw, "
+                         f"got shape {g.shape} for {x.shape[0]} draws")
+    return g.astype(bool)
+
+
+def _count(model_fn, violates, x, config):
+    g = _decide(model_fn, violates, x, config.batch_size)
+    if config.check_oracle:
+        head = x[:_ORACLE_CHECK_DRAWS]
+        if np.any(_decide(model_fn, violates, head, 1) != g[:head.shape[0]]):
+            raise RuntimeError(
+                "the outcome of a draw changes with the batch it is evaluated in, so it is not "
+                "a function of the draw alone and the count is not binomial. Put the model in "
+                "eval mode, set batch_size=1, or pass check_oracle=False to skip this check")
+    return g
+
+
+def clopper_pearson_verify(
+    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
+    inputs: Union[Box, Sampler],
+    spec,
+    config: Optional[ClopperPearsonConfig] = None,
+    **kwargs,
+) -> ViolationCertificate:
+    """Bound the probability that a random input violates a specification.
+
+    Args:
+        model: A numpy callable ``y = model(x)`` on batches, or an ``nn.Module``.
+        inputs: A :class:`Box` (sampled uniformly) or a sampler
+            ``sampler(n, rng) -> (n, ...)`` for any other input distribution.
+        spec: The unsafe region, as for :func:`verify_specification` (a
+            ``HalfSpace``, a list of them, or a VNN-LIB property), or a function
+            that maps a batch of outputs to one violation flag per draw.
+        config: :class:`ClopperPearsonConfig`, or pass its fields as kwargs.
+
+    Returns:
+        A :class:`ViolationCertificate`.
+
+    Example:
+        >>> cert = clopper_pearson_verify(model, Box(lb, ub),
+        ...                               lambda y: y.argmax(1) != label)
+        >>> cert.certified, cert.violation_bound
+    """
+    config = _resolve(ClopperPearsonConfig, config, kwargs)
+    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
+    sampler = _uniform(inputs) if isinstance(inputs, Box) else inputs
+    x = np.asarray(sampler(config.n_samples, np.random.default_rng(config.seed)))
+    g = _count(model_fn, _unsafe_indicator(spec), x, config)
+    k = int(g.sum())
+    return ViolationCertificate(
+        k, config.n_samples, config.beta, config.tau,
+        clopper_pearson_upper(k, config.n_samples, config.beta),
+        x[np.argmax(g)].copy() if k else None)
+
+
+def clopper_pearson_reach(
+    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
+    input_box: Box,
+    config: Optional[ClopperPearsonReachConfig] = None,
+    **kwargs,
+) -> ProbabilisticBox:
+    """Probabilistic reach set certified by the Clopper-Pearson bound.
+
+    A candidate output box is built from training draws (or given). Fresh draws
+    then count how many outputs leave it. With ``k`` of ``N`` outside, a new
+    output lies in the box with probability at least ``1 - CP+(k, N, beta)``,
+    with confidence ``1 - beta``.
+
+    This is the same guarantee that :func:`conformal_reach` gives, read in the
+    other direction: ``m = N`` and ``ell = N - k``, where the confidence is
+    fixed first and the coverage follows. The result is therefore the same type.
+
+    Args:
+        model: A numpy callable ``y = model(x)`` on batches, or an ``nn.Module``.
+        input_box: Input region, sampled uniformly.
+        config: :class:`ClopperPearsonReachConfig`, or pass its fields as kwargs.
+
+    Returns:
+        A :class:`ProbabilisticBox` with ``epsilon = CP+(k, N, beta)``.
+
+    Raises:
+        ValueError: If every certification output leaves the candidate box, in
+            which case nothing can be certified.
+    """
+    config = _resolve(ClopperPearsonReachConfig, config, kwargs)
+    if not isinstance(input_box, Box):
+        raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
+    model_fn = _module_as_numpy_callable(model) if isinstance(model, nn.Module) else model
+    sampler, rng = _uniform(input_box), np.random.default_rng(config.seed)
+
+    if config.candidate is not None:
+        lb, ub = config.candidate.lb.reshape(-1), config.candidate.ub.reshape(-1)
+    else:
+        y = _batched_inference(model_fn, sampler(config.training_samples, rng), config.batch_size)
+        lb, ub = y.min(axis=0).astype(np.float64), y.max(axis=0).astype(np.float64)
+        pad = config.margin * (ub - lb)
+        lb, ub = lb - pad, ub + pad
+
+    n = config.n_samples
+    outside = _count(model_fn, lambda y: np.any((y < lb) | (y > ub), axis=1),
+                     sampler(n, rng), config)
+    k = int(outside.sum())
+    if k == n:
+        raise ValueError("every certification output lies outside the candidate box, so there "
+                         "is nothing to certify; use more training_samples or a larger margin")
+    return ProbabilisticBox(lb, ub, m=n, ell=n - k,
+                            epsilon=clopper_pearson_upper(k, n, config.beta))

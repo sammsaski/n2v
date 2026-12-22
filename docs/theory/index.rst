@@ -33,3 +33,4 @@ Theoretical Foundations
 
    theoretical-foundations
    probabilistic-verification
+   clopper-pearson

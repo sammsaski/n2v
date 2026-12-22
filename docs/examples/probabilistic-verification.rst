@@ -73,6 +73,31 @@ measures how far actual outputs deviate:
    # Use naive surrogate (faster but may produce looser bounds)
    prob_box = conformal_reach(model, input_box, m=8000, surrogate='naive')
 
+Certifying a Property Directly
+------------------------------
+
+``clopper_pearson_verify`` bounds the probability that a random input violates a
+property. Here the input noise is Gaussian and the property is the predicted
+label:
+
+.. code-block:: python
+
+   from n2v.probabilistic import clopper_pearson_verify
+
+   x0 = np.full(5, 0.5)
+   label = model(torch.tensor(x0, dtype=torch.float32)).argmax().item()
+
+   cert = clopper_pearson_verify(
+       model,
+       lambda n, rng: x0 + rng.normal(0, 0.05, size=(n, 5)),
+       lambda y: y.argmax(axis=1) != label,
+       seed=0,
+   )
+   print(cert.get_guarantee_string())
+
+``benchmarks/clopper_pearson/run.py`` checks the bound on random networks and
+compares the reach sets with ``conformal_reach``.
+
 PCA Dimensionality Reduction
 -----------------------------
 

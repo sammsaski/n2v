@@ -1,7 +1,7 @@
 Verification Methods
 ====================
 
-n2v supports four verification methods, each offering different trade-offs
+n2v supports five verification methods, each offering different trade-offs
 between precision, completeness, and scalability.
 
 .. list-table::
@@ -24,6 +24,10 @@ between precision, completeness, and scalability.
      - Coverage + confidence
      - Constant-time
      - Conformal inference, model-agnostic
+   * - ``clopper_pearson``
+     - Coverage + confidence
+     - Constant-time
+     - Exact binomial bound, for reach sets and yes/no properties
    * - ``hybrid``
      - Mixed
      - Adaptive
@@ -100,6 +104,43 @@ inference to compute output bounds with formal statistical guarantees:
 Provides formal probabilistic guarantees regardless of network size.
 
 See :doc:`/theory/probabilistic-verification` for the mathematical foundations.
+
+Clopper-Pearson Certificates
+----------------------------
+
+When the question is whether a property holds for random inputs, certify the
+property itself. n2v draws inputs, counts violations, and bounds the violation
+probability with the exact binomial limit:
+
+.. code-block:: python
+
+   from n2v.probabilistic import clopper_pearson_verify
+
+   # Any function of the output works as a specification
+   cert = clopper_pearson_verify(
+       model,
+       input_box,                        # or a sampler(n, rng) for other noise
+       lambda y: y.argmax(axis=1) != label,
+       n_samples=1000,
+       beta=1e-6,                        # certificate fails with this probability
+       tau=0.05,                         # tolerated violation rate
+   )
+   print(cert.certified, cert.violation_bound)
+   print(cert.get_guarantee_string())
+
+The specification can also be an unsafe region in any form that
+``verify_specification`` accepts. The same bound certifies a reach set:
+
+.. code-block:: python
+
+   prob_box = net.reach(input_box, method='clopper_pearson',
+                        n_samples=8000, beta=1e-6)
+
+**When to use:** Outputs that are labels, sequences or images, where a set is
+hard to interpret, and properties that may fail on a few draws. A few violations
+weaken the certificate but do not void it.
+
+See :doc:`/theory/clopper-pearson` for the bound and its assumptions.
 
 Hybrid Verification
 -------------------
