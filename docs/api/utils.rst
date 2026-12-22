@@ -9,6 +9,18 @@ LP Solver
 
 .. autofunction:: n2v.utils.solve_lp
 
+Cone LPs
+--------
+
+.. automodule:: n2v.utils.predicate_cone
+   :no-members:
+
+.. autoclass:: n2v.utils.predicate_cone.ConstraintMatrix
+
+.. autofunction:: n2v.utils.predicate_cone.append_rows
+
+.. autofunction:: n2v.utils.predicate_cone.stack_blocks
+
 Model Loading
 -------------
 

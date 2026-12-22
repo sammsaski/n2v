@@ -44,6 +44,17 @@ n2v supports multiple LP solver backends:
 
 See :doc:`lp-solvers` for a detailed comparison of LP solver performance.
 
+Cone LPs
+--------
+
+On graph networks and CNNs, n2v solves each LP over only the variables that the
+output depends on. The bounds do not change. This is on by default, and
+:doc:`../theory/cone-lps` explains it. To compare with the full LP, switch it off:
+
+.. code-block:: python
+
+   n2v.config.cone_lp = False
+
 Viewing Configuration
 ---------------------
 

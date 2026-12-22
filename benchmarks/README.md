@@ -1,5 +1,10 @@
 # n2v Benchmarks
 
+| Script | Shows |
+|---|---|
+| `cone_lp/run.py` | Star bounds on graph networks, CNNs and dense networks with and without [cone LPs](../docs/theory/cone-lps.md): run time, and the largest difference between the bounds |
+
+
 **Status: Future Work**
 
 This directory is a placeholder for a standardized benchmark suite that

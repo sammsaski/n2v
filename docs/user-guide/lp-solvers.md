@@ -112,6 +112,8 @@ Characteristics:
 - **Sparsity**: Constraint matrices are ~99.9% sparse
 - **Structure**: Mostly identity + triangle relaxation constraints
 
+On graph networks and CNNs, n2v leaves out the predicates that a bound does not depend on. See [Cone LPs](../theory/cone-lps.md).
+
 ### Why HiGHS Works Well
 
 HiGHS (High-performance Interior-point and Simplex) is well-suited because:

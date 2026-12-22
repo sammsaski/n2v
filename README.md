@@ -97,6 +97,7 @@ for star in output_stars:
 - **Hexatope / Octatope**: DCS/UTVPI-constrained zonotopes with strongly polynomial optimization
 - **ProbabilisticBox**: Box with conformal inference coverage guarantees
 - **GraphStar**: Star over a graph's node-feature matrix, for GNN verification
+- **Cone LPs**: bounds on graph networks and CNNs solve only the part of the LP an output depends on, with the same result ([docs](docs/theory/cone-lps.md))
 
 ### Layer Support (20+ types)
 

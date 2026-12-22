@@ -104,6 +104,7 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 | Direct HiGHS API (highspy) | Batch LP solving via `solve_lp_batch()`; builds HiGHS model once for all objectives. Install: `pip install n2v[highs]` |
 | scipy linprog (HiGHS) | Default solver; fast C++ backend via scipy. Fallback when highspy not installed |
 | Dimension-level batching | `get_ranges()` and `get_box()` batch all min/max LPs into a single `solve_lp_batch()` call |
+| Cone LPs | Every star LP keeps only the predicates it depends on; same bounds, see `docs/theory/cone-lps.md`. Switch off with `n2v.config.cone_lp = False` |
 | Parallel LP solving | Multi-worker via ThreadPoolExecutor; `n2v.set_parallel(True, n_workers=N)` |
 | Zono pre-pass | Precompute intermediate bounds to eliminate stable neurons before exact ReLU splitting |
 | BatchNorm fusion | Fuse BatchNorm into preceding Linear/Conv for fewer layers |

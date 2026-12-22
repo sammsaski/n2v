@@ -27,9 +27,18 @@ Theoretical Foundations
       Conformal inference, nonconformity scores, surrogate models,
       and the coverage-confidence guarantee framework.
 
+   .. grid-item-card:: Cone LPs
+      :link: cone-lps
+      :link-type: doc
+      :class-card: sd-border-0 sd-shadow-sm
+
+      Why bounds on graph networks and CNNs need only a small part of
+      the linear program, and how n2v finds it.
+
 .. toctree::
    :maxdepth: 2
    :hidden:
 
    theoretical-foundations
    probabilistic-verification
+   cone-lps

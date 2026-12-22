@@ -501,6 +501,10 @@ n2v supports two LP solver backends:
 
 The HiGHS solver (via scipy) is recommended for most use cases due to lower per-LP overhead, which matters when thousands of LPs are solved during exact verification.
 
+### Cone LPs
+
+Each LP is restricted to the predicates that its objective depends on, which leaves the optimum unchanged. See [Cone LPs](cone-lps.md).
+
 ### Parallel Computation
 
 ```python
