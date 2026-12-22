@@ -1624,9 +1624,10 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
     if failure is not None and (declared_shape is not None or input_shape is not None):
         node, exc = failure
         shapes = " or ".join(str(tuple(shape)) for shape in candidates)
+        first = str(exc).partition("\n")[0]
         raise UnsupportedError(
             f"torch cannot run the model on an input of shape {shapes}. "
-            f"Node {node.name!r} raises {type(exc).__name__}: {str(exc).splitlines()[0]}") from exc
+            f"Node {node.name!r} raises {type(exc).__name__}: {first}") from exc
     return {}
 
 

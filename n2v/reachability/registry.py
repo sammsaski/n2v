@@ -9,7 +9,8 @@ returns a set holding the image.
 
 A layer word names one operation, whatever class it arrives as: nn.Flatten
 and the Flatten of an ONNX file are both Flatten. layer_word gives the word
-of a module.
+of a module, and of a layer of a graph network, which is a layer spec of
+n2v.utils.gnn_loader and no torch module.
 """
 
 from typing import Callable, Dict, NamedTuple, Optional, Tuple
@@ -69,7 +70,11 @@ from n2v.nn.layer_ops.flatten_reach import (
     flatten_star_exact,
     flatten_zono_exact,
 )
+from n2v.nn.layer_ops.gcn_reach import gcn_star_exact
+from n2v.nn.layer_ops.gine_reach import gine_star_approx
+from n2v.nn.layer_ops.global_add_pool_reach import global_add_pool_star_exact
 from n2v.nn.layer_ops.global_avgpool_reach import global_avgpool_star_exact, global_avgpool_zono_exact
+from n2v.nn.layer_ops.global_mean_pool_reach import global_mean_pool_star_exact
 from n2v.nn.layer_ops.leakyrelu_reach import (
     leakyrelu_box_exact,
     leakyrelu_star_approx,
@@ -101,6 +106,7 @@ from n2v.nn.layer_ops.relu_reach import (
     relu_zono_approx,
 )
 from n2v.nn.layer_ops.round_reach import round_box_approx, round_star_approx, round_zono_approx
+from n2v.nn.layer_ops.sage_reach import sage_star_exact
 from n2v.nn.layer_ops.sigmoid_reach import sigmoid_box_exact, sigmoid_star_approx, sigmoid_zono_approx
 from n2v.nn.layer_ops.sign_reach import sign_box_approx, sign_star_approx, sign_star_exact, sign_zono_approx
 from n2v.nn.layer_ops.softmax_reach import softmax_box_approx, softmax_star_approx, softmax_zono_approx
@@ -224,10 +230,17 @@ from n2v.reachability.layers.unsqueeze import (
     unsqueeze_zono_exact,
 )
 from n2v.nn.neural_ode import NeuralODE
-from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
 from n2v.utils import onnx_modules
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.utils.gnn_loader import (
+    GCNLayerSpec,
+    GINELayerSpec,
+    GlobalAddPoolSpec,
+    GlobalMeanPoolSpec,
+    SAGELayerSpec,
+)
 
 # The function that an OnnxFunction module wraps, and the word of the layer.
 _FUNCTION_WORDS = (
@@ -251,12 +264,25 @@ _BINARY_WORDS = {'add': 'Add', 'sub': 'Sub', 'mul': 'Mul', '_onnx_div': 'Div'}
 # where each returns its input.
 _REDUCE_WORDS = ('ReduceSum', 'ReduceMean', 'ReduceMax', 'ReduceMin', 'ReduceProd', 'ReduceLogSumExp')
 
+# The layer specs of a graph network, and the word of the layer.
+_GRAPH_WORDS = (
+    (GCNLayerSpec, 'GCNConv'),
+    (SAGELayerSpec, 'SAGEConv'),
+    (GINELayerSpec, 'GINEConv'),
+    (GlobalAddPoolSpec, 'GlobalAddPool'),
+    (GlobalMeanPoolSpec, 'GlobalMeanPool'),
+)
 
-def layer_word(layer: nn.Module) -> Optional[str]:
-    """The layer word of a module, or None when no rule knows the module.
+
+def layer_word(layer) -> Optional[str]:
+    """The layer word of a module or of a layer spec of a graph network, or
+    None when no rule knows the layer.
 
     A subclass of a class listed here has the word of that class.
     """
+    for spec, word in _GRAPH_WORDS:
+        if isinstance(layer, spec):
+            return word
     if isinstance(layer, nn.Linear):
         return 'Linear'
     if isinstance(layer, nn.ReLU):
@@ -340,8 +366,8 @@ def layer_word(layer: nn.Module) -> Optional[str]:
 
 
 # One row per rule: (layer word, class of the set, method) -> the rule. An
-# image set has rows of its own; where the rule of the flat set also answers
-# the image set, both rows name the same function.
+# image set and a graph set have rows of their own; where the rule of the
+# flat set also answers them, the rows name the same function.
 RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Linear', Star, 'exact'): linear_star_exact,
     ('Linear', Zono, 'exact'): linear_zono_exact,
@@ -353,6 +379,8 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('ReLU', Star, 'approx'): relu_star_approx,
     ('ReLU', ImageStar, 'exact'): relu_star_exact,
     ('ReLU', ImageStar, 'approx'): relu_star_approx,
+    ('ReLU', GraphStar, 'exact'): relu_star_exact,
+    ('ReLU', GraphStar, 'approx'): relu_star_approx,
     ('ReLU', Zono, 'approx'): relu_zono_approx,
     ('ReLU', ImageZono, 'approx'): relu_zono_approx,
     ('ReLU', Box, 'exact'): relu_box_exact,
@@ -652,6 +680,12 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Pow', ImageZono, 'exact'): pow_zono_exact,
     ('Pow', ImageZono, 'approx'): pow_zono_approx,
     ('Pow', Box, 'exact'): pow_box_exact,
+
+    ('GCNConv', GraphStar, 'exact'): gcn_star_exact,
+    ('SAGEConv', GraphStar, 'exact'): sage_star_exact,
+    ('GINEConv', GraphStar, 'approx'): gine_star_approx,
+    ('GlobalAddPool', GraphStar, 'exact'): global_add_pool_star_exact,
+    ('GlobalMeanPool', GraphStar, 'exact'): global_mean_pool_star_exact,
 }
 
 

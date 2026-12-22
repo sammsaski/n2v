@@ -444,8 +444,8 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
     try:
         session = ort.InferenceSession(str(onnx_path), options, providers=['CPUExecutionProvider'])
     except Exception as exc:  # noqa: BLE001 — onnxruntime raises classes of its own
-        raise UnsupportedError(
-            f"onnxruntime cannot run {onnx_path}: {str(exc).splitlines()[0]}") from exc
+        first = str(exc).partition("\n")[0]
+        raise UnsupportedError(f"onnxruntime cannot run {onnx_path}: {first}") from exc
     inputs = session.get_inputs()
     for declared in inputs:
         if declared.type not in _ORT_INPUT_TYPES:
@@ -462,16 +462,17 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
         try:
             answers = session.run(None, feeds)
         except Exception as exc:  # noqa: BLE001 — onnxruntime raises classes of its own
-            raise UnsupportedError(
-                f"onnxruntime cannot run {onnx_path}: {str(exc).splitlines()[0]}") from exc
+            first = str(exc).partition("\n")[0]
+            raise UnsupportedError(f"onnxruntime cannot run {onnx_path}: {first}") from exc
         expected = np.concatenate([np.asarray(out, dtype=np.float64).ravel() for out in answers])
         try:
             with torch.no_grad():
                 returned = model(*[torch.from_numpy(feeds[declared.name]) for declared in inputs])
         except Exception as exc:  # noqa: BLE001 — whatever the forward of a module raises
+            first = str(exc).partition("\n")[0]
             raise ModelError(
                 f"the module loaded from {onnx_path} raises {type(exc).__name__} on an input that "
-                f"onnxruntime answers: {str(exc).splitlines()[0]}") from exc
+                f"onnxruntime answers: {first}") from exc
         if isinstance(returned, torch.Tensor):
             returned = (returned,)
         got = np.concatenate([out.double().numpy().ravel() for out in returned])

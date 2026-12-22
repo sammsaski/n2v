@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from n2v.sets import (Box, Hexatope, ImageStar, ImageZono, Octatope,
+from n2v.sets import (Box, GraphStar, Hexatope, ImageStar, ImageZono, Octatope,
                       ProbabilisticBox, Zono)
 from n2v.sets.star import Star
 from n2v.sets.volume import (
@@ -500,6 +500,7 @@ _SETS = {
         _LB.reshape(1, 2, 1), _UB.reshape(1, 2, 1), shape=(1, 2, 1)),
     'ImageZono': lambda: ImageZono.from_bounds(
         _LB.reshape(1, 2, 1), _UB.reshape(1, 2, 1), shape=(1, 2, 1)),
+    'GraphStar': lambda: GraphStar.from_bounds(_LB.reshape(1, 2), _UB.reshape(1, 2)),
 }
 
 

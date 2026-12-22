@@ -59,6 +59,11 @@ GROUPS = (
     ("rounding", ("Round", "Floor", "Ceil")),
 )
 
+# The layer types of a graph neural network. Their rules take a GraphStar, and check_support reads the graph of an
+# n2v.NeuralNetwork, so their cells are read from the table of rules. ReLU is listed with them for its rules on a
+# GraphStar.
+GRAPH_LAYERS = ("GCNConv", "SAGEConv", "GINEConv", "GlobalAddPool", "GlobalMeanPool")
+
 
 # ---------------------------------------------------------------------------
 # Probes: networks of one layer
@@ -397,7 +402,7 @@ def layer_cells(probes):
 
 def write_layer_support(out, cells):
     ordered = [word for _, words in GROUPS for word in words]
-    known = {word for word, _, _ in RULES}
+    known = {word for word, _, _ in RULES} - set(GRAPH_LAYERS)
     if set(ordered) != set(cells) or set(ordered) != known:
         raise SystemExit(f"the groups list {sorted(set(ordered) ^ set(cells))} and the rules "
                          f"{sorted(set(ordered) ^ known)} differently")
@@ -417,6 +422,15 @@ def write_layer_support(out, cells):
                         if rule is not None and rule.__name__ not in names:
                             names.append(rule.__name__)
             rows.append([word, ", ".join(rule_link(name) for name in names)])
+    graph_rows = []
+    for word in GRAPH_LAYERS + ("ReLU",):
+        exact, approx = (RULES.get((word, n2v.GraphStar, method)) for method in ("exact", "approx"))
+        if exact is None and approx is None:
+            raise SystemExit(f"{word} has no rule on a GraphStar")
+        graph_rows.append([word, cell_text(exact, approx)])
+        if word in GRAPH_LAYERS:
+            rows.append([word, ", ".join(rule_link(rule.__name__) for rule in (exact, approx) if rule is not None)])
+    write(out, "layer_support_graph.md", table(["Layer type", "GraphStar"], graph_rows))
     write(out, "layer_rules.md", table(["Layer type", "Rules"], rows))
 
 

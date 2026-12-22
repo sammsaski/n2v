@@ -91,8 +91,8 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 
 | Document | Description |
 |----------|-------------|
-| [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and three extended tutorials |
-| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, control systems, what a result means |
+| [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and four extended tutorials |
+| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, graph neural networks, control systems, what a result means |
 | [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability, control systems and performance |
 | [docs/reference/](docs/reference/) | Layer support, ONNX and VNN-LIB support, settings, glossary, troubleshooting |
 | [docs/api/](docs/api/) | The API reference |
@@ -111,6 +111,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **ImageStar / ImageZono**: Stars and zonotopes whose points are images (height, width, channels), for convolutional networks
 - **Hexatope / Octatope**: Affine images of sets cut out by difference constraints (hexatope) or by constraints with unit coefficients on at most two variables (octatope). Their bounds come from linear programs, and a minimum-cost flow solver is included as an experimental option that is not certified
 - **ProbabilisticBox**: A box of outputs with a conformal coverage statement. It is not a sound set
+- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks
 
 ### Layer Support
 
@@ -119,6 +120,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
 - **Neural ODEs** (`n2v.nn.NeuralODE`): exact for linear dynamics, approximate for dynamics with Tanh or Sigmoid layers
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
+- **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 
 [docs/reference/layer-support.md](docs/reference/layer-support.md) has the full table of layer types against set types and methods, generated from `n2v.check_support`.
 
@@ -189,7 +191,7 @@ The methods implemented in n2v are based upon or used in the following papers:
 
 To cite n2v, use the competition contribution paper below. It will be replaced by the tool paper of n2v once that paper is published.
 
-Samuel Sasaki, Ben Wooding, Hanchen David Wang, Anne M. Tumlin, Meiyi Ma, Taylor T. Johnson, "n2v: Neural Network Verification in Python (Competition Contribution)". In: Avni, G., Schilling, C. (eds) AI Verification. Springer, Cham, 2027, pp. 394-400. [https://doi.org/10.1007/978-3-032-32357-6_21]
+Samuel Sasaki, Ben Wooding, Hanchen David Wang, Anne M. Tumlin, Meiyi Ma, Taylor T. Johnson, "n2v: Neural Network Verification in Python (Competition Contribution)". In: Avni, G., Schilling, C. (eds) AI Verification. Springer, Cham, 2026, pp. 394-400. [https://doi.org/10.1007/978-3-032-32357-6_21]
 
 ```bibtex
 @InProceedings{10.1007/978-3-032-32357-6_21,
@@ -203,8 +205,8 @@ editor="Avni, Guy
 and Schilling, Christian",
 title="n2v: Neural Network Verification in Python (Competition Contribution)",
 booktitle="AI Verification",
-year="2027",
-publisher="Springer Nature Switzerland",
+year="2026",
+publisher="Springer",
 address="Cham",
 pages="394--400",
 isbn="978-3-032-32357-6"

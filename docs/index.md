@@ -8,7 +8,7 @@ n2v is an extension of [NNV](https://github.com/verivital/nnv), the Neural Netwo
 
 | You want to | Go to | What you find there |
 |---|---|---|
-| learn the tool from the start | [Get Started](getting-started/what-is-n2v.md) | What n2v is, the installation, a quickstart, a tutorial in four steps and three extended tutorials. |
+| learn the tool from the start | [Get Started](getting-started/what-is-n2v.md) | What n2v is, the installation, a quickstart, a tutorial in four steps and four extended tutorials. |
 | understand the method | [Theory](overview/index.md) | How sets are mapped through a network and turned into a verdict. |
 | solve one specific task | [How-to Guides](how-to/index.md) | One question per page, answered with a short piece of code. |
 | look up a signature or a support table | [Reference](api/index.rst) | The API, the rules of each layer, the settings and a glossary. |
@@ -34,7 +34,7 @@ A first run on a small network, from loading it to a verdict.
 :link: getting-started/tutorial/index
 :link-type: doc
 
-Four steps, from a network you can draw to the verdict on an image classifier, followed by three extended tutorials.
+Four steps, from a network you can draw to the verdict on an image classifier, followed by four extended tutorials.
 :::
 ::::
 
@@ -102,6 +102,7 @@ overview/reachability
 overview/from-sets-to-a-verdict
 overview/falsification
 overview/probabilistic-reachability
+overview/graph-neural-networks
 overview/control-systems
 overview/what-a-result-means
 ```

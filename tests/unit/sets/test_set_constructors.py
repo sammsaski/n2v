@@ -12,9 +12,10 @@ keep the predicate system of a star.
 import numpy as np
 import pytest
 
-from n2v.sets import Box, ImageStar, ImageZono, ReachableSet, Star, Zono
+from n2v.sets import Box, GraphStar, ImageStar, ImageZono, ReachableSet, Star, Zono
 
 _H, _W, _C = 2, 1, 2
+_NODES, _FEATURES = 2, 2
 
 
 def _arrays(name, dtype=np.float64):
@@ -29,7 +30,8 @@ def _arrays(name, dtype=np.float64):
               "Zono": [V[:, :1], V[:, 1:]],
               "ImageZono": [V[:, :1], V[:, 1:]],
               "Star": [V, C, d, lb, ub],
-              "ImageStar": [V.reshape(_H, _W, _C, 3), C, d, lb, ub]}[name]
+              "ImageStar": [V.reshape(_H, _W, _C, 3), C, d, lb, ub],
+              "GraphStar": [V.reshape(_NODES, _FEATURES, 3), C, d, lb, ub]}[name]
     return [np.array(a, dtype=dtype) for a in arrays]
 
 
@@ -37,7 +39,15 @@ def _build(name, arrays):
     if name == "ImageZono":
         center, generators = arrays
         return ImageZono(center.reshape(_H, _W, _C), generators.reshape(_H, _W, _C, -1))
-    return {"Box": Box, "Zono": Zono, "Star": Star, "ImageStar": ImageStar}[name](*arrays)
+    return {"Box": Box, "Zono": Zono, "Star": Star, "ImageStar": ImageStar,
+            "GraphStar": GraphStar}[name](*arrays)
+
+
+def _point(name):
+    """The shape of one point of the small set of each type."""
+    if name.startswith("Image"):
+        return (_H, _W, _C)
+    return (_NODES, _FEATURES) if name == "GraphStar" else (4,)
 
 
 def _stored(name, s):
@@ -49,7 +59,7 @@ def _stored(name, s):
     return [s.V, s.C, s.d, s.predicate_lb, s.predicate_ub]
 
 
-_TYPES = ["Box", "Zono", "ImageZono", "Star", "ImageStar"]
+_TYPES = ["Box", "Zono", "ImageZono", "Star", "ImageStar", "GraphStar"]
 
 
 @pytest.mark.parametrize("name", _TYPES)
@@ -97,7 +107,7 @@ def test_center_and_generators_have_the_shape_of_a_point(name):
     center left among the generators."""
     arrays = _arrays(name)
     s = _build(name, arrays)
-    point = (_H, _W, _C) if name.startswith("Image") else (4,)
+    point = _point(name)
     assert s.center.shape == point
     assert s.generators.shape == point + (s.num_generators,)
     if name == "Box":
@@ -113,7 +123,7 @@ def test_center_and_generators_have_the_shape_of_a_point(name):
 def test_a_set_from_the_public_constructor_has_radius_zero():
     """A set a user builds carries a rounding radius of zero, one number per
     entry in the shape of a point; a box carries none."""
-    for name in ("Zono", "ImageZono", "Star", "ImageStar"):
+    for name in ("Zono", "ImageZono", "Star", "ImageStar", "GraphStar"):
         s = _build(name, _arrays(name))
         assert s.rounding_radius.shape == s.center.shape
         assert not s.rounding_radius.any()
@@ -131,16 +141,16 @@ def test_trusted_constructor_stores_the_arrays_it_is_given(name):
     sizes = [_H, _W, _C] if name == "ImageZono" else []
     extra = {}
     if name != "Box":
-        extra["rounding_radius"] = np.zeros((_H, _W, _C) if name.startswith("Image") else 4)
+        extra["rounding_radius"] = np.zeros(_point(name))
     s = cls._trusted(*arrays, *sizes, **extra)
     assert all(np.shares_memory(stored, array) for stored, array in zip(_stored(name, s), arrays))
-    assert s.center.shape == ((_H, _W, _C) if name.startswith("Image") else (4,))
+    assert s.center.shape == _point(name)
     for missing in extra:
         with pytest.raises(TypeError):
             cls._trusted(*arrays, *sizes, **{k: v for k, v in extra.items() if k != missing})
 
 
-@pytest.mark.parametrize("name", ["Zono", "ImageZono", "Star", "ImageStar"])
+@pytest.mark.parametrize("name", ["Zono", "ImageZono", "Star", "ImageStar", "GraphStar"])
 def test_an_operation_gives_one_rounding_radius_per_entry(name):
     """After an affine map a set carries one rounding radius per entry of its
     points: finite, never negative, in the shape of a point. A map that only

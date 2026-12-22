@@ -6,7 +6,7 @@ Every function and class of n2v with its signature and its docstring. The page h
 Public API
 ----------
 
-Every name of `n2v.__all__` has an entry on one of these pages, under its public name (for example `n2v.reach`, `n2v.Star`).
+Every name of `n2v.__all__` has an entry on one of these pages, under its public name (for example `n2v.reach`, `n2v.Star`). The class of a graph neural network is imported from `n2v.nn` and has a page of its own.
 
 .. grid:: 1 2 2 2
    :gutter: 3
@@ -33,7 +33,7 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
       :link: sets
       :link-type: doc
 
-      Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope
+      Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, GraphStar
 
    .. grid-item-card:: Probabilistic reachability
       :link: probabilistic
@@ -58,6 +58,12 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
       :link-type: doc
 
       NeuralNetwork, load_vnnlib, and the loaders of the n2v.utils module
+
+   .. grid-item-card:: Graph neural networks
+      :link: graph-networks
+      :link-type: doc
+
+      GraphNeuralNetwork and SubgraphResult of n2v.nn, the loaders of a model, and a property on the reach sets
 
    .. grid-item-card:: Errors
       :link: errors
@@ -98,6 +104,7 @@ The pages of the reference section beside this one hold the tables that are read
    control-systems
    settings
    loading
+   graph-networks
    errors
    layer-rules
    helpers
