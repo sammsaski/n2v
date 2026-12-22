@@ -1175,11 +1175,6 @@ def _softmax_row_ops(n):
             dict(type="eprod", **{"in": [1, 4]}, dim=n, mat=(1, n))]
 
 
-@known_bug(19, "the reciprocal op floors its input range at 1e-12: when the sum "
-               "of exponentials of an attention row is below 1e-12 (every score "
-               "below about -28) its interval is inverted and its relaxation is "
-               "built on the wrong range, so the attention weights' bounds miss "
-               "their true values and a reachable unsafe region is reported safe")
 def test_attention_weights_are_bounded_when_every_score_is_very_negative():
     """Two logits in [-30, -29.5] and [-31, -30.5]: the true sum of their
     exponentials lies in [1.3e-13, 2.2e-13]. The verdict that the first
@@ -1201,9 +1196,6 @@ def test_attention_weights_are_bounded_when_every_score_is_very_negative():
     assert np.all(lbnd[:2] <= A.min(0)) and np.all(-lbnd[2:] >= A.max(0)), lbnd
 
 
-@known_bug(19, "the reciprocal op assumes a positive input (it floors the range "
-               "at 1e-12): over a negative range it answers with bounds that do "
-               "not hold instead of bounding 1/t or refusing")
 def test_a_reciprocal_of_a_negative_range_is_bounded_or_refused():
     """1/t over t in [-2, -1] has the exact range [-1, -0.5]. A refusal
     (NotImplementedError or ValueError) keeps the promise; bounds must hold."""
@@ -1217,6 +1209,49 @@ def test_a_reciprocal_of_a_negative_range_is_bounded_or_refused():
         return
     assert cl[1][0] <= -1.0 and cu[1][0] >= -0.5, ("interval", cl[1], cu[1])
     assert lbnd[0] <= -1.0 and -lbnd[1] >= -0.5, ("backward", lbnd)
+
+
+@pytest.mark.parametrize("lo, hi", [
+    (0.5, 2.0), (1e-13, 1.0), (1e-20, 1e-19), (1e-160, 1e-159), (1e155, 1e157),
+    (1e-160, 1e160), (0.0, 1.0), (0.0, 0.0), (-1.0, 1.0)])
+def test_reciprocal_bounds_hold_over_the_whole_range(lo, hi):
+    """Both ends of [lo, hi] are reached, so the ends of 1/t are the exact
+    range; an end that is 0 or a range on both sides of 0 leaves 1/t
+    unbounded. No bound may be NaN, and a row that reads only the bounded end
+    keeps it. (1e155, 1e157) and (1e-160, 1e-159) are where the square of the
+    midpoint leaves the range of float64. [0, 0] is a sum of exponentials
+    that underflowed: 1/t is then above every float64 number."""
+    ops = [dict(type="input", **{"in": []}, dim=1, mat=None),
+           dict(type="reciprocal", **{"in": 0}, dim=1, mat=None)]
+    lb, ub = np.array([lo]), np.array([hi])
+    cl, cu = cr.forward_ibp(ops, lb, ub)
+    lbnd, _, _ = cr.backward_crown(ops, lb, ub, cl, cu, _both_sides(1))
+    if lo > 0:
+        least, most = Fraction(1) / Fraction(hi), Fraction(1) / Fraction(lo)
+        slack = Fraction(1, 10 ** 12)
+        for below, above in ((cl[1][0], cu[1][0]), (lbnd[0], -lbnd[1])):
+            assert np.isfinite(below) and np.isfinite(above)
+            assert Fraction(below) <= least * (1 + slack), (below, float(least))
+            assert Fraction(above) >= most * (1 - slack), (above, float(most))
+    else:
+        assert cu[1][0] == np.inf and lbnd[1] == -np.inf
+        least = -np.inf if lo < 0 else np.finfo(np.float64).max if hi == 0 else 1.0 / hi
+        assert cl[1][0] <= least and lbnd[0] <= least
+
+
+@pytest.mark.parametrize("shift", [0.0, -20.0, -30.0, -40.0, -100.0, -800.0])
+def test_a_shift_of_all_scores_gives_no_false_proof(shift):
+    """The attention weights of a row do not change when all scores move by the
+    same amount. With logits in shift + [-1, 1] the first of two weights
+    reaches 0.88, so 'it stays below 0.75' must never be 'safe'. At -800 every
+    exponential underflows to 0."""
+    ops = _softmax_row_ops(2)
+    lb, ub = np.full(2, shift - 1.0), np.full(2, shift + 1.0)
+    with np.errstate(all="ignore"):
+        for refine in (True, False):
+            safe, margin = vit_crown.verify_halfspace_group_safe(
+                ops, lb, ub, [[-1.0, 0.0]], [-0.75], refine=refine)
+            assert not safe, f"reported safe on a margin of {margin[0]:.3f}"
 
 
 # --------------------------------------------------------------------------- #
