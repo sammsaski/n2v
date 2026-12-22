@@ -168,12 +168,13 @@ class EdgeFunctions:
     def is_piecewise_affine(self) -> bool:
         return self.base is None and not self.poly[..., 2:].any()
 
-    def pieces(self, lo: np.ndarray, hi: np.ndarray) -> _Pieces:
+    def pieces(self, lo: np.ndarray, hi: np.ndarray, both_sides: bool = False) -> _Pieces:
         """Split the boxes ``[lo, hi]``, shape ``(B, P)``, at the knots.
 
         Every positive-width overlap is returned.  A zero-width touch at a knot
         is dropped, because the spline is continuous and the point belongs to the
-        neighbouring closed piece.  A degenerate interval gets one piece.
+        neighbouring closed piece.  A degenerate interval gets one piece, or
+        both neighbours if it is a knot and ``both_sides`` is set.
         """
         t = self.knots
         edges = np.concatenate([np.full((self.n_in, 1), -np.inf), t,
@@ -183,10 +184,10 @@ class EdgeFunctions:
         hit = b > a
         point = lo == hi
         if point.any():
-            hit[point] = False
-            first = np.argmax(b >= a, axis=-1)
-            box, p = np.nonzero(point)
-            hit[box, p, first[box, p]] = True
+            touch = b >= a
+            if not both_sides:
+                touch &= np.cumsum(touch, axis=-1) == 1      # the first one
+            hit[point] = touch[point]
         box, p, r = np.nonzero(hit)
         n_cells = t.shape[1] - 1
         cell = np.where((r >= 1) & (r <= n_cells), r - 1, -1)
@@ -378,10 +379,15 @@ class EdgeFunctions:
         return (a[0], b[0]) if single else (a, b)
 
     def derivative_range(self, lo, hi) -> Tuple[np.ndarray, np.ndarray]:
-        """Certified range of ``phi'``, one-sided derivatives at the knots
-        included, so jumps of a degree-1 edge are covered."""
+        """Certified range of ``phi'``.
+
+        At a knot the slope of a degree-1 edge jumps.  Both slopes are included
+        if the knot is inside the interval or if ``lo == hi`` is the knot.  If a
+        wider interval ends at the knot, only its slope from inside is included,
+        so that splitting a box at a knot separates the two slopes.
+        """
         lo, hi, single = self._query(lo, hi)
-        a, b = self._reduce(self.pieces(lo, hi), len(lo), order=1)
+        a, b = self._reduce(self.pieces(lo, hi, both_sides=True), len(lo), order=1)
         return (a[0], b[0]) if single else (a, b)
 
     def relax_derivative(self, lo, hi) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -395,7 +401,8 @@ class EdgeFunctions:
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             slope = (ends[1] - ends[0]) / (hi - lo)[:, None]
         slope[~np.isfinite(slope)] = 0.0
-        a, b = self._reduce(self.pieces(lo, hi), len(lo), slope=slope, order=1)
+        a, b = self._reduce(self.pieces(lo, hi, both_sides=True), len(lo), slope=slope,
+                            order=1)
         return slope, a, b
 
     def slopes_at_knot(self, lo, hi) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:

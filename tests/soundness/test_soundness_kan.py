@@ -117,6 +117,20 @@ def test_edge_derivative_range(family):
         assert np.all(slope >= dlo - 1e-6) and np.all(slope <= dhi + 1e-6)
 
 
+def test_edge_derivative_range_at_a_knot():
+    """A point on a knot has the slopes of both sides, as its neighbours do."""
+    layer = random_kan([3, 4], seed=10, spline_order=1, use_base=False)[0]
+    edges = EdgeFunctions(layer)
+    for x in edges.knots.T:
+        left, right, _ = edges.slopes_at_knot(x - 1e-3, x + 1e-3)
+        dlo, dhi = edges.derivative_range(x, x)
+        np.testing.assert_allclose(dlo, np.minimum(left, right)[0], atol=1e-12)
+        np.testing.assert_allclose(dhi, np.maximum(left, right)[0], atol=1e-12)
+        slope, off_lo, off_hi = edges.relax_derivative(x[None], x[None])
+        assert np.all(slope * x + off_lo <= dlo + 1e-9)
+        assert np.all(slope * x + off_hi >= dhi - 1e-9)
+
+
 def test_silu_curvature_constant():
     """sup |silu''| is 1/2, attained at zero; 0.26 would be unsound."""
     from n2v.nn.kan_bounds import silu_curvature_bound
