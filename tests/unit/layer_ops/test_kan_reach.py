@@ -1,21 +1,20 @@
 """KANLinear reachability through the n2v dispatcher."""
 
-import warnings
-
 import numpy as np
 import pytest
 import torch
 import torch.nn as nn
 
-from n2v import NeuralNetwork, ReachConfig
+from n2v import NeuralNetwork, ReachConfig, UnsupportedError
 from n2v.nn import KANLinear
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import RuleOptions
 from n2v.sets import Box, Star, Zono
 from tests.fixtures.kan.helpers import forward, random_kan, sample_box
 
 
 def hull(stars):
-    r = [s.get_ranges() for s in stars]
+    r = [s.bounds() for s in stars]
     return (np.min([a.ravel() for a, _ in r], axis=0),
             np.max([b.ravel() for _, b in r], axis=0))
 
@@ -43,7 +42,7 @@ class TestExact:
 
     def test_adds_no_predicate_variables(self):
         stars = reach_layer(pwl([2, 3])[0], [Star.from_bounds(LB, UB)], "exact")
-        assert {s.nVar for s in stars} == {2}
+        assert {s.num_generators for s in stars} == {2}
 
     @pytest.mark.parametrize("n_out", [1, 4, 16])
     def test_star_count_does_not_depend_on_output_width(self, n_out):
@@ -55,12 +54,12 @@ class TestExact:
     def test_single_cell_gives_one_star(self):
         stars = reach_layer(pwl([2, 3])[0], [
             Star.from_bounds([0.1, 0.1], [0.4, 0.4])], "exact")
-        assert len(stars) == 1 and stars[0].nVar == 2
+        assert len(stars) == 1 and stars[0].num_generators == 2
 
     def test_cap_raises_instead_of_losing_exactness(self):
         with pytest.raises(RuntimeError, match="kan_max_stars"):
             reach_layer(pwl([2, 3])[0], [Star.from_bounds(LB, UB)], "exact",
-                        kan_max_stars=2)
+                        options=RuleOptions(kan_max_stars=2))
 
     def test_box_beyond_the_grid_reaches_the_zero_tail(self):
         layer = pwl([1, 1], seed=5)[0]
@@ -74,16 +73,35 @@ class TestExact:
         np.testing.assert_allclose(lo, forward(net, x)[0], atol=1e-7)
         np.testing.assert_allclose(hi, forward(net, x)[0], atol=1e-7)
 
-    def test_smooth_layer_warns_that_it_is_relaxed(self):
-        with pytest.warns(UserWarning, match="piecewise affine"):
-            out = reach_layer(random_kan([2, 2])[0],
-                              [Star.from_bounds(LB, UB)], "exact")
-        assert len(out) > 1
+    def test_a_smooth_layer_has_no_exact_image(self):
+        """As for Sigmoid: refused, with the way out in the message."""
+        net = random_kan([2, 2])
+        with pytest.raises(UnsupportedError, match="'KANLinear': 'approx'"):
+            reach_layer(net[0], [Star.from_bounds(LB, UB)], "exact")
+        out = NeuralNetwork(net).reach(Star.from_bounds(LB, UB), method="exact",
+                                       layer_methods={"KANLinear": "approx"})
+        assert len(out) == 1
 
-    def test_piecewise_affine_layer_does_not_warn(self):
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            reach_layer(pwl([2, 2])[0], [Star.from_bounds(LB, UB)], "exact")
+    @pytest.mark.parametrize("lo,hi", [([-0.5, 0.0], [0.5, 0.5]), ([0.0, -1.0], [0.1, -0.5])])
+    def test_a_range_that_ends_at_a_knot_adds_no_star(self, lo, hi):
+        """The knots lie at the multiples of 0.5. Bounds are rounded outward,
+        and those of a deeper layer come from LPs with a safety margin."""
+        cells = [max(1, round((b - a) / 0.5)) for a, b in zip(lo, hi)]
+        layer, star = pwl([2, 3])[0], Star.from_bounds(lo, hi)
+        assert len(reach_layer(layer, [star], "exact")) == np.prod(cells)
+        cut = star.intersect_half_space(np.array([[1.0, 1.0]]), np.array([[1e3]]))
+        turned = star.affine_map(np.array([[0.6, -0.8], [0.8, 0.6]])).affine_map(
+            np.array([[0.6, 0.8], [-0.8, 0.6]]))
+        for same in (cut, turned):
+            assert len(reach_layer(layer, [same], "exact")) == np.prod(cells)
+
+    def test_an_overhang_behind_a_knot_is_still_covered(self):
+        """A range that passes a knot by less than the margin of an LP."""
+        layer = pwl([1, 2], seed=3)[0]
+        for over in (1e-9, 1e-7, 4e-7):
+            star, = reach_layer(layer, [Star.from_bounds([0.1], [0.5 + over])], "exact")
+            y = forward(nn.Sequential(layer), np.array([[0.5 + over]]))[0]
+            assert bool(star.contains(y))
 
 
 class TestApprox:
@@ -96,7 +114,7 @@ class TestApprox:
         """One layer is separable, so per-edge ranges already add up exactly."""
         layer, star = random_kan([2, 2], seed=4)[0], Star.from_bounds(LB, UB)
         a = hull(reach_layer(layer, [star], "approx"))
-        s = hull(reach_layer(layer, [star], "approx", kan_split=True))
+        s = hull(reach_layer(layer, [star], "approx", options=RuleOptions(kan_split=True)))
         np.testing.assert_allclose(a, s, atol=1e-3)
 
     def test_split_is_tighter_through_two_layers(self):
@@ -107,7 +125,7 @@ class TestApprox:
 
     def test_split_cap_falls_back_to_relaxation(self):
         out = reach_layer(random_kan([3, 2])[0], [Star.from_bounds([-1] * 3, [1] * 3)],
-                          "approx", kan_split=True, kan_max_stars=5)
+                          "approx", options=RuleOptions(kan_split=True, kan_max_stars=5))
         assert 1 <= len(out) < 6 ** 3
 
     def test_tighten_never_loosens(self):
@@ -118,13 +136,13 @@ class TestApprox:
 
     def test_untightened_star_has_one_variable_per_output(self):
         out = reach_layer(random_kan([2, 3])[0], [Star.from_bounds(LB, UB)],
-                          "approx", kan_tighten=False)
-        assert out[0].nVar == 2 + 3
+                          "approx", options=RuleOptions(kan_tighten=False))
+        assert out[0].num_generators == 2 + 3
 
     def test_piecewise_affine_in_one_cell_is_exact(self):
         out = reach_layer(pwl([2, 3])[0], [Star.from_bounds([0.1, 0.1], [0.4, 0.4])],
                           "approx")
-        assert out[0].nVar == 2
+        assert out[0].num_generators == 2
 
 
 class TestOtherSets:
@@ -168,11 +186,11 @@ class TestThroughNeuralNetwork:
         y = forward(model, sample_box(LB, UB, 500))
         assert np.all(y >= lo - 1e-6) and np.all(y <= hi + 1e-6)
 
-    @pytest.mark.parametrize("pre", ["ibp", "zono"])
+    @pytest.mark.parametrize("pre", ["interval", "zonotope"])
     def test_precomputed_bounds(self, pre):
         net = random_kan([2, 3, 2], seed=8)
         lo, hi = hull(NeuralNetwork(net).reach(Star.from_bounds(LB, UB),
-                                               method="approx", precompute_bounds=pre))
+                                               method="approx", bounds_prepass=pre))
         y = forward(net, sample_box(LB, UB, 500))
         assert np.all(y >= lo - 1e-6) and np.all(y <= hi + 1e-6)
 

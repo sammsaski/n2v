@@ -1,0 +1,32 @@
+
+== The neural network ==
+NeuralNetwork: 3 layers, weights float32
+  ref       layer   reads
+  Linear_1  Linear  input
+  ReLU_2    ReLU    Linear_1
+  Linear_3  Linear  ReLU_2
+
+== The specification ==
+lower bounds of the inputs: [-1. -1.]
+upper bounds of the inputs: [1. 1.]
+
+== The reachable set ==
+reach: method 'exact'; input Star, 2 dimensions, bounds [-1, -1] to [1, 1]; run precision float64; weights float32
+  ref       rule               sets in  sets out  seconds
+  Linear_1  linear_star_exact        1         1    0.001
+  ReLU_2    relu_star_exact          1         6    0.015
+  Linear_3  linear_star_exact        6         6    0.001
+result: 6 Stars, exact
+output dimension 1 ranges over [-1.5000, 2.5000]
+output dimension 2 ranges over [-1.5000, 2.0000]
+
+== Property 1 ==
+UNSAT: approx: every region proved (1) (0.27 s)
+  falsify  UNKNOWN         0.27 s  no counterexample in 1 of 1 regions
+  approx   UNSAT           0.01 s  every region proved (1)
+
+== Property 2 ==
+SAT: falsify: a counterexample in region 0 (0.00 s)
+  falsify  SAT             0.00 s  a counterexample in region 0
+counterexample input: [ 0.8582 -0.8678]
+its output: [ 2.1503 -1.3018]

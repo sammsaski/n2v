@@ -6,7 +6,7 @@ import torch.nn as nn
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.nn.reach import _add_sets
+from tests.cell_support import add_sets as _add_sets
 
 
 class TestAddSetsStar:
@@ -53,7 +53,9 @@ class TestAddSetsStar:
         assert np.allclose(out.V, expected_V)
 
     def test_star_addition_multiple_sets(self):
-        """Adding lists of multiple Stars pair-wise."""
+        """Adding lists of Stars that all share one predicate system: which
+        piece of each list holds a given input's value is unknown, so every
+        pair of pieces is added."""
         V1 = np.array([[1.0, 0.5], [2.0, 0.3]])
         V2 = np.array([[0.5, 0.1], [1.0, 0.2]])
         C = np.array([[1.0]])
@@ -67,9 +69,10 @@ class TestAddSetsStar:
         s2b = Star(V2 * 2, C, d, pred_lb, pred_ub)
 
         result = _add_sets([s1a, s1b], [s2a, s2b], 'add')
-        assert len(result) == 2
-        assert np.allclose(result[0].V, V1 + V2)
-        assert np.allclose(result[1].V, V1 * 2 + V2 * 2)
+        assert len(result) == 4
+        for r, expected in zip(result, [V1 + V2, V1 + V2 * 2,
+                                        V1 * 2 + V2, V1 * 2 + V2 * 2]):
+            assert np.allclose(r.V, expected)
 
     def test_star_preserves_constraints(self):
         """Constraints (C, d, pred_lb, pred_ub) are preserved from set a."""
@@ -100,8 +103,8 @@ class TestAddSetsImageStar:
         lb = np.zeros((2, 2, 1))
         ub = np.ones((2, 2, 1))
 
-        s1 = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
-        s2 = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        s1 = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
+        s2 = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
         result = _add_sets([s1], [s2], 'add')
         out = result[0]
@@ -109,7 +112,7 @@ class TestAddSetsImageStar:
         assert isinstance(out, ImageStar)
         assert out.height == 2
         assert out.width == 2
-        lb_out, ub_out = out.estimate_ranges()
+        lb_out, ub_out = out.estimate_bounds()
         assert np.all(lb_out >= -1e-6)
         assert np.all(ub_out <= 2.0 + 1e-6)
 
@@ -118,8 +121,8 @@ class TestAddSetsImageStar:
         lb = np.zeros((2, 2, 1))
         ub = np.ones((2, 2, 1))
 
-        s1 = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
-        s2 = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        s1 = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
+        s2 = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
         result = _add_sets([s1], [s2], 'sub')
         out = result[0]
@@ -133,8 +136,8 @@ class TestAddSetsImageStar:
         lb = np.zeros((3, 4, 2))
         ub = np.ones((3, 4, 2))
 
-        s1 = ImageStar.from_bounds(lb, ub, height=3, width=4, num_channels=2)
-        s2 = ImageStar.from_bounds(lb, ub, height=3, width=4, num_channels=2)
+        s1 = ImageStar.from_bounds(lb, ub, shape=(3, 4, 2))
+        s2 = ImageStar.from_bounds(lb, ub, shape=(3, 4, 2))
 
         result = _add_sets([s1], [s2], 'add')
         out = result[0]
@@ -160,10 +163,10 @@ class TestAddSetsZono:
         out = result[0]
 
         assert isinstance(out, Zono)
-        assert np.allclose(out.c, c1 + c2)
-        assert out.V.shape == (2, 3)  # concatenated generators
-        assert np.allclose(out.V[:, :2], V1)
-        assert np.allclose(out.V[:, 2:], V2)
+        assert np.allclose(out.center.reshape(-1, 1), c1 + c2)
+        assert out.generators.shape == (2, 3)  # concatenated generators
+        assert np.allclose(out.generators[:, :2], V1)
+        assert np.allclose(out.generators[:, 2:], V2)
 
     def test_zono_subtraction_negates_second_generators(self):
         """Subtracting Zonos: c1-c2, hstack(V1, -V2)."""
@@ -179,13 +182,14 @@ class TestAddSetsZono:
         out = result[0]
 
         assert isinstance(out, Zono)
-        assert np.allclose(out.c, c1 - c2)
-        assert out.V.shape == (2, 3)
-        assert np.allclose(out.V[:, :2], V1)
-        assert np.allclose(out.V[:, 2:], -V2)
+        assert np.allclose(out.center.reshape(-1, 1), c1 - c2)
+        assert out.generators.shape == (2, 3)
+        assert np.allclose(out.generators[:, :2], V1)
+        assert np.allclose(out.generators[:, 2:], -V2)
 
     def test_zono_addition_multiple_sets(self):
-        """Adding lists of Zonos pair-wise."""
+        """Adding lists of Zonos: zonotopes carry no input-region
+        information, so every pair of pieces is added."""
         c1 = np.array([[1.0]])
         V1 = np.array([[0.5]])
         c2 = np.array([[2.0]])
@@ -197,9 +201,9 @@ class TestAddSetsZono:
         z2b = Zono(c2 * 2, V2)
 
         result = _add_sets([z1a, z1b], [z2a, z2b], 'add')
-        assert len(result) == 2
-        assert np.allclose(result[0].c, c1 + c2)
-        assert np.allclose(result[1].c, c1 * 2 + c2 * 2)
+        assert len(result) == 4
+        centers = [r.center.reshape(-1, 1).item() for r in result]
+        assert np.allclose(centers, [3.0, 5.0, 4.0, 6.0])
 
 
 class TestAddSetsImageZono:
@@ -210,15 +214,15 @@ class TestAddSetsImageZono:
         c2 = np.array([[0.5], [0.5], [0.5], [0.5]])
         V2 = np.array([[0.05], [0.05], [0.05], [0.05]])
 
-        iz1 = ImageZono(c1, V1, height=2, width=2, num_channels=1)
-        iz2 = ImageZono(c2, V2, height=2, width=2, num_channels=1)
+        iz1 = ImageZono(c1.reshape(2, 2, 1), V1.reshape(2, 2, 1, -1))
+        iz2 = ImageZono(c2.reshape(2, 2, 1), V2.reshape(2, 2, 1, -1))
 
         result = _add_sets([iz1], [iz2], 'add')
         out = result[0]
 
         assert isinstance(out, ImageZono)
-        assert np.allclose(out.c, c1 + c2)
-        assert out.V.shape == (4, 3)  # 2 + 1 generators
+        assert np.allclose(out.center.reshape(-1, 1), c1 + c2)
+        assert (out.dim, out.num_generators) == (4, 3)  # 2 + 1 generators
         assert out.height == 2
         assert out.width == 2
         assert out.num_channels == 1
@@ -249,18 +253,18 @@ class TestAddSetsBox:
         assert np.allclose(out.ub, np.array([[2.5]]))
 
     def test_box_addition_multiple_sets(self):
-        """Adding lists of Boxes pair-wise."""
+        """Adding lists of Boxes: boxes carry no input-region information,
+        so every pair of pieces is added."""
         b1a = Box(np.array([[0.0]]), np.array([[1.0]]))
         b1b = Box(np.array([[2.0]]), np.array([[3.0]]))
         b2a = Box(np.array([[0.5]]), np.array([[1.5]]))
         b2b = Box(np.array([[1.0]]), np.array([[2.0]]))
 
         result = _add_sets([b1a, b1b], [b2a, b2b], 'add')
-        assert len(result) == 2
-        assert np.allclose(result[0].lb, np.array([[0.5]]))
-        assert np.allclose(result[0].ub, np.array([[2.5]]))
-        assert np.allclose(result[1].lb, np.array([[3.0]]))
-        assert np.allclose(result[1].ub, np.array([[5.0]]))
+        assert len(result) == 4
+        got = [(r.lb.item(), r.ub.item()) for r in result]
+        assert np.allclose(got, [(0.5, 2.5), (1.0, 3.0),
+                                 (2.5, 4.5), (3.0, 5.0)])
 
 
 class TestCoerceSetTypes:
@@ -270,7 +274,7 @@ class TestCoerceSetTypes:
         """ImageStar + Star should flatten ImageStar to Star."""
         lb = np.zeros((2, 2, 1))
         ub = np.ones((2, 2, 1))
-        istar = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        istar = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
         # Create a Star with same dimension (4)
         V2 = np.zeros((4, 5))
@@ -293,7 +297,7 @@ class TestCoerceSetTypes:
         """ImageZono + Zono should convert ImageZono to Zono."""
         c1 = np.array([[1.0], [2.0], [3.0], [4.0]])
         V1 = np.array([[0.1], [0.2], [0.1], [0.1]])
-        iz = ImageZono(c1, V1, height=2, width=2, num_channels=1)
+        iz = ImageZono(c1.reshape(2, 2, 1), V1.reshape(2, 2, 1, -1))
 
         c2 = np.array([[0.5], [0.5], [0.5], [0.5]])
         V2 = np.array([[0.05], [0.05], [0.05], [0.05]])
@@ -303,4 +307,4 @@ class TestCoerceSetTypes:
         out = result[0]
 
         assert isinstance(out, Zono)
-        assert np.allclose(out.c, c1 + c2)
+        assert np.allclose(out.center.reshape(-1, 1), c1 + c2)

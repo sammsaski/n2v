@@ -6,12 +6,15 @@ computation based on set type and handles both standard PyTorch models
 and ONNX GraphModules.
 """
 
+import copy
+import inspect
+import itertools
 import logging
 import operator
 import time
 import warnings
-from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -19,39 +22,27 @@ import torch.fx as fx
 import torch.nn as nn
 import torch.nn.functional as F
 
+from n2v.config import resolve_lp_solver
+from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.nn.layer_ops.dispatcher import reach_layer
-from n2v.nn.layer_ops.kan_reach import validate_options as _validate_kan_options
-from n2v.nn.tracing import symbolic_trace
-from n2v.nn.layer_ops.linear_reach import linear_hexatope, linear_octatope
-from n2v.utils.model_preprocessing import fuse_batchnorm, has_batchnorm
+from n2v.sets.star import fresh_predicate_tag
+from n2v.nn.kan import KANLinear
+from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
+                                         with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
+from n2v.utils.model_preprocessing import refuse_training_mode
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, PHASE
 from n2v.probabilistic.conformal_reach import ConformalReachConfig, conformal_reach
 from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
-from onnx2torch.node_converters.reshape import OnnxReshape
-from onnx2torch.node_converters.concat import OnnxConcat
-from onnx2torch.node_converters.slice import OnnxSlice, OnnxSliceV9
-from onnx2torch.node_converters.split import OnnxSplit, OnnxSplit13
-from onnx2torch.node_converters.reduce import (
-    OnnxReduceStaticAxes,
-    OnnxReduceSumStaticAxes,
-)
-from n2v.nn.layer_ops.batchnorm_reach import _get_bn_params
-from n2v.nn.layer_ops.bilinear_matmul_reach import (
-    bilinear_matmul_star,
-    bilinear_matmul_zono,
-    bilinear_matmul_box,
-)
-from n2v.nn.layer_ops.softmax_attention_reach import (
-    softmax_attn_star,
-    softmax_attn_zono,
-    softmax_attn_box,
-)
+from n2v.reachability.layers._layout import entry_count
+from n2v.reachability.layers.reshape import TensorReshape
+from n2v.reachability.registry import RULES, layer_word
+from n2v.reachability.rule import NodeInputs, RuleOptions, check_kan_options, check_relaxation
+from n2v.results import LayerRecord, ProvenEmpty, ReachResult, RunRecord
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +51,177 @@ logger = logging.getLogger(__name__)
 # Configuration dataclasses used by :func:`reach_pytorch_model` to bundle
 # per-method kwargs (validated via :func:`_validate_reach_config`).
 # ---------------------------------------------------------------------------
+
+
+# The fields of ReachConfig that are options of a run.
+_CONFIG_FIELDS = ('lp_solver', 'verbose', 'parallel', 'n_workers', 'relax_factor',
+                  'relax_method', 'solver', 'layer_methods', 'bounds_prepass',
+                  'kan_split', 'kan_max_stars', 'kan_tighten')
+# The layer words whose node has several operands: every argument of the call
+# is a list of sets or a constant of the graph.
+_OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow')
+# The layer words whose rules return sets over the predicate variables of
+# their input: affine maps and selections of entries.
+_KEEPS_PREDICATES = frozenset({
+    'Linear', 'Conv1d', 'Conv2d', 'ConvTranspose2d', 'AvgPool2d', 'GlobalAvgPool', 'BatchNorm',
+    'Flatten', 'Reshape', 'Transpose', 'Squeeze', 'Unsqueeze', 'Slice', 'Gather', 'Split', 'Pad',
+    'Upsample', 'Identity', 'Dropout', 'Cast', 'Neg', 'ReduceSum', 'ReduceMean',
+    'Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat',
+})
+# The keywords of a sound reach that are no option of the run: they describe
+# the model or drive the walk.
+_WALK_KEYWORDS = ('input_shape', '_on_layer_input', '_record')
+
+
+def _run_header(input_set, method: str, layer_methods: Mapping[str, str],
+                weight_types: List[str], onnx_input_type: Optional[str] = None) -> str:
+    """The first line of the record of a run."""
+    text = f"reach: method {method!r}"
+    if layer_methods:
+        text += f", layer_methods {dict(layer_methods)!r}"
+    count = entry_count(input_set)
+    text += f"; input {type(input_set).__name__}, {count} dimension{'' if count == 1 else 's'}"
+    bounds = None
+    if isinstance(input_set, Star):
+        bounds = input_set.estimate_bounds()
+    elif isinstance(input_set, (Zono, Box)):
+        bounds = input_set.bounds()
+    if bounds is not None:
+        lb, ub = (np.asarray(end, dtype=np.float64).reshape(-1) for end in bounds)
+        if 0 < lb.size <= 8:
+            text += (f", bounds [{', '.join(f'{v:g}' for v in lb)}] to "
+                     f"[{', '.join(f'{v:g}' for v in ub)}]")
+        elif lb.size:
+            text += f", bounds within [{lb.min():g}, {ub.max():g}]"
+    stored = input_set.lb if isinstance(input_set, Box) else getattr(input_set, 'generators', None)
+    if stored is not None:
+        text += f"; run precision {stored.dtype}"
+    text += f"; weights {' and '.join(weight_types) if weight_types else 'none'}"
+    if onnx_input_type is not None:
+        text += f"; ONNX input type {onnx_input_type}"
+    return text
+
+
+def _run_result(output_sets: List, record: RunRecord) -> str:
+    """The last line of the record of a run: the output sets, and whether
+    their union is exact."""
+    count = len(output_sets)
+    kinds = sorted({type(s).__name__ for s in output_sets})
+    if len(kinds) == 1:
+        name = kinds[0]
+        if count != 1:
+            name += 'es' if name.endswith('x') else 's'
+        text = f"result: {count} {name}"
+    else:
+        text = f"result: {count} sets" + (f" ({' and '.join(kinds)})" if kinds else "")
+    loose = sum(not row.exact for row in record.layers)
+    if not loose:
+        return text + ", exact"
+    return text + f", over-approximation at {loose} of {len(record.layers)} layers"
+
+
+def network_breakdown(graph_module: fx.GraphModule, input_shape: Optional[tuple] = None) -> str:
+    """
+    The layers of a traced network as a table: n2v's reference of each
+    layer, its type, and what it reads.
+
+    The references are the keys of `ReachConfig.layer_methods`. The column
+    "reads" names the layers whose output a layer takes, and `input` for the
+    input of the network, so a join shows as a layer that reads two.
+
+    Args:
+        graph_module: The traced network.
+        input_shape: The shape of the network's input without the batch
+            axis. With it, or for a model loaded from an ONNX file that
+            declares its whole input shape, the table has a column with
+            the output shape of each layer.
+
+    Returns:
+        The table, one line per layer, under a line of column names.
+    """
+    references = layer_references(graph_module)
+    declared = getattr(graph_module, 'meta', {}).get('onnx_input_shape')
+    sizes = input_shape if input_shape is not None else (declared[1:] if declared else None)
+    shapes = None
+    if sizes is not None and all(isinstance(size, int) and size > 0 for size in sizes):
+        entries = int(np.prod(sizes))
+        stand_in = Box(np.zeros((entries, 1)), np.zeros((entries, 1)))
+        try:
+            shapes = _propagate_shapes(graph_module, [stand_in], input_shape) or None
+        except ValueError:
+            shapes = None
+    rows = []
+    for node in graph_module.graph.nodes:
+        if node.name not in references:
+            continue
+        reference, word = references[node.name]
+        reads = [references[source.name][0] if source.name in references else 'input'
+                 for source in node.all_input_nodes
+                 if source.name in references or source.op == 'placeholder']
+        row = [reference, word]
+        if shapes is not None:
+            shape = shapes.get(node.name)
+            row.append('?' if shape is None else str(tuple(shape)))
+        rows.append(row + [', '.join(reads)])
+    names = ['ref', 'layer'] + (['output shape'] if shapes is not None else []) + ['reads']
+    widths = [max(len(line[i]) for line in [names] + rows) for i in range(len(names))]
+    return '\n'.join('  ' + '  '.join(f"{cell:<{w}}" for cell, w in zip(line, widths)).rstrip()
+                     for line in [names] + rows)
+
+
+def reach(model, input_set, method: str, *, config=None, input_shape: Optional[tuple] = None):
+    """
+    The reachable sets of a model over an input set.
+
+    Args:
+        model: A torch module, or a NeuralNetwork, whose graph and input
+            size are used.
+        input_set: The input set: a Star, an ImageStar, a Zono, an
+            ImageZono, a Box, a Hexatope or an Octatope for the sound
+            methods; a Box for the probabilistic ones.
+        method: 'approx' or 'exact' for sets that hold every output;
+            'conformal' or 'flow_matching' for a probabilistic set.
+        config: The options of the run: a ReachConfig for 'approx' and
+            'exact', a ConformalReachConfig for 'conformal', a
+            FlowReachConfig for 'flow_matching'; None for the defaults.
+        input_shape: The shape of the model's input without the batch
+            axis, for a flat input set in front of a layer that needs the
+            image shape. Left out, the input size of a NeuralNetwork is used.
+
+    Returns:
+        A ReachResult for 'approx' and 'exact'; for 'conformal' and
+        'flow_matching' what `conformal_reach` and `flow_reach` return.
+
+    Raises:
+        TypeError: The model is no torch module and no NeuralNetwork, the
+            input set is of a type the method does not take, or the config
+            is of another kind than the method's.
+        ValueError: An unknown method, or a config that names another
+            method.
+        UnsupportedError: A layer has no rule for its method (see
+            `ReachConfig.layer_methods`). For 'approx' and 'exact' also a
+            model that holds a Dropout or a BatchNorm in training mode: n2v
+            never switches the mode of a model, so call `model.eval()`
+            first.
+    """
+    if not isinstance(model, nn.Module):
+        handle = model
+        model = getattr(handle, 'model', None)
+        if not isinstance(model, nn.Module):
+            raise TypeError(
+                f"reach takes a torch.nn.Module or a NeuralNetwork, got {type(handle).__name__}")
+        if input_shape is None:
+            input_shape = getattr(handle, 'input_size', None)
+        if method in ('approx', 'exact'):
+            model = getattr(handle, 'graph', model)   # traced once by the handle
+    options = {} if config is None else {'config': config}
+    if method not in ('approx', 'exact'):
+        return reach_pytorch_model(model, input_set, method, **options)
+    record = RunRecord()
+    started = time.perf_counter()
+    sets = reach_pytorch_model(model, input_set, method, input_shape=input_shape,
+                               _record=record, **options)
+    return ReachResult(sets, method, record, time.perf_counter() - started)
 
 
 @dataclass(frozen=True)
@@ -76,28 +238,51 @@ class ReachConfig:
             (sound, complete on piecewise-linear nets) or ``'approx'``
             for over-approximate relaxation reachability (sound, sound-
             but-incomplete). Default ``'exact'``.
-        lp_solver: LP solver identifier passed to the underlying reach
-            kernels. ``'default'`` defers to the kernel's choice.
+        lp_solver: The LP solver of the reach kernels, one of LP_SOLVERS
+            (n2v.config); None for the solver set with n2v.set_lp_solver.
         verbose: ``'display'`` to print progress, ``None`` to stay quiet.
         parallel: Enable parallel Star processing (only relevant for
             ``method='exact'`` on Star sets).
         n_workers: Number of parallel workers when ``parallel=True``.
             Must be >= 1.
-        relax_factor: Relaxation factor in ``[0, 1]`` for ``method='approx'``;
-            ``0`` is exact (no relaxation), ``1`` is maximal relaxation.
-            Default ``0.5``. Ignored for ``method='exact'`` (a warning is
-            emitted if set to a non-default with ``method='exact'``).
-        relax_method: Relaxation strategy for ``method='approx'``. Default
-            ``'standard'``. Ignored for ``method='exact'``.
-        kan_split: KAN layers on Star sets only. ``True`` splits at the spline
-            knots before relaxing, ``False`` never splits, ``None`` (default)
-            splits for ``'exact'`` and not for ``'approx'``.
-        kan_max_stars: KAN layers only. Most stars one input star may be split
-            into per layer. ``'exact'`` on a piecewise-affine KAN raises if this
-            is not enough; other modes relax what is left, which stays sound.
-        kan_tighten: KAN layers only. Constrain each relaxed edge by its own
-            certified range: tighter, with one predicate variable per edge.
-            ``None`` decides by layer size.
+        relax_method: How the approximate ReLU rule of a star bounds the
+            crossing neurons: 'standard' (the default) from the interval
+            estimate alone; 'range', 'area' or 'bound' with LP bounds for a
+            share of them, ranked by that measure.
+        relax_factor: With 'range', 'area' or 'bound', the share of the
+            crossing neurons relaxed without an LP, in (0, 1]; required
+            there, and refused with 'standard', which never reads it. A
+            warning says so when the two options are given and no layer
+            runs under 'approx'.
+        solver: The range query with which the ReLU rule of a Hexatope or
+            an Octatope decides the side of a neuron: None for the interval
+            estimate, 'lp' for an LP per neuron.
+        layer_methods: The method of single layers, where it differs from
+            `method`. A key is n2v's reference of one layer (ReLU_2: the
+            second layer of the network, a ReLU) or a layer type for
+            every layer of that type (Sigmoid); the reference wins over the
+            type. A layer type that the network does not hold is accepted
+            and does nothing, so one mapping serves several networks. A
+            value is 'exact' or 'approx'. A layer with no rule of its method
+            stops the run before the first layer.
+        bounds_prepass: A pass over the network before the reach, which
+            bounds the input of every ReLU and LeakyReLU. The star rules of
+            the two layers solve no LP for a neuron whose side these bounds
+            decide. 'none' (the default) runs no pass, 'interval' runs
+            interval arithmetic, 'zonotope' runs a zonotope reach.
+        kan_split: KAN layers on a star under 'approx' only. True cuts the
+            star at the knots of the splines before the edges are relaxed:
+            more stars and a tighter union. None (the default) and False
+            keep one star.
+        kan_max_stars: KAN layers only: the largest number of stars that a
+            layer makes of one star. The exact rule stops with an error
+            when it is not enough; with kan_split the rest is relaxed
+            without cuts. None sets no limit for 'exact' and 4096 for
+            kan_split.
+        kan_tighten: KAN layers on a star under 'approx' only. True also
+            bounds each relaxed edge by its own range: tighter, with one
+            variable per edge. None (the default) does so for layers with
+            up to 256 relaxed edges.
 
     Example:
         >>> # Pass directly to .reach():
@@ -110,12 +295,15 @@ class ReachConfig:
     """
 
     method: Literal['exact', 'approx'] = 'exact'
-    lp_solver: str = 'default'
+    lp_solver: Optional[str] = None
     verbose: Optional[str] = None
     parallel: bool = False
     n_workers: int = 1
-    relax_factor: float = 0.5
+    relax_factor: Optional[float] = None
     relax_method: str = 'standard'
+    solver: Optional[str] = None
+    layer_methods: Mapping[str, str] = field(default_factory=dict)
+    bounds_prepass: str = 'none'
     kan_split: Optional[bool] = None
     kan_max_stars: Optional[int] = None
     kan_tighten: Optional[bool] = None
@@ -126,9 +314,19 @@ class ReachConfig:
                 f"ReachConfig.method must be 'exact' or 'approx', "
                 f"got {self.method!r}"
             )
-        if self.method == 'exact' and (
-            self.relax_factor != 0.5 or self.relax_method != 'standard'
-        ):
+        check_relaxation(self.relax_method, self.relax_factor)
+        check_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)
+        for key, value in dict(self.layer_methods).items():
+            if not isinstance(key, str) or value not in ('exact', 'approx'):
+                raise ValueError(
+                    f"ReachConfig.layer_methods maps a layer reference or a layer type to "
+                    f"'exact' or 'approx', got {key!r}: {value!r}")
+        if self.bounds_prepass not in ('none', 'interval', 'zonotope'):
+            raise ValueError(
+                f"ReachConfig.bounds_prepass must be 'none', 'interval' or 'zonotope', "
+                f"got {self.bounds_prepass!r}")
+        if self.method == 'exact' and self.relax_method != 'standard' \
+                and 'approx' not in dict(self.layer_methods).values():
             warnings.warn(
                 "ReachConfig.relax_factor / relax_method are ignored for "
                 "method='exact'",
@@ -138,12 +336,6 @@ class ReachConfig:
             raise ValueError(
                 f"ReachConfig.n_workers must be >= 1, got {self.n_workers}"
             )
-        if not 0.0 <= self.relax_factor <= 1.0:
-            raise ValueError(
-                f"ReachConfig.relax_factor must be in [0, 1], "
-                f"got {self.relax_factor}"
-            )
-        _validate_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)
 
 
 def _validate_reach_config(method, config, **kwargs):
@@ -231,6 +423,10 @@ FUNCTION_TO_MODULE_CLS: dict[type, type[nn.Module]] = {
 }
 
 
+# Every method name that reach accepts.
+_REACH_METHODS = ('exact', 'approx', 'conformal', 'flow_matching')
+
+
 def reach_pytorch_model(
     model: nn.Module,
     input_set: Union['Star', 'Zono', 'Box', 'Hexatope', 'Octatope'],
@@ -249,8 +445,10 @@ def reach_pytorch_model(
         method: Reachability method:
             - 'exact': Exact reachability (Star only)
             - 'approx': Over-approximate reachability (all set types)
-            - 'probabilistic': Model-agnostic probabilistic verification (any input set -> ProbabilisticBox)
-            - 'hybrid': Deterministic until threshold, then probabilistic
+            - 'conformal': Probabilistic reachability by a surrogate and conformal
+              calibration (Box only -> one ProbabilisticBox)
+            - 'flow_matching': Probabilistic reachability by flow matching and conformal
+              calibration (Box only -> one ProbabilisticSet)
         **kwargs: Method-specific arguments:
             - lp_solver: LP solver to use
             - verbose: 'display' to show progress
@@ -258,35 +456,26 @@ def reach_pytorch_model(
             - n_workers: Number of parallel workers
             - relax_factor: Relaxation factor for approx methods
             - relax_method: Relaxation strategy
-            - kan_split, kan_max_stars, kan_tighten: KAN layers on Star sets
-              (see :class:`ReachConfig`)
 
-            For 'probabilistic' and 'hybrid' methods:
-            - m: int - Calibration set size (default: 8000)
-            - ell: int - Rank parameter (default: m-1)
-            - epsilon: float - Miscoverage level (default: 0.001)
-            - surrogate: str - 'naive' or 'clipping_block' (default: 'clipping_block')
-            - training_samples: int - For clipping_block surrogate (default: m//2)
-            - pca_components: int - Dimensionality reduction (default: None)
-
-            For 'hybrid' method additionally:
-            - max_stars: int - Switch to probabilistic if exceeded (default: 1000)
-            - timeout_per_layer: float - Seconds before switching (default: 30.0)
+            For 'conformal' and 'flow_matching': the fields of
+            ConformalReachConfig or FlowReachConfig, as keywords or as one
+            ``config=`` object.
 
     Returns:
-        List of output sets (same type as input for deterministic methods,
-        ProbabilisticBox for probabilistic method)
+        List of output sets of the input's type for 'exact' and 'approx';
+        one ProbabilisticBox for 'conformal'; one ProbabilisticSet for
+        'flow_matching'.
 
     Raises:
         TypeError: If input_set type is not supported
-        ValueError: If method is not valid for the given set type
+        ValueError: If method is not one of the names above, or is not valid
+            for the given set type
     """
-    # Handle probabilistic and hybrid methods
-    if method == 'probabilistic':
-        return _reach_probabilistic(model, input_set, **kwargs)
-
-    if method == 'hybrid':
-        return _reach_hybrid(model, input_set, **kwargs)
+    if method not in _REACH_METHODS:
+        raise ValueError(
+            f"Unknown reach method {method!r}. Valid methods: "
+            f"{', '.join(repr(name) for name in _REACH_METHODS)}."
+        )
 
     if method == 'flow_matching':
         # Flow-matching probabilistic reach: trains a flow on outputs
@@ -323,69 +512,91 @@ def reach_pytorch_model(
     # ``_handle_graphmodule`` -> ``reach_layer`` chain consumes them as
     # before. Without this branch the ``config=`` form silently no-op'd
     # on sound methods while the documented public API claimed it worked.
-    if 'config' in kwargs:
-        config = kwargs.pop('config')
-        # Pass remaining kwargs so ``_validate_reach_config`` enforces
-        # the documented "config XOR kwargs" rule.
-        config = _validate_reach_config(method, config, **kwargs)
-        kwargs = {
-            'lp_solver': config.lp_solver,
-            'verbose': config.verbose,
-            'parallel': config.parallel,
-            'n_workers': config.n_workers,
-            'relax_factor': config.relax_factor,
-            'relax_method': config.relax_method,
-            'kan_split': config.kan_split,
-            'kan_max_stars': config.kan_max_stars,
-            'kan_tighten': config.kan_tighten,
-        }
+    # The options of the run are the fields of ReachConfig, given as one
+    # config or as keywords; both are checked the same way, so a keyword
+    # that nothing reads and a value out of range are refused. The other
+    # keywords describe the model or drive the walk.
+    walk_kwargs = {name: kwargs.pop(name) for name in _WALK_KEYWORDS if name in kwargs}
+    given = kwargs.pop('config', None)
+    config = _validate_reach_config(method, given, **kwargs)
+    resolve_lp_solver(config.lp_solver)
+    kwargs = {name: getattr(config, name)
+              for name in (_CONFIG_FIELDS if given is not None else kwargs) if name != 'method'}
+    kwargs.update(walk_kwargs)
+    record = kwargs.setdefault('_record', RunRecord())
 
-    # Auto-fuse BatchNorm layers if present
-    if has_batchnorm(model):
-        model = fuse_batchnorm(model)
+    if method in ('exact', 'approx') and isinstance(input_set, Star) \
+            and not isinstance(input_set, ImageStar):
+        # SOUNDNESS: a predicate box with +-inf entries makes the interval
+        # bounds NaN (0 * inf), which the ReLU classifiers read as "stably
+        # active" -- measured as an unsound reach set and a false UNSAT via
+        # verify_specification. Replace non-finite entries with exact-LP
+        # bounds over the full polytope (a sound no-op for finite boxes); an
+        # infeasible input set reaches nothing. Runs after the config is
+        # unpacked so the caller's LP solver is used.
+        input_set, _empty = with_finite_predicate_box(input_set, kwargs.get('lp_solver'))
+        if _empty:
+            record.result = _run_result([], record)
+            logger.info(record.result)
+            return ProvenEmpty()
 
-    # Validate method for set type
-    # Note: ImageStar is checked first since it's more specific than Star
-    if isinstance(input_set, ImageStar):
-        if method not in ('exact', 'approx'):
-            raise ValueError(f"ImageStar supports 'exact' or 'approx', got '{method}'")
-    elif isinstance(input_set, Star):
-        if method not in ('exact', 'approx'):
-            raise ValueError(f"Star supports 'exact' or 'approx', got '{method}'")
-    elif isinstance(input_set, Zono):
-        if method != 'approx':
-            raise ValueError(f"Zono only supports 'approx', got '{method}'")
-    elif isinstance(input_set, Box):
-        if method != 'approx':
-            raise ValueError(f"Box only supports 'approx', got '{method}'")
-    elif isinstance(input_set, (Hexatope, Octatope)):
-        if method != 'approx':
-            raise ValueError(
-                f"{type(input_set).__name__} only supports 'approx', got '{method}'"
-            )
-    else:
+    # n2v never switches the mode of a model: a Dropout or a BatchNorm in
+    # training mode is refused here, before any work.
+    refuse_training_mode(model)
+
+    # The set type and the method.
+    if not isinstance(input_set, (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope)):
         raise TypeError(
             f"Unsupported input set type: {type(input_set).__name__}. "
-            f"Supported types: Star, ImageStar, Zono, Box, Hexatope, Octatope"
+            f"Supported types: Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope"
         )
+    if method == 'exact' and not isinstance(input_set, (Star, ImageStar)):
+        raise UnsupportedError(
+            f"method='exact' has no rules for a {type(input_set).__name__}; "
+            f"use method='approx'")
 
-    # Trace non-GraphModule models with torch.fx
-    if not isinstance(model, fx.GraphModule):
-        try:
-            model = symbolic_trace(model)
-        except Exception as e:
-            raise TypeError(
-                f"n2v requires models to be traceable by torch.fx. "
-                f"Models with data-dependent control flow (e.g., "
-                f"'if x.sum() > 0') or inline module instantiation "
-                f"(e.g., 'nn.ReLU()(x)') are not supported. "
-                f"For inline activations, use functional equivalents "
-                f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
-                f"Tracing failed with: {e}"
-            ) from e
+    model = trace_model(model)
 
     with region("reach", PHASE):
-        return _handle_graphmodule(model, [input_set], method, **kwargs)
+        output_sets = _handle_graphmodule(model, [input_set], method, **kwargs)
+    record.result = _run_result(output_sets, record)
+    logger.info(record.result)
+    return output_sets if output_sets else ProvenEmpty()
+
+
+class _Tracer(fx.Tracer):
+    """torch's tracer, with a KANLinear as one layer of the graph."""
+
+    def is_leaf_module(self, module: nn.Module, name: str) -> bool:
+        return isinstance(module, KANLinear) or super().is_leaf_module(module, name)
+
+
+def trace_model(model: nn.Module) -> fx.GraphModule:
+    """
+    The model as a torch.fx graph: the model itself when it is a
+    GraphModule (a model loaded from ONNX is one), else its symbolic trace.
+
+    Raises:
+        TypeError: torch.fx cannot trace the model.
+    """
+    if isinstance(model, fx.GraphModule):
+        return model
+    try:
+        if any(isinstance(module, KANLinear) for module in model.modules()):
+            # torch traces through the outermost module, whatever its class.
+            root = nn.Sequential(model) if isinstance(model, KANLinear) else model
+            return fx.GraphModule(root, _Tracer().trace(root), type(model).__name__)
+        return fx.symbolic_trace(model)
+    except Exception as e:
+        raise TypeError(
+            f"n2v requires models to be traceable by torch.fx. "
+            f"Models with data-dependent control flow (e.g., "
+            f"'if x.sum() > 0') or inline module instantiation "
+            f"(e.g., 'nn.ReLU()(x)') are not supported. "
+            f"For inline activations, use functional equivalents "
+            f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
+            f"Tracing failed with: {e}"
+        ) from e
 
 
 def _function_node_to_module(
@@ -414,7 +625,7 @@ def _function_node_to_module(
         return nn.LeakyReLU(negative_slope=slope)
 
     if fn is torch.flatten:
-        start_dim = node.kwargs.get('start_dim', 1)
+        start_dim = node.kwargs.get('start_dim', 0)   # torch's default
         end_dim = node.kwargs.get('end_dim', -1)
         if (len(node.args) > 1
                 and not isinstance(node.args[1], fx.Node)):
@@ -427,6 +638,208 @@ def _function_node_to_module(
     return None
 
 
+def _layer_type_word(graph_module: fx.GraphModule, node: fx.Node) -> str:
+    """n2v's word for the type of the layer at a computing node: the
+    registry's word where the layer has one (ReLU, Linear, Add), else the
+    operation of an ONNX arithmetic node, else the name of the module class
+    without a leading Onnx, or the name of the function or method."""
+    if node.op == 'call_module':
+        module = graph_module.get_submodule(node.target)
+        word = layer_word(module)
+        if word is not None:
+            return word
+        operation = getattr(getattr(module, 'math_op_function', None), '__name__', None)
+        if operation is not None:
+            return operation.strip('_').capitalize()
+        name = type(module).__name__.removeprefix('Onnx')
+        # The Softmax of the older opsets is a Softmax for the user.
+        return 'Softmax' if name == 'SoftmaxV1V11' else name
+    if node.op == 'call_function' and node.target in FUNCTION_TO_MODULE_CLS:
+        return FUNCTION_TO_MODULE_CLS[node.target].__name__
+    return node.target if isinstance(node.target, str) else getattr(
+        node.target, '__name__', str(node.target))
+
+
+def layer_references(graph_module: fx.GraphModule) -> Dict[str, Tuple[str, str]]:
+    """
+    n2v's reference of every layer of a traced network.
+
+    A layer is a graph node that computes on the input: a module call, a
+    function call or a method call that is no constant of the network. The
+    layers are numbered in graph order, from 1, and the reference of a layer
+    is the word of its type and its number: Linear_1, ReLU_2, Linear_3. The
+    references are the keys of `ReachConfig.layer_methods`, and printing a
+    NeuralNetwork lists them.
+
+    Args:
+        graph_module: The traced network.
+
+    Returns:
+        The reference and the type word of each layer, by the name of its
+        graph node, in graph order.
+    """
+    constants = _constant_node_names(graph_module)
+    references = {}
+    for node in graph_module.graph.nodes:
+        if node.op not in ('call_module', 'call_function', 'call_method') \
+                or node.name in constants:
+            continue
+        word = _layer_type_word(graph_module, node)
+        references[node.name] = (f"{word}_{len(references) + 1}", word)
+    return references
+
+
+def _keeps_predicates(node: fx.Node, word: str) -> bool:
+    """Whether the rule of a node with one set operand returns sets over the
+    predicate variables of that operand."""
+    if node.op == 'call_module':
+        return word in _KEEPS_PREDICATES
+    if node.op == 'call_function':
+        return node.target in (operator.getitem, torch.flatten) or _is_inference_identity_function(node)
+    return node.target in ('flatten', 'view', 'reshape') or _is_identity_method(node)
+
+
+def _nodes_without_exact_rule(graph_module: fx.GraphModule, references: Dict[str, Tuple[str, str]],
+                              star: bool) -> set:
+    """
+    The nodes whose exact rule cannot answer their operands, read from the
+    graph before any set exists.
+
+    The product, the quotient and the matrix product of two computed sets
+    have no exact rule. The sum, the difference and the concatenation of two
+    computed sets are exact for stars on one predicate system only, and the
+    graph tells which nodes share one: a node keeps the system of its input
+    where its rule is an affine map or a selection of entries
+    (_KEEPS_PREDICATES), and every other node starts a system of its own. A
+    power is exact for the exponent 1, and for the exponent 0 on a star.
+
+    A node this analysis lets through can still meet sets it cannot answer
+    exactly, and its exact rule refuses them where it runs.
+
+    Args:
+        references: The layers of the network, as layer_references gives them.
+        star: The input set is a Star or an ImageStar.
+
+    Returns:
+        The names of the nodes.
+    """
+    shape_values = _shape_value_names(graph_module)
+    fresh = itertools.count(1)
+    systems: Dict[str, int] = {}
+    found = set()
+    for node in graph_module.graph.nodes:
+        if node.op == 'placeholder':
+            systems[node.name] = 0
+            continue
+        if node.name not in references or node.name in shape_values:
+            continue
+        word = references[node.name][1]
+        if node.op == 'call_module':
+            operands = [arg for arg in node.args if isinstance(arg, fx.Node) and arg.name in systems]
+        else:
+            operands = [source for source in node.all_input_nodes if source.name in systems]
+        read = {systems[operand.name] for operand in operands}
+        if len(operands) >= 2 and word in ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat'):
+            shared = star and word in ('Add', 'Sub', 'Concat') and len(read) == 1
+            if not shared:
+                found.add(node.name)
+            systems[node.name] = read.pop() if shared else next(fresh)
+            continue
+        if word == 'Pow' and node.op == 'call_module' and len(node.args) == 2:
+            try:
+                exponent = np.unique(_get_parameter(graph_module, node.args[1]).numpy().astype(np.float64))
+            except Exception:  # noqa: BLE001 - an exponent that does not fold is refused by the rule
+                exponent = np.zeros(0)
+            if exponent.size == 1 and exponent[0] not in ((0.0, 1.0) if star else (1.0,)):
+                found.add(node.name)
+        if len(read) == 1 and word != 'Pow' and _keeps_predicates(node, word):
+            systems[node.name] = read.pop()
+        else:
+            systems[node.name] = next(fresh)
+    return found
+
+
+_SET_FAMILIES = {Star: (Star, ImageStar), ImageStar: (Star, ImageStar),
+                 Zono: (Zono, ImageZono), ImageZono: (Zono, ImageZono)}
+
+
+def set_family(set_class: type) -> Tuple[type, ...]:
+    """The classes a set of `set_class` can have on its way through a
+    network: a flat set and its image form."""
+    return _SET_FAMILIES.get(set_class, (set_class,))
+
+
+def layer_methods_and_gaps(graph_module: fx.GraphModule, references: Dict[str, Tuple[str, str]],
+                           set_class: type, method: str,
+                           layer_methods: Mapping[str, str]) -> Tuple[Dict[str, str], List[Tuple[str, str]]]:
+    """
+    The method of every layer, and the layers whose method is exact where
+    the rule is not.
+
+    `method` is the method of every layer; a key of `layer_methods` that is
+    a layer's reference, or else its type, replaces it. A key that is a
+    layer type absent from this network does nothing. A layer whose method
+    is exact and whose rules for the class of the input set are all
+    over-approximations is a gap, and so is a node that combines computed
+    sets where its exact rule cannot answer them (_nodes_without_exact_rule).
+
+    Returns:
+        The method of each layer, by the name of its graph node, and the
+        gaps as `(reference, type)`.
+
+    Raises:
+        ValueError: A key of `layer_methods` that is no reference of a layer
+            of this network and no layer type.
+    """
+    known = {reference for reference, _ in references.values()} | {
+        word for _, word in references.values()} | {word for word, _, _ in RULES}
+    unknown = [key for key in layer_methods if key not in known]
+    if unknown:
+        raise ValueError(
+            f"layer_methods names {', '.join(repr(key) for key in unknown)}, which is no "
+            f"layer reference of this network and no layer type; its layers are "
+            f"{', '.join(reference for reference, _ in references.values())}")
+    family = set_family(set_class)
+    inexact = _nodes_without_exact_rule(graph_module, references, family == (Star, ImageStar))
+    methods, gaps = {}, []
+    for name, (reference, word) in references.items():
+        methods[name] = layer_methods.get(reference, layer_methods.get(word, method))
+        if methods[name] != 'exact' or not any((word, cls, 'approx') in RULES for cls in family):
+            continue
+        if name in inexact or not any((word, cls, 'exact') in RULES for cls in family):
+            gaps.append((reference, word))
+    return methods, gaps
+
+
+def _resolve_layer_methods(graph_module: fx.GraphModule, references: Dict[str, Tuple[str, str]],
+                           input_set, method: str,
+                           layer_methods: Mapping[str, str]) -> Dict[str, str]:
+    """
+    The method of every layer, resolved before the first layer runs
+    (layer_methods_and_gaps). Every gap is refused at once, with the line of
+    `layer_methods` that accepts the over-approximation there.
+
+    Raises:
+        ValueError: A key of `layer_methods` that is no reference of a layer
+            of this network and no layer type.
+        UnsupportedError: A layer with no rule of its method.
+    """
+    methods, gaps = layer_methods_and_gaps(
+        graph_module, references, type(input_set), method, layer_methods)
+    if gaps:
+        layers = [reference for reference, _ in gaps]
+        types = list(dict.fromkeys(word for _, word in gaps))
+        by_layer = ', '.join(f"'{reference}': 'approx'" for reference in layers)
+        by_type = ', '.join(f"'{word}': 'approx'" for word in types)
+        every = f"every {types[0]} layer" if len(types) == 1 else "every layer of these types"
+        raise UnsupportedError(
+            f"The exact method has no rule for {len(gaps)} layer{'s' if len(gaps) > 1 else ''} "
+            f"of this network on a {type(input_set).__name__}: {', '.join(layers)}. The rule of "
+            f"each is an over-approximation. To accept it there, pass "
+            f"layer_methods={{{by_layer}}}, or layer_methods={{{by_type}}} to accept it at {every}")
+    return methods
+
+
 def _handle_graphmodule(
     graph_module: fx.GraphModule,
     input_sets: List,
@@ -434,311 +847,311 @@ def _handle_graphmodule(
     **kwargs: Any
 ) -> List:
     """
-    Handle reachability for torch.fx.GraphModule (e.g., from onnx2torch).
+    The reachable sets of a traced network (a torch.fx.GraphModule, as
+    onnx2torch returns one).
 
-    Processes the computational graph node by node, handling ONNX operations
-    and standard PyTorch layers.
+    The walk follows the nodes of the graph in their order. It keeps the sets
+    of every node until the last node that reads them has run. For each node
+    it resolves what the node reads: the sets of its operands, the pieces of
+    two or more operands paired (_pair_set_lists), the constants of the
+    graph, the plain values of the call and the tracked tensor shapes. The
+    rule of the layer in the table computes the sets of the node
+    (reach_layer). A node with no rule is refused.
+
+    Before the first layer the walk resolves the method of every layer and
+    refuses every layer whose method is exact and whose rule is not
+    (_resolve_layer_methods), and gives every input star a finite predicate
+    box.
 
     Args:
-        graph_module: torch.fx.GraphModule to analyze
-        input_sets: Input sets (all same type)
-        method: Reachability method
-        **kwargs: Additional arguments
+        graph_module: The traced network.
+        input_sets: The input sets, all of one type.
+        method: The method of every layer that layer_methods does not name.
+        **kwargs: The options of the run and the keywords of the walk
+            (_WALK_KEYWORDS).
 
     Returns:
-        List of output sets
+        The output sets; the empty list where the input is proven empty.
     """
-    # Handle precompute_bounds option ('ibp', 'zono', True, or False)
-    precompute = kwargs.pop('precompute_bounds', False)
-    layer_bounds = kwargs.pop('_precomputed_layer_bounds', None)
+    # The bounds pass of the run: 'none', 'interval' or 'zonotope'.
+    prepass = kwargs.pop('bounds_prepass', 'none')
+    # Optional callback(node_name, module, input_sets), called before every
+    # standard layer is reached; the zonotope bound pre-pass uses it to
+    # record the sets entering each nonlinear layer.
+    on_layer_input = kwargs.pop('_on_layer_input', None)
+    # The record of the run, which the entry hands over; a walk that is not
+    # a run of its own (the zonotope bounds pass) keeps none.
+    record = kwargs.pop('_record', None)
+
+    # The one input set feeds every placeholder, so a second graph input
+    # would be read as the same set over the same predicate variables as the
+    # first (X1 - X2 came out a single point: a false UNSAT).
+    graph_inputs = [n for n in graph_module.graph.nodes
+                    if n.op == 'placeholder' and n.users]
+    if len(graph_inputs) > 1:
+        raise NotImplementedError(
+            f"graph has {len(graph_inputs)} inputs "
+            f"({', '.join(n.name for n in graph_inputs)}); reachability "
+            f"takes one input set, so only single-input graphs are supported")
 
     # Best-effort tensor-shape annotation (for shape-dependent exact ops:
     # Gather, Slice, Transpose on flat sets). Absence of a shape makes
     # those ops raise loudly — never guess.
     input_shape = kwargs.pop('input_shape', None)
+    _refuse_reads_after_inplace(graph_module)
     node_shapes = _propagate_shapes(graph_module, input_sets, input_shape)
     const_names = _constant_node_names(graph_module)
+    # The method of every layer, resolved before the first layer runs.
+    references = layer_references(graph_module)
+    layer_methods = kwargs.pop('layer_methods', None) or {}
+    node_methods = _resolve_layer_methods(
+        graph_module, references, input_sets[0], method, layer_methods)
+    # The floating type of the network, read once: the type every tensor of
+    # the forward has when all parameters and buffers share it.
+    dtypes = {str(t.dtype).replace('torch.', '') for t in itertools.chain(
+        graph_module.parameters(), graph_module.buffers()) if t.is_floating_point()}
+    if record is not None:
+        record.header = _run_header(
+            input_sets[0], method, layer_methods, sorted(dtypes),
+            getattr(graph_module, 'meta', {}).get('onnx_input_dtype'))
+        logger.info(record.header)
+    kwargs['network_dtype'] = dtypes.pop() if len(dtypes) == 1 else None
 
-    if precompute and layer_bounds is None:
-        precompute_method = precompute if isinstance(precompute, str) else 'ibp'
-        layer_bounds = compute_intermediate_bounds(graph_module, input_sets[0], method=precompute_method)
+    # The bounds of the bounds pass, by the reference of their layer.
+    layer_bounds = {}
+    if prepass != 'none':
+        layer_bounds = compute_intermediate_bounds(
+            graph_module, input_sets[0], method=prepass,
+            input_shape=input_shape, node_shapes=node_shapes)
 
-    # Get the set type from the first input
-    set_type = type(input_sets[0])
+    # Every input star gets a finite predicate box before the first layer, so
+    # that every branch of the graph reads the input over one predicate
+    # system. A star proven empty is left out.
+    input_sets, _ = with_finite_predicate_boxes(input_sets, kwargs.get('lp_solver'))
+    if not input_sets:
+        return []
 
     # Get named modules
     named_modules = dict(graph_module.named_modules())
 
     # Store intermediate values for each node
-    node_values = _new_node_values()
+    node_values = _NodeValues()
+    # The last node that reads each node: once it has run, the sets of the
+    # node it read are dropped, so the walk holds the open branches only.
+    position = {n: index for index, n in enumerate(graph_module.graph.nodes)}
+    last_reader = {n.name: max(n.users, key=position.__getitem__)
+                   for n in graph_module.graph.nodes if n.users}
+    # Nodes whose value is tensor-shape metadata (``x.size()``,
+    # ``x.shape[0]``), not a set: they only feed the batch entry of a
+    # view/reshape target, which the reshape handler strips.
+    shape_nodes = set()
     verbose = kwargs.get('verbose', None)
-    current_sets = input_sets
+    # In a graph that combines branches, the ops that pair two set lists
+    # read identical predicate systems as the same variables; the new
+    # predicate variables of each node get a tag of their own so that two
+    # nodes never look alike (see _tag_new_predicates).
+    tag_new_predicates = _graph_joins_branches(graph_module, const_names)
+    # The one place where a layer starts and ends. `ran` holds the name of
+    # the rule of the table that ran at the node, where one did.
+    ran: List[Optional[str]] = []
+
+    def run_rule(layer, sets, layer_method, **call):
+        ran.append(rule_name(layer, sets, layer_method))
+        return reach_layer(layer, sets, layer_method, **call)
+
+    def layer_ended(node, sets_in, started):
+        if record is None or node.name not in references:
+            return
+        value = node_values.get(node.name)
+        rule = ran[-1] if ran and ran[-1] else f"graph walk ({node_methods.get(node.name, method)})"
+        row = LayerRecord(references[node.name][0], rule, sets_in,
+                          len(value) if isinstance(value, list) else 0,
+                          time.perf_counter() - started)
+        record.layers.append(row)
+        logger.info(row.line(14, 26))
+
+    previous = None
+    sets_in, started = 0, 0.0
 
     # Process each node in the computational graph
     for node in graph_module.graph.nodes:
+        # Nodes come in topological order: tagging the previous node's sets
+        # here happens before any consumer reads them.
+        if previous is not None:
+            if tag_new_predicates:
+                _tag_new_predicates(previous, node_values)
+            layer_ended(previous, sets_in, started)
+            # An empty result is an input set proven empty: nothing is
+            # reachable, at this node or at the output.
+            if _is_empty_result(node_values.get(previous.name)):
+                return []
+            for source in previous.all_input_nodes:
+                if last_reader.get(source.name) is previous:
+                    node_values.pop(source.name, None)
+        previous = node
+        ran.clear()
+        started = time.perf_counter()
+        sets_in = max((len(value) for value in (
+            node_values.get(source.name) for source in node.all_input_nodes)
+            if isinstance(value, list)), default=0)
+        node_method = node_methods.get(node.name, method)
+
         if node.op == 'placeholder':
-            # Input node
-            node_values[node.name] = current_sets
+            node_values[node.name] = input_sets
 
         elif node.op == 'get_attr':
             # Parameter retrieval - handled when used by operations
             pass
 
         elif node.op == 'call_module':
+            if node.name in const_names:
+                continue  # a constant of the graph: its readers fold it
             module = named_modules.get(node.target)
             if module is None:
-                continue
+                raise NotImplementedError(
+                    f"graph node {node.name!r} refers to module "
+                    f"{node.target!r}, which the graph module does not have")
 
             module_type = type(module).__name__
 
             if verbose:
                 logger.debug(f'  Processing: {node.target} ({module_type})')
 
-            # Handle OnnxReshape
-            if isinstance(module, OnnxReshape):
-                first_arg = node.args[0]
-                if hasattr(first_arg, 'name') and first_arg.name in node_values:
-                    input_sets_op = node_values[first_arg.name]
-                else:
-                    input_sets_op = current_sets
-
-                # Get target shape from second argument (frozen parameter)
-                shape_node = node.args[1]
-                shape_tensor = _get_parameter(graph_module, shape_node)
-                target_shape = tuple(shape_tensor.numpy().astype(int))
-
-                # Only materialize a 3-D target as an ImageStar when the result
-                # actually feeds a spatial (conv/pool) consumer; otherwise keep
-                # it flat (e.g. the transformer head-split reshape, which must
-                # not be reinterpreted as a (C, H, W) image).
-                force_flat = not _reshape_feeds_spatial(node, graph_module)
-                result_sets = _handle_reshape(
-                    input_sets_op, target_shape, force_flat=force_flat)
-                node_values[node.name] = result_sets
-                current_sets = result_sets
-                continue
-
-            # Handle OnnxConcat
-            if isinstance(module, OnnxConcat):
-                result_sets = _handle_onnx_concat(
-                    module, node, node_values, graph_module, node_shapes)
-                if result_sets is not None:
-                    node_values[node.name] = result_sets
-                    current_sets = result_sets
-                    continue
-
-            # Handle OnnxSlice
-            if isinstance(module, (OnnxSlice, OnnxSliceV9)):
-                result_sets = _handle_onnx_slice(module, node, node_values,
-                                                 graph_module, node_shapes)
-                if result_sets is not None:
-                    node_values[node.name] = result_sets
-                    current_sets = result_sets
-                    continue
-
-            # Handle OnnxGather (constant indices: exact row selection)
-            if module_type == 'OnnxGather':
-                result_sets = _handle_onnx_gather(
-                    module, node, node_values, graph_module, node_shapes)
-                if result_sets is not None:
-                    node_values[node.name] = result_sets
-                    current_sets = result_sets
-                    continue
-
-            # Handle OnnxTranspose on flat sets (shape-aware exact path;
-            # ImageStar/ImageZono fall through to the dispatcher)
-            if module_type == 'OnnxTranspose':
-                result_sets = _handle_onnx_transpose_flat(
-                    module, node, node_values, node_shapes)
-                if result_sets is not None:
-                    node_values[node.name] = result_sets
-                    current_sets = result_sets
-                    continue
-
-            # OnnxPadDynamic carries its pads as a runtime input (not an
-            # attribute); resolve them from node.args[1] and stash on the
-            # module so the pad handler can read them. Without this the
-            # handler would silently apply zero padding (wrong output).
-            if module_type == 'OnnxPadDynamic' and not hasattr(
-                    module, 'pads'):
-                if len(node.args) > 1:
-                    module.pads = _get_parameter(
-                        graph_module, node.args[1]).numpy().astype(
-                            int).tolist()
-                # a 3rd input (constant pad value) other than 0 is not a
-                # zero-pad and would be unsound to treat as one
-                if len(node.args) > 2:
-                    try:
-                        pv = _get_parameter(
-                            graph_module, node.args[2]).numpy()
-                        if np.any(np.asarray(pv) != 0):
-                            raise NotImplementedError(
-                                "Pad with non-zero constant value is not "
-                                "supported")
-                    except (KeyError, AttributeError):
-                        pass
-
-            # Handle OnnxSplit / OnnxSplit13
-            if isinstance(module, (OnnxSplit, OnnxSplit13)):
-                result = _handle_onnx_split(
-                    module, node, node_values, graph_module, node_shapes)
-                if result is not None:
-                    node_values[node.name] = result
-                    # Don't set current_sets — outputs are extracted by getitem
-                    continue
-
-            # Exact shape-aware ReduceSum/ReduceMean on flat sets;
-            # ImageStar/ImageZono and non-affine reduces (max/min/prod)
-            # fall through to the dispatcher
-            if isinstance(module, (OnnxReduceStaticAxes,
-                                   OnnxReduceSumStaticAxes)):
-                result_sets = _handle_onnx_reduce_flat(
-                    module, node, node_values, node_shapes)
-                if result_sets is not None:
-                    node_values[node.name] = result_sets
-                    current_sets = result_sets
-                    continue
-
-            # Shape-aware BatchNorm on flat (N, C, ...) sets: the per-channel
-            # affine must broadcast over the non-channel axes (e.g. the ViT
-            # per-token norm on (1, 48, 17)). ImageStar/plain dim==C cases
-            # return None and fall through to the channel-aware dispatcher.
-            if isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d)):
-                result_sets = _handle_batchnorm_flat(
-                    module, node, node_values, node_shapes)
-                if result_sets is not None:
-                    node_values[node.name] = result_sets
-                    current_sets = result_sets
-                    continue
-
-            # Shape-aware Softmax on flat sets: the attention softmax is a
-            # batched (..., L, L) softmax over one axis, routed to the sound
-            # correlated row bound. ImageStar / global-(1,N) softmax fall
-            # through to the generic dispatcher.
-            if (isinstance(module, nn.Softmax)
-                    or module_type in ('OnnxSoftmaxV1V11', 'OnnxSoftmax')):
-                result_sets = _handle_softmax_flat(
-                    module, node, node_values, node_shapes)
-                if result_sets is not None:
-                    node_values[node.name] = result_sets
-                    current_sets = result_sets
-                    continue
-
-            # Pow(x, c): constant-exponent power. The exponent lives in
-            # node.args[1], so it must be read here rather than in the
-            # generic dispatcher.
-            if module_type == 'OnnxPow':
-                current_sets = _handle_onnx_pow(
-                    module, node, node_values, graph_module, kwargs)
-                if current_sets is not None:
-                    node_values[node.name] = current_sets
-                    continue
-
-            # Handle ONNX-specific operations
-            if module_type == 'OnnxBinaryMathOperation':
-                current_sets = _handle_onnx_binary_op(
-                    module, node, node_values, graph_module, set_type,
-                    node_shapes,
-                )
-                if current_sets is not None:
-                    node_values[node.name] = current_sets
-                    continue
-
-            elif module_type == 'OnnxMatMul':
-                current_sets = _handle_onnx_matmul(
-                    module, node, node_values, graph_module, set_type,
-                    node_shapes,
-                )
-                if current_sets is not None:
-                    node_values[node.name] = current_sets
-                    continue
-
-            # Standard PyTorch layer - use dispatcher
-            if node.args and len(node.args) > 0:
-                first_arg = node.args[0]
-                if hasattr(first_arg, 'name') and first_arg.name in node_values:
-                    input_sets_op = node_values[first_arg.name]
-                    layer_kwargs = dict(kwargs)
-                    if layer_bounds is not None and node.name in layer_bounds:
-                        layer_kwargs['precomputed_bounds'] = layer_bounds[node.name]
-                    else:
-                        layer_kwargs.pop('precomputed_bounds', None)
-                    # OnnxResize carries its scales/sizes as graph inputs
-                    # (node.args[2]/[3]), not module attributes. Resolve the
-                    # real constants here so the reach uses the model's actual
-                    # scale factors instead of guessing them from a probe.
-                    if module_type == 'OnnxResize':
-                        _add_resize_scale_kwargs(graph_module, node, layer_kwargs)
-                    output_sets = reach_layer(module, input_sets_op, method, **layer_kwargs)
-                    node_values[node.name] = output_sets
-                    current_sets = output_sets
-
-            # No silent skips: a call_module node that produced no sets
-            # would poison every downstream consumer with STALE sets
-            # (current_sets from an unrelated branch) — the recipe for a
-            # silently wrong reach result. Constants carry no set
-            # semantics and are consumed via _get_parameter.
-            if node.name not in node_values and node.name not in const_names:
-                raise NotImplementedError(
-                    f"graph node {node.name!r} ({module_type}) was not "
-                    f"handled by any reachability path"
-                )
+            # The walk resolves what the node reads: the sets of its
+            # operands, paired piece by piece, the constants of the graph,
+            # the plain values of the call and the tracked shapes. The rule
+            # of the layer does the rest.
+            word = layer_word(module)
+            if word in _OPERAND_WORDS:
+                input_sets_op, operands, place, shapes = _node_operands(
+                    graph_module, node, module, node_values, node_shapes)
+                layer_node, layer_options = _layer_call_inputs(
+                    kwargs, shapes, operands=operands, position=place)
+            else:
+                # The call is read against the forward of the module, so the
+                # rule gets every argument of the call behind the first: the
+                # constants of the graph and the plain values, by the name of
+                # their parameter.
+                call = _bound_call(node, module)
+                first_arg = next(iter(call.values()), None)
+                if not (isinstance(first_arg, fx.Node) and first_arg.name in node_values):
+                    # No silent skips: a node whose input has no sets is refused.
+                    raise NotImplementedError(
+                        f"graph node {node.name!r} ({module_type}) was not "
+                        f"handled by any reachability path")
+                input_sets_op = node_values[first_arg.name]
+                constants, arguments = _call_arguments(graph_module, node, module, call, node_values)
+                shape = node_shapes.get(first_arg.name)
+                if word == 'Softmax' and shape is None \
+                        and not isinstance(input_sets_op[0], (ImageStar, ImageZono)):
+                    raise NotImplementedError(
+                        f"Softmax {node.name!r}: the tensor shape of {first_arg.name!r} is not "
+                        f"known, so its axis cannot be read on a flat set; give input_shape")
+                # A Reshape returns an image set only where a convolution or
+                # a pooling reads the result; the head split of a transformer
+                # stays flat.
+                layer_node, layer_options = _layer_call_inputs(
+                    kwargs, () if shape is None else (shape,), constants, arguments,
+                    feeds_image=word == 'Reshape' and _reshape_feeds_spatial(node, graph_module),
+                    bounds=layer_bounds.get(references[node.name][0]))
+            if on_layer_input is not None:
+                on_layer_input(node.name, module, input_sets_op)
+            output_sets = run_rule(module, input_sets_op, node_method, node=layer_node, options=layer_options)
+            # A node with several outputs stores one list of sets per output.
+            node_values[node.name] = _SplitParts(output_sets) if word == 'Split' else output_sets
 
         elif node.op == 'call_function':
-            # Handle operator.getitem for multi-output ops (e.g., Split)
+            # No silent skips here either (see the call_module guard): a
+            # function node without a reach rule (operator.add, torch.cat,
+            # torch.clamp, ...) must raise, or its consumers would compute on
+            # the sets of whatever node ran before it.
+            src_node = node.args[0] if node.args else node.kwargs.get('input')
             if node.target is operator.getitem:
-                args = node.args
-                if len(args) >= 2:
-                    src_node = args[0]
-                    index = args[1]
-                    if hasattr(src_node, 'name') and src_node.name in node_values:
-                        src_val = node_values[src_node.name]
-                        # Multi-output: list-of-lists from Split
-                        if (isinstance(src_val, list) and len(src_val) > 0
-                                and isinstance(src_val[0], list)):
-                            node_values[node.name] = src_val[index]
-                            current_sets = src_val[index]
+                # A node with several outputs (a Split) stores one list of sets per output.
+                src_val = (node_values.get(src_node.name)
+                           if isinstance(src_node, fx.Node) else None)
+                if len(node.args) >= 2 and isinstance(src_val, _SplitParts):
+                    part = src_val[node.args[1]]
+                    if part is None:
+                        raise NotImplementedError(
+                            f"graph node {node.name!r} reads output {node.args[1]} of "
+                            f"{src_node.name!r}, a tensor with no entries")
+                    node_values[node.name] = part
+                elif (isinstance(src_node, fx.Node)
+                        and src_node.name in shape_nodes):
+                    shape_nodes.add(node.name)  # e.g. x.shape[0]
+                elif node.name not in const_names:
+                    raise NotImplementedError(
+                        f"graph node {node.name!r} (getitem on "
+                        f"{getattr(src_node, 'name', src_node)!r}) is not "
+                        f"supported by reachability: the source is not a "
+                        f"multi-output op")
+            elif (node.target is getattr and len(node.args) >= 2
+                    and node.args[1] == 'shape'
+                    and isinstance(src_node, fx.Node)
+                    and src_node.name in node_values):
+                shape_nodes.add(node.name)  # x.shape
+            elif _is_inference_identity_function(node):
+                # Dropout traced in eval mode: the input passes through.
+                input_sets_op = _resolve_set_input(
+                    src_node, node, node_values, const_names)
+                if input_sets_op is None:
+                    continue  # constant subgraph
+                node_values[node.name] = input_sets_op
             else:
                 # Try to convert function to module equivalent
                 equiv_module = _function_node_to_module(node)
                 if equiv_module is not None:
-                    # Resolve input from first argument
-                    first_arg = node.args[0]
-                    if hasattr(first_arg, 'name') and first_arg.name in node_values:
-                        input_sets_op = node_values[first_arg.name]
-                    else:
-                        input_sets_op = current_sets
+                    input_sets_op = _resolve_set_input(
+                        src_node, node, node_values, const_names)
+                    if input_sets_op is None:
+                        continue  # constant subgraph
 
-                    layer_kwargs = dict(kwargs)
-                    if layer_bounds is not None and node.name in layer_bounds:
-                        layer_kwargs['precomputed_bounds'] = layer_bounds[node.name]
-                    else:
-                        layer_kwargs.pop('precomputed_bounds', None)
-
-                    output_sets = reach_layer(
+                    if on_layer_input is not None:
+                        on_layer_input(node.name, equiv_module, input_sets_op)
+                    layer_node, layer_options = _layer_call_inputs(
+                        kwargs, bounds=layer_bounds.get(references[node.name][0]))
+                    output_sets = run_rule(
                         equiv_module, input_sets_op,
-                        method, **layer_kwargs,
+                        node_method, node=layer_node, options=layer_options,
                     )
                     node_values[node.name] = output_sets
-                    current_sets = output_sets
 
-                elif verbose:
-                    logger.debug(
-                        f'  Skipping call_function: '
-                        f'{node.target}'
-                    )
+                elif node.name not in const_names:
+                    raise NotImplementedError(
+                        f"graph node {node.name!r} (call_function "
+                        f"{_fx_target_name(node.target)}) is not supported "
+                        f"by reachability")
 
         elif node.op == 'call_method':
             method_name = node.target  # e.g., 'flatten', 'view', 'reshape'
+            first_arg = node.args[0] if node.args else None
+
+            if method_name in ('size', 'dim') \
+                    and isinstance(first_arg, fx.Node) \
+                    and first_arg.name in node_values:
+                shape_nodes.add(node.name)  # x.size(), x.size(0), x.dim()
+                continue
+            identity = _is_identity_method(node)
+            if not identity and method_name not in ('flatten', 'view',
+                                                    'reshape'):
+                if node.name in const_names:
+                    continue
+                raise NotImplementedError(
+                    f"graph node {node.name!r} (call_method "
+                    f"{method_name!r}) is not supported by reachability")
 
             # Resolve input from first argument (the tensor/self)
-            first_arg = node.args[0]
-            if hasattr(first_arg, 'name') and first_arg.name in node_values:
-                input_sets_op = node_values[first_arg.name]
-            else:
-                input_sets_op = current_sets
+            input_sets_op = _resolve_set_input(
+                first_arg, node, node_values, const_names)
+            if input_sets_op is None:
+                continue  # constant subgraph
 
-            if method_name == 'flatten':
+            if identity:
+                # Copy, layout or float32/float64 cast: values unchanged.
+                node_values[node.name] = input_sets_op
+
+            elif method_name == 'flatten':
                 start_dim = (
                     node.args[1]
                     if len(node.args) > 1
@@ -753,17 +1166,22 @@ def _handle_graphmodule(
                     start_dim=start_dim, end_dim=end_dim,
                 )
 
-                layer_kwargs = dict(kwargs)
-                layer_kwargs.pop('precomputed_bounds', None)
-                output_sets = reach_layer(
+                layer_node, layer_options = _layer_call_inputs(kwargs)
+                output_sets = run_rule(
                     equiv_module, input_sets_op,
-                    method, **layer_kwargs,
+                    node_method, node=layer_node, options=layer_options,
                 )
                 node_values[node.name] = output_sets
-                current_sets = output_sets
 
             elif method_name in ('view', 'reshape'):
                 shape_args = node.args[1:]
+                if not shape_args:
+                    # x.reshape(shape=...) and x.view(size=...)
+                    keyword = 'shape' if method_name == 'reshape' else 'size'
+                    if keyword not in node.kwargs:
+                        raise NotImplementedError(
+                            f"graph node {node.name!r} ({method_name}) has no target shape")
+                    shape_args = (node.kwargs[keyword],)
                 if (len(shape_args) == 1
                         and isinstance(
                             shape_args[0], (tuple, list),
@@ -771,30 +1189,155 @@ def _handle_graphmodule(
                     target_shape = tuple(shape_args[0])
                 else:
                     target_shape = tuple(shape_args)
-                force_flat = not _reshape_feeds_spatial(node, graph_module)
-                result_sets = _handle_reshape(
-                    input_sets_op, target_shape, force_flat=force_flat)
-                node_values[node.name] = result_sets
-                current_sets = result_sets
-
-            elif verbose:
-                logger.debug(f'  Skipping call_method: {method_name}')
+                # Only the first entry may be a traced value
+                # (x.view(x.size(0), -1)). It is read from the tracked shape
+                # of this node, and is the batch axis of one otherwise.
+                kept = target_shape[1:] if len(target_shape) >= 2 \
+                    else target_shape
+                if not all(isinstance(v, (int, np.integer)) for v in kept):
+                    raise NotImplementedError(
+                        f"graph node {node.name!r} ({method_name}) has a "
+                        f"non-constant target shape {target_shape}")
+                if not isinstance(target_shape[0], (int, np.integer)):
+                    tracked = node_shapes.get(node.name)
+                    target_shape = (tracked[0] if tracked else 1, *kept)
+                layer_node, layer_options = _layer_call_inputs(
+                    kwargs, constants={'shape': target_shape},
+                    feeds_image=_reshape_feeds_spatial(node, graph_module))
+                node_values[node.name] = run_rule(
+                    TensorReshape(), input_sets_op, node_method, node=layer_node, options=layer_options)
 
         elif node.op == 'output':
-            # Output node - extract final result
-            if node.args and len(node.args) > 0:
-                output_node = node.args[0]
-                if hasattr(output_node, 'name') and output_node.name in node_values:
-                    current_sets = node_values[output_node.name]
+            # Output node - extract final result. It must name a node that
+            # produced sets; anything else would return stale sets.
+            output_node = node.args[0] if node.args else None
+            if isinstance(output_node, (tuple, list)) \
+                    and len(output_node) == 1:
+                output_node = output_node[0]
+            if not (isinstance(output_node, fx.Node)
+                    and output_node.name in node_values):
+                raise NotImplementedError(
+                    f"graph output {output_node!r} has no reachable sets "
+                    f"(multiple outputs or an unsupported output node)")
+            shape = node_shapes.get(output_node.name)
+            if record is not None and shape is not None:
+                record.output_shape = tuple(int(size) for size in shape)
+            return node_values[output_node.name]
 
-    return current_sets
+    raise NotImplementedError("the graph has no output node")
 
 
-def _new_node_values() -> Dict[str, List]:
-    """Factory for the executor's per-node set table. The ONNX-oracle
-    debugging harness swaps this for a recording dict to trace each
-    node's reach sets; production behavior is a plain dict."""
-    return {}
+def _resolve_set_input(arg: Any, node: fx.Node,
+                       node_values: Dict[str, List],
+                       const_names: set) -> Optional[List]:
+    """Sets that ``arg`` feeds into ``node``, or None if ``node`` belongs
+    to a constant subgraph (its consumers fold it via _const_eval).
+
+    Raises instead of falling back to the most recently computed sets: an
+    input that produced no sets (an unsupported upstream op) would
+    otherwise be replaced by an unrelated node's sets.
+    """
+    if isinstance(arg, fx.Node) and arg.name in node_values:
+        return node_values[arg.name]
+    if node.name in const_names:
+        return None
+    raise NotImplementedError(
+        f"graph node {node.name!r} ({node.op} "
+        f"{_fx_target_name(node.target)}): its input "
+        f"{getattr(arg, 'name', arg)!r} has no reachable sets (an "
+        f"unsupported upstream op?)")
+
+
+def _fx_target_name(target: Any) -> str:
+    """Readable name of an fx node target, for error messages."""
+    if isinstance(target, str):
+        return target
+    return getattr(target, '__name__', repr(target))
+
+
+# Dropout functions, with the keyword, position and default of their
+# training flag. Traced in eval mode (``training=self.training``) the flag is
+# the literal False and the function returns its input unchanged.
+_DROPOUT_FUNCTIONS = {
+    F.dropout: ('training', 2, True),
+    F.dropout1d: ('training', 2, True),
+    F.dropout2d: ('training', 2, True),
+    F.dropout3d: ('training', 2, True),
+    F.alpha_dropout: ('training', 2, False),
+    F.feature_alpha_dropout: ('training', 2, False),
+    torch.dropout: ('train', 2, None),
+    torch.alpha_dropout: ('train', 2, None),
+    torch.feature_dropout: ('train', 2, None),
+    torch.feature_alpha_dropout: ('train', 2, None),
+}
+
+
+def _is_inference_identity_function(node: fx.Node) -> bool:
+    """Is ``node`` a dropout call whose training flag is literally False?
+    With the flag True (or traced as a value) dropout is random, so the
+    node is not treated as the identity."""
+    try:
+        spec = _DROPOUT_FUNCTIONS.get(node.target)
+    except TypeError:  # unhashable target
+        return False
+    if spec is None:
+        return False
+    key, pos, default = spec
+    if key in node.kwargs:
+        flag = node.kwargs[key]
+    elif len(node.args) > pos:
+        flag = node.args[pos]
+    else:
+        flag = default
+    return flag is False
+
+
+def _is_identity_method(node: fx.Node) -> bool:
+    """Is ``node`` a tensor method that returns its input's values?
+
+    Covers copies and layout (``clone``, ``detach``, ``contiguous``) and
+    casts between float32 and float64 (``float``, ``double``, ``to`` or
+    ``type`` with a dtype only); reachability already treats the network's
+    floating-point arithmetic as real arithmetic. Casts to other dtypes and
+    device moves are not included.
+    """
+    args, kwargs = node.args[1:], dict(node.kwargs)
+    kwargs.pop('memory_format', None)
+    if node.target in ('clone', 'detach', 'contiguous', 'float', 'double'):
+        return not args and not kwargs
+    if node.target in ('to', 'type'):
+        kwargs.pop('non_blocking', None)
+        kwargs.pop('copy', None)
+        dtypes = list(args)
+        if 'dtype' in kwargs:
+            dtypes.append(kwargs.pop('dtype'))
+        return (not kwargs and len(dtypes) == 1
+                and isinstance(dtypes[0], torch.dtype)
+                and dtypes[0] in (torch.float32, torch.float64))
+    return False
+
+
+class _SplitParts(list):
+    """What a node with several outputs produced: one list of sets per
+    output, or None for an output with no entries. Only a getitem node
+    reads it."""
+
+
+class _NodeValues(dict):
+    """The sets of every node walked so far, by node name.
+
+    Indexing gives the sets of a node and refuses a node with several
+    outputs: its user must pick one of them through a getitem node. get()
+    gives the stored value as it is.
+    """
+
+    def __getitem__(self, name: str) -> List:
+        value = super().__getitem__(name)
+        if isinstance(value, _SplitParts):
+            raise NotImplementedError(
+                f"graph node {name!r} has {len(value)} outputs, and its user does not pick "
+                f"one of them")
+        return value
 
 
 def _constant_node_names(graph_module: fx.GraphModule) -> set:
@@ -808,201 +1351,304 @@ def _constant_node_names(graph_module: fx.GraphModule) -> set:
         if n.op == 'get_attr':
             const.add(n.name)
             continue
-        deps = [a for a in list(n.args) + list(n.kwargs.values())
-                if hasattr(a, 'op')]
+        # all_input_nodes includes nodes nested in list/tuple arguments
+        # (torch.cat((x, y))); scanning only the top-level args would call
+        # such a node constant.
+        deps = n.all_input_nodes
         if all(d.name in const or d.op == 'get_attr' for d in deps) \
                 and n.op in ('call_module', 'call_function', 'call_method'):
             const.add(n.name)
     return const
 
 
+def _shape_value_names(graph_module: fx.GraphModule) -> set:
+    """The names of the nodes whose value describes the shape of a tensor
+    (x.size(), x.dim(), x.shape and their items) and is no set."""
+    shape_like = set()
+    for n in graph_module.graph.nodes:
+        if n.op == 'call_method' and n.target in ('size', 'dim'):
+            shape_like.add(n.name)
+        elif n.op == 'call_function' and n.args:
+            src = n.args[0]
+            if n.target is getattr and len(n.args) >= 2 and n.args[1] == 'shape':
+                shape_like.add(n.name)
+            elif (n.target is operator.getitem and isinstance(src, fx.Node)
+                    and src.name in shape_like):
+                shape_like.add(n.name)
+    return shape_like
+
+
+def _graph_joins_branches(graph_module: fx.GraphModule,
+                          const_names: set) -> bool:
+    """Does some node take the sets of two or more different nodes?
+
+    Only such a node (Add, Sub, Mul, Div, Concat, set-by-set MatMul) pairs
+    the predicate systems of two set lists; in a graph without one the
+    systems are never compared. Constants and tensor-shape values
+    (``x.size()``, ``x.shape`` and their items) do not count.
+    """
+    shape_like = _shape_value_names(graph_module)
+    for n in graph_module.graph.nodes:
+        if n.op in ('placeholder', 'get_attr', 'output') \
+                or n.name in const_names or n.name in shape_like:
+            continue
+        sources = {d.name for d in n.all_input_nodes
+                   if d.op != 'get_attr' and d.name not in const_names
+                   and d.name not in shape_like}
+        if len(sources) > 1:
+            return True
+    return False
+
+
+def _is_empty_result(value: Any) -> bool:
+    """Is the stored value of a node an empty list of sets, or the outputs
+    of a node with several outputs, every one of them an empty list?"""
+    if isinstance(value, _SplitParts):
+        return all(part is not None and len(part) == 0 for part in value)
+    return isinstance(value, list) and len(value) == 0
+
+
+def _node_sets(value: Any) -> List:
+    """The sets a node value holds: a list of sets, or a list of set lists
+    (a multi-output op such as Split); nothing for any other value."""
+    if not isinstance(value, list):
+        return []
+    out = []
+    for v in value:
+        if isinstance(v, list):
+            out.extend(v)
+        elif v is not None:
+            out.append(v)
+    return out
+
+
+def _tag_new_predicates(node: fx.Node, node_values: Dict[str, List]) -> None:
+    """Give the predicate variables that ``node`` introduced an identity of
+    their own, in place in ``node_values``.
+
+    The ops that pair two set lists (same_predicate_system of the join helpers,
+    :func:`_lineage_groups`) read identical predicate systems as the same
+    variables. That holds for variables that come from the same node, but
+    two nodes can append variables with identical rows and bounds for
+    different functions: a box-only variable (Sin and Cos over a range
+    holding an extremum both give ``z in [-1, 1]``; an odd Pow across 0; a
+    ReLU neuron kept whole within the LP pad of 0), or rows
+    that do not pin the function (Round(x) and Floor(x + 0.5) both give
+    ``z - x in [-1/2, 1/2]``). Sharing them made Sin(X) - Cos(X) a single
+    point, a false UNSAT.
+
+    A star of the node's output keeps its input's variables when its
+    variable count and predicate box equal those of an input star (an
+    affine map, an exact split's added rows, a pass-through). Every other
+    star (the node appended variables, joined two systems, or rebuilt the
+    star) gets one more variable, unused, with the box ``[0, t]`` for a tag
+    ``t`` unique to this node (:func:`n2v.sets.star.fresh_predicate_tag`).
+    The set is unchanged. The stars of one node share the tag, and the stars
+    derived from them keep it in their system prefix, so they still pair
+    with each other; stars of two different nodes never do. A node whose
+    output only feeds the graph output is left as it is.
+    """
+    out = node_values.get(node.name)
+    if out is None or node.op == 'placeholder' or not node.users \
+            or all(u.op == 'output' for u in node.users):
+        return
+
+    def _key(s):
+        return (int(s.num_generators),) + tuple(
+            None if p is None
+            else np.asarray(p, dtype=np.float64).tobytes()
+            for p in (s.predicate_lb, s.predicate_ub))
+
+    kept = {_key(s)
+            for d in node.all_input_nodes
+            for s in _node_sets(node_values.get(d.name))
+            if isinstance(s, (Star, ImageStar))}
+
+    def _is_new(s):
+        return isinstance(s, (Star, ImageStar)) and _key(s) not in kept
+
+    if not any(_is_new(s) for s in _node_sets(out)):
+        return
+    tag = fresh_predicate_tag()
+
+    def _tagged(s):
+        return _with_tag_variable(s, tag) if _is_new(s) else s
+
+    tagged = [[_tagged(x) for x in v] if isinstance(v, list) else _tagged(v)
+              for v in out]
+    node_values[node.name] = _SplitParts(tagged) if isinstance(out, _SplitParts) else tagged
+
+
+def _with_tag_variable(s: Union[Star, ImageStar], tag: float):
+    """``s`` with one more predicate variable, last, that no basis vector
+    uses, bounded to ``[0, tag]``: the same set, over a system that holds
+    ``tag``. The bounds go in the predicate box, and also in two rows when
+    ``s`` has no complete predicate box.
+    """
+    n = int(s.num_generators)
+    V = np.concatenate([s.V, np.zeros(s.V.shape[:-1] + (1,))], axis=-1)
+    C = np.asarray(s.C, dtype=np.float64)
+    if C.ndim != 2 or C.shape[1] != n:
+        C = C.reshape(-1, n) if C.size else np.zeros((0, n))
+    d = np.asarray(s.d, dtype=np.float64).reshape(-1, 1)
+    C = np.hstack([C, np.zeros((C.shape[0], 1))])
+    plb, pub = s.predicate_lb, s.predicate_ub
+    if plb is None or pub is None:
+        rows = np.zeros((2, n + 1))
+        rows[0, n], rows[1, n] = -1.0, 1.0
+        C = np.vstack([C, rows])
+        d = np.vstack([d, [[0.0], [tag]]])
+    if plb is not None:
+        plb = np.vstack([np.asarray(plb, dtype=np.float64).reshape(-1, 1),
+                         [[0.0]]])
+    if pub is not None:
+        pub = np.vstack([np.asarray(pub, dtype=np.float64).reshape(-1, 1),
+                         [[tag]]])
+    if isinstance(s, ImageStar):
+        out = ImageStar(V, C, d, plb, pub)
+    else:
+        out = Star(V, C, d, plb, pub)
+    out.state_lb, out.state_ub = s.state_lb, s.state_ub
+    out.rounding_radius = s.rounding_radius.copy()
+    return out
+
+
+class _ShapeRecorder(fx.Interpreter):
+    """Runs a graph module and records the shape of every tensor-valued
+    node. Unlike torch.fx ShapeProp it neither prints a traceback when the
+    forward fails (failing candidate inputs are expected, see
+    :func:`_propagate_shapes`) nor writes into ``node.meta``."""
+
+    def __init__(self, module: fx.GraphModule):
+        super().__init__(module)
+        self.shapes: Dict[str, Tuple[int, ...]] = {}
+        self.last_node: Optional[fx.Node] = None
+
+    def run_node(self, n: fx.Node) -> Any:
+        self.last_node = n
+        result = super().run_node(n)
+        if isinstance(result, torch.Tensor):
+            self.shapes[n.name] = tuple(int(x) for x in result.shape)
+        return result
+
+
+def _declared_input_shape(declared: Tuple, input_set, input_shape) -> Tuple[int, ...]:
+    """The shape of the tensor an input set stands for on a model loaded
+    from ONNX: the shape the file declares. An open axis (None) takes the
+    caller's ``input_shape`` when that is given and 1 otherwise.
+    ``input_shape`` may leave out a first axis that is open or 1.
+
+    Raises:
+        ValueError: ``input_shape`` does not fit the declared shape, or the
+            set does not have as many entries as the shape.
+    """
+    def filled(given, wanted):
+        """`given` with each entry that is not positive (an axis the caller
+        leaves open) taken from `wanted`; None when the two do not fit."""
+        if len(given) != len(wanted):
+            return None
+        shape = tuple((w or 1) if g <= 0 else g for g, w in zip(given, wanted))
+        return shape if all(w is None or w == s for s, w in zip(shape, wanted)) else None
+
+    if input_shape is None:
+        shape = tuple(1 if d is None else d for d in declared)
+    else:
+        given = tuple(int(d) for d in input_shape)
+        shape = filled(given, declared)
+        if shape is None and declared and declared[0] in (None, 1):
+            rest = filled(given, declared[1:])
+            shape = None if rest is None else (1, *rest)
+        if shape is None:
+            raise ValueError(
+                f"input_shape={given} does not fit the input {tuple(declared)} that the ONNX "
+                f"file declares")
+    entries = entry_count(input_set)
+    if entries != int(np.prod(shape)):
+        raise ValueError(
+            f"the input set has {entries} entries and the input {shape} of the ONNX file has "
+            f"{int(np.prod(shape))}"
+            + ("" if input_shape is not None or None not in declared
+               else "; give input_shape for the open axes"))
+    return shape
+
+
 def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
                       input_shape=None) -> Dict[str, Tuple[int, ...]]:
-    """Annotate fx nodes with tensor shapes via torch.fx ShapeProp.
+    """Tensor shape of every fx node, from one forward on a dummy input.
 
-    Runs the model's REAL forward on a dummy input — a wrong dummy shape
-    crashes the propagation and we return {} (consumers then raise when
-    they need a shape). ``input_shape`` is the batch-stripped model input
-    shape (threaded from the runner); heuristic fallback otherwise.
+    Runs the model's REAL forward on a dummy input. A model loaded from ONNX
+    states its input shape (meta['onnx_input_shape']), which is the dummy's
+    shape. For any other model ``input_shape`` is the batch-stripped model
+    input shape. Without either the shape of the dummy is a guess from the
+    input set, and when the forward raises on every guess the result is {}
+    (consumers then raise when they need a shape).
+
+    Raises:
+        ValueError: An ``input_shape`` with another number of entries than
+            the input set; on a model loaded from ONNX, an ``input_shape``
+            or an input set that does not fit the input the file declares.
+        UnsupportedError: The shape of the input is stated, by the ONNX file
+            or by ``input_shape``, and the forward raises on that tensor.
     """
+    declared = getattr(graph_module, 'meta', {}).get('onnx_input_shape')
+    declared_shape = (None if declared is None
+                      else _declared_input_shape(declared, input_sets[0], input_shape))
+    if declared is None and input_shape is not None:
+        given = tuple(int(d) for d in input_shape)
+        if all(d > 0 for d in given) and int(np.prod(given)) != entry_count(input_sets[0]):
+            raise ValueError(
+                f"input_shape={given} has {int(np.prod(given))} entries and the input set has "
+                f"{entry_count(input_sets[0])}")
+    failure = None
     try:
-        from torch.fx.passes.shape_prop import ShapeProp
         # Candidate dummy shapes, tried in order. The batch-prefixed form is
         # tried first (the common case: ``input_shape`` is batch-stripped, so
         # the model wants the batch back). A rank-1-native model — e.g. one
         # packing a flattened image plus spec params into a single vector and
         # slicing axis 0 to split them — has NO batch dim, so the prefixed
         # forward crashes; the un-prefixed candidate is the correct fallback.
-        if input_shape is not None:
+        if declared_shape is not None:
+            candidates = [declared_shape]
+        elif input_shape is not None:
             stripped = tuple(int(d) for d in input_shape)
             candidates = [(1, *stripped), stripped]
         else:
             s0 = input_sets[0]
-            if isinstance(s0, ImageStar):
+            if isinstance(s0, (ImageStar, ImageZono)):
                 candidates = [(1, s0.num_channels, s0.height, s0.width)]
             else:
                 candidates = [(1, int(s0.dim)), (int(s0.dim),)]
-        for dummy_shape in candidates:
+        # The dummy must match the model's floating dtype (a float64 ONNX
+        # model rejects a float32 input).
+        dtype = next((t.dtype for t in itertools.chain(
+            graph_module.parameters(), graph_module.buffers())
+            if t.is_floating_point()), torch.float32)
+        dtypes = [dtype] if dtype == torch.float32 else [dtype, torch.float32]
+        # The forward runs on a copy: some converted modules write what
+        # they resolve at a call into themselves, and the caller's model
+        # must come back as it was given.
+        scratch = copy.deepcopy(graph_module)
+        for dtype, dummy_shape in itertools.product(dtypes, candidates):
+            dummy = torch.zeros(dummy_shape, dtype=dtype)
+            recorder = _ShapeRecorder(scratch)
             try:
-                # match the model's precision, or a float64 model fails here
-                dtype = next((p.dtype for p in graph_module.parameters()
-                              if p.is_floating_point()), None)
-                ShapeProp(graph_module).propagate(
-                    torch.zeros(dummy_shape, dtype=dtype))
-            except Exception:  # noqa: BLE001 — try the next candidate shape
+                with torch.no_grad():
+                    recorder.run(dummy)
+            except Exception as exc:  # noqa: BLE001 — try the next candidate shape
+                if failure is None:
+                    failure = (recorder.last_node, exc)
                 continue
-            shapes = {}
-            for n in graph_module.graph.nodes:
-                tm = n.meta.get('tensor_meta')
-                if tm is not None and hasattr(tm, 'shape'):
-                    shapes[n.name] = tuple(int(x) for x in tm.shape)
-            return shapes
-        return {}
+            return recorder.shapes
     except Exception:  # noqa: BLE001 — absence is handled loudly downstream
         return {}
-
-
-def _handle_onnx_reduce_flat(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]],
-) -> Optional[List]:
-    """
-    Exact shape-aware ReduceSum/ReduceMean on flat sets.
-
-    Summation over axes is the affine map A with A[j, i] = 1 exactly
-    when flat input position i collapses onto flat output position j
-    (mean divides by the reduced count). keepdims only changes shape
-    metadata, not the flat element order, so the same map serves both.
-
-    Returns None (fall through to the dispatcher) for ImageStar/
-    ImageZono inputs, missing shape metadata, or non-affine reduce ops.
-    """
-    first_arg = node.args[0] if node.args else None
-    if not (hasattr(first_arg, 'name') and first_arg.name in node_values):
-        return None
-    input_sets = node_values[first_arg.name]
-    if not input_sets or not isinstance(input_sets[0], (Star, Zono, Box)):
-        return None
-    in_shape = (node_shapes or {}).get(first_arg.name)
-    if in_shape is None or len(in_shape) == 0:
-        return None
-
-    if isinstance(module, OnnxReduceSumStaticAxes):
-        op = 'ReduceSum'
-        axes = module._axes
-        if (axes is None or len(axes) == 0) \
-                and getattr(module, '_noop_with_empty_axes', 0):
-            return list(input_sets)
-    elif isinstance(module, OnnxReduceStaticAxes):
-        op = module.operation_type
-        axes = module.axes
-    else:
-        return None
-    if op not in ('ReduceSum', 'ReduceMean'):
-        return None
-
-    rank = len(in_shape)
-    if axes is None or len(axes) == 0:
-        axes = list(range(rank))
-    axes = sorted({int(a) % rank for a in axes})
-    size = int(np.prod(in_shape))
-    if size != input_sets[0].dim:
-        raise ValueError(
-            f"shape metadata for {first_arg.name!r} says {tuple(in_shape)} "
-            f"({size} elements) but the set has dim {input_sets[0].dim} — "
-            f"an upstream op mis-sized its output")
-
-    kept_shape = tuple(1 if i in axes else s for i, s in enumerate(in_shape))
-    coords = list(np.indices(in_shape))
-    for ax in axes:
-        coords[ax] = np.zeros_like(coords[ax])
-    out_pos = np.ravel_multi_index(coords, kept_shape).flatten()
-    out_size = int(np.prod(kept_shape))
-    A = np.zeros((out_size, size), dtype=np.float64)
-    A[out_pos, np.arange(size)] = 1.0
-    if op == 'ReduceMean':
-        A /= float(np.prod([in_shape[i] for i in axes]))
-    return [s.affine_map(A) for s in input_sets]
-
-
-def _select_rows(input_sets: List, rows: np.ndarray, expected_size: int) -> List:
-    """Apply an exact row selection (from an index-tensor mapping) to a
-    list of sets. Cross-checks the mapped size against each set's actual
-    dimension — a mismatch means the shape metadata is wrong for this
-    set, and we raise rather than silently mis-select."""
-    output = []
-    for s in input_sets:
-        if isinstance(s, ImageStar):
-            s = _reshape_imagestar(s, (s.height * s.width * s.num_channels,))
-        if isinstance(s, ImageZono):
-            s = _reshape_imagezono(s, (s.height * s.width * s.num_channels,))
-        dim = s.dim
-        if dim != expected_size:
-            raise ValueError(
-                f"shape metadata says {expected_size} elements but the set "
-                f"has dim {dim} — refusing to apply index selection"
-            )
-        if isinstance(s, Star):
-            output.append(Star(s.V[rows, :], s.C, s.d,
-                               s.predicate_lb, s.predicate_ub))
-        elif isinstance(s, Zono):
-            output.append(Zono(s.c[rows, :], s.V[rows, :]))
-        elif isinstance(s, Box):
-            output.append(Box(s.lb[rows, :], s.ub[rows, :]))
-        else:
-            raise NotImplementedError(
-                f"index selection not supported for {type(s).__name__}")
-    return output
-
-
-def _handle_onnx_gather(module, node, node_values, graph_module,
-                        node_shapes) -> Optional[List]:
-    """ONNX Gather with CONSTANT indices = exact row selection."""
-    if len(node.args) != 2:
-        return None
-    data_node, idx_node = node.args
-    if not (hasattr(data_node, 'name') and data_node.name in node_values):
-        return None
-    try:
-        indices = _get_parameter(graph_module, idx_node).numpy().astype(np.int64)
-    except Exception:  # noqa: BLE001
-        raise NotImplementedError(
-            "Gather with non-constant indices is not supported")
-    in_shape = node_shapes.get(data_node.name)
-    if in_shape is None:
-        raise NotImplementedError(
-            "Gather requires tensor-shape tracking (ShapeProp could not "
-            "annotate this model)")
-    axis = int(getattr(module, '_axis', 0)) % len(in_shape)
-    size = int(np.prod(in_shape))
-    rows = np.take(np.arange(size).reshape(in_shape), indices,
-                   axis=axis).flatten()
-    return _select_rows(node_values[data_node.name], rows, size)
-
-
-def _handle_onnx_transpose_flat(module, node, node_values,
-                                node_shapes) -> Optional[List]:
-    """Shape-aware transpose for FLAT sets (ImageStar/ImageZono are
-    handled exactly in the dispatcher): with the tensor shape known, an
-    axis permutation is an exact row permutation."""
-    data_node = node.args[0]
-    if not (hasattr(data_node, 'name') and data_node.name in node_values):
-        return None
-    input_sets = node_values[data_node.name]
-    if input_sets and isinstance(input_sets[0], (ImageStar, ImageZono)):
-        return None  # dispatcher path is exact for these
-    in_shape = node_shapes.get(data_node.name)
-    if in_shape is None:
-        return None  # dispatcher's loud guards take over
-    perm = module.perm
-    if perm is None:
-        perm = list(range(len(in_shape)))[::-1]
-    perm = [int(p) for p in perm]
-    size = int(np.prod(in_shape))
-    rows = np.transpose(np.arange(size).reshape(in_shape), perm).flatten()
-    return _select_rows(input_sets, rows, size)
+    if failure is not None and (declared_shape is not None or input_shape is not None):
+        node, exc = failure
+        shapes = " or ".join(str(tuple(shape)) for shape in candidates)
+        first = str(exc).partition("\n")[0]
+        raise UnsupportedError(
+            f"torch cannot run the model on an input of shape {shapes}. "
+            f"Node {node.name!r} raises {type(exc).__name__}: {first}") from exc
+    return {}
 
 
 def _get_parameter(graph_module: fx.GraphModule, node: Any) -> torch.Tensor:
@@ -1012,39 +1658,224 @@ def _get_parameter(graph_module: fx.GraphModule, node: Any) -> torch.Tensor:
     return _const_eval(graph_module, node, {})
 
 
-def _add_resize_scale_kwargs(graph_module: fx.GraphModule, node: Any,
-                             layer_kwargs: dict) -> None:
-    """Resolve an OnnxResize node's scales/sizes constants from the graph
-    and stash them in ``layer_kwargs`` as ``resize_scales`` / ``resize_sizes``
-    for the upsample reach op.
+def _refuse_reads_after_inplace(graph_module: fx.GraphModule) -> None:
+    """Refuse a graph in which a tensor is read after an in-place call
+    changed it.
 
-    onnx2torch's OnnxResize takes (x, roi, scales[, sizes]) as forward
-    inputs, so the factors live in node.args, not the module. Resolving
-    them here lets the reach use the model's real scale factors instead of
-    probing the bare module (which cannot recover them). Empty/absent
-    inputs are skipped; anything non-constant is left for the op to error on.
+    An in-place call (a module or a function with inplace=True, a tensor
+    method whose name ends in one underscore) writes its result into its
+    input, so a later node that reads that input sees the result. The walk
+    keeps one set per node and would hand the later reader the set from
+    before the call: the set of another network.
+
+    Raises:
+        NotImplementedError: The first such call, with its later readers.
     """
-    def _maybe_const(arg):
-        if arg is None or not hasattr(arg, 'op'):
-            return None
+    order = {node: k for k, node in enumerate(graph_module.graph.nodes)}
+    modules = dict(graph_module.named_modules())
+    for node in graph_module.graph.nodes:
+        if node.op == 'call_module':
+            inplace = getattr(modules.get(node.target), 'inplace', False) is True
+        elif node.op == 'call_function':
+            inplace = node.kwargs.get('inplace', False) is True
+        else:
+            inplace = (node.op == 'call_method' and node.target.endswith('_')
+                       and not node.target.endswith('__'))
+        source = node.args[0] if node.args else None
+        if not inplace or not isinstance(source, fx.Node):
+            continue
+        later = [user.name for user in source.users if order[user] > order[node]]
+        if later:
+            raise NotImplementedError(
+                f"graph node {node.name!r} changes its input {source.name!r} in place, and "
+                f"{', '.join(repr(name) for name in later)} read{'s' if len(later) == 1 else ''} "
+                f"that input afterwards; reachability follows one value per node, so make the "
+                f"call out of place (inplace=False)")
+
+
+# The arguments of a module call behind its first that the rules of a layer
+# word read, or that the forward of the module takes without a change of the
+# function the rule models (the region of interest of a Resize that does not
+# crop, the axes of a Squeeze of a flat set, the ratio of a Dropout in
+# evaluation mode). A call with any other argument is refused, so that no
+# argument is dropped on the way to a rule.
+_CALL_ARGUMENTS = {
+    'ConvTranspose2d': ('output_size',),
+    'Upsample': ('roi', 'scales', 'sizes'),
+    'Pad': ('pads', 'constant_value'),
+    'Squeeze': ('axes',),
+    'Unsqueeze': ('axes',),
+    'Dropout': ('ratio', 'training_mode'),
+    'Reshape': ('shape',),
+    'Slice': ('starts', 'ends', 'axes', 'steps'),
+    'Gather': ('indices',),
+    'Split': ('split',),
+}
+
+
+def _bound_call(node: fx.Node, module: nn.Module) -> Dict[str, Any]:
+    """The arguments of a module call by the names of the parameters of the
+    module's forward, in their order. A parameter the call leaves out is
+    absent.
+
+    Raises:
+        NotImplementedError: The call does not fit the forward.
+    """
+    try:
+        return dict(inspect.signature(module.forward).bind(*node.args, **node.kwargs).arguments)
+    except TypeError as exc:
+        raise NotImplementedError(
+            f"graph node {node.name!r} calls {type(module).__name__} with arguments that its "
+            f"forward does not take: {exc}") from exc
+
+
+def _holds_node(value: Any) -> bool:
+    """Whether a call argument is a node of the graph or a tuple or list that holds one."""
+    if isinstance(value, fx.Node):
+        return True
+    return isinstance(value, (tuple, list)) and any(_holds_node(item) for item in value)
+
+
+def _call_arguments(graph_module: fx.GraphModule, node: fx.Node, module: nn.Module, call: Dict[str, Any],
+                    node_values: Dict[str, List]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """What a module call carries behind its first argument, for the rule of
+    the layer: the constants of the graph, folded, and the plain values, each
+    by the name of its parameter in the forward of the module.
+
+    An argument that is None and a constant with no entries are left out,
+    which is how an ONNX node omits an input. A constant with one axis is a
+    list of its entries, a constant with none is a number, and any other is
+    an array.
+
+    Args:
+        call: The call as `_bound_call` returns it.
+
+    Returns:
+        The constants and the plain values. Both are empty for a module that
+        has no layer word, which the table refuses by its name.
+
+    Raises:
+        NotImplementedError: A further argument is a set, or is computed from
+            the input and is no constant of the graph; the rules of the layer
+            read no argument of that name.
+    """
+    word = layer_word(module)
+    constants: Dict[str, Any] = {}
+    arguments: Dict[str, Any] = {}
+    if word is None:
+        return constants, arguments
+    what = f"graph node {node.name!r} ({type(module).__name__})"
+    for name, value in list(call.items())[1:]:
+        if value is None:
+            continue
+        if not _holds_node(value):
+            arguments[name] = value
+            continue
+        if isinstance(value, fx.Node) and isinstance(node_values.get(value.name), list):
+            raise NotImplementedError(
+                f"{what} reads the set of {value.name!r} as its argument {name!r}; the rules of "
+                f"this layer take one set")
+        try:
+            tensor = _get_parameter(graph_module, value)
+        except Exception as exc:  # noqa: BLE001 - every failure to fold is the same refusal
+            raise NotImplementedError(
+                f"{what} is called with {name}={value!r}, which is no constant of the graph") from exc
+        if not isinstance(tensor, torch.Tensor):
+            raise NotImplementedError(
+                f"{what} is called with {name}={value!r}, which is no single constant of the graph")
+        if tensor.numel() == 0:
+            continue
+        array = tensor.numpy()
+        constants[name] = array.tolist() if array.ndim <= 1 else array
+    unread = [name for name in (*constants, *arguments) if name not in _CALL_ARGUMENTS.get(word, ())]
+    if unread:
+        raise NotImplementedError(
+            f"{what} is called with {', '.join(unread)}, which the rules of this layer do not read")
+    return constants, arguments
+
+
+def _node_operands(graph_module: fx.GraphModule, node: fx.Node, module: nn.Module,
+                   node_values: Dict[str, List],
+                   node_shapes: Dict[str, Tuple[int, ...]]) -> Tuple[List, Tuple, int, Tuple]:
+    """
+    What a node of several operands reads, for the rule of its layer.
+
+    Every argument of the call is an operand: the sets of an earlier node, or
+    a constant of the graph, folded to an array. The pieces of two or more
+    set operands are paired (_pair_set_lists), so piece k of each list
+    belongs to piece k of the others.
+
+    Returns:
+        The sets of the first set operand. The other operands in the order
+        of the node. The place of the sets among the operands. The tracked
+        shape of the sets' tensor and then of each other operand, or nothing
+        where the shape of a set operand is not tracked.
+
+    Raises:
+        NotImplementedError: A keyword argument; an operand that has no sets
+            and does not fold to a constant; no operand with sets.
+    """
+    what = f"graph node {node.name!r} ({type(module).__name__})"
+    if node.kwargs:
+        raise NotImplementedError(f"{what} is called with the keywords {', '.join(node.kwargs)}")
+    operands, shapes = [], []
+    for arg in node.args:
+        if isinstance(arg, fx.Node) and arg.name in node_values:
+            operands.append(node_values[arg.name])
+            shapes.append(node_shapes.get(arg.name))
+            continue
         try:
             tensor = _get_parameter(graph_module, arg)
-        except Exception:  # noqa: BLE001 — non-constant: let the op handle it
-            return None
-        return tensor if tensor.numel() > 0 else None
+        except Exception as exc:  # noqa: BLE001 - every failure to fold is the same refusal
+            raise NotImplementedError(
+                f"{what}: its operand {getattr(arg, 'name', arg)!r} has no reachable sets and "
+                f"could not be folded to a constant") from exc
+        if not isinstance(tensor, torch.Tensor):
+            raise NotImplementedError(
+                f"{what}: its operand {getattr(arg, 'name', arg)!r} is no single constant of the graph")
+        operands.append(tensor.numpy())
+        shapes.append(tuple(operands[-1].shape))
+    places = [place for place, operand in enumerate(operands) if isinstance(operand, list)]
+    if not places:
+        raise NotImplementedError(f"{what} has no operand with reachable sets")
+    if len(places) > 1:
+        pairs = _pair_set_lists([operands[place] for place in places])
+        for column, place in enumerate(places):
+            operands[place] = [pair[column] for pair in pairs]
+    sets = operands.pop(places[0])
+    shapes.insert(0, shapes.pop(places[0]))
+    tracked = all(shape is not None for shape in shapes)
+    return sets, tuple(operands), places[0], (tuple(shapes) if tracked else ())
 
-    args = node.args
-    if len(args) > 2:
-        scales = _maybe_const(args[2])
-        if scales is not None:
-            layer_kwargs['resize_scales'] = scales.flatten().tolist()
-    if len(args) > 3:
-        sizes = _maybe_const(args[3])
-        if sizes is not None:
-            layer_kwargs['resize_sizes'] = [int(v) for v in sizes.flatten().tolist()]
+
+def _layer_call_inputs(layer_kwargs: dict, shapes: Tuple = (),
+                       constants: Optional[Dict[str, Any]] = None,
+                       arguments: Optional[Dict[str, Any]] = None, *,
+                       operands: Tuple = (), position: int = 0,
+                       feeds_image: bool = False,
+                       bounds: Optional[Tuple] = None) -> Tuple[NodeInputs, RuleOptions]:
+    """The node inputs and the rule options of a reach_layer call. The
+    floating type of the network comes from the keywords of the walk; the
+    operands, the tracked shapes, the constants, the plain arguments of the
+    call and the bounds of the bounds pass are given where the node has
+    them. The options of the run go to the rules."""
+    node = NodeInputs(operands=operands, position=position,
+                      constants=constants or {}, arguments=arguments or {},
+                      bounds=bounds,
+                      shapes=tuple(tuple(int(v) for v in shape) for shape in shapes),
+                      feeds_image=feeds_image,
+                      dtype=layer_kwargs.get('network_dtype'))
+    options = RuleOptions(**{name: layer_kwargs[name] for name in (
+        'lp_solver', 'parallel', 'n_workers', 'relax_factor', 'relax_method', 'solver', 'verbose',
+        'kan_split', 'kan_max_stars', 'kan_tighten',
+    ) if name in layer_kwargs})
+    return node, options
 
 
 def _const_eval(graph_module: fx.GraphModule, node: Any, memo: dict) -> torch.Tensor:
+    """Value of a constant node, folded with torch (see _get_parameter). The
+    node of a multi-output op (e.g. Split) evaluates to a tuple of tensors,
+    which its getitem consumers index."""
     if not hasattr(node, 'op'):
         return torch.tensor(node)  # literal arg
     if node.name in memo:
@@ -1061,65 +1892,37 @@ def _const_eval(graph_module: fx.GraphModule, node: Any, memo: dict) -> torch.Te
         elif module is not None:
             args = [_const_eval(graph_module, a, memo) for a in node.args]
             with torch.no_grad():
-                result = module(*args).detach().cpu()
+                result = module(*args)
+            # A multi-output module (e.g. Split) returns a tuple of tensors,
+            # which its getitem consumers index; keep it as a tuple.
+            result = (_detach_outputs(result)
+                      if isinstance(result, (tuple, list))
+                      else result.detach().cpu())
         else:
             raise ValueError(f"not a constant subgraph: {node.name}")
     elif node.op == 'call_function':
         args = [_const_eval(graph_module, a, memo) for a in node.args]
         with torch.no_grad():
             result = node.target(*args, **node.kwargs)
-        result = result.detach().cpu() if isinstance(result, torch.Tensor) \
-            else torch.tensor(result)
+        if isinstance(result, torch.Tensor):
+            result = result.detach().cpu()
+        elif (isinstance(result, (tuple, list)) and result
+                and all(isinstance(r, torch.Tensor) for r in result)):
+            result = _detach_outputs(result)  # e.g. torch.split
+        else:
+            result = torch.tensor(result)
     else:
         raise ValueError(f"not a constant node: {node.name} ({node.op})")
     memo[node.name] = result
     return result
 
 
-def _handle_reshape(input_sets: List, target_shape: tuple,
-                    force_flat: bool = False) -> List:
-    """
-    Reshape sets to a new shape.
-
-    Handles ONNX Reshape operations by reordering the V matrix.
-    ONNX uses NCHW format; ImageStar stores HWC internally.
-
-    Args:
-        input_sets: List of input sets
-        target_shape: Target shape tuple from ONNX (includes batch dim)
-        force_flat: keep an already-flat set flat even for a 3-D target
-            (non-image reshape, e.g. the transformer head-split). The caller
-            sets this when the reshape does not feed a spatial (conv/pool)
-            consumer; a reshape preserves ONNX row-major order, so staying
-            flat is exact and avoids the CHW->HWC image reinterpretation.
-
-    Returns:
-        List of reshaped sets
-    """
-    output_sets = []
-
-    # Strip batch dimension from target shape
-    if len(target_shape) >= 2:
-        spatial_shape = target_shape[1:]  # Remove batch dim
-    else:
-        spatial_shape = target_shape
-
-    for s in input_sets:
-        if isinstance(s, ImageStar):
-            output_sets.append(_reshape_imagestar(s, spatial_shape))
-        elif isinstance(s, ImageZono):
-            output_sets.append(_reshape_imagezono(s, spatial_shape))
-        elif isinstance(s, Star):
-            output_sets.append(_reshape_star(s, spatial_shape, force_flat))
-        elif isinstance(s, Zono):
-            output_sets.append(_reshape_zono(s, spatial_shape, force_flat))
-        elif isinstance(s, Box):
-            output_sets.append(_reshape_box(s, spatial_shape))
-        else:
-            # For Hexatope/Octatope, reshape is just reinterpretation
-            output_sets.append(s)
-
-    return output_sets
+def _detach_outputs(outputs) -> tuple:
+    """The outputs of a multi-output op on constants, detached and on the
+    CPU. The tuple is what _const_eval returns for the op's own node; a
+    caller that needs a tensor from it fails on the missing tensor methods
+    instead of reading the wrong value."""
+    return tuple(t.detach().cpu() for t in outputs)
 
 
 # Module types that consume a spatial (N, C, H, W) layout and therefore
@@ -1130,6 +1933,7 @@ _SPATIAL_CONSUMERS = frozenset({
     'MaxPool1d', 'MaxPool2d', 'MaxPool3d', 'OnnxMaxPool',
     'AvgPool1d', 'AvgPool2d', 'AvgPool3d', 'OnnxAveragePool',
     'AdaptiveAvgPool2d', 'OnnxGlobalAveragePool',
+    'OnnxGlobalAveragePoolWithKnownInputShape',
 })
 # Pass-through ops that preserve spatial layout and may sit between a reshape
 # and its spatial consumer (so the forward walk must look past them). Erring
@@ -1137,7 +1941,8 @@ _SPATIAL_CONSUMERS = frozenset({
 # raises loudly), so only well-understood layout-preserving ops are listed.
 _SPATIAL_PASSTHROUGH = frozenset({
     'ReLU', 'ReLU6', 'LeakyReLU', 'Sigmoid', 'Tanh', 'GELU', 'ELU',
-    'BatchNorm1d', 'BatchNorm2d', 'BatchNorm3d', 'Dropout', 'Identity',
+    'BatchNorm1d', 'BatchNorm2d', 'BatchNorm3d', 'Dropout', 'Dropout2d', 'Identity',
+    'ZeroPad2d', 'ConstantPad2d',
     'OnnxBinaryMathOperation', 'OnnxClip', 'OnnxPadStatic', 'OnnxPadDynamic',
     # Layout-permuting/reshaping ops that can sit between a reshape and a conv
     # (e.g. the common Reshape -> Transpose(to NCHW) -> Conv export); the walk
@@ -1181,2547 +1986,156 @@ def _reshape_feeds_spatial(node: Any, graph_module: fx.GraphModule) -> bool:
     return False
 
 
-def _resolve_shape(shape: Tuple[int, ...], total_size: int) -> Tuple[int, ...]:
-    """Resolve -1 in a shape tuple given total element count."""
-    if -1 not in shape:
-        return shape
-    known = 1
-    neg_idx = -1
-    for i, s in enumerate(shape):
-        if s == -1:
-            neg_idx = i
-        else:
-            known *= s
-    resolved = list(shape)
-    resolved[neg_idx] = total_size // known
-    return tuple(resolved)
+def _pair_set_lists(set_lists: List[List]) -> List[tuple]:
+    """Operand tuples for an element-wise op over set lists (one list per
+    operand, each a union of pieces).
 
+    Each input value lies in some piece of every operand's list, and the op
+    must see those pieces together. Index i of one list says nothing about
+    index i of another (a parallel reach returns pieces in completion
+    order), so:
 
-def _reshape_imagestar(star: 'ImageStar', spatial_shape: Tuple[int, ...]) -> Union['Star', 'ImageStar']:
+      * a list with one set is broadcast across the others;
+      * with several multi-piece lists, one of them is the reference. Each
+        reference piece is combined, in every other list, with the pieces
+        it descends from: those whose predicate system is identical to, or
+        a prefix of, its own (:func:`_lineage_groups`);
+      * a reference piece without such a match in a list is combined with
+        every piece of that list (the lists were split independently).
+        The per-tuple op joins differing predicate systems
+        block-diagonally, which is sound.
+
+    The reference is the list that gives the fewest tuples. An empty list
+    (an operand that reaches nothing) gives no tuples.
     """
-    Reshape ImageStar. ONNX target is in CHW format.
-
-    If result is flat (1D), return plain Star.
-    If result is spatial (3D like C,H,W), return ImageStar.
-    """
-    V = star.V  # (H, W, C, nVar+1)
-    h, w, c, n_cols = V.shape
-    total = h * w * c
-
-    resolved = _resolve_shape(spatial_shape, total)
-
-    # Transpose V from HWC to CHW for ONNX compatibility
-    V_chw = np.transpose(V, (2, 0, 1, 3))  # (C, H, W, nVar+1)
-    V_flat = V_chw.reshape(total, n_cols)   # (C*H*W, nVar+1)
-
-    if len(resolved) == 1 or (len(resolved) == 1 and resolved[0] == total):
-        # Flat output -> plain Star
-        return Star(V_flat, star.C, star.d, star.predicate_lb, star.predicate_ub)
-
-    if len(resolved) == 3:
-        # 3D output (C, H', W') -> ImageStar
-        c_out, h_out, w_out = resolved
-        V_chw_new = V_flat.reshape(c_out, h_out, w_out, n_cols)
-        V_hwc = np.transpose(V_chw_new, (1, 2, 0, 3))  # (H', W', C, nVar+1)
-        return ImageStar(
-            V_hwc, star.C, star.d, star.predicate_lb, star.predicate_ub,
-            h_out, w_out, c_out
-        )
-
-    # Default: flatten
-    return Star(V_flat, star.C, star.d, star.predicate_lb, star.predicate_ub)
-
-
-def _reshape_imagezono(zono: 'ImageZono', spatial_shape: Tuple[int, ...]) -> Union['Zono', 'ImageZono']:
-    """Reshape ImageZono. Returns plain Zono if flattened."""
-    h, w, c_ch = zono.height, zono.width, zono.num_channels
-    n_gen = zono.V.shape[1]
-    total = h * w * c_ch
-
-    resolved = _resolve_shape(spatial_shape, total)
-
-    # Reshape center and generators to image format, then CHW
-    c_img = zono.c.reshape(h, w, c_ch)
-    V_img = zono.V.reshape(h, w, c_ch, n_gen)
-
-    c_chw = np.transpose(c_img, (2, 0, 1))       # (C, H, W)
-    V_chw = np.transpose(V_img, (2, 0, 1, 3))     # (C, H, W, n_gen)
-
-    c_flat = c_chw.reshape(-1, 1)
-    V_flat = V_chw.reshape(-1, n_gen)
-
-    if len(resolved) == 3:
-        c_out, h_out, w_out = resolved
-        c_new = c_flat.reshape(c_out, h_out, w_out).transpose(1, 2, 0).reshape(-1, 1)
-        V_new = V_flat.reshape(c_out, h_out, w_out, n_gen).transpose(1, 2, 0, 3).reshape(-1, n_gen)
-        return ImageZono(c_new, V_new, h_out, w_out, c_out)
-
-    # Flat output
-    return Zono(c_flat, V_flat)
-
-
-def _reshape_star(star: 'Star', spatial_shape: Tuple[int, ...],
-                  force_flat: bool = False) -> Union['Star', 'ImageStar']:
-    """Reshape plain Star.
-
-    Flat-Star rows are in ONNX (CHW-flattened) order — the invariant
-    established by :func:`_reshape_imagestar`'s flatten branch. A 3-D
-    target ``(C, H, W)`` therefore produces an ImageStar by the exact
-    inverse permutation (CHW -> internal HWC storage). A reshape is a
-    bijection on tensor entries, so permuting V's rows is exact:
-    ``x = c + V·a`` implies ``reshape(x) = reshape(c) + reshape(V)·a``;
-    constraints are untouched.
-
-    1-D targets are the identity on a flat vector (no-op). 2-D targets
-    are reinterpretation-only and stay a validated no-op (no spatial
-    consumer exists for 2-D star layouts).
-
-    ``force_flat`` keeps the set flat even for a 3-D target. This is for
-    non-image reshapes such as the transformer head-split
-    ``(tokens, heads, dim_head)``, which must NOT be reinterpreted as a
-    ``(C, H, W)`` image (the CHW->HWC permutation would corrupt the layout
-    for the downstream attention matmuls). The caller sets it when the
-    reshape does not feed a spatial (conv/pool) consumer; a reshape preserves
-    ONNX row-major order, so staying flat is exact.
-    """
-    total = star.dim
-    resolved = _resolve_shape(spatial_shape, total)
-    product = 1
-    for s in resolved:
-        product *= s
-    if product != total:
-        raise ValueError(
-            f"Cannot reshape Star of dim {total} to shape {resolved}"
-        )
-
-    if len(resolved) == 3 and not force_flat:
-        c_out, h_out, w_out = resolved
-        n_cols = star.V.shape[1]
-        V_chw = star.V.reshape(c_out, h_out, w_out, n_cols)
-        V_hwc = np.transpose(V_chw, (1, 2, 0, 3))  # (H, W, C, nVar+1)
-        return ImageStar(
-            V_hwc, star.C, star.d, star.predicate_lb, star.predicate_ub,
-            h_out, w_out, c_out
-        )
-
-    return star
-
-
-def _chw_to_hwc_perm(c: int, h: int, w: int) -> np.ndarray:
-    """Row permutation taking CHW-flat ordering to HWC-flat ordering."""
-    return np.transpose(
-        np.arange(c * h * w).reshape(c, h, w), (1, 2, 0)).flatten()
-
-
-def _reshape_zono(zono: 'Zono', spatial_shape: Tuple[int, ...],
-                  force_flat: bool = False) -> Union['Zono', 'ImageZono']:
-    """Reshape plain Zono. Same convention and exactness argument as
-    :func:`_reshape_star`; ImageZono stores flat HWC-ordered arrays.
-    ``force_flat`` keeps a 3-D target flat (non-image reshape, e.g. the
-    transformer head-split)."""
-    total = zono.dim
-    resolved = _resolve_shape(spatial_shape, total)
-    product = 1
-    for s in resolved:
-        product *= s
-    if product != total:
-        raise ValueError(
-            f"Cannot reshape Zono of dim {total} to shape {resolved}"
-        )
-
-    if len(resolved) == 3 and not force_flat:
-        c_out, h_out, w_out = resolved
-        perm = _chw_to_hwc_perm(c_out, h_out, w_out)
-        return ImageZono(zono.c[perm, :], zono.V[perm, :],
-                         h_out, w_out, c_out)
-
-    return zono
-
-
-def _reshape_box(box: 'Box', spatial_shape: Tuple[int, ...]) -> 'Box':
-    """Reshape Box — already flat, validate dims."""
-    total = box.dim
-    resolved = _resolve_shape(spatial_shape, total)
-    product = 1
-    for s in resolved:
-        product *= s
-    if product != total:
-        raise ValueError(
-            f"Cannot reshape Box of dim {total} to shape {resolved}"
-        )
-    return box
-
-
-def _handle_onnx_binary_op(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    graph_module: fx.GraphModule,
-    set_type: Type,
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List]:
-    """Handle ONNX binary math operations (Add, Sub, etc.)."""
-    input_nodes = node.args
-    if len(input_nodes) != 2:
-        return None
-
-    first_input, second_input = input_nodes
-
-    # Case 1: Both inputs are computed sets (residual connection)
-    if (first_input.name in node_values and
-            hasattr(second_input, 'name') and second_input.name in node_values):
-        sets_a = node_values[first_input.name]
-        sets_b = node_values[second_input.name]
-
-        if not hasattr(module, 'math_op_function'):
-            return None
-        op_name = module.math_op_function.__name__
-
-        # ONNX broadcasting between two computed sets (e.g. (1,3,6) op
-        # (1,3,1)): expand each operand to the broadcast shape via exact
-        # row selection, then apply element-wise.
-        shape_a = (node_shapes or {}).get(getattr(first_input, 'name', None))
-        shape_b = (node_shapes or {}).get(getattr(second_input, 'name', None))
-        if shape_a is not None and shape_b is not None \
-                and tuple(shape_a) != tuple(shape_b):
-            out_shape = np.broadcast_shapes(tuple(shape_a), tuple(shape_b))
-
-            def _expand(sets_x, shape_x):
-                size = int(np.prod(shape_x))
-                if int(np.prod(out_shape)) == size \
-                        and sets_x and sets_x[0].dim == size:
-                    return sets_x  # same flat order, no expansion needed
-                rows = np.broadcast_to(
-                    np.arange(size).reshape(shape_x), out_shape).flatten()
-                return _select_rows(sets_x, rows, size)
-
-            sets_a = _expand(sets_a, shape_a)
-            sets_b = _expand(sets_b, shape_b)
-
-        if op_name == 'mul':
-            return _mul_sets(sets_a, sets_b)
-        elif op_name == '_onnx_div':
-            return _div_sets(sets_a, sets_b)
-
-        return _add_sets(sets_a, sets_b, op_name)
-
-    # Case 2: one input is a parameter (get_attr / OnnxConstant), the
-    # other a computed set. ONNX allows either order: Add(c, x) is
-    # Add(x, c); Sub(c, x) = -(x) + c; Mul(c, x) = Mul(x, c).
-    mirrored = False
-    if not (hasattr(first_input, 'name')
-            and first_input.name in node_values):
-        if (hasattr(second_input, 'name')
-                and second_input.name in node_values):
-            first_input, second_input = second_input, first_input
-            mirrored = True
-        else:
-            return None
-    try:
-        param_value = _get_parameter(
-            graph_module, second_input).numpy().astype(np.float64)
-    except Exception:  # noqa: BLE001
-        return None
-
-    if mirrored and hasattr(module, 'math_op_function'):
-        op = module.math_op_function.__name__
-        if 'sub' in op:
-            # param - x = (-x) + param
-            negated = _mul_sets_by_constant(
-                node_values[first_input.name], np.array(-1.0))
-            saved = node_values[first_input.name]
-            node_values[first_input.name] = negated
-            try:
-                # re-dispatch as (neg_x) ADD param
-                bias = param_value.flatten()
-
-                def _bcast(b, dim):
-                    if b.size != dim and dim % max(b.size, 1) == 0:
-                        return np.tile(b, dim // b.size)
-                    return b
-
-                out = []
-                for s in negated:
-                    if isinstance(s, ImageStar):
-                        h, w, ch = s.height, s.width, s.num_channels
-                        if bias.size == h * w * ch:
-                            bhwc = bias.reshape(ch, h, w).transpose(1, 2, 0)
-                        elif bias.size == ch:
-                            bhwc = np.broadcast_to(
-                                bias.reshape(1, 1, ch), (h, w, ch))
-                        else:
-                            bhwc = np.full((h, w, ch), bias.flatten()[0])
-                        V = s.V.copy()
-                        V[:, :, :, 0] = V[:, :, :, 0] + bhwc
-                        out.append(ImageStar(V, s.C, s.d, s.predicate_lb,
-                                             s.predicate_ub, h, w, ch))
-                    elif isinstance(s, Star):
-                        b = _bcast(bias, s.dim)
-                        V = s.V.copy()
-                        V[:, 0:1] = V[:, 0:1] + b.reshape(-1, 1)
-                        out.append(Star(V, s.C, s.d,
-                                        s.predicate_lb, s.predicate_ub))
-                    elif isinstance(s, ImageZono):
-                        h, w, ch = s.height, s.width, s.num_channels
-                        if bias.size == h * w * ch:
-                            bf = bias.reshape(ch, h, w).transpose(
-                                1, 2, 0).reshape(-1, 1)
-                        else:
-                            bf = _bcast(bias, s.c.size).reshape(-1, 1)
-                        out.append(ImageZono(s.c + bf, s.V, h, w, ch))
-                    elif isinstance(s, Zono):
-                        b = _bcast(bias, s.c.size).reshape(-1, 1)
-                        out.append(Zono(s.c + b, s.V))
-                    elif isinstance(s, Box):
-                        b = _bcast(bias, s.lb.size)
-                        out.append(Box(s.lb + b.reshape(s.lb.shape),
-                                       s.ub + b.reshape(s.ub.shape)))
-                    else:
-                        raise NotImplementedError(
-                            f"mirrored Sub not implemented for "
-                            f"{type(s).__name__}")
-                return out
-            finally:
-                node_values[first_input.name] = saved
-        if '_onnx_div' in op:
-            raise NotImplementedError(
-                "division BY a computed set is not supported")
-        # add / mul are commutative: fall through with swapped operands
-
-    # Get the sets from the first input
-    if first_input.name not in node_values:
-        return None
-
-    input_sets_op = node_values[first_input.name]
-
-    # ONNX broadcasting: a (M,) parameter applied to a (1, R, M) tensor
-    # repeats across leading dims. On the flat set this is a tile —
-    # exact via the recorded tensor shape, trailing-axis tile fallback.
-    set_dim = input_sets_op[0].dim if input_sets_op else param_value.size
-    if param_value.size != set_dim and not isinstance(
-            input_sets_op[0] if input_sets_op else None, (ImageStar, ImageZono)):
-        in_shape = (node_shapes or {}).get(
-            getattr(first_input, 'name', None))
-        if in_shape is not None and int(np.prod(in_shape)) != set_dim:
-            raise ValueError(
-                f"shape metadata for {first_input.name!r} says "
-                f"{tuple(in_shape)} but the set has dim {set_dim} — an "
-                f"upstream op mis-sized its output")
-        if in_shape is not None and param_value.size != 1:
-            out_shape = np.broadcast_shapes(in_shape, param_value.shape)
-            if int(np.prod(out_shape)) != set_dim:
-                # Dim-EXPANDING broadcast, e.g. (1,24,1)+(54,) -> (1,24,54):
-                # exact row expansion of the set by the broadcast map.
-                rows = np.broadcast_to(
-                    np.arange(set_dim).reshape(in_shape), out_shape
-                ).flatten()
-                input_sets_op = _select_rows(input_sets_op, rows,
-                                             set_dim)
-                set_dim = int(np.prod(out_shape))
-            param_value = np.broadcast_to(
-                param_value, out_shape).flatten().copy()
-        elif set_dim % max(param_value.size, 1) == 0:
-            param_value = np.tile(param_value.flatten(),
-                                  set_dim // param_value.size)
-
-    # Determine operation type
-    if not hasattr(module, 'math_op_function'):
-        return None
-
-    op_name = module.math_op_function.__name__
-
-    if op_name == 'mul':
-        return _mul_sets_by_constant(input_sets_op, param_value)
-    elif op_name == '_onnx_div':
-        return _mul_sets_by_constant(input_sets_op, 1.0 / param_value)
-    elif 'add' in op_name:
-        bias = param_value
-    elif 'sub' in op_name:
-        bias = -param_value
-    else:
-        raise NotImplementedError(
-            f"Binary operation {op_name} not supported for {set_type.__name__}"
-        )
-
-    # Apply translation based on set type
-    if set_type == Star:
-        # Optimized: directly modify center
-        output_sets = []
-        bias_reshaped = bias.reshape(-1, 1)
-        for s in input_sets_op:
-            new_V = s.V.copy()
-            new_V[:, 0:1] = new_V[:, 0:1] + bias_reshaped
-            output_set = Star(new_V, s.C, s.d, s.predicate_lb, s.predicate_ub)
-            output_sets.append(output_set)
-        return output_sets
-
-    elif set_type in (Hexatope, Octatope):
-        # Apply via dummy linear layer with identity + bias
-        linear_fn = linear_hexatope if set_type == Hexatope else linear_octatope
-
-        output_sets = []
-        bias_tensor = torch.tensor(bias, dtype=torch.float32).reshape(-1)
-
-        for s in input_sets_op:
-            dummy_linear = nn.Linear(s.dim, s.dim, bias=True)
-            dummy_linear.weight.data = torch.eye(s.dim)
-            dummy_linear.bias.data = bias_tensor
-            result = linear_fn(dummy_linear, [s])
-            output_sets.extend(result)
-
-        return output_sets
-
-    elif set_type in (Zono, ImageZono):
-        output_sets = []
-        bias_reshaped = bias.reshape(-1, 1)
-        for s in input_sets_op:
-            if isinstance(s, ImageZono):
-                h, w, c_ch = s.height, s.width, s.num_channels
-                if bias_reshaped.size == c_ch:
-                    bias_flat = np.tile(bias.flatten(), h * w).reshape(-1, 1)
-                else:
-                    bias_flat = bias_reshaped
-                new_c = s.c + bias_flat
-                out = ImageZono(new_c, s.V, h, w, c_ch)
-            else:
-                new_c = s.c + bias_reshaped
-                out = Zono(new_c, s.V)
-            output_sets.append(out)
-        return output_sets
-
-    elif set_type == Box:
-        output_sets = []
-        bias_reshaped = bias.reshape(-1, 1)
-        for s in input_sets_op:
-            out = Box(s.lb + bias_reshaped, s.ub + bias_reshaped)
-            output_sets.append(out)
-        return output_sets
-
-    elif set_type == ImageStar:
-        # set_type reflects the graph's INPUT set; mid-graph sets can
-        # be flat Stars (e.g. after a flatten), so dispatch per element.
-        output_sets = []
-        b = np.asarray(bias, dtype=np.float64).flatten()
-        for s in input_sets_op:
-            if isinstance(s, ImageStar):
-                # Translation moves the center plane of the 4-D V.
-                h, w, c_ch = s.height, s.width, s.num_channels
-                if b.size == 1:
-                    bias_hwc = np.full((h, w, c_ch), b[0])
-                elif b.size == h * w * c_ch:
-                    # ONNX constant is (C, H, W) flat; permute to HWC
-                    bias_hwc = b.reshape(c_ch, h, w).transpose(1, 2, 0)
-                elif b.size == c_ch:
-                    bias_hwc = np.broadcast_to(
-                        b.reshape(1, 1, c_ch), (h, w, c_ch))
-                else:
-                    raise NotImplementedError(
-                        f"ImageStar add/sub: constant of size {b.size} "
-                        f"does not broadcast against (C,H,W)="
-                        f"({c_ch},{h},{w})")
-                new_V = s.V.copy()
-                new_V[:, :, :, 0] = new_V[:, :, :, 0] + bias_hwc
-                output_sets.append(ImageStar(
-                    new_V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                    h, w, c_ch))
-            elif isinstance(s, Star):
-                if b.size not in (1, s.dim):
-                    raise NotImplementedError(
-                        f"add/sub: constant of size {b.size} does not "
-                        f"broadcast against flat Star of dim {s.dim}")
-                new_V = s.V.copy()
-                new_V[:, 0] = new_V[:, 0] + b
-                output_sets.append(Star(
-                    new_V, s.C, s.d, s.predicate_lb, s.predicate_ub))
-            else:
-                raise NotImplementedError(
-                    f"add/sub not supported for {type(s).__name__} in an "
-                    f"ImageStar graph")
-        return output_sets
-
-    else:
-        raise NotImplementedError(
-            f"ONNX binary operations not supported for {set_type.__name__}"
-        )
-
-
-def _handle_onnx_pow(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    graph_module: fx.GraphModule,
-    kwargs: Dict[str, Any],
-) -> Optional[List]:
-    """Handle Pow(x, c) with a constant scalar exponent.
-
-    The base (node.args[0]) is a computed set; the exponent
-    (node.args[1]) is a constant. Dispatches to pow_reach by the actual
-    set type. Raises (rather than silently skipping) on the unsupported
-    base**x form or a non-uniform / non-integer exponent.
-    """
-    from n2v.nn.layer_ops import pow_reach
-
-    base = node.args[0]
-    if not (hasattr(base, 'name') and base.name in node_values):
-        return None
-    sets = node_values[base.name]
-    if not sets:
-        return None
-
-    try:
-        exp_arr = _get_parameter(
-            graph_module, node.args[1]).numpy().astype(np.float64)
-    except Exception:  # noqa: BLE001
-        raise NotImplementedError(
-            "Pow with a non-constant exponent (base**x) is not supported")
-
-    uniq = np.unique(exp_arr)
-    if uniq.size != 1:
-        raise NotImplementedError(
-            f"Pow with a non-uniform exponent {uniq.tolist()} is not "
-            f"supported")
-    p = float(uniq[0])
-    if not p.is_integer() or p < 0:
-        raise NotImplementedError(
-            f"Pow exponent {p} not supported (only non-negative integers)")
-    p = int(p)
-
-    if p == 1:
-        return list(sets)
-    if p == 0:
-        out = []
-        for s in sets:
-            if isinstance(s, (Star, ImageStar)):
-                V = np.zeros_like(s.V)
-                if isinstance(s, ImageStar):
-                    V[:, :, :, 0] = 1.0
-                    out.append(ImageStar(V, s.C, s.d, s.predicate_lb,
-                                         s.predicate_ub, s.height,
-                                         s.width, s.num_channels))
-                else:
-                    V[:, 0] = 1.0
-                    out.append(Star(V, s.C, s.d, s.predicate_lb,
-                                    s.predicate_ub))
-            else:
-                raise NotImplementedError(
-                    "Pow with exponent 0 only supported for star sets")
-        return out
-
-    lp_solver = kwargs.get('lp_solver', 'default')
-    first = sets[0]
-    if isinstance(first, (Star, ImageStar)):
-        return pow_reach.pow_star(sets, p, lp_solver=lp_solver)
-    if isinstance(first, (Zono, ImageZono)):
-        return pow_reach.pow_zono(sets, p)
-    if isinstance(first, Box):
-        return pow_reach.pow_box(sets, p)
-    raise NotImplementedError(
-        f"Pow not supported for {type(first).__name__}")
-
-
-def _handle_bilinear_matmul(
-    left_node: Any,
-    right_node: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List]:
-    """Sound ``set @ set`` MatMul (the attention products ``Q@K^T`` and
-    ``A@V``) via the bilinear interval-matmul reach.
-
-    Both operands are computed sets, so the result is a sound
-    over-approximation, never the exact image. Standard batched-matmul
-    semantics apply (last two axes are the matrix dims, leading axes batch),
-    so the full ONNX tensor shapes are passed straight through. Returns
-    ``None`` if either operand is not a resolvable set.
-    """
-    if not (hasattr(left_node, 'name') and left_node.name in node_values
-            and hasattr(right_node, 'name')
-            and right_node.name in node_values):
-        return None
-    left_sets = node_values[left_node.name]
-    right_sets = node_values[right_node.name]
-    if not left_sets or not right_sets:
-        return None
-    left_shape = (node_shapes or {}).get(left_node.name)
-    right_shape = (node_shapes or {}).get(right_node.name)
-    if left_shape is None or right_shape is None:
-        raise NotImplementedError(
-            "set@set MatMul requires tensor-shape metadata (ShapeProp could "
-            f"not infer shapes for node {node.name!r})")
-    left_shape = tuple(int(s) for s in left_shape)
-    right_shape = tuple(int(s) for s in right_shape)
-    first = left_sets[0]
-    if isinstance(first, Star):
-        return bilinear_matmul_star(
-            left_sets, right_sets, left_shape, right_shape)
-    if isinstance(first, Zono):
-        return bilinear_matmul_zono(
-            left_sets, right_sets, left_shape, right_shape)
-    if isinstance(first, Box):
-        return bilinear_matmul_box(
-            left_sets, right_sets, left_shape, right_shape)
-    raise NotImplementedError(
-        f"set@set MatMul not supported for set type {type(first).__name__}")
-
-
-def _handle_onnx_matmul(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    graph_module: fx.GraphModule,
-    set_type: Type,
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List]:
-    """Handle ONNX MatMul operations."""
-    input_nodes = node.args
-    if len(input_nodes) != 2:
-        return None
-
-    first_input, second_input = input_nodes
-
-    # Weight may live in a get_attr parameter OR an OnnxConstant module —
-    # _get_parameter handles both. ONNX MatMul(A, B): the constant can be
-    # on EITHER side (x @ W, or W @ x).
-    param_side = None
-    try:
-        weight_matrix = _get_parameter(
-            graph_module, second_input).numpy().astype(np.float64)
-        param_side = 'right'
-    except Exception:  # noqa: BLE001
-        try:
-            weight_matrix = _get_parameter(
-                graph_module, first_input).numpy().astype(np.float64)
-            param_side = 'left'
-            first_input = second_input  # data node
-        except Exception:  # noqa: BLE001
-            # Neither operand is a constant: this is a set@set (bilinear)
-            # MatMul -- the attention products Q@K^T and A@V -- handled by the
-            # sound bilinear interval-matmul reach (a sound over-approximation,
-            # never the exact image).
-            return _handle_bilinear_matmul(
-                first_input, second_input, node, node_values, node_shapes)
-
-    # Get the sets from the data input
-    if not (hasattr(first_input, 'name')
-            and first_input.name in node_values):
-        return None
-
-    input_sets_op = node_values[first_input.name]
-
-    # ONNX MatMul with a 1-D operand contracts that axis (vector dot).
-    # Promote to 2-D — (K,) -> (K, 1) on the right, (K,) -> (1, K) on
-    # the left — and let the exact kron paths below handle batching.
-    # The flat result is unchanged: squeezing the contracted axis does
-    # not reorder the remaining elements.
-    while weight_matrix.ndim > 2 and weight_matrix.shape[0] == 1:
-        weight_matrix = weight_matrix[0]
-    if weight_matrix.ndim > 2:
-        raise NotImplementedError(
-            f"ONNX MatMul with {weight_matrix.ndim}-D weight of shape "
-            f"{weight_matrix.shape} not supported")
-    if weight_matrix.ndim == 1:
-        weight_matrix = (weight_matrix.reshape(1, -1)
-                         if param_side == 'left'
-                         else weight_matrix.reshape(-1, 1))
-
-    if param_side == 'left' and weight_matrix.ndim == 2:
-        # y = W (M,K) @ x (..., K, N): on the flat set this is
-        # kron(W, I_N); N == 1 reduces to plain W. Express it through the
-        # shared x @ W' path below via W' = (kron(W, I_N))^T.
-        in_shape = (node_shapes or {}).get(
-            getattr(first_input, 'name', None))
-        K = weight_matrix.shape[1]
-        # The running set's dim is the authoritative count of flat input
-        # variables. node_shapes is only a hint and can be inflated by
-        # broadcasting in shape inference — e.g. a 1-D `W @ x` model whose
-        # bias add broadcasts (M, 1) + (M,) -> (M, M), reporting M*M elements
-        # for an M-vector. Trust the set dim; fall back to in_shape / K only
-        # when no set is present.
-        if input_sets_op:
-            size = input_sets_op[0].dim
-        elif in_shape is not None:
-            size = int(np.prod(in_shape))
-        else:
-            size = K
-        if size % K != 0:
-            raise ValueError(
-                f"MatMul(W, x) shape mismatch: weight {weight_matrix.shape}"
-                f" vs data size {size}")
-        N = size // K
-        eff = np.kron(weight_matrix, np.eye(N)) if N > 1 else weight_matrix
-        weight_matrix = eff.T  # downstream applies x @ W (i.e. W.T @ x)
-        node_shapes = None  # batched-right expansion below must not re-fire
-
-    # Batched MatMul: data (1, R, K) @ W (K, M) applies W per row. On the
-    # flat set (dim R*K) this is the exact block-diagonal affine map
-    # kron(I_R, W^T). R == 1 reduces to the plain case.
-    in_shape = (node_shapes or {}).get(getattr(first_input, 'name', None))
-    set_dim = input_sets_op[0].dim if input_sets_op else None
-    if in_shape is not None and set_dim is not None \
-            and int(np.prod(in_shape)) != set_dim:
-        raise ValueError(
-            f"shape metadata for {first_input.name!r} says "
-            f"{tuple(in_shape)} ({int(np.prod(in_shape))} elements) but "
-            f"the set has dim {set_dim} — an upstream op mis-sized its "
-            f"output")
-    if in_shape is not None and weight_matrix.ndim == 2:
-        rows = int(np.prod(in_shape)) // int(weight_matrix.shape[0])
-        if rows * weight_matrix.shape[0] != int(np.prod(in_shape)):
-            raise ValueError(
-                f"MatMul shape mismatch: input {in_shape} vs weight "
-                f"{weight_matrix.shape}")
-        if rows > 1:
-            weight_matrix = np.kron(np.eye(rows), weight_matrix.T).T
-
-    # Dispatch on the ACTUAL set type at this node — set_type reflects
-    # the graph's input set, and mid-graph sets can be flat Stars after
-    # a flatten in an ImageStar graph.
-    first_set = input_sets_op[0] if input_sets_op else None
-    if isinstance(first_set, (ImageStar, ImageZono)):
-        raise NotImplementedError(
-            f"ONNX MatMul on spatial {type(first_set).__name__} not "
-            f"supported — flatten first")
-    if isinstance(first_set, Star):
-        set_type = Star
-    elif isinstance(first_set, Zono):
-        set_type = Zono
-    elif isinstance(first_set, Box):
-        set_type = Box
-
-    # Apply linear transformation: y = x @ W means y = W^T @ x (in column vector form)
-    if set_type == Star:
-        output_sets = []
-        for s in input_sets_op:
-            output_set = s.affine_map(weight_matrix.T)
-            output_sets.append(output_set)
-        return output_sets
-
-    elif set_type in (Hexatope, Octatope):
-        linear_fn = linear_hexatope if set_type == Hexatope else linear_octatope
-
-        output_sets = []
-        for s in input_sets_op:
-            dummy_linear = nn.Linear(s.dim, weight_matrix.shape[0], bias=False)
-            dummy_linear.weight.data = torch.tensor(weight_matrix.T, dtype=torch.float32)
-            result = linear_fn(dummy_linear, [s])
-            output_sets.extend(result)
-
-        return output_sets
-
-    elif set_type in (Zono, ImageZono):
-        output_sets = []
-        for s in input_sets_op:
-            output_set = s.affine_map(weight_matrix.T)
-            output_sets.append(output_set)
-        return output_sets
-
-    elif set_type == Box:
-        output_sets = []
-        for s in input_sets_op:
-            output_set = s.affine_map(weight_matrix.T)
-            output_sets.append(output_set)
-        return output_sets
-
-    else:
-        raise NotImplementedError(
-            f"ONNX MatMul not supported for {set_type.__name__}"
-        )
-
-
-def _coerce_set_types(sa: Any, sb: Any) -> Tuple[Any, Any]:
-    """
-    Coerce mismatched set types for element-wise operations.
-
-    Handles cases where one branch produces an ImageStar/ImageZono and
-    the other produces a Star/Zono (e.g., after flatten in one branch).
-
-    Returns:
-        Tuple (sa_coerced, sb_coerced) with compatible types.
-    """
-    # ImageStar + Star -> flatten ImageStar to Star
-    if isinstance(sa, ImageStar) and isinstance(sb, Star) and not isinstance(sb, ImageStar):
-        return sa.flatten_to_star(), sb
-    if isinstance(sb, ImageStar) and isinstance(sa, Star) and not isinstance(sa, ImageStar):
-        return sa, sb.flatten_to_star()
-
-    # ImageZono + Zono -> convert ImageZono to plain Zono
-    if isinstance(sa, ImageZono) and isinstance(sb, Zono) and not isinstance(sb, ImageZono):
-        return Zono(sa.c, sa.V), sb
-    if isinstance(sb, ImageZono) and isinstance(sa, Zono) and not isinstance(sa, ImageZono):
-        return sa, Zono(sb.c, sb.V)
-
-    return sa, sb
-
-
-def _same_predicate_system(sa, sb) -> bool:
-    """Do two stars constrain the IDENTICAL predicate vector?
-
-    True only when predicate counts, constraint systems (C, d), and
-    predicate bounds all match exactly — e.g. two branches that applied
-    only affine layers to a common ancestor. Predicate COUNT alone is
-    not sufficient: two branches can each append one ReLU-relaxation
-    predicate (same nVar) with different constraints, and sharing those
-    would be unsound.
-    """
-    if sa.nVar != sb.nVar:
-        return False
-    Ca = np.asarray(sa.C, dtype=np.float64)
-    Cb = np.asarray(sb.C, dtype=np.float64)
-    if Ca.shape != Cb.shape or not np.array_equal(Ca, Cb):
-        return False
-    da = np.asarray(sa.d, dtype=np.float64)
-    db = np.asarray(sb.d, dtype=np.float64)
-    if da.shape != db.shape or not np.array_equal(da, db):
-        return False
-    for pa, pb in ((sa.predicate_lb, sb.predicate_lb),
-                   (sa.predicate_ub, sb.predicate_ub)):
-        if (pa is None) != (pb is None):
-            return False
-        if pa is not None and not np.array_equal(
-                np.asarray(pa, dtype=np.float64),
-                np.asarray(pb, dtype=np.float64)):
-            return False
-    return True
-
-
-def _join_predicates(sa, sb):
-    """Block-diagonal composition of two stars' predicate systems for a
-    Minkowski-sum join (cf. Tran et al., HSCC 2023, Prop. 2.8; NNV
-    Star.MinkowskiSum). Returns (C, d, pred_lb, pred_ub) over the
-    concatenated predicate vector [alpha_a; alpha_b]."""
-    n1, n2 = sa.nVar, sb.nVar
-
-    def _cmat(C, n):
-        if C is None or not np.asarray(C).size:
-            return np.zeros((0, n))
-        return np.asarray(C, dtype=np.float64).reshape(-1, n)
-
-    def _dvec(d):
-        if d is None or not np.asarray(d).size:
-            return np.zeros((0, 1))
-        return np.asarray(d, dtype=np.float64).reshape(-1, 1)
-
-    Ca, Cb = _cmat(sa.C, n1), _cmat(sb.C, n2)
-    C = np.vstack([
-        np.hstack([Ca, np.zeros((Ca.shape[0], n2))]),
-        np.hstack([np.zeros((Cb.shape[0], n1)), Cb]),
-    ])
-    d = np.vstack([_dvec(sa.d), _dvec(sb.d)])
-
-    if sa.predicate_lb is None and sb.predicate_lb is None:
-        pred_lb = pred_ub = None
-    else:
-        def _pb(p, n, fill):
-            if p is None:
-                return np.full((n, 1), fill, dtype=np.float64)
-            return np.asarray(p, dtype=np.float64).reshape(-1, 1)
-
-        pred_lb = np.vstack([_pb(sa.predicate_lb, n1, -np.inf),
-                             _pb(sb.predicate_lb, n2, -np.inf)])
-        pred_ub = np.vstack([_pb(sa.predicate_ub, n1, np.inf),
-                             _pb(sb.predicate_ub, n2, np.inf)])
-    return C, d, pred_lb, pred_ub
-
-
-def _join_star_systems(sets: List) -> Tuple[
-        List[np.ndarray], np.ndarray, np.ndarray,
-        Optional[np.ndarray], Optional[np.ndarray]]:
-    """Map a list of Stars/ImageStars onto one joint predicate system.
-
-    Sets whose predicate systems are identical
-    (:func:`_same_predicate_system`) share variables — exact. Distinct
-    systems are composed block-diagonally — sound, over-approximate
-    (cross-branch correlation dropped). Zero-padding to a common width
-    instead would silently identify UNRELATED predicate variables and
-    can under-approximate.
-
-    Returns (V_list, C, d, pred_lb, pred_ub) where V_list[i] is
-    sets[i]'s basis flattened to 2-D and re-expressed over the joint
-    predicate vector [alpha_g1; alpha_g2; ...].
-    """
-    group_reps = []
-    assign = []
-    for s in sets:
-        for gi, rep in enumerate(group_reps):
-            if _same_predicate_system(rep, s):
-                assign.append(gi)
-                break
-        else:
-            assign.append(len(group_reps))
-            group_reps.append(s)
-
-    sizes = [rep.nVar for rep in group_reps]
-    offsets = np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(int) \
-        if sizes else np.zeros(0, dtype=int)
-    n = int(sum(sizes))
-
-    C_blocks, d_blocks = [], []
-    for rep, off in zip(group_reps, offsets):
-        C_rep = (np.asarray(rep.C, dtype=np.float64).reshape(-1, rep.nVar)
-                 if np.asarray(rep.C).size else np.zeros((0, rep.nVar)))
-        if C_rep.shape[0]:
-            block = np.zeros((C_rep.shape[0], n))
-            block[:, off:off + rep.nVar] = C_rep
-            C_blocks.append(block)
-            d_blocks.append(
-                np.asarray(rep.d, dtype=np.float64).reshape(-1, 1))
-    joint_C = np.vstack(C_blocks) if C_blocks else np.zeros((0, n))
-    joint_d = np.vstack(d_blocks) if d_blocks else np.zeros((0, 1))
-
-    if all(rep.predicate_lb is None for rep in group_reps):
-        pred_lb = pred_ub = None
-    else:
-        lb_parts, ub_parts = [], []
-        for rep in group_reps:
-            if rep.predicate_lb is None:
-                lb_parts.append(np.full((rep.nVar, 1), -np.inf))
-                ub_parts.append(np.full((rep.nVar, 1), np.inf))
-            else:
-                lb_parts.append(np.asarray(
-                    rep.predicate_lb, dtype=np.float64).reshape(-1, 1))
-                ub_parts.append(np.asarray(
-                    rep.predicate_ub, dtype=np.float64).reshape(-1, 1))
-        pred_lb = np.vstack(lb_parts)
-        pred_ub = np.vstack(ub_parts)
-
-    V_list = []
-    for s, gi in zip(sets, assign):
-        V_flat = s.V.reshape(-1, s.V.shape[-1])
-        V = np.zeros((V_flat.shape[0], n + 1))
-        V[:, 0] = V_flat[:, 0]
-        off = offsets[gi]
-        V[:, 1 + off:1 + off + s.nVar] = V_flat[:, 1:]
-        V_list.append(V)
-    return V_list, joint_C, joint_d, pred_lb, pred_ub
-
-
-def _add_sets(sets_a: List, sets_b: List, op_name: str) -> List:
-    """
-    Element-wise addition or subtraction of two lists of sets.
-
-    Used for residual connections where both inputs are computed sets
-    (not constant parameters).
-
-    For Star/ImageStar (NNV-parity join; tighter prefix-aligned variant
-    tracked as future work in .claude/issues.md I-35):
-      * If both stars constrain the IDENTICAL predicate system
-        (:func:`_same_predicate_system` — e.g. affine-only branches from
-        a common ancestor), the addition is exact:
-        ``V_out = V1 +/- V2`` with the shared constraints preserved.
-      * Otherwise (e.g. approx-star ReLU appended relaxation predicates
-        on a branch), Minkowski sum via block-diagonal predicate
-        composition — sound, over-approximate (inter-branch correlation
-        is dropped).
-
-    For Zono/ImageZono: Generator tracking is not available, so we use
-    Minkowski sum (generator concatenation) which is sound but over-approximate.
-    c_out = c1 +/- c2, V_out = hstack(V1, +/-V2).
-
-    For Box: Interval arithmetic. Add: lb1+lb2, ub1+ub2. Sub: lb1-ub2, ub1-lb2.
-
-    Args:
-        sets_a: List of sets from the first operand
-        sets_b: List of sets from the second operand
-        op_name: 'add' or 'sub'
-
-    Returns:
-        List of output sets
-    """
-    # Residual branches can carry different set counts: one branch may split
-    # (exact-star ReLU -> N sets partitioning the input) while the other stays
-    # affine (a single set over the whole input, same predicate variables).
-    # Broadcast the singleton across the split pieces: for input-region piece
-    # A_i, the output is A_i + g, and the per-pair add below stays sound (exact
-    # when the predicate systems match, Minkowski-join otherwise). This only
-    # triggers where the old code raised (so it cannot regress an instance that
-    # already reached without error). A genuine N-vs-M (both split) mismatch is
-    # still unsupported and raises.
-    if len(sets_a) != len(sets_b):
-        if len(sets_a) == 1:
-            sets_a = sets_a * len(sets_b)
-        elif len(sets_b) == 1:
-            sets_b = sets_b * len(sets_a)
-        else:
-            raise ValueError(
-                f"Cannot {op_name} set lists of different lengths: "
-                f"{len(sets_a)} vs {len(sets_b)}"
-            )
-
-    output_sets = []
-
-    for sa, sb in zip(sets_a, sets_b):
-        # Coerce mismatched types (e.g., ImageStar + Star)
-        sa, sb = _coerce_set_types(sa, sb)
-        sign = 1.0 if 'add' in op_name else -1.0
-
-        if isinstance(sa, ImageStar) and isinstance(sb, ImageStar):
-            if _same_predicate_system(sa, sb):
-                # Exact: shared predicates, element-wise basis addition.
-                V_out = sa.V + sign * sb.V
-                out = ImageStar(
-                    V_out, sa.C, sa.d, sa.predicate_lb, sa.predicate_ub,
-                    sa.height, sa.width, sa.num_channels
-                )
-            else:
-                # Minkowski join over [alpha_a; alpha_b]. ImageStar V is
-                # (H, W, C, 1 + nVar): channel 0 is the center.
-                center = sa.V[..., :1] + sign * sb.V[..., :1]
-                V_out = np.concatenate(
-                    [center, sa.V[..., 1:], sign * sb.V[..., 1:]], axis=-1)
-                C, d, plb, pub = _join_predicates(sa, sb)
-                out = ImageStar(V_out, C, d, plb, pub,
-                                sa.height, sa.width, sa.num_channels)
-            output_sets.append(out)
-
-        elif isinstance(sa, Star) and isinstance(sb, Star):
-            if _same_predicate_system(sa, sb):
-                # Exact: shared predicates, element-wise basis addition.
-                V_out = sa.V + sign * sb.V
-                out = Star(V_out, sa.C, sa.d,
-                           sa.predicate_lb, sa.predicate_ub)
-            else:
-                # Minkowski join over [alpha_a; alpha_b]. Star V is
-                # (dim, 1 + nVar): column 0 is the center.
-                center = sa.V[:, :1] + sign * sb.V[:, :1]
-                V_out = np.hstack([center, sa.V[:, 1:], sign * sb.V[:, 1:]])
-                C, d, plb, pub = _join_predicates(sa, sb)
-                out = Star(V_out, C, d, plb, pub)
-            output_sets.append(out)
-
-        elif isinstance(sa, ImageZono) and isinstance(sb, ImageZono):
-            # ImageZono: Minkowski sum via generator concatenation
-            if op_name == 'add' or 'add' in op_name:
-                c_out = sa.c + sb.c
-                V_out = np.hstack([sa.V, sb.V])
-            else:
-                c_out = sa.c - sb.c
-                V_out = np.hstack([sa.V, -sb.V])
-
-            out = ImageZono(c_out, V_out, sa.height, sa.width, sa.num_channels)
-            output_sets.append(out)
-
-        elif isinstance(sa, Zono) and isinstance(sb, Zono):
-            # Zono: Minkowski sum via generator concatenation
-            if op_name == 'add' or 'add' in op_name:
-                c_out = sa.c + sb.c
-                V_out = np.hstack([sa.V, sb.V])
-            else:
-                c_out = sa.c - sb.c
-                V_out = np.hstack([sa.V, -sb.V])
-
-            out = Zono(c_out, V_out)
-            output_sets.append(out)
-
-        elif isinstance(sa, Box) and isinstance(sb, Box):
-            # Box: interval arithmetic
-            if op_name == 'add' or 'add' in op_name:
-                lb_out = sa.lb + sb.lb
-                ub_out = sa.ub + sb.ub
-            else:
-                lb_out = sa.lb - sb.ub
-                ub_out = sa.ub - sb.lb
-
-            out = Box(lb_out, ub_out)
-            output_sets.append(out)
-
-        else:
-            raise NotImplementedError(
-                f"Residual {op_name} not supported for "
-                f"{type(sa).__name__} and {type(sb).__name__}"
-            )
-
-    return output_sets
-
-
-def _mul_sets(sets_a: List, sets_b: List) -> List:
-    """
-    Element-wise multiplication of two lists of computed sets.
-
-    For Box: standard interval arithmetic.
-    For Zono: extract bounds, compute interval product, build new Zono.
-    For Star: McCormick relaxation (tightest convex relaxation of bilinear terms).
-
-    Args:
-        sets_a: List of sets from the first operand
-        sets_b: List of sets from the second operand
-
-    Returns:
-        List of output sets
-    """
-    # Broadcast a singleton branch across a split branch (see _add_sets): a
-    # bilinear Mul(f, g) where f split into N input-region pieces and g stayed
-    # affine (1 set) is, per piece, A_i * g over A_i's constraints — the
-    # McCormick relaxation below stays sound. Only triggers where the old code
-    # raised, so it cannot regress an instance that already reached.
-    if len(sets_a) != len(sets_b):
-        if len(sets_a) == 1:
-            sets_a = sets_a * len(sets_b)
-        elif len(sets_b) == 1:
-            sets_b = sets_b * len(sets_a)
-        else:
-            raise ValueError(
-                f"Cannot multiply set lists of different lengths: "
-                f"{len(sets_a)} vs {len(sets_b)}"
-            )
-
-    output_sets = []
-
-    for sa, sb in zip(sets_a, sets_b):
-        # Coerce mismatched types (e.g., ImageStar * Star)
-        sa, sb = _coerce_set_types(sa, sb)
-
-        if isinstance(sa, Box) and isinstance(sb, Box):
-            output_sets.append(_mul_boxes(sa, sb))
-        elif isinstance(sa, Zono) and isinstance(sb, Zono):
-            output_sets.append(_mul_zonos(sa, sb))
-        elif isinstance(sa, Star) and isinstance(sb, Star):
-            output_sets.append(_mul_stars_mccormick(sa, sb))
-        else:
-            raise NotImplementedError(
-                f"Element-wise mul not supported for "
-                f"{type(sa).__name__} and {type(sb).__name__}"
-            )
-
-    return output_sets
-
-
-def _mul_boxes(a: 'Box', b: 'Box') -> 'Box':
-    """Element-wise multiplication of two Boxes via interval arithmetic."""
-    products = np.stack([a.lb * b.lb, a.lb * b.ub, a.ub * b.lb, a.ub * b.ub])
-    return Box(products.min(axis=0), products.max(axis=0))
-
-
-def _mul_zonos(a: 'Zono', b: 'Zono') -> 'Zono':
-    """Element-wise multiplication of two Zonos via interval arithmetic.
-
-    Since Zonos don't track shared generators, we fall back to
-    interval bounds, compute the product interval, and construct
-    a new Zono from the resulting bounds.
-    """
-    lb_a, ub_a = a.get_bounds()
-    lb_b, ub_b = b.get_bounds()
-    products = np.stack([lb_a * lb_b, lb_a * ub_b, ub_a * lb_b, ub_a * ub_b])
-    out_lb = products.min(axis=0)
-    out_ub = products.max(axis=0)
-    return Zono.from_bounds(out_lb, out_ub)
-
-
-def _mul_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 'Star':
-    """
-    Element-wise multiplication of two Stars using McCormick relaxation.
-
-    If the two Stars constrain the identical predicate system (see
-    :func:`_same_predicate_system`), the shared coupling is kept exactly;
-    otherwise their predicate systems are joined block-diagonally
-    (:func:`_join_predicates`) — sound, over-approximate.
-
-    For z_i = x_i * y_i with x_i in [a_i, b_i], y_i in [c_i, d_i]:
-      z >= a*y + c*x - a*c   (lower envelope 1)
-      z >= b*y + d*x - b*d   (lower envelope 2)
-      z <= a*y + d*x - a*d   (upper envelope 1)
-      z <= b*y + c*x - b*c   (upper envelope 2)
-
-    New predicate variables z_i are introduced for each output dimension.
-    """
-    N = sa.dim
-    if sb.dim != N:
-        raise ValueError(
-            f"McCormick mul: operand dims differ ({sa.dim} vs {sb.dim}); "
-            f"broadcasting must be resolved by the caller")
-
-    if _same_predicate_system(sa, sb):
-        # Identical predicate systems: keep the shared (exact) coupling.
-        n = sa.nVar
-        sa_V, sb_V = sa.V, sb.V
-        joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
-                   if np.asarray(sa.C).size else np.zeros((0, n)))
-        joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
-                   if np.asarray(sa.d).size else np.zeros((0, 1)))
-        joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
-    else:
-        # Different predicate systems (e.g. approx-star ReLU appended
-        # relaxation predicates on one branch): block-diagonal join —
-        # sound, over-approximate (inter-branch correlation dropped).
-        # Zero-padding the smaller system instead would silently
-        # identify UNRELATED predicate variables and can produce an
-        # under-approximation.
-        joint_C, joint_d, joint_pred_lb, joint_pred_ub = \
-            _join_predicates(sa, sb)
-        n1, n2 = sa.nVar, sb.nVar
-        n = n1 + n2
-        sa_V = np.hstack([sa.V, np.zeros((sa.V.shape[0], n2))])
-        sb_V = np.hstack([sb.V[:, :1],
-                          np.zeros((sb.V.shape[0], n1)),
-                          sb.V[:, 1:]])
-
-    # Get bounds for both operands via LP
-    lbs_a = np.zeros(N)
-    ubs_a = np.zeros(N)
-    lbs_b = np.zeros(N)
-    ubs_b = np.zeros(N)
-
-    for i in range(N):
-        lb_val, ub_val = sa.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of first operand. "
-                f"Star may be infeasible."
-            )
-        lbs_a[i] = lb_val
-        ubs_a[i] = ub_val
-
-        lb_val, ub_val = sb.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of second operand. "
-                f"Star may be infeasible."
-            )
-        lbs_b[i] = lb_val
-        ubs_b[i] = ub_val
-
-    a, b = lbs_a, ubs_a  # bounds on x
-    c, d = lbs_b, ubs_b  # bounds on y
-
-    # Interval arithmetic for z predicate bounds
-    products = np.stack([a * c, a * d, b * c, b * d])
-    z_lb = products.min(axis=0)
-    z_ub = products.max(axis=0)
-
-    # Build new V matrix: [constant_col | old_pred_cols | new_z_cols]
-    # The output is z_i, so V maps the new z predicate variables to output.
-    V1 = np.zeros((N, n + 1))  # zero contribution from old predicates
-    V2 = np.eye(N)             # identity for new z variables
-    new_V = np.hstack([V1, V2])
-
-    # Carry forward the joint predicate constraints, padded with zeros
-    # for the new z variables
-    constraint_blocks_C = []
-    constraint_blocks_d = []
-
-    if joint_C.size > 0:
-        constraint_blocks_C.append(
-            np.hstack([joint_C, np.zeros((joint_C.shape[0], N))]))
-        constraint_blocks_d.append(joint_d)
-
-    # Extract V coefficients for x and y in terms of shared predicates
-    Vx = sa_V[:, 1:n + 1]  # (N, n)
-    cx = sa_V[:, 0]         # (N,)
-    Vy = sb_V[:, 1:n + 1]  # (N, n)
-    cy = sb_V[:, 0]         # (N,)
-
-    # McCormick envelope constraints
-    C_rows = []
-    d_rows = []
-
-    for i in range(N):
-        # Lower 1: z_i >= a_i*y_i + c_i*x_i - a_i*c_i
-        # Rewrite: -(z_i) + a_i*(Vy_i @ alpha + cy_i) + c_i*(Vx_i @ alpha + cx_i) <= a_i*c_i
-        # => (a_i*Vy_i + c_i*Vx_i) @ alpha - z_i <= a_i*c_i - a_i*cy_i - c_i*cx_i
-        row = np.zeros(n + N)
-        row[:n] = a[i] * Vy[i] + c[i] * Vx[i]
-        row[n + i] = -1
-        rhs = a[i] * c[i] - a[i] * cy[i] - c[i] * cx[i]
-        C_rows.append(row)
-        d_rows.append(rhs)
-
-        # Lower 2: z_i >= b_i*y_i + d_i*x_i - b_i*d_i
-        row = np.zeros(n + N)
-        row[:n] = b[i] * Vy[i] + d[i] * Vx[i]
-        row[n + i] = -1
-        rhs = b[i] * d[i] - b[i] * cy[i] - d[i] * cx[i]
-        C_rows.append(row)
-        d_rows.append(rhs)
-
-        # Upper 1: z_i <= a_i*y_i + d_i*x_i - a_i*d_i
-        row = np.zeros(n + N)
-        row[:n] = -(a[i] * Vy[i] + d[i] * Vx[i])
-        row[n + i] = 1
-        rhs = -a[i] * d[i] + a[i] * cy[i] + d[i] * cx[i]
-        C_rows.append(row)
-        d_rows.append(rhs)
-
-        # Upper 2: z_i <= b_i*y_i + c_i*x_i - b_i*c_i
-        row = np.zeros(n + N)
-        row[:n] = -(b[i] * Vy[i] + c[i] * Vx[i])
-        row[n + i] = 1
-        rhs = -b[i] * c[i] + b[i] * cy[i] + c[i] * cx[i]
-        C_rows.append(row)
-        d_rows.append(rhs)
-
-    C_mc = np.array(C_rows)
-    d_mc = np.array(d_rows).reshape(-1, 1)
-
-    constraint_blocks_C.append(C_mc)
-    constraint_blocks_d.append(d_mc)
-
-    new_C = np.vstack(constraint_blocks_C)
-    new_d = np.vstack(constraint_blocks_d)
-
-    # Predicate bounds: joint predicates + new z variables
-    if joint_pred_lb is not None:
-        new_pred_lb = np.vstack([
-            np.asarray(joint_pred_lb, dtype=np.float64).reshape(-1, 1),
-            z_lb.reshape(-1, 1)])
-        new_pred_ub = np.vstack([
-            np.asarray(joint_pred_ub, dtype=np.float64).reshape(-1, 1),
-            z_ub.reshape(-1, 1)])
-    else:
-        # Even with no original predicate bounds, z variables need bounds
-        new_pred_lb = np.vstack([np.full((n, 1), -np.inf), z_lb.reshape(-1, 1)])
-        new_pred_ub = np.vstack([np.full((n, 1), np.inf), z_ub.reshape(-1, 1)])
-
-    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
-
-
-def _div_sets(sets_a: List, sets_b: List, lp_solver: str = 'default') -> List:
-    """
-    Element-wise division z = a / b of two lists of computed sets.
-
-    Raises if any denominator range straddles zero — there is no sound
-    convex over-approximation in that case.
-    """
-    output_sets = []
-    for sa, sb in zip(sets_a, sets_b):
-        sa, sb = _coerce_set_types(sa, sb)
-
-        if isinstance(sa, Box) and isinstance(sb, Box):
-            blb = np.asarray(sb.lb, dtype=np.float64).flatten()
-            bub = np.asarray(sb.ub, dtype=np.float64).flatten()
-            if np.any((blb <= 0) & (bub >= 0)):
-                raise NotImplementedError(
-                    "Element-wise Div: denominator range straddles zero")
-            alb = np.asarray(sa.lb, dtype=np.float64).flatten()
-            aub = np.asarray(sa.ub, dtype=np.float64).flatten()
-            q = np.stack([alb / blb, alb / bub, aub / blb, aub / bub])
-            output_sets.append(Box(q.min(axis=0), q.max(axis=0)))
-        elif isinstance(sa, Star) and isinstance(sb, Star):
-            output_sets.append(_div_stars_mccormick(sa, sb, lp_solver))
-        else:
-            raise NotImplementedError(
-                f"Element-wise div not supported for "
-                f"{type(sa).__name__} and {type(sb).__name__}"
-            )
-    return output_sets
-
-
-def _div_stars_mccormick(sa: 'Star', sb: 'Star', lp_solver: str = 'default') -> 'Star':
-    """
-    Element-wise division z = x / y of two Stars.
-
-    Encodes the bilinear identity x_i = z_i * y_i with McCormick
-    envelopes over the joint predicate system: fresh predicate
-    variables z_i are bounded by interval division, and the four
-    McCormick planes for the product z*y over
-    [z_lb, z_ub] x [y_lb, y_ub] couple x, y and z. Sound
-    over-approximation; raises if any denominator range straddles zero.
-
-    Predicate systems are kept shared when identical and joined
-    block-diagonally otherwise (same policy as _mul_stars_mccormick).
-    """
-    N = sa.dim
-    if sb.dim != N:
-        raise ValueError(
-            f"McCormick div: operand dims differ ({sa.dim} vs {sb.dim}); "
-            f"broadcasting must be resolved by the caller")
-
-    if _same_predicate_system(sa, sb):
-        n = sa.nVar
-        sa_V, sb_V = sa.V, sb.V
-        joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
-                   if np.asarray(sa.C).size else np.zeros((0, n)))
-        joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
-                   if np.asarray(sa.d).size else np.zeros((0, 1)))
-        joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
-    else:
-        joint_C, joint_d, joint_pred_lb, joint_pred_ub = \
-            _join_predicates(sa, sb)
-        n1, n2 = sa.nVar, sb.nVar
-        n = n1 + n2
-        sa_V = np.hstack([sa.V, np.zeros((sa.V.shape[0], n2))])
-        sb_V = np.hstack([sb.V[:, :1],
-                          np.zeros((sb.V.shape[0], n1)),
-                          sb.V[:, 1:]])
-
-    # Per-dimension ranges of numerator x and denominator y via LP
-    a = np.zeros(N)
-    b = np.zeros(N)
-    c = np.zeros(N)
-    d = np.zeros(N)
-    for i in range(N):
-        lb_val, ub_val = sa.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of numerator. "
-                f"Star may be infeasible.")
-        a[i], b[i] = lb_val, ub_val
-        lb_val, ub_val = sb.get_range(i, lp_solver)
-        if lb_val is None or ub_val is None:
-            raise ValueError(
-                f"LP solver returned None for dimension {i} of "
-                f"denominator. Star may be infeasible.")
-        c[i], d[i] = lb_val, ub_val
-
-    if np.any((c <= 0) & (d >= 0)):
-        bad = int(np.argmax((c <= 0) & (d >= 0)))
-        raise NotImplementedError(
-            f"Element-wise Div: denominator range [{c[bad]}, {d[bad]}] "
-            f"(dimension {bad}) straddles zero")
-
-    # Interval division bounds for the quotient z
-    q = np.stack([a / c, a / d, b / c, b / d])
-    z_lb = q.min(axis=0)
-    z_ub = q.max(axis=0)
-
-    # Output star: z variables only
-    new_V = np.hstack([np.zeros((N, n + 1)), np.eye(N)])
-
-    constraint_blocks_C = []
-    constraint_blocks_d = []
-    if joint_C.size > 0:
-        constraint_blocks_C.append(
-            np.hstack([joint_C, np.zeros((joint_C.shape[0], N))]))
-        constraint_blocks_d.append(joint_d)
-
-    Vx = sa_V[:, 1:n + 1]
-    cx = sa_V[:, 0]
-    Vy = sb_V[:, 1:n + 1]
-    cy = sb_V[:, 0]
-
-    # McCormick planes for the identity x = z*y with z in [zl, zu] and
-    # y in [c, d]; rows are over [alpha | z]
-    C_rows = []
-    d_rows = []
-    for i in range(N):
-        zl, zu = z_lb[i], z_ub[i]
-
-        # x >= zl*y + c*z - zl*c  =>  zl*y + c*z - x <= zl*c
-        row = np.zeros(n + N)
-        row[:n] = zl * Vy[i] - Vx[i]
-        row[n + i] = c[i]
-        C_rows.append(row)
-        d_rows.append(zl * c[i] - zl * cy[i] + cx[i])
-
-        # x >= zu*y + d*z - zu*d  =>  zu*y + d*z - x <= zu*d
-        row = np.zeros(n + N)
-        row[:n] = zu * Vy[i] - Vx[i]
-        row[n + i] = d[i]
-        C_rows.append(row)
-        d_rows.append(zu * d[i] - zu * cy[i] + cx[i])
-
-        # x <= zl*y + d*z - zl*d  =>  x - zl*y - d*z <= -zl*d
-        row = np.zeros(n + N)
-        row[:n] = Vx[i] - zl * Vy[i]
-        row[n + i] = -d[i]
-        C_rows.append(row)
-        d_rows.append(-zl * d[i] + zl * cy[i] - cx[i])
-
-        # x <= zu*y + c*z - zu*c  =>  x - zu*y - c*z <= -zu*c
-        row = np.zeros(n + N)
-        row[:n] = Vx[i] - zu * Vy[i]
-        row[n + i] = -c[i]
-        C_rows.append(row)
-        d_rows.append(-zu * c[i] + zu * cy[i] - cx[i])
-
-    constraint_blocks_C.append(np.array(C_rows))
-    constraint_blocks_d.append(np.array(d_rows).reshape(-1, 1))
-
-    new_C = np.vstack(constraint_blocks_C)
-    new_d = np.vstack(constraint_blocks_d)
-
-    if joint_pred_lb is not None:
-        new_pred_lb = np.vstack([
-            np.asarray(joint_pred_lb, dtype=np.float64).reshape(-1, 1),
-            z_lb.reshape(-1, 1)])
-        new_pred_ub = np.vstack([
-            np.asarray(joint_pred_ub, dtype=np.float64).reshape(-1, 1),
-            z_ub.reshape(-1, 1)])
-    else:
-        new_pred_lb = np.vstack([np.full((n, 1), -np.inf),
-                                 z_lb.reshape(-1, 1)])
-        new_pred_ub = np.vstack([np.full((n, 1), np.inf),
-                                 z_ub.reshape(-1, 1)])
-
-    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
-
-
-def _mul_sets_by_constant(input_sets: List, scale: np.ndarray) -> List:
-    """
-    Element-wise multiplication of sets by a constant scale vector.
-
-    Used for ONNX Mul/Div operations where one operand is a frozen parameter
-    (constant). Division is handled by the caller passing 1/constant.
-
-    For Star/ImageStar: V_out = diag(scale) * V. Constraints (C, d,
-    predicate_lb, predicate_ub) are unchanged because the predicate
-    variables alpha are not affected by scaling the output space.
-
-    For Zono/ImageZono: c_out = scale * c, V_out = scale * V (element-wise
-    across the dimension axis). Zonotope alpha variables satisfy -1 <= alpha_i <= 1
-    regardless of scaling.
-
-    For Box: new_lb = min(scale*lb, scale*ub), new_ub = max(scale*lb, scale*ub).
-    This correctly handles negative scale factors that swap bounds.
-
-    Args:
-        input_sets: List of input sets
-        scale: Scale vector as numpy array (will be broadcast appropriately)
-
-    Returns:
-        List of scaled output sets
-    """
-    scale = np.asarray(scale, dtype=np.float64).flatten()
-
-    output_sets = []
-
-    for s in input_sets:
-        if isinstance(s, ImageStar):
-            # ImageStar V shape: (H, W, C, nVar+1)
-            h, w, c, n_cols = s.V.shape
-            total = h * w * c
-
-            if scale.size == 1:
-                # Scalar broadcast: multiply every element by the scalar.
-                scale_4d = scale.reshape(1, 1, 1, 1)
-            elif scale.size == c:
-                # Channel-wise scale: reshape to (1, 1, C, 1)
-                scale_4d = scale.reshape(1, 1, c, 1)
-            elif scale.size == total:
-                # Full spatial scale. The ONNX constant is flat in
-                # (C, H, W) order; permute to the HWC storage layout.
-                scale_4d = scale.reshape(c, h, w) \
-                    .transpose(1, 2, 0).reshape(h, w, c, 1)
-            else:
-                raise ValueError(
-                    f"Scale size {scale.size} does not match ImageStar "
-                    f"channels ({c}) or total dims ({total})"
-                )
-
-            new_V = s.V * scale_4d
-            out = ImageStar(
-                new_V, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                h, w, c
-            )
-            output_sets.append(out)
-
-        elif isinstance(s, Star):
-            # Star V shape: (dim, nVar+1)
-            scale_col = scale.reshape(-1, 1)
-            new_V = s.V * scale_col
-            out = Star(new_V, s.C, s.d, s.predicate_lb, s.predicate_ub)
-            output_sets.append(out)
-
-        elif isinstance(s, ImageZono):
-            # ImageZono stores flat: c (H*W*C, 1), V (H*W*C, n_gen)
-            # Scale is per-channel; tile across H*W pixels
-            h, w, c_ch = s.height, s.width, s.num_channels
-            total = h * w * c_ch
-
-            if scale.size == 1:
-                # Scalar broadcast: multiply every element by the scalar.
-                scale_flat = scale.reshape(1, 1)
-            elif scale.size == c_ch:
-                # Channel-wise: tile to H*W*C in HWC order
-                scale_flat = np.tile(scale, h * w).reshape(-1, 1)
-            elif scale.size == total:
-                # ONNX constant is (C, H, W) flat; permute to HWC
-                scale_flat = scale.reshape(c_ch, h, w) \
-                    .transpose(1, 2, 0).reshape(-1, 1)
-            else:
-                raise ValueError(
-                    f"Scale size {scale.size} does not match ImageZono "
-                    f"channels ({c_ch}) or total dims ({total})"
-                )
-
-            new_c = s.c * scale_flat
-            new_V = s.V * scale_flat
-            out = ImageZono(new_c, new_V, h, w, c_ch)
-            output_sets.append(out)
-
-        elif isinstance(s, Zono):
-            # Zono: c (dim, 1), V (dim, n_gen)
-            scale_col = scale.reshape(-1, 1)
-            new_c = s.c * scale_col
-            new_V = s.V * scale_col
-            out = Zono(new_c, new_V)
-            output_sets.append(out)
-
-        elif isinstance(s, Box):
-            # Box: handle negative scale by taking min/max
-            scale_col = scale.reshape(-1, 1)
-            prod_lb = scale_col * s.lb
-            prod_ub = scale_col * s.ub
-            new_lb = np.minimum(prod_lb, prod_ub)
-            new_ub = np.maximum(prod_lb, prod_ub)
-            out = Box(new_lb, new_ub)
-            output_sets.append(out)
-
-        else:
-            raise NotImplementedError(
-                f"Mul by constant not supported for {type(s).__name__}"
-            )
-
-    return output_sets
-
-
-def _concat_sets(set_lists: List[List], axis: int) -> List:
-    """
-    Concatenate multiple lists of sets along a specified axis.
-
-    All branches in a single reachability pass share the same predicate
-    variables (same C, d, pred bounds). Concat is just vertical stacking
-    of V matrices -- no Minkowski sum needed.
-
-    Args:
-        set_lists: List of lists of sets, one list per concat input,
-                   e.g. [[s1_a, s1_b], [s2_a, s2_b]]
-        axis: Concatenation axis (0 for feature dim of flat sets,
-              2 for channel dim of ImageStar HWC)
-
-    Returns:
-        List of concatenated output sets
-    """
-    if not set_lists or not any(set_lists):
+    lists = [list(sl) for sl in set_lists]
+    if not lists or any(len(sl) == 0 for sl in lists):
         return []
+    multi = [i for i, sl in enumerate(lists) if len(sl) > 1]
+    if len(multi) <= 1:
+        n = max(len(sl) for sl in lists)
+        return [tuple(sl[j] if len(sl) > 1 else sl[0] for sl in lists)
+                for j in range(n)]
 
-    # Determine max length across input lists for broadcasting
-    max_len = max(len(sl) for sl in set_lists)
+    best = None
+    for r in multi:
+        groups = {m: _lineage_groups(lists[r], lists[m])
+                  for m in multi if m != r}
+        n_tuples = sum(int(np.prod([len(groups[m][p]) for m in groups]))
+                       for p in range(len(lists[r])))
+        if best is None or n_tuples < best[0]:
+            best = (n_tuples, r, groups)
+    n_tuples, r, groups = best
 
-    # Broadcast: if a list has length 1 and others have length N, repeat it
-    broadcast_lists = []
-    for sl in set_lists:
-        if len(sl) == 1 and max_len > 1:
-            broadcast_lists.append(sl * max_len)
-        else:
-            broadcast_lists.append(sl)
-
-    output_sets = []
-
-    for idx in range(max_len):
-        # Collect one set from each broadcast list at this index
-        sets_to_concat = [bl[idx] for bl in broadcast_lists]
-
-        first = sets_to_concat[0]
-
-        if isinstance(first, ImageStar):
-            # Join predicate systems (exact when identical, block-
-            # diagonal otherwise), then concatenate the joint-space V
-            # tensors along the spatial axis.
-            V_list, joint_C, joint_d, pred_lb, pred_ub = \
-                _join_star_systems(sets_to_concat)
-            n_cols = V_list[0].shape[1]
-            V_imgs = [
-                Vj.reshape(s.V.shape[0], s.V.shape[1], s.V.shape[2],
-                           n_cols)
-                for s, Vj in zip(sets_to_concat, V_list)
-            ]
-            V_out = np.concatenate(V_imgs, axis=axis)
-            out = ImageStar(
-                V_out, joint_C, joint_d, pred_lb, pred_ub,
-                V_out.shape[0], V_out.shape[1], V_out.shape[2]
-            )
-            output_sets.append(out)
-
-        elif isinstance(first, Star):
-            # Join predicate systems, then vstack the joint-space V
-            # matrices (input-stacked order; the caller remaps rows for
-            # inner-axis concats).
-            V_list, joint_C, joint_d, pred_lb, pred_ub = \
-                _join_star_systems(sets_to_concat)
-            V_out = np.vstack(V_list)
-            output_sets.append(
-                Star(V_out, joint_C, joint_d, pred_lb, pred_ub))
-
-        elif isinstance(first, ImageZono):
-            # Generator columns from different branches cannot be
-            # assumed to denote the same noise symbols — compose
-            # block-diagonally (sound; drops cross-branch correlation).
-            total_gen = sum(s.V.shape[1] for s in sets_to_concat)
-            col_off = 0
-            img_c_list = []
-            img_V_list = []
-            for s in sets_to_concat:
-                h, w, c_ch = s.height, s.width, s.num_channels
-                V_joint = np.zeros((s.V.shape[0], total_gen))
-                V_joint[:, col_off:col_off + s.V.shape[1]] = s.V
-                col_off += s.V.shape[1]
-                img_c_list.append(s.c.reshape(h, w, c_ch))
-                img_V_list.append(V_joint.reshape(h, w, c_ch, total_gen))
-
-            c_cat = np.concatenate(img_c_list, axis=axis)
-            V_cat = np.concatenate(img_V_list, axis=axis)
-
-            h_out = c_cat.shape[0]
-            w_out = c_cat.shape[1]
-            c_out = c_cat.shape[2]
-
-            c_flat = c_cat.reshape(-1, 1)
-            V_flat = V_cat.reshape(-1, V_cat.shape[-1])
-
-            out = ImageZono(c_flat, V_flat, h_out, w_out, c_out)
-            output_sets.append(out)
-
-        elif isinstance(first, Zono):
-            # Same reasoning as ImageZono: block-diagonal generators.
-            gens = [s.V for s in sets_to_concat]
-            total_rows = sum(g.shape[0] for g in gens)
-            total_cols = sum(g.shape[1] for g in gens)
-            V_out = np.zeros((total_rows, total_cols))
-            row_off = col_off = 0
-            for g in gens:
-                V_out[row_off:row_off + g.shape[0],
-                      col_off:col_off + g.shape[1]] = g
-                row_off += g.shape[0]
-                col_off += g.shape[1]
-
-            c_out = np.vstack([s.c for s in sets_to_concat])
-            output_sets.append(Zono(c_out, V_out))
-
-        elif isinstance(first, Box):
-            # Box: vstack lb and ub
-            lb_list = [s.lb for s in sets_to_concat]
-            ub_list = [s.ub for s in sets_to_concat]
-            lb_out = np.vstack(lb_list)
-            ub_out = np.vstack(ub_list)
-
-            out = Box(lb_out, ub_out)
-            output_sets.append(out)
-
-        else:
-            raise NotImplementedError(
-                f"Concat not supported for {type(first).__name__}"
-            )
-
-    return output_sets
+    tuples = []
+    for p, piece in enumerate(lists[r]):
+        choices = []
+        for i, sl in enumerate(lists):
+            if i == r:
+                choices.append([piece])
+            elif len(sl) == 1:
+                choices.append(sl)
+            else:
+                choices.append([sl[q] for q in groups[i][p]])
+        tuples.extend(itertools.product(*choices))
+    if len(tuples) > max(len(sl) for sl in lists):
+        logger.warning(
+            "pieces of set lists of sizes %s do not descend from one "
+            "another; combining them gives %d sets",
+            [len(sl) for sl in lists], len(tuples))
+    return tuples
 
 
-def _handle_batchnorm_flat(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List]:
-    """Shape-aware BatchNorm (inference) for FLAT sets in ``(N, C, ...)`` layout.
+def _predicate_system(s: Any) -> Optional[Tuple[np.ndarray, ...]]:
+    """(C, d, lb, ub) of a star's predicate system as float64 arrays of
+    shapes (m, n), (m,), (n,), (n,); None for a set without one."""
+    if not isinstance(s, (Star, ImageStar)):
+        return None
+    n = int(s.num_generators)
+    C = np.asarray(s.C if s.C is not None else np.zeros((0, n)),
+                   dtype=np.float64)
+    C = C.reshape(-1, n) if C.size else np.zeros((0, n))
+    d = np.asarray(s.d if s.d is not None else np.zeros(0),
+                   dtype=np.float64).reshape(-1)
+    if d.size != C.shape[0]:
+        return None
 
-    BatchNorm normalizes over axis 1, and the flat set is the row-major
-    flattened tensor. When C spans only part of the tensor the plain C-sized
-    diagonal affine does not match the flat dim -- e.g. the ViT per-token norm
-    on ``(1, 48, 17)`` (48 channels x 17 tokens = 816 flat dims). Expand the
-    per-channel scale/shift to one value per flat element (broadcasting over the
-    non-channel axes) and apply the elementwise affine.
+    def _box(p, fill):
+        if p is None:
+            return np.full(n, fill)
+        return np.asarray(p, dtype=np.float64).reshape(-1)
 
-    Returns ``None`` (defer to the channel-aware dispatcher) for
-    ImageStar/ImageZono, when no shape metadata is available, or for the plain
-    ``dim == num_features`` case the existing handler already covers.
+    lb, ub = _box(s.predicate_lb, -np.inf), _box(s.predicate_ub, np.inf)
+    if lb.size != n or ub.size != n:
+        return None
+    # + 0.0 turns -0.0 into 0.0 so equal systems give equal bytes
+    return C + 0.0, d + 0.0, lb + 0.0, ub + 0.0
+
+
+def _system_key(C: np.ndarray, d: np.ndarray, lb: np.ndarray,
+                ub: np.ndarray) -> tuple:
+    """Hashable key of a predicate system: equal systems, equal keys."""
+    return (C.shape, np.ascontiguousarray(C).tobytes(),
+            np.ascontiguousarray(d).tobytes(),
+            np.ascontiguousarray(lb).tobytes(),
+            np.ascontiguousarray(ub).tobytes())
+
+
+def _lineage_groups(ref: List, other: List) -> List[List[int]]:
+    """For each piece of ``ref``, the indices of the ``other`` pieces it is
+    combined with (see :func:`_pair_set_lists`).
+
+    Set ops keep a star's predicate system in front and append to it: new
+    constraint rows, and new predicate variables with zero coefficients in
+    the old rows (relaxation variables, McCormick products, the second
+    operand of a block-diagonal join); an exact split appends one row to
+    each child. A piece derived from an ``other`` piece therefore has that
+    piece's system as a prefix: the leading rows and variables, and the
+    predicate box on those variables, agree exactly. This relies on the
+    same premise as same_predicate_system: equal systems are the
+    same predicate variables, which the per-node tags of
+    :func:`_tag_new_predicates` make hold in the graph reach.
+
+    When exactly one distinct system in ``other`` is identical to, or a
+    prefix of, the piece's system, the piece is combined with every
+    ``other`` piece that has it. A strict prefix must have at least one
+    constraint row. A re-boxing op builds its fresh variables with
+    ``Star.fresh_from_bounds``, whose leading tag variable keeps its system
+    from equalling or extending any system built elsewhere (a plain
+    ``Star.from_bounds`` system depends only on how many widths are
+    nonzero). With no match, or several (split children differ in the row
+    their split added, so this is rare), the piece is combined with all of
+    ``other``.
     """
-    if not isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d)):
-        return None
-    first_arg = node.args[0] if node.args else None
-    if not (hasattr(first_arg, 'name') and first_arg.name in node_values):
-        return None
-    input_sets = node_values[first_arg.name]
-    if not input_sets:
-        return None
-    first = input_sets[0]
-    if isinstance(first, (ImageStar, ImageZono)):
-        return None
-    shape = (node_shapes or {}).get(first_arg.name)
-    if shape is None:
-        return None
-    shape = tuple(int(s) for s in shape)
-    total = int(np.prod(shape))
-    C = int(module.num_features)
-    # Plain vector case (dim == C) is handled exactly by the generic path.
-    if len(shape) < 2 or total == C or shape[1] != C or total != first.dim:
-        return None
-    scale, shift = _get_bn_params(module)
-    bshape = [1] * len(shape)
-    bshape[1] = C
-    full_scale = np.broadcast_to(
-        np.asarray(scale, dtype=np.float64).reshape(bshape), shape).reshape(-1)
-    full_shift = np.broadcast_to(
-        np.asarray(shift, dtype=np.float64).reshape(bshape), shape).reshape(-1)
-    W = np.diag(full_scale)
-    b = full_shift.reshape(-1, 1)
-    return [s.affine_map(W, b) for s in input_sets]
+    every = list(range(len(other)))
+    systems = [_predicate_system(s) for s in other]
+    if any(sy is None for sy in systems):
+        return [every] * len(ref)
+    by_shape: Dict[Tuple[int, int], Dict[tuple, List[int]]] = {}
+    for q, (C, d, lb, ub) in enumerate(systems):
+        by_shape.setdefault(C.shape, {}).setdefault(
+            _system_key(C, d, lb, ub), []).append(q)
 
-
-def _handle_softmax_flat(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List]:
-    """Shape-aware Softmax for FLAT sets (the transformer attention softmax).
-
-    The generic ``softmax_star`` only handles softmax over the last axis of a
-    flat ``(1, N)`` tensor (one global softmax). The attention weights are a
-    batched ``(..., L, L)`` softmax over a single axis, so route to the sound
-    correlated row-softmax bound (``softmax_attn_*``) with the right shape and
-    axis. Handles both the opset<=11 ONNX semantics (softmax over the flattened
-    tail ``[axis, end)``) and the single-axis torch / opset>=13 semantics.
-
-    Returns ``None`` (defer to the generic dispatcher) for ImageStar/ImageZono,
-    LogSoftmax, or when shape metadata is unavailable.
-    """
-    cls = type(module).__name__
-    is_v1v11 = cls == 'OnnxSoftmaxV1V11'
-    if not (is_v1v11 or isinstance(module, nn.Softmax) or cls == 'OnnxSoftmax'):
-        return None
-    if getattr(module, 'is_log', False):
-        return None
-    first_arg = node.args[0] if node.args else None
-    if not (hasattr(first_arg, 'name') and first_arg.name in node_values):
-        return None
-    input_sets = node_values[first_arg.name]
-    if not input_sets:
-        return None
-    first = input_sets[0]
-    if isinstance(first, (ImageStar, ImageZono)):
-        return None
-    shape = (node_shapes or {}).get(first_arg.name)
-    if shape is None:
-        return None
-    shape = tuple(int(s) for s in shape)
-    axis = getattr(module, 'axis', None)
-    if axis is None:
-        axis = getattr(module, 'dim', -1)
-    if axis is None:
-        axis = -1
-    a = axis if axis >= 0 else axis + len(shape)
-    if not (0 <= a < len(shape)):
-        return None
-    if is_v1v11:
-        # opset<=11 Softmax(axis=a): coerce to 2D rows=[0,a), cols=[a,end) and
-        # softmax over the flattened columns. For the attention axis (the last
-        # one) this reduces to a per-row softmax over the key axis.
-        rows = int(np.prod(shape[:a])) if a > 0 else 1
-        cols = int(np.prod(shape[a:]))
-        sm_shape, sm_axis = (rows, cols), -1
-    else:
-        # torch / opset>=13 Softmax: single-axis.
-        sm_shape, sm_axis = shape, a
-    if isinstance(first, Star):
-        return softmax_attn_star(input_sets, sm_shape, axis=sm_axis)
-    if isinstance(first, Zono):
-        return softmax_attn_zono(input_sets, sm_shape, axis=sm_axis)
-    if isinstance(first, Box):
-        return softmax_attn_box(input_sets, sm_shape, axis=sm_axis)
-    return None
-
-
-def _const_set_like(template: Any, const_flat: np.ndarray) -> Any:
-    """A constant (zero-uncertainty) set matching ``template``'s type and
-    predicate system, centered at ``const_flat``.
-
-    Lets ONNX Concat bring a constant operand (e.g. the ViT cls token) into the
-    set algebra so it occupies real dimensions rather than being dropped. The
-    result shares the template's predicates with all-zero generators, so the
-    concatenation stays exact (no new uncertainty, no spurious correlation)."""
-    const_flat = np.asarray(const_flat, dtype=np.float64).reshape(-1)
-    d = const_flat.size
-    if isinstance(template, Star):
-        V = np.zeros((d, template.V.shape[1]))
-        V[:, 0] = const_flat
-        return Star(V, template.C, template.d,
-                    template.predicate_lb, template.predicate_ub)
-    if isinstance(template, Zono):
-        V = np.zeros((d, template.V.shape[1]))
-        return Zono(const_flat.reshape(-1, 1), V)
-    if isinstance(template, Box):
-        return Box(const_flat.copy(), const_flat.copy())
-    raise NotImplementedError(
-        f"Concat with a constant operand is not supported for set type "
-        f"{type(template).__name__}")
-
-
-def _handle_onnx_concat(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    graph_module: fx.GraphModule,
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List]:
-    """
-    Handle ONNX Concat operations.
-
-    Collects sets from all input nodes, maps the ONNX axis (which includes
-    the batch dimension) to the set axis, and calls _concat_sets. Constant
-    operands (frozen initializers, e.g. the ViT cls token) are materialized
-    as zero-uncertainty sets so they occupy their dimensions instead of being
-    silently dropped.
-
-    Args:
-        module: OnnxConcat module (has .axis attribute)
-        node: Graph node
-        node_values: Dict mapping node names to lists of sets
-        graph_module: owning GraphModule (to resolve constant operands)
-
-    Returns:
-        List of concatenated output sets, or None if inputs not found
-    """
-    onnx_axis = module.axis
-
-    # A constant operand (e.g. the ViT cls token) is not in node_values. Find a
-    # real set first to use as the predicate-system template, then materialize
-    # any constant operands as zero-uncertainty sets. Dropping them would
-    # undersize the concat output (the vit_2023 `_0_concat_2` bug: the set
-    # stayed at 16 tokens while the shape said 17).
-    template = None
-    for arg in node.args:
-        if hasattr(arg, 'name') and arg.name in node_values:
-            sl = node_values[arg.name]
-            if sl:
-                template = sl[0]
-                break
-
-    # Collect set lists from all input arguments (in operand order)
-    set_lists = []
-    first_set = None
-    shapes = []
-    for arg in node.args:
-        if hasattr(arg, 'name') and arg.name in node_values:
-            sl = node_values[arg.name]
-            set_lists.append(sl)
-            shapes.append((node_shapes or {}).get(arg.name))
-            if first_set is None and len(sl) > 0:
-                first_set = sl[0]
-        elif template is not None:
-            try:
-                const = _get_parameter(graph_module, arg)
-            except Exception:  # noqa: BLE001 - not a resolvable constant; skip
+    groups = []
+    for s in ref:
+        sy = _predicate_system(s)
+        if sy is None:
+            groups.append(every)
+            continue
+        C, d, lb, ub = sy
+        m_s, n_s = C.shape
+        found = []
+        for (m, n), keyed in by_shape.items():
+            if m > m_s or n > n_s:
                 continue
-            const_np = np.asarray(
-                const.numpy() if hasattr(const, 'numpy') else const,
-                dtype=np.float64)
-            set_lists.append([_const_set_like(template, const_np.reshape(-1))])
-            shp = (node_shapes or {}).get(arg.name)
-            shapes.append(shp if shp is not None else tuple(const_np.shape))
-
-    if not set_lists or first_set is None:
-        return None
-
-    # Map ONNX axis (with batch dim) to set axis
-    if isinstance(first_set, (ImageStar, ImageZono)):
-        # ONNX uses NCHW: axis 0=N, 1=C, 2=H, 3=W
-        # ImageStar uses HWC: axis 0=H, 1=W, 2=C
-        onnx_to_hwc = {1: 2, 2: 0, 3: 1}
-        set_axis = onnx_to_hwc.get(onnx_axis, onnx_axis)
-        return _concat_sets(set_lists, set_axis)
-
-    # Flat sets: _concat_sets stacks inputs in order, which equals
-    # concat along the OUTERMOST axis. With the true tensor shapes
-    # known, remap rows exactly for inner-axis concats.
-    stacked = _concat_sets(set_lists, 0)
-    if shapes and all(s is not None for s in shapes):
-        rank = len(shapes[0])
-        axis = onnx_axis % rank
-        base = 0
-        blocks = []
-        for shp in shapes:
-            sz = int(np.prod(shp))
-            blocks.append(np.arange(sz).reshape(tuple(shp)) + base)
-            base += sz
-        rows = np.concatenate(blocks, axis=axis).flatten()
-        if np.array_equal(rows, np.arange(base)):
-            return stacked
-        return _select_rows(stacked, rows, base)
-    if onnx_axis not in (0, 1):
-        raise NotImplementedError(
-            f"Concat along axis {onnx_axis} requires tensor shape "
-            f"metadata, which is unavailable for node {node.name!r}")
-    return stacked
-
-
-def _slice_set(s: Any, slices_by_axis: Dict[int, slice]) -> Any:
-    """
-    Slice a set along specified axes.
-
-    Slicing is a linear operation — it selects rows/elements from the
-    basis matrix V. Constraints are unchanged because the predicate
-    variables alpha are not affected.
-
-    Args:
-        s: Input set (Star, ImageStar, Zono, Box)
-        slices_by_axis: Dict mapping axis (int) to Python slice object.
-            For flat sets (Star, Zono, Box), axis 0 is the dimension axis.
-            For ImageStar, axes are in HWC format: 0=H, 1=W, 2=C.
-
-    Returns:
-        New set of the same type with sliced dimensions
-    """
-    if isinstance(s, ImageStar):
-        # V is (H, W, C, nVar+1) — build index for first 3 dims
-        idx = [slice(None)] * 4  # default: select all along each axis
-        for ax, sl in slices_by_axis.items():
-            if ax < 3:
-                idx[ax] = sl
-        V_out = s.V[tuple(idx)]
-        h_out = V_out.shape[0]
-        w_out = V_out.shape[1]
-        c_out = V_out.shape[2]
-        return ImageStar(
-            V_out, s.C, s.d, s.predicate_lb, s.predicate_ub,
-            h_out, w_out, c_out
-        )
-
-    elif isinstance(s, Star):
-        # V is (dim, nVar+1) — slice along dimension axis (axis 0)
-        sl = slices_by_axis.get(0, slice(None))
-        V_out = s.V[sl, :]
-        return Star(V_out, s.C, s.d, s.predicate_lb, s.predicate_ub)
-
-    elif isinstance(s, Zono):
-        # c is (dim, 1), V is (dim, n_gen)
-        sl = slices_by_axis.get(0, slice(None))
-        c_out = s.c[sl, :]
-        V_out = s.V[sl, :]
-        return Zono(c_out, V_out)
-
-    elif isinstance(s, Box):
-        # lb, ub are (dim, 1)
-        sl = slices_by_axis.get(0, slice(None))
-        lb_out = s.lb[sl, :]
-        ub_out = s.ub[sl, :]
-        return Box(lb_out, ub_out)
-
-    else:
-        raise NotImplementedError(
-            f"Slice not supported for {type(s).__name__}"
-        )
-
-
-def _handle_onnx_slice(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    graph_module: fx.GraphModule,
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List]:
-    """
-    Handle ONNX Slice operations.
-
-    Supports two ONNX opset versions:
-    - OnnxSlice (v10+): starts, ends, axes, steps from node args
-    - OnnxSliceV9: slice info stored in module._pos_axes_slices
-
-    Args:
-        module: OnnxSlice or OnnxSliceV9 module
-        node: Graph node
-        node_values: Dict mapping node names to lists of sets
-        graph_module: Parent graph module (for parameter extraction)
-
-    Returns:
-        List of sliced output sets, or None if inputs not found
-    """
-    # Get input sets
-    first_arg = node.args[0]
-    if hasattr(first_arg, 'name') and first_arg.name in node_values:
-        input_sets = node_values[first_arg.name]
-    else:
-        return None
-
-    first_set = input_sets[0] if input_sets else None
-    if first_set is None:
-        return None
-
-    # Shape-aware exact path: with the tensor shape known, a Slice is an
-    # exact row selection via an index tensor (handles any axis — the
-    # legacy path below mis-dimensions middle-axis slices on flat sets).
-    in_shape = (node_shapes or {}).get(getattr(first_arg, 'name', None))
-    if in_shape is not None and not isinstance(first_set,
-                                               (ImageStar, ImageZono)):
-        full = [slice(None)] * len(in_shape)
-        ok = True
-        if isinstance(module, OnnxSliceV9):
-            for ax, sl in enumerate(module._pos_axes_slices):
-                if ax < len(full):
-                    full[ax] = sl
-        else:
-            try:
-                def _p(i, default=None):
-                    if len(node.args) > i:
-                        return _get_parameter(
-                            graph_module,
-                            node.args[i]).numpy().astype(np.int64).flatten()
-                    return default
-                starts = _p(1)
-                ends = _p(2)
-                axes = _p(3, np.arange(len(starts)))
-                steps = _p(4, np.ones(len(starts), dtype=np.int64))
-
-                def _clip(v):
-                    return None if abs(int(v)) >= 2**31 - 1 else int(v)
-                for st, en, ax, sp in zip(starts, ends, axes, steps):
-                    full[int(ax) % len(in_shape)] = slice(
-                        _clip(st), _clip(en), int(sp))
-            except Exception:  # noqa: BLE001
-                ok = False
-        if ok:
-            size = int(np.prod(in_shape))
-            rows = np.arange(size).reshape(in_shape)[tuple(full)].flatten()
-            return _select_rows(input_sets, rows, size)
-
-    slices_by_axis = {}
-
-    if isinstance(module, OnnxSliceV9):
-        # V9: module._pos_axes_slices is a list of slice objects per axis
-        # Skip axis 0 (batch dim), shift remaining by -1
-        for ax, sl in enumerate(module._pos_axes_slices):
-            if ax == 0:
-                continue  # skip batch dimension
-            set_ax = ax - 1
-            slices_by_axis[set_ax] = sl
-
-    elif isinstance(module, OnnxSlice):
-        # V10+: extract starts, ends, axes, steps from node args
-        # node.args = [input, starts, ends, axes, steps] (axes and steps optional)
-        starts_tensor = _get_parameter(graph_module, node.args[1])
-        ends_tensor = _get_parameter(graph_module, node.args[2])
-        starts = starts_tensor.numpy().astype(int).flatten()
-        ends = ends_tensor.numpy().astype(int).flatten()
-
-        if len(node.args) > 3:
-            axes_tensor = _get_parameter(graph_module, node.args[3])
-            axes = axes_tensor.numpy().astype(int).flatten()
-        else:
-            axes = np.arange(len(starts))
-
-        if len(node.args) > 4:
-            steps_tensor = _get_parameter(graph_module, node.args[4])
-            steps = steps_tensor.numpy().astype(int).flatten()
-        else:
-            steps = np.ones(len(starts), dtype=int)
-
-        for i in range(len(starts)):
-            ax = int(axes[i])
-            start_val = int(starts[i])
-            end_val = int(ends[i])
-            step_val = int(steps[i])
-
-            # ONNX uses very large numbers (e.g., 2^63-1) for "to end"
-            if end_val > 2**30:
-                end_val = None
-
-            if ax == 0:
-                # Without shape metadata, axis 0 can only be ASSUMED to
-                # be the batch dim — safe solely for a no-op slice. A
-                # rank-1 input sliced on its only axis (e.g. models
-                # packing spec params after the image) lands here, and
-                # silently skipping computes a wrong function downstream.
-                if start_val == 0 and end_val is None and step_val == 1:
+            if (m, n) != (m_s, n_s):
+                if m == 0 or np.any(C[:m, n:] != 0):
                     continue
-                raise NotImplementedError(
-                    f"Slice on axis 0 for node {node.name!r} with no "
-                    f"shape metadata: cannot tell batch from data axis")
-            set_ax = ax - 1  # remove batch dim
-
-            slices_by_axis[set_ax] = slice(start_val, end_val, step_val)
-
-    else:
-        return None
-
-    # For ImageStar/ImageZono inputs, map ONNX axes (after batch removal)
-    # from NCHW (0=C, 1=H, 2=W) to HWC (0=H, 1=W, 2=C)
-    if isinstance(first_set, (ImageStar, ImageZono)):
-        nchw_to_hwc = {0: 2, 1: 0, 2: 1}
-        remapped = {}
-        for ax, sl in slices_by_axis.items():
-            hwc_ax = nchw_to_hwc.get(ax, ax)
-            remapped[hwc_ax] = sl
-        slices_by_axis = remapped
-
-    # Apply slice to each set
-    output_sets = []
-    for s in input_sets:
-        output_sets.append(_slice_set(s, slices_by_axis))
-
-    return output_sets
+            hit = keyed.get(_system_key(C[:m, :n], d[:m], lb[:n], ub[:n]))
+            if hit is not None:
+                found.append(hit)
+        groups.append(found[0] if len(found) == 1 else every)
+    return groups
 
 
-def _split_set(s: Any, split_sizes: List[int], axis: int) -> List:
-    """
-    Split a set into chunks along a given axis.
 
-    Splitting is a linear operation — it partitions rows/elements of the
-    basis matrix. Constraints are unchanged because the predicate variables
-    alpha are not affected.
-
-    Args:
-        s: Input set (Star, ImageStar, Zono, ImageZono, Box)
-        split_sizes: List of ints giving the size of each chunk along axis
-        axis: Axis to split along.
-            For flat sets (Star, Zono, Box), axis 0 is the dimension axis.
-            For ImageStar/ImageZono, axes are in HWC format: 0=H, 1=W, 2=C.
-
-    Returns:
-        List of sets, one per chunk
-    """
-    chunks = []
-    offset = 0
-
-    if isinstance(s, ImageStar):
-        # V is (H, W, C, nVar+1) — split along the specified HWC axis
-        for size in split_sizes:
-            idx = [slice(None)] * 4
-            idx[axis] = slice(offset, offset + size)
-            V_chunk = s.V[tuple(idx)]
-            h_out = V_chunk.shape[0]
-            w_out = V_chunk.shape[1]
-            c_out = V_chunk.shape[2]
-            chunk = ImageStar(
-                V_chunk, s.C, s.d, s.predicate_lb, s.predicate_ub,
-                h_out, w_out, c_out
-            )
-            chunks.append(chunk)
-            offset += size
-
-    elif isinstance(s, Star):
-        # V is (dim, nVar+1) — split along rows (axis 0)
-        for size in split_sizes:
-            V_chunk = s.V[offset:offset + size, :]
-            chunk = Star(V_chunk, s.C, s.d, s.predicate_lb, s.predicate_ub)
-            chunks.append(chunk)
-            offset += size
-
-    elif isinstance(s, ImageZono):
-        # Reshape to image, split, flatten back
-        h, w, c_ch = s.height, s.width, s.num_channels
-        n_gen = s.V.shape[1]
-        c_img = s.c.reshape(h, w, c_ch)
-        V_img = s.V.reshape(h, w, c_ch, n_gen)
-
-        for size in split_sizes:
-            idx = [slice(None)] * 4
-            idx[axis] = slice(offset, offset + size)
-            c_chunk = c_img[tuple(idx[:3])]
-            V_chunk = V_img[tuple(idx)]
-            h_out = c_chunk.shape[0]
-            w_out = c_chunk.shape[1]
-            c_out = c_chunk.shape[2]
-            chunk = ImageZono(
-                c_chunk.reshape(-1, 1),
-                V_chunk.reshape(-1, n_gen),
-                h_out, w_out, c_out
-            )
-            chunks.append(chunk)
-            offset += size
-
-    elif isinstance(s, Zono):
-        # c is (dim, 1), V is (dim, n_gen) — split along rows
-        for size in split_sizes:
-            c_chunk = s.c[offset:offset + size, :]
-            V_chunk = s.V[offset:offset + size, :]
-            chunk = Zono(c_chunk, V_chunk)
-            chunks.append(chunk)
-            offset += size
-
-    elif isinstance(s, Box):
-        # lb, ub are (dim, 1) — split along rows
-        for size in split_sizes:
-            lb_chunk = s.lb[offset:offset + size, :]
-            ub_chunk = s.ub[offset:offset + size, :]
-            chunk = Box(lb_chunk, ub_chunk)
-            chunks.append(chunk)
-            offset += size
-
-    else:
-        raise NotImplementedError(
-            f"Split not supported for {type(s).__name__}"
-        )
-
-    return chunks
-
-
-def _handle_onnx_split(
-    module: Any,
-    node: Any,
-    node_values: Dict[str, List],
-    graph_module: fx.GraphModule,
-    node_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
-) -> Optional[List[List]]:
-    """
-    Handle ONNX Split operations.
-
-    Supports OnnxSplit (v2/v11) and OnnxSplit13.
-
-    Args:
-        module: OnnxSplit or OnnxSplit13 module
-        node: Graph node
-        node_values: Dict mapping node names to lists of sets
-        graph_module: Parent graph module (for parameter extraction)
-
-    Returns:
-        List of lists: [[chunk0_sets], [chunk1_sets], ...] — one list per
-        split output — or None if inputs not found
-    """
-    # Get input sets
-    first_arg = node.args[0]
-    if hasattr(first_arg, 'name') and first_arg.name in node_values:
-        input_sets = node_values[first_arg.name]
-    else:
-        return None
-
-    first_set = input_sets[0] if input_sets else None
-    if first_set is None:
-        return None
-
-    # Determine split sizes
-    split_sizes = None
-    onnx_axis = module.axis
-
-    if isinstance(module, OnnxSplit13):
-        # OnnxSplit13: split sizes from second argument (dynamic) or even division
-        if len(node.args) > 1:
-            split_tensor = _get_parameter(graph_module, node.args[1])
-            split_sizes = split_tensor.numpy().astype(int).tolist()
-        else:
-            # Even division by num_splits
-            split_sizes = None  # handled below
-
-    elif isinstance(module, OnnxSplit):
-        # OnnxSplit: split sizes from module.split attribute
-        if module.split is not None:
-            split_sizes = list(module.split)
-        else:
-            split_sizes = None  # handled below
-
-    # Exact shape-aware path for flat sets: split the flat index tensor
-    # along the true tensor axis and select rows. The legacy flat path
-    # below assumes the split axis is the outermost non-batch axis,
-    # which is wrong for inner axes.
-    in_shape = (node_shapes or {}).get(getattr(first_arg, 'name', None))
-    if in_shape is not None and len(in_shape) > 0 \
-            and not isinstance(first_set, (ImageStar, ImageZono)):
-        size = int(np.prod(in_shape))
-        axis = onnx_axis % len(in_shape)
-        sizes = split_sizes
-        if sizes is None:
-            num_splits = module.num_splits
-            if in_shape[axis] % num_splits != 0:
-                raise ValueError(
-                    f"Split: axis length {in_shape[axis]} (shape "
-                    f"{tuple(in_shape)}, axis {axis}) is not divisible "
-                    f"into {num_splits} equal chunks")
-            sizes = [in_shape[axis] // num_splits] * num_splits
-        if sum(sizes) != in_shape[axis]:
-            raise ValueError(
-                f"Split sizes {sizes} do not sum to axis length "
-                f"{in_shape[axis]} (shape {tuple(in_shape)}, axis {axis})")
-        index_tensor = np.arange(size).reshape(in_shape)
-        chunk_indices = np.split(
-            index_tensor, np.cumsum(sizes)[:-1], axis=axis)
-        return [_select_rows(input_sets, chunk.flatten(), size)
-                for chunk in chunk_indices]
-
-    # Map ONNX axis (with batch dim) to set axis
-    if isinstance(first_set, (ImageStar, ImageZono)):
-        # ONNX uses NCHW: axis 0=N, 1=C, 2=H, 3=W
-        # ImageStar uses HWC: axis 0=H, 1=W, 2=C
-        onnx_to_hwc = {1: 2, 2: 0, 3: 1}
-        set_axis = onnx_to_hwc.get(onnx_axis, onnx_axis)
-    else:
-        # Flat sets: strip batch dimension
-        set_axis = onnx_axis - 1
-
-    # If split_sizes not specified, use even division
-    if split_sizes is None:
-        num_splits = module.num_splits
-        # Determine dimension size along set_axis
-        if isinstance(first_set, ImageStar):
-            axis_sizes = [first_set.V.shape[0], first_set.V.shape[1],
-                          first_set.V.shape[2]]
-            dim_size = axis_sizes[set_axis]
-        elif isinstance(first_set, ImageZono):
-            axis_sizes = [first_set.height, first_set.width,
-                          first_set.num_channels]
-            dim_size = axis_sizes[set_axis]
-        elif isinstance(first_set, Star):
-            dim_size = first_set.dim
-        elif isinstance(first_set, Zono):
-            dim_size = first_set.dim
-        elif isinstance(first_set, Box):
-            dim_size = first_set.dim
-        else:
-            return None
-        split_sizes = [dim_size // num_splits] * num_splits
-
-    # Apply split to each set, producing list-of-lists
-    num_chunks = len(split_sizes)
-    # result[i] = list of chunk-i sets across all input sets
-    result = [[] for _ in range(num_chunks)]
-
-    for s in input_sets:
-        chunks = _split_set(s, split_sizes, set_axis)
-        for i, chunk in enumerate(chunks):
-            result[i].append(chunk)
-
-    return result
-
-
-def _reach_probabilistic(model: nn.Module, input_set: Any, **kwargs: Any) -> List:
-    """
-    Probabilistic reachability using conformal inference.
-
-    This is a model-agnostic approach that works with any PyTorch model.
-    """
-    # Convert input_set to Box if needed
-    if isinstance(input_set, Box):
-        box = input_set
-    elif hasattr(input_set, 'estimate_ranges'):
-        lb, ub = input_set.estimate_ranges()
-        box = Box(lb, ub)
-    elif hasattr(input_set, 'get_ranges'):
-        lb, ub = input_set.get_ranges()
-        box = Box(lb, ub)
-    else:
-        raise TypeError(f"Cannot convert {type(input_set)} to Box for probabilistic verification")
-
-    # Determine input shape for reshaping flat samples
-    # (needed for models that expect spatial input, e.g. NHWC or NCHW)
-    input_shape = kwargs.get('input_shape', None)
-    if input_shape is None:
-        if isinstance(input_set, ImageStar):
-            input_shape = (input_set.num_channels, input_set.height, input_set.width)
-        elif isinstance(input_set, ImageZono):
-            input_shape = (input_set.num_channels, input_set.height, input_set.width)
-
-    # Create model wrapper for numpy interface
-    def model_fn(x):
-        """Wrap PyTorch model as numpy-in/numpy-out callable."""
-        with torch.no_grad():
-            x_tensor = torch.tensor(x, dtype=torch.float32)
-            if input_shape is not None and len(input_shape) > 1:
-                batch = x_tensor.shape[0]
-                x_tensor = x_tensor.reshape(batch, *input_shape)
-            output = model(x_tensor)
-            return output.numpy()
-
-    # Run probabilistic verification. ``method='probabilistic'`` is the
-    # legacy alias; ``conformal_reach`` is the renamed primary entry. The
-    # set-to-Box conversion above (and image-shape handling) are
-    # specific to this dispatch path so we keep it as a thin wrapper.
-    result = conformal_reach(
-        model_fn,
-        box,
-        m=kwargs.get('m', 8000),
-        ell=kwargs.get('ell', None),
-        epsilon=kwargs.get('epsilon', 0.001),
-        surrogate=kwargs.get('surrogate', 'clipping_block'),
-        training_samples=kwargs.get('training_samples', None),
-        pca_components=kwargs.get('pca_components', None),
-        batch_size=kwargs.get('batch_size', 100),
-        seed=kwargs.get('seed', None),
-        verbose=kwargs.get('verbose', False),
-    )
-
-    return [result]
-
-
-def _reach_hybrid(model: nn.Module, input_set: Any, **kwargs: Any) -> List:
-    """
-    Hybrid reachability: deterministic until threshold, then probabilistic.
-
-    Attempts exact reachability layer by layer. If the number of stars exceeds
-    max_stars or time exceeds timeout_per_layer, switches to probabilistic
-    verification for the remaining layers.
-    """
-    max_stars = kwargs.get('max_stars', 1000)
-    timeout_per_layer = kwargs.get('timeout_per_layer', 30.0)
-    verbose = kwargs.get('verbose', False)
-
-    # Trace the model if needed
-    if not isinstance(model, fx.GraphModule):
-        try:
-            model = symbolic_trace(model)
-        except Exception as e:
-            raise TypeError(
-                f"n2v requires models to be traceable by torch.fx. "
-                f"Models with data-dependent control flow (e.g., "
-                f"'if x.sum() > 0') or inline module instantiation "
-                f"(e.g., 'nn.ReLU()(x)') are not supported. "
-                f"For inline activations, use functional equivalents "
-                f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
-                f"Tracing failed with: {e}"
-            ) from e
-
-    # Extract ordered list of modules from fx graph
-    named_modules = dict(model.named_modules())
-    layer_entries = []
-    for node in model.graph.nodes:
-        if node.op == 'call_module':
-            module = named_modules.get(node.target)
-            if module is not None:
-                layer_entries.append(module)
-        elif node.op == 'call_function' and node.target is not operator.getitem:
-            equiv = _function_node_to_module(node)
-            if equiv is not None:
-                layer_entries.append(equiv)
-        elif node.op == 'call_method':
-            if node.target == 'flatten':
-                start_dim = node.args[1] if len(node.args) > 1 else 1
-                layer_entries.append(nn.Flatten(start_dim=start_dim))
-
-    if not layer_entries:
-        layer_entries = [model]
-
-    current_sets = [input_set]
-
-    for i, layer in enumerate(layer_entries):
-        if verbose:
-            logger.info(f"Layer {i+1}/{len(layer_entries)}: {type(layer).__name__}")
-
-        start_time = time.time()
-
-        try:
-            # Try deterministic reachability
-            next_sets = reach_layer(layer, current_sets, 'exact', **kwargs)
-            elapsed = time.time() - start_time
-
-            # Check thresholds
-            if len(next_sets) > max_stars:
-                if verbose:
-                    logger.info(f"  Exceeded {max_stars} stars, switching to probabilistic")
-                raise _SwitchToProbabilistic()
-
-            if elapsed > timeout_per_layer:
-                if verbose:
-                    logger.info(f"  Exceeded {timeout_per_layer}s timeout, switching to probabilistic")
-                raise _SwitchToProbabilistic()
-
-            current_sets = next_sets
-
-        except (_SwitchToProbabilistic, MemoryError):
-            # Switch to probabilistic for remaining layers
-            remaining_model = nn.Sequential(*layer_entries[i:])
-
-            # Get bounds from current sets
-            all_lb = []
-            all_ub = []
-            for s in current_sets:
-                if hasattr(s, 'estimate_ranges'):
-                    lb, ub = s.estimate_ranges()
-                elif hasattr(s, 'get_ranges'):
-                    lb, ub = s.get_ranges()
-                else:
-                    lb, ub = s.lb, s.ub
-                all_lb.append(lb.flatten())
-                all_ub.append(ub.flatten())
-
-            combined_lb = np.min(np.stack(all_lb), axis=0)
-            combined_ub = np.max(np.stack(all_ub), axis=0)
-
-            # Run probabilistic on remaining network
-            return _reach_probabilistic(
-                remaining_model,
-                Box(combined_lb, combined_ub),
-                **kwargs
-            )
-
-    return current_sets
-
-
-class _SwitchToProbabilistic(Exception):
-    """Signal to switch from deterministic to probabilistic."""
-    # TODO:
-    pass

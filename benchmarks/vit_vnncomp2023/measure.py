@@ -25,7 +25,7 @@ def imgstar(x, eps):
     ub = (np.clip(x + eps, 0, 1) - MEAN[:, None, None]) / STD[:, None, None]
     return ImageStar.from_bounds(np.transpose(lb, (1, 2, 0)).reshape(-1).astype(np.float64),
                                  np.transpose(ub, (1, 2, 0)).reshape(-1).astype(np.float64),
-                                 32, 32, 3)
+                                 shape=(32, 32, 3))
 
 
 def min_margin(R, x, eps, label):

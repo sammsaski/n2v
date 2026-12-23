@@ -94,5 +94,6 @@ class TestTracing:
             def forward(self, x):
                 return self.fc(self.kan(x)) + x
 
-        assert [type(m) for m in NeuralNetwork(Residual()).layers][:2] == \
-            [KANLinear, nn.Linear]
+        assert str(NeuralNetwork(Residual())).count("KANLinear_1") >= 1
+        graph = NeuralNetwork(Residual()).graph
+        assert [n.target for n in graph.graph.nodes if n.op == "call_module"] == ["kan", "fc"]

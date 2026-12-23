@@ -18,6 +18,8 @@ from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 from scipy.sparse import lil_matrix
 
 from n2v.nn.kan_crown import KANBounder, _Linear, branch_and_bound
+from n2v.specs.types import unsafe_groups
+from n2v.utils.lpsolver import lp_bounds
 
 __all__ = ["verify_kan", "KANVerifyResult", "KAN_METHODS"]
 
@@ -58,8 +60,7 @@ class _Spec:
     """Unsafe region ``AND_groups OR_halfspaces AND_rows (G_i y <= g_i)``."""
 
     def __init__(self, spec, n_out):
-        from n2v.utils.verify_specification import _parse_property_groups
-        self.groups = _parse_property_groups(spec)
+        self.groups = unsafe_groups(spec)
         self.G, self.g, self.index = [], [], []
         for group in self.groups:
             ids = []
@@ -244,45 +245,44 @@ def _by_stars(model, lb, ub, prop, unsafe, method, options):
                     worst = m
                 if m <= 0 and a is not None:
                     # the first predicate variables are still the input box's
-                    x = start.V[:, 0] + start.V[:, 1:] @ a[:start.nVar]
+                    x = start.V[:, 0] + start.V[:, 1:] @ a[:start.num_generators]
                     candidates.append(np.clip(x, lb, ub))
         per_group.append(worst)
     return _decide(max(per_group), candidates, unsafe, len(stars))
 
 
 def _star_margin_estimate(star, hs):
-    """Cheap lower bound of :func:`_star_margin` from the predicate box alone."""
-    if star.predicate_lb is None or star.predicate_ub is None:
-        return -np.inf
-    G = hs.G @ star.V[:, 1:]
-    low = (np.maximum(G, 0) @ star.predicate_lb + np.minimum(G, 0) @ star.predicate_ub)
-    return float(np.max(low.ravel() + hs.G @ star.V[:, 0] - hs.g.ravel()))
+    """Cheap lower bound of :func:`_star_margin` from the interval bounds."""
+    low, _ = star.affine_map(hs.G, -hs.g).estimate_bounds()
+    return float(np.max(low))
 
 
 def _star_margin(star, hs):
-    """``min_y max_i (G_i y - g_i)`` over a star, and a minimiser.
+    """A lower bound of ``min_y max_i (G_i y - g_i)`` over a star, and the
+    minimiser that the solver found.
 
-    Reads the solver fail-closed: only a proof of infeasibility makes a star
-    count as empty, and any other failure gives ``-inf`` (nothing proved).
+    The bound is the certified one of the LP layer.  Only a proof of
+    infeasibility makes a star count as empty, and any other failure gives
+    ``-inf`` (nothing proved).
     """
-    m = star.nVar
-    G = hs.G @ star.V[:, 1:]
-    top = hs.G @ star.V[:, 0] - hs.g.ravel()
-    A = [np.hstack([G, -np.ones((len(G), 1))])]
-    b = [-top]
-    if star.C.size:
-        A.append(np.hstack([star.C, np.zeros((len(star.C), 1))]))
-        b.append(star.d.ravel())
-    free = [None] * m
-    lo = free if star.predicate_lb is None else star.predicate_lb.ravel()
-    hi = free if star.predicate_ub is None else star.predicate_ub.ravel()
+    rows = star.affine_map(hs.G, -hs.g)              # G y - g, with its rounding radius
+    if star.num_generators == 0:
+        return float(np.max(rows.estimate_bounds()[0])), np.zeros(0)
+    m = star.num_generators
+    # minimise t with rows_i(a) <= t
+    A = np.vstack([np.hstack([rows.V[:, 1:], -np.ones((rows.dim, 1))]),
+                   np.hstack([star.C, np.zeros((star.C.shape[0], 1))])])
+    b = np.concatenate([-rows.V[:, 0], star.d.ravel()])
+    low, high = rows.estimate_bounds()
+    lb = np.append(star.predicate_lb.ravel(), low.min() - 1.0)
+    ub = np.append(star.predicate_ub.ravel(), high.max() + 1.0)
     cost = np.zeros(m + 1)
     cost[-1] = 1.0
-    r = linprog(cost, A_ub=np.vstack(A), b_ub=np.concatenate(b),
-                bounds=list(zip(lo, hi)) + [(None, None)], method="highs")
-    if r.status == 0:
-        return float(r.fun), r.x[:m]
-    if r.status == 2 and "infeasible" in r.message.lower():
+    bound, = lp_bounds([cost], A, b, lb, ub)
+    if bound.status == "optimal":
+        r = linprog(cost, A_ub=A, b_ub=b, bounds=np.column_stack([lb, ub]), method="highs")
+        return float(bound.value - rows.rounding_radius.max()), None if r.x is None else r.x[:m]
+    if bound.status == "infeasible" and star.is_empty():
         return np.inf, None
     return -np.inf, None
 

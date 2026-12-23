@@ -1,74 +1,52 @@
 Sets
 ====
 
-Set representations for reachability analysis.
+The set types of the sound methods. A reach run maps an input set of one of these types through the layers of a network. The probabilistic box is on the page of probabilistic reachability.
 
 Star
 ----
 
-.. autoclass:: n2v.sets.Star
+.. autoclass:: n2v.Star
    :members:
-   :show-inheritance:
-
-Zono
-----
-
-.. autoclass:: n2v.sets.Zono
-   :members:
-   :show-inheritance:
-
-Box
----
-
-.. autoclass:: n2v.sets.Box
-   :members:
-   :show-inheritance:
 
 ImageStar
 ---------
 
-.. autoclass:: n2v.sets.ImageStar
+.. autoclass:: n2v.ImageStar
    :members:
-   :show-inheritance:
+
+Zono
+----
+
+.. autoclass:: n2v.Zono
+   :members:
 
 ImageZono
 ---------
 
-.. autoclass:: n2v.sets.ImageZono
+.. autoclass:: n2v.ImageZono
    :members:
-   :show-inheritance:
+
+Box
+---
+
+.. autoclass:: n2v.Box
+   :members:
 
 Hexatope
 --------
 
-.. autoclass:: n2v.sets.Hexatope
+.. autoclass:: n2v.Hexatope
    :members:
-   :show-inheritance:
 
 Octatope
 --------
 
-.. autoclass:: n2v.sets.Octatope
+.. autoclass:: n2v.Octatope
    :members:
-   :show-inheritance:
 
 GraphStar
 ---------
 
-.. autoclass:: n2v.sets.GraphStar
+.. autoclass:: n2v.GraphStar
    :members:
-   :show-inheritance:
-
-HalfSpace
----------
-
-.. autoclass:: n2v.sets.HalfSpace
-   :members:
-   :show-inheritance:
-
-ProbabilisticBox
-----------------
-
-.. autoclass:: n2v.sets.ProbabilisticBox
-   :members:
-   :show-inheritance:

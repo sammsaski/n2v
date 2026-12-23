@@ -234,58 +234,32 @@ def render_star_convex_hull_3d(
     return fig, float(hull.volume)
 
 
-def _star_membership(
-    points: np.ndarray, stars: Iterable, eps: float = 1e-9,
-) -> np.ndarray:
-    """Vectorized membership in the union of stars with full-rank 3x3 bases.
+def _star_membership(points: np.ndarray, stars: Iterable) -> np.ndarray:
+    """Which points lie in the union of the stars with three independent
+    generators.
 
-    For each Star, a point ``y`` is inside iff the unique
-    ``alpha = basis^{-1} (y - offset)`` satisfies both the predicate box
-    ``[plb, pub]`` **and** (if present) the affine predicate constraint
-    ``C @ alpha <= d``. The previous version of this helper only checked
-    the predicate box, which is an over-approximation when Stars carry
-    non-trivial C/d.
-
-    Processes Stars sequentially (vectorized over the ``points`` batch per
-    Star) with a short-circuit OR across Stars. For Stars with non-3x3 or
-    rank-deficient bases, contribution is skipped (measure-zero in 3D).
+    Each such star answers through `Star.contains`: a point of the star is
+    never called outside, and the rows C a <= d count as well as the
+    predicate box. A star with another number of generators, or with
+    dependent ones, is skipped. A point that an earlier star holds is not
+    asked again.
 
     Args:
-        points: ``(N, 3)`` array of candidate points.
+        points: (N, 3) array of candidate points.
         stars: iterable of Stars.
-        eps: tolerance for ``C @ alpha <= d`` check.
 
     Returns:
-        ``(N,)`` boolean array; ``True`` means the point is in the union.
+        (N,) boolean array; True means the point is in the union.
     """
-    N = points.shape[0]
-    in_union = np.zeros(N, dtype=bool)
+    in_union = np.zeros(points.shape[0], dtype=bool)
     for star in stars:
-        V = np.asarray(star.V, dtype=np.float64)
-        basis = V[:, 1:]
-        if basis.shape != (3, 3):
+        basis = star.V[:, 1:]
+        if basis.shape != (3, 3) or np.linalg.matrix_rank(basis) < 3:
             continue
-        try:
-            binv = np.linalg.inv(basis)
-        except np.linalg.LinAlgError:
-            continue
-        offset = V[:, 0]
-        plb = np.asarray(star.predicate_lb, dtype=np.float64).flatten()
-        pub = np.asarray(star.predicate_ub, dtype=np.float64).flatten()
-        # Only evaluate points that haven't already been accepted.
-        todo = ~in_union
-        if not todo.any():
+        todo = np.flatnonzero(~in_union)
+        if todo.size == 0:
             break
-        alpha = (points[todo] - offset) @ binv.T  # (M, 3)
-        inside = ((alpha >= plb) & (alpha <= pub)).all(axis=1)
-        if star.C is not None and np.asarray(star.C).size > 0:
-            C = np.asarray(star.C, dtype=np.float64)
-            d = np.asarray(star.d, dtype=np.float64).flatten()
-            cmask = ((alpha @ C.T) <= d + eps).all(axis=1)
-            inside &= cmask
-        # Scatter accepted points back.
-        idxs = np.flatnonzero(todo)
-        in_union[idxs[inside]] = True
+        in_union[todo[star.contains(points[todo])]] = True
     return in_union
 
 

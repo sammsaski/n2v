@@ -13,7 +13,8 @@ from n2v.nn.layer_ops import relu_reach
 from n2v.nn.layer_ops import gcn_reach
 from n2v.nn.layer_ops import sage_reach
 from n2v.nn.layer_ops import gine_reach
-from n2v.nn.layer_ops import graph_pool_reach
+from n2v.nn.layer_ops import global_add_pool_reach
+from n2v.nn.layer_ops import global_mean_pool_reach
 from n2v.nn.layer_ops import flatten_reach
 from n2v.nn.layer_ops import conv2d_reach
 from n2v.nn.layer_ops import maxpool2d_reach
@@ -21,11 +22,9 @@ from n2v.nn.layer_ops import avgpool2d_reach
 from n2v.nn.layer_ops import global_avgpool_reach
 from n2v.nn.layer_ops import batchnorm_reach
 from n2v.nn.layer_ops import pad_reach
-from n2v.nn.layer_ops import reduce_reach
 from n2v.nn.layer_ops import leakyrelu_reach
 from n2v.nn.layer_ops import sigmoid_reach
 from n2v.nn.layer_ops import tanh_reach
-from n2v.nn.layer_ops import kan_reach
 from n2v.nn.layer_ops.dispatcher import reach_layer
 
 __all__ = [
@@ -38,14 +37,13 @@ __all__ = [
     "global_avgpool_reach",
     "batchnorm_reach",
     "pad_reach",
-    "reduce_reach",
     "leakyrelu_reach",
     "sigmoid_reach",
     "tanh_reach",
-    "kan_reach",
     "gcn_reach",
     "sage_reach",
     "gine_reach",
-    "graph_pool_reach",
+    "global_add_pool_reach",
+    "global_mean_pool_reach",
     "reach_layer",
 ]

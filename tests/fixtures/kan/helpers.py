@@ -75,7 +75,7 @@ def in_union(sets, y, tol=1e-6):
     from scipy.optimize import linprog
     y = np.asarray(y, float).ravel()
     for s in sets:
-        m = s.nVar
+        m = s.num_generators
         if m == 0:
             if np.allclose(s.V[:, 0], y, atol=tol):
                 return True

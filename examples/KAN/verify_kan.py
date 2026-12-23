@@ -29,7 +29,7 @@ def main():
     # 1. Reachable sets, exactly as for any other n2v network
     for name, options in [("one star", {}), ("split at knots", {"kan_split": True})]:
         stars = NeuralNetwork(net).reach(Star.from_bounds(lb, ub), method="approx", **options)
-        ranges = [s.get_ranges() for s in stars]
+        ranges = [s.bounds() for s in stars]
         lo = np.min([r[0] for r in ranges], axis=0).ravel()
         hi = np.max([r[1] for r in ranges], axis=0).ravel()
         print(f"{name:<15} {len(stars):>3} star(s)   y0 in [{lo[0]:7.3f}, {hi[0]:7.3f}]"

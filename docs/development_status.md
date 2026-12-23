@@ -2,7 +2,7 @@
 
 Feature inventory and development roadmap for n2v.
 
-Last updated: 2026-03-23
+Last updated: 2026-12-14 (names of the API and removed features; the inventory tables were last reviewed 2026-03-23)
 
 ---
 
@@ -35,16 +35,16 @@ Last updated: 2026-03-23
 | Set Type | Description | Status |
 |----------|-------------|--------|
 | Star | Polytopic constraints `x = c + V·α, C·α ≤ d` | Complete |
-| ImageStar | 4D Star for CNNs (H, W, C, nVar+1) | Complete |
+| ImageStar | 4D Star for CNNs (H, W, C, generators+1) | Complete |
 | Zono | Zonotope `x = c + V·α, α ∈ [-1,1]` | Complete |
 | ImageZono | 4D Zono for CNNs | Complete |
 | Box | Axis-aligned hyperrectangle `lb ≤ x ≤ ub` | Complete |
-| ProbabilisticBox | Box + conformal inference guarantees (coverage, confidence) | Complete |
-| Hexatope | DCS-constrained zonotope, min-cost flow optimization | Complete |
-| Octatope | UTVPI-constrained zonotope, strongly polynomial optimization | Complete |
+| ProbabilisticBox | A box of outputs with a conformal guarantee (coverage, confidence); not a sound set | Complete |
+| Hexatope | DCS-constrained zonotope; bounds by LP, minimum-cost flow as an experimental option | Complete |
+| Octatope | UTVPI-constrained zonotope; bounds by LP, minimum-cost flow as an experimental option | Complete |
 | HalfSpace | Linear constraint `G·x ≤ g` | Complete |
 
-All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimate_ranges()`, `contains()`, `is_empty_set()`, `to_star()`, `sample()`.
+The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estimate_bounds()`, `contains()`, `is_empty()`.
 
 ### Layer Operations
 
@@ -55,7 +55,7 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 | Linear (`nn.Linear`) | Done | Done | Done | Done |
 | Conv2D (`nn.Conv2d`) | Done | Done | -- | -- |
 | Conv1D (`nn.Conv1d`) | Done | Done | Done | -- |
-| BatchNorm (`nn.BatchNorm1d/2d`) | Done | Done | Done | Done (via diagonal Linear) |
+| BatchNorm (`nn.BatchNorm1d/2d`) | Done | Done | Done | Done |
 | AvgPool2D (`nn.AvgPool2d`) | Done | Done | -- | -- |
 | GlobalAvgPool (`nn.AdaptiveAvgPool2d(1)`) | Done | Done | -- | -- |
 | Flatten (`nn.Flatten`) | Done | Done | No-op | No-op |
@@ -71,13 +71,13 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 
 | Layer | Star exact | Star approx | Zono | Box | Hex/Oct |
 |-------|:----------:|:-----------:|:----:|:---:|:-------:|
-| ReLU (`nn.ReLU`) | 2-way split | Triangle relaxation | Interval over-approx | Elementwise | Split / Relaxation |
+| ReLU (`nn.ReLU`) | 2-way split | Triangle relaxation | Band relaxation | Elementwise | Relaxation |
 | LeakyReLU (`nn.LeakyReLU`) | 2-way split | Modified triangle | Interval over-approx | Elementwise | -- |
 | Sigmoid (`nn.Sigmoid`) | -- (approx only) | Tangent/secant S-curve | Interval over-approx | Monotone | -- |
 | Tanh (`nn.Tanh`) | -- (approx only) | S-curve (shared w/ sigmoid) | Interval over-approx | Monotone | -- |
-| KAN (`n2v.nn.KANLinear`) | Knot splitting (order 1, no base branch) | Certified edge relaxation, optional knot splitting | Chord slope + error generators | Certified edge ranges | -- |
 | Sign | 2-way split | Parallelogram relaxation | Interval over-approx | Elementwise | -- |
-| MaxPool2D (`nn.MaxPool2d`) | Split + LP candidates | New predicate variables | Bounds over-approx | -- | Bounds over-approx |
+| KAN (`n2v.nn.KANLinear`) | Split at the knots (order 1, no base branch) | Lines around each edge, optional split at the knots | Chord slope and error generators | Ranges of the edges | -- |
+| MaxPool2D (`nn.MaxPool2d`) | Split + LP candidates | New predicate variables | Bounds over-approx | -- | -- |
 
 ### Verification Methods
 
@@ -85,12 +85,10 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 |--------|-----------|-------------|
 | `exact` | Sound and complete | Star splitting at nonlinear layers |
 | `approx` | Sound (over-approximate) | Triangle/S-curve relaxation, no splitting |
-| `probabilistic` | Coverage with confidence | Conformal inference, model-agnostic |
 | `conformal` | Coverage with confidence | Calibrated conformal reach via `conformal_reach` / `ConformalReachConfig` |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
-| `hybrid` | Mixed | Exact until star/time threshold, then probabilistic fallback |
-| `verify_kan` | Sound; complete for piecewise-affine KANs | Star, IBP, CROWN, alpha/beta-CROWN and MILP for Kolmogorov-Arnold networks |
-| `verify_cbf` | Sound | Neural control barrier functions (MLP or KAN) by branch and bound with CROWN-style linear bounds |
+| `verify_kan` | Sound; complete for piecewise linear KANs | Star sets, IBP, CROWN, alpha- and beta-CROWN and a MILP for Kolmogorov-Arnold networks |
+| `verify_cbf` | Sound | Neural control barrier functions by branch and bound with CROWN-style bounds |
 
 ### Falsification
 
@@ -99,17 +97,19 @@ All set types support: `from_bounds()`, `affine_map()`, `get_ranges()`, `estimat
 | `random` | Uniform sampling from input bounds |
 | `pgd` | Projected Gradient Descent with multiple restarts |
 | `random+pgd` | Random first, PGD if no counterexample found |
+| `apgd` | PGD with a step that halves on a plateau |
+| `square` | Gradient-free random search over blocks of coordinates |
+| `strong` | Random, then `apgd`, then `square` |
 
 ### Performance Optimizations
 
 | Feature | Description |
 |---------|-------------|
 | Direct HiGHS API (highspy) | Batch LP solving via `solve_lp_batch()`; builds HiGHS model once for all objectives. Install: `pip install n2v[highs]` |
-| scipy linprog (HiGHS) | Default solver; fast C++ backend via scipy. Fallback when highspy not installed |
-| Dimension-level batching | `get_ranges()` and `get_box()` batch all min/max LPs into a single `solve_lp_batch()` call |
+| HiGHS | Default solver (`'highs'`), called through scipy and highspy |
+| Dimension-level batching | `bounds()` batches all min/max LPs into a single `solve_lp_batch()` call |
 | Parallel LP solving | Multi-worker via ThreadPoolExecutor; `n2v.set_parallel(True, n_workers=N)` |
-| Zono pre-pass | Precompute intermediate bounds to eliminate stable neurons before exact ReLU splitting |
-| BatchNorm fusion | Fuse BatchNorm into preceding Linear/Conv for fewer layers |
+| Bounds pre-pass | `bounds_prepass='zonotope'` or `'interval'` of a `ReachConfig`: bounds on the input of every ReLU and LeakyReLU, so that no LP is solved for a neuron they decide |
 | 4D ImageStar ops | Conv2D and pooling applied directly to 4D tensors without flattening |
 
 ### ONNX Support
@@ -137,22 +137,20 @@ Element-wise multiplication between two computed (non-constant) Star operands us
 
 | Component | Description |
 |-----------|-------------|
-| `run_instance.py` | 3-stage verifier: falsify, approx, exact |
-| `prepare_instance.py` | ONNX model loading + VNNLIB parsing + input set creation |
-| `benchmark_configs.py` | Per-benchmark strategies for 28 benchmarks |
-| `smoke_test.sh` | 1 instance per benchmark, quick compatibility check |
-| `run_benchmark.sh` | All instances from a single benchmark directory |
+| `vnncomp/vnncomp_runner.py` | Decides one instance (falsify, approx, exact) by the settings of its benchmark |
+| `vnncomp/benchmark_configs.py` | Settings per benchmark |
+| `vnncomp/BENCHMARK_SUPPORT.md` | What is supported per benchmark |
+| `benchmarks/` | Suite that runs a manifest of instances and compares two states of n2v |
 | VNN-COMP output format | `sat`/`unsat`/`unknown`/`timeout` + counterexample formatting |
 
 ### Testing
 
 | Category | Count | Description |
 |----------|-------|-------------|
-| Unit tests | ~1060 | Sets, layer ops, dispatcher, VNNLIB parsing, probabilistic, integration |
-| Soundness tests | ~190 | Mathematical correctness: exact contains approx, bounds valid, ground truth |
-| Skipped tests | 2 | Conv2d Zonotope (not implemented), sklearn PCA (optional dep) |
+| Default tier | about 16,000 cases | Unit, soundness, contract and differential tests |
+| Slow and corpus tiers | about 110 cases | Long-running cases and whole benchmark files |
 
-Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv2D, Conv1D, MaxPool2D, AvgPool2D, Flatten, Sign, Upsample, BatchNorm, KAN, neural CBF, Probabilistic.
+Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv2D, Conv1D, MaxPool2D, AvgPool2D, Flatten, Sign, Upsample, BatchNorm, Probabilistic.
 
 ### Documentation
 
@@ -160,10 +158,10 @@ Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv
 |----------|-------------|
 | `README.md` | Project overview, usage guide, API reference |
 | `docs/theory/theoretical-foundations.md` | Mathematical details for all layers, relaxations, algorithms |
-| `docs/probabilistic_verification.md` | Conformal inference theory and API guide |
-| `docs/lp_solvers.md` | LP solver selection and benchmarking guide |
+| `docs/theory/probabilistic-verification.md` | Conformal inference theory and API guide |
+| `docs/user-guide/lp-solvers.md` | LP solver selection and benchmarking guide |
 | `examples/ACASXu/README.md` | ACAS Xu benchmark guide |
-| `examples/VNN-COMP/README.md` | VNN-COMP benchmark guide |
+| `vnncomp/README.md` | VNN-COMP benchmark guide |
 
 ---
 
@@ -175,15 +173,13 @@ Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv
 
 3. **OnnxResize requires forward probing** — Scale factors are detected by running a dummy forward pass because not all ONNX attributes are stored.
 
-4. **Hexatope/Octatope MCF solver** — Some edge cases in `get_range()` and `optimize_linear()` with minimum cost flow may return None. Tests for these cases are skipped.
+4. **Hexatope/Octatope MCF solver** — The minimum-cost flow option of `optimize_linear()` is experimental and not certified, and it may return None. The bounds of the two set types come from the LP.
 
 5. **Conv2D requires image-aware sets** — Cannot apply Conv2D to a flat Star or Box; must use ImageStar or ImageZono with known spatial dimensions.
 
-6. **KAN layers are exact only for order 1 without base branch** — Other KAN layers are split at the knots and relaxed; `method='exact'` warns. KAN layers are not available for Hexatope/Octatope, and ONNX has no KAN operator, so load them with `load_kan` or `convert_kan`.
+6. **Sigmoid/Tanh have no exact Star method** — Only approximation is available. `method='exact'` is refused for a network with such a layer unless `layer_methods` accepts the approximate rule there.
 
-7. **Sigmoid/Tanh have no exact Star method** — Only approximation is available. A warning is emitted if `method='exact'` is requested.
-
-8. **Approx ReLU neuron classification strategy** — The approximate Star ReLU currently uses `estimate_ranges()` (predicate bounds, no LP solves) to classify neurons as active/inactive/unstable. This is fast but may over-count unstable neurons, adding unnecessary triangle relaxation constraints. An alternative is using `get_range()` (LP per neuron) for tighter classification, which MATLAB NNV uses in `reach_star_approx2`. Investigating the speed-tightness trade-off between these approaches is future work, especially for deep networks where over-approximation error compounds across layers.
+7. **Approx ReLU neuron classification strategy** — The approximate Star ReLU by default uses the interval estimate of `estimate_bounds()` (predicate bounds, no LP solves) to classify neurons as active/inactive/unstable. This is fast but may over-count unstable neurons, adding unnecessary triangle relaxation constraints. The `relax_method` values `'range'`, `'area'` and `'bound'` solve LPs for a share of the crossing neurons. An alternative is an LP per neuron for tighter classification, which MATLAB NNV uses in `reach_star_approx2`. Investigating the speed-tightness trade-off between these approaches is future work, especially for deep networks where over-approximation error compounds across layers.
 
 ---
 
@@ -192,13 +188,11 @@ Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv
 ### Missing Layers
 
 #### High Priority
-- [ ] **Softmax** (`nn.Softmax`) — Common output layer for classification. Nonlinear; needs over-approximation strategy.
 - [ ] **LayerNorm** (`nn.LayerNorm`) — Used in transformers. Involves mean/variance computation over features.
 - [ ] **GELU** (`nn.GELU`) — Common in transformers. Smooth nonlinearity; needs S-curve-style relaxation.
 
 #### Medium Priority
 - [ ] **Conv3D** (`nn.Conv3d`) — 3D convolutions for volumetric data.
-- [ ] **TransposedConv2D** (`nn.ConvTranspose2d`) — Deconvolutions for generative models.
 - [ ] **GlobalMaxPool** (`nn.AdaptiveMaxPool2d`) — Like MaxPool but over entire spatial dimensions.
 - [ ] **MaxUnpool2D** (`nn.MaxUnpool2d`) — Inverse of MaxPool.
 - [ ] **GroupConv** — Grouped convolutions (used in ResNeXt, MobileNet).
@@ -214,7 +208,7 @@ These are operations that work for Star/ImageStar but not yet for other set type
 
 - [ ] Conv2D on Box (build convolution matrix, apply as affine map)
 - [ ] MaxPool2D on Box (interval max over pooling windows)
-- [ ] AvgPool2D on Box (interval mean — placeholder exists but doesn't process)
+- [ ] AvgPool2D on Box (interval mean)
 - [ ] Concat on Zono (generator concatenation along axis)
 - [ ] Slice on Zono (generator slicing)
 - [ ] Split on Zono (generator splitting)
@@ -230,11 +224,9 @@ These are operations that work for Star/ImageStar but not yet for other set type
 ### Infrastructure
 
 - [ ] **GitHub Actions CI/CD** — Automated test runs on push/PR.
-- [ ] **Gurobi LP solver backend** — 10-100x faster than open-source solvers. Free for academics.
-- [ ] **LP strategy benchmarking** — Benchmark parallel-only vs batch-only vs parallel+batch on high-core-count machines to determine optimal default strategy for `get_ranges()`.
-- [ ] **Approx ReLU neuron classification** — Evaluate using `estimate_ranges()` instead of LP-based `get_range()` for neuron classification in approximate Star ReLU. Compare speed and tightness trade-off against current hybrid approach. See Known Limitations #8.
+- [ ] **LP strategy benchmarking** — Benchmark parallel-only vs batch-only vs parallel+batch on high-core-count machines to determine optimal default strategy for `bounds()`.
+- [ ] **Approx ReLU neuron classification** — Evaluate the interval estimate of `estimate_bounds()` against an LP per neuron for neuron classification in approximate Star ReLU. Compare speed and tightness trade-off against current hybrid approach. See Known Limitations #7.
 
 ### Documentation
 
 - [ ] **CLAUDE.md layer table** — Update to match current state (some entries still show "In progress" for completed layers).
-- [ ] **Benchmark suite** — Build a regression benchmark that measures correctness + tightness + speed (see `benchmarks/README.md`).

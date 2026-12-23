@@ -45,7 +45,7 @@ def verify_instance_bab(reacher, torch_model, x, label, eps, *,
 
     def reach_fn(l_chw, u_chw):
         img = ImageStar.from_bounds(np.transpose(l_chw, (1, 2, 0)).reshape(-1),
-                                    np.transpose(u_chw, (1, 2, 0)).reshape(-1), H, W, C)
+                                    np.transpose(u_chw, (1, 2, 0)).reshape(-1), shape=(H, W, C))
         return [reacher.reach(img)]
 
     def bound_fn(reach_sets, _spec):

@@ -1,0 +1,17 @@
+# Finding a guide
+
+A how-to guide answers one question. Each guide states the question, gives the answer in a few lines of code, says why it works, and links to the reference.
+
+The guides are grouped by the stage of a run that the question belongs to, in the order in which a run passes through the stages.
+
+| Stage | Guides |
+|---|---|
+| [Networks and specifications](networks-and-specifications/index.md) | [How to load a network](networks-and-specifications/load-a-network.md), [How to write a specification](networks-and-specifications/write-a-specification.md), [How to build an input set](networks-and-specifications/build-an-input-set.md) |
+| [Reachability](reachability/index.md) | [How to choose a set type and a method](reachability/choose-a-set-type-and-a-method.md), [How to accept an approximation at one layer](reachability/accept-an-approximation-at-one-layer.md), [How to check support before a run](reachability/check-support-before-a-run.md), [How to read the record of a run](reachability/read-the-record-of-a-run.md) |
+| [Verification](verification/index.md) | [How to verify a specification](verification/verify-a-specification.md), [How to search for a counterexample](verification/search-for-a-counterexample.md), [How to read an `UNKNOWN`](verification/read-an-unknown.md), [How to verify a Kolmogorov-Arnold network](verification/verify-a-kan.md), [How to verify a neural barrier function](verification/verify-a-neural-barrier-function.md) |
+| [Probabilistic reachability](probabilistic/index.md) | [How to bound a black-box model](probabilistic/bound-a-black-box-model.md), [How to choose the surrogate and the sample sizes](probabilistic/choose-the-surrogate-and-the-sample-sizes.md) |
+| [Performance](performance/index.md) | [How to choose an LP solver](performance/choose-an-lp-solver.md), [How to run in parallel](performance/run-in-parallel.md) |
+
+The [example scripts](examples.md) are complete programs on one topic each.
+
+New to n2v? The [tutorial](../getting-started/tutorial/index.md) walks through the tool once, in order.

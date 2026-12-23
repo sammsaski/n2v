@@ -50,5 +50,5 @@ The tanh barrier meets the derivative condition but is refuted on the unsafe set
 Fitting is ordinary regression and gives no guarantee, so refuted networks are
 expected: finding them is what the verifier is for.
 
-Guide: [docs/user-guide/neural-cbf.md](../../docs/user-guide/neural-cbf.md).
-Theory: [docs/theory/neural-cbf.md](../../docs/theory/neural-cbf.md).
+Guide: [How to verify a neural barrier function](../../docs/how-to/verification/verify-a-neural-barrier-function.md).
+Method: [Neural barrier functions](../../docs/overview/neural-barrier-functions.md).

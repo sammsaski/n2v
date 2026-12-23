@@ -30,8 +30,8 @@ search for counterexamples that every method starts with):
 No verdict on the 438 queries contradicts the reference. The exact star method
 needs 9 stars for a `[2, n_out]` layer with 2, 8, 32 or 128 outputs alike.
 
-Guide: [docs/user-guide/kan.md](../../docs/user-guide/kan.md).
-Theory: [docs/theory/kan-verification.md](../../docs/theory/kan-verification.md).
+Guide: [How to verify a Kolmogorov-Arnold network](../../docs/how-to/verification/verify-a-kan.md).
+Method: [Kolmogorov-Arnold networks](../../docs/overview/kolmogorov-arnold-networks.md).
 
 Reference: Ben Wooding and Taylor T. Johnson, "Formal Verification of
 Kolmogorov-Arnold Networks", ICLR 2027.

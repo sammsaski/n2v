@@ -3,7 +3,7 @@
 import numpy as np
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
-from n2v.nn.reach import _concat_sets
+from tests.cell_support import concat_sets as _concat_sets
 
 
 class TestConcatTwoStars:
@@ -91,11 +91,11 @@ class TestConcatTwoZonos:
         out = result[0]
 
         assert isinstance(out, Zono)
-        assert np.allclose(out.c, np.vstack([c1, c2]))
+        assert np.allclose(out.center.reshape(-1, 1), np.vstack([c1, c2]))
         expected_V = np.zeros((5, 4))
         expected_V[:2, :2] = V1
         expected_V[2:, 2:] = V2
-        assert np.allclose(out.V, expected_V)
+        assert np.allclose(out.generators, expected_V)
         assert out.dim == 5  # 2 + 3
 
 
@@ -123,11 +123,11 @@ class TestConcatImageStarsChannel:
         """Concat ImageStars along channel dim (axis=2 in HWC) -- output has summed channels."""
         lb1 = np.zeros((2, 3, 1))
         ub1 = np.ones((2, 3, 1))
-        istar1 = ImageStar.from_bounds(lb1, ub1, height=2, width=3, num_channels=1)
+        istar1 = ImageStar.from_bounds(lb1, ub1, shape=(2, 3, 1))
 
         lb2 = np.zeros((2, 3, 2))
         ub2 = np.ones((2, 3, 2)) * 0.5
-        istar2 = ImageStar.from_bounds(lb2, ub2, height=2, width=3, num_channels=2)
+        istar2 = ImageStar.from_bounds(lb2, ub2, shape=(2, 3, 2))
 
         result = _concat_sets([[istar1], [istar2]], axis=2)
         out = result[0]

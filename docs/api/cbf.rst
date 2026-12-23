@@ -1,8 +1,7 @@
-Neural CBFs
-===========
+Neural barrier functions
+========================
 
-Verification of neural control barrier functions. See the
-:doc:`user guide </user-guide/neural-cbf>` for an introduction.
+The verifier of neural control barrier functions. The guide `How to verify a neural barrier function <../how-to/verification/verify-a-neural-barrier-function.html>`_ shows how to use it.
 
 .. autofunction:: n2v.cbf.verify_cbf
 

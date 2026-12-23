@@ -4,6 +4,9 @@ Star results are checked by *membership in the union*, sample by sample.  An
 interval-hull check would miss a dropped star whose neighbours cover its range.
 """
 
+from fractions import Fraction
+
+import mpmath
 import numpy as np
 import pytest
 import torch
@@ -11,6 +14,8 @@ import torch
 from n2v import NeuralNetwork
 from n2v.nn import kan_crown
 from n2v.nn.kan_bounds import EdgeFunctions
+from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.reachability.rule import RuleOptions
 from n2v.sets import Box, HalfSpace, Star, Zono
 from tests.fixtures.kan.helpers import (forward, in_union, random_kan,
                                         sample_box)
@@ -52,7 +57,7 @@ def test_every_set_type_and_mode(regime, family, seed):
         stars = wrapped.reach(Star.from_bounds(lb, ub), method="exact")
         assert all(in_union(stars, y) for y in Y[::4])
     for s in (Box(lb, ub), Zono.from_bounds(lb, ub)):
-        lo, hi = wrapped.reach(s, method="approx")[0].get_ranges()
+        lo, hi = wrapped.reach(s, method="approx")[0].bounds()
         assert np.all(Y >= lo.ravel() - TOL) and np.all(Y <= hi.ravel() + TOL)
     for method in ("crown", "alpha-crown"):
         lo, hi = kan_crown.crown_bounds(net, lb, ub, method=method, iters=10)
@@ -167,3 +172,66 @@ def test_no_certified_margin_exceeds_the_sampled_one(seed, smooth):
         r = verify_kan(net, lb, ub, spec, method=method, attack=False,
                        timeout_s=4, **extra)
         assert r.verdict == "FALSIFIED" or r.margin <= truth + 1e-9, (method, extra)
+
+
+# ------------------------------------------------- against exact arithmetic
+
+def _basis(t, i, k, x):
+    """B_{i,k}(x) by the recursion of Cox and de Boor, in rational numbers."""
+    if k == 0:
+        closed = i == len(t) - 2 and x == t[-1]
+        return Fraction(int(t[i] <= x < t[i + 1] or closed))
+    return ((x - t[i]) / (t[i + k] - t[i]) * _basis(t, i, k - 1, x)
+            + (t[i + k + 1] - x) / (t[i + k + 1] - t[i + 1]) * _basis(t, i + 1, k - 1, x))
+
+
+def _exact_forward(layer, x):
+    """The outputs of a KANLinear at x: rational splines, a 50-digit silu."""
+    grid = layer.grid.detach().double().numpy()
+    weights = layer.spline_weight.detach().double().numpy()
+    base = None if layer.base_weight is None else layer.base_weight.detach().double().numpy()
+    out = [mpmath.mpf(0)] * layer.out_features
+    for p, value in enumerate(x):
+        knots, value = [Fraction(float(t)) for t in grid[p]], Fraction(float(value))
+        basis = [_basis(knots, i, layer.spline_order, value) for i in range(weights.shape[2])]
+        v = mpmath.mpf(value.numerator) / value.denominator
+        for q in range(layer.out_features):
+            phi = sum((Fraction(float(c)) * b for c, b in zip(weights[q, p], basis)), Fraction(0))
+            out[q] += mpmath.mpf(phi.numerator) / phi.denominator
+            if base is not None:
+                out[q] += mpmath.mpf(float(base[q, p])) * v / (1 + mpmath.exp(-v))
+    return out
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_no_rounding_error_leaves_the_set(seed):
+    """Points and very small boxes, where nothing but the allowance for
+    rounding separates the bounds from the exact output. No tolerance."""
+    rng = np.random.default_rng(seed)
+    radius = 10.0 ** rng.integers(-3, 4)
+    shift = radius * rng.choice([0.0, 0.0, 1e3])
+    order, use_base = int(rng.integers(1, 4)), bool(rng.integers(2))
+    layer = random_kan([2, 2], seed=seed, grid_size=int(rng.integers(1, 6)), spline_order=order,
+                       use_base=use_base, grid_range=(shift - radius, shift + radius),
+                       scale=10.0 ** float(rng.integers(-5, 6)))[0]
+    knots = layer.grid.detach().numpy()
+    x = np.array([rng.choice(knots[p]) if rng.random() < 0.4 else shift + radius * rng.uniform(-1.5, 1.5)
+                  for p in range(2)])
+    with mpmath.workdps(50):
+        for width in (0.0, 1e-15 * radius, 1e-3 * radius):
+            lb, ub = x - width * rng.random(2), x + width * rng.random(2)
+            star = Star.from_bounds(lb, ub)
+            runs = [(Box(lb, ub), "approx", {}), (Zono.from_bounds(lb, ub), "approx", {}),
+                    (star, "approx", {}), (star, "approx", dict(kan_split=True)),
+                    (star, "approx", dict(kan_tighten=False))]
+            if layer.is_piecewise_affine:
+                runs.append((star, "exact", {}))
+            exact = [_exact_forward(layer, point) for point in (lb, ub)]
+            for s, method, options in runs:
+                out = reach_layer(layer, [s], method, options=RuleOptions(**options))
+                bounds = [o.bounds() if isinstance(o, Box) else o.estimate_bounds() for o in out]
+                low = np.min([b[0].reshape(-1) for b in bounds], axis=0)
+                high = np.max([b[1].reshape(-1) for b in bounds], axis=0)
+                for y in exact:
+                    assert all(float(a) <= v <= float(b) for a, v, b in zip(low, y, high)), \
+                        (type(s).__name__, method, options, width)
