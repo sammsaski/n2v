@@ -29,6 +29,7 @@ import torch
 import torch.nn as nn
 from scipy.stats import beta as _beta_dist
 
+from n2v.probabilistic._draws import check_dtype, draw_type, draw_uniform
 from n2v.probabilistic.conformal_reach import _batched_inference
 from n2v.sets.box import Box
 from n2v.sets.halfspace import HalfSpace
@@ -57,8 +58,8 @@ def _percent_up(p: float) -> str:
 
 def _check_counts(k, n, beta):
     k_arr = np.asarray(k)
-    if n < 1:
-        raise ValueError(f"n must be >= 1, got {n}")
+    if not (n >= 1 and n == np.floor(n) and np.isfinite(n)):
+        raise ValueError(f"n must be a whole number >= 1, got {n}")
     if np.any(k_arr != np.floor(k_arr)) or np.any(k_arr < 0) or np.any(k_arr > n):
         raise ValueError(f"k must be an integer in [0, {n}], got {k}")
     if not 0.0 < beta < 1.0:
@@ -208,8 +209,8 @@ def certify_violations(violations, n: Optional[int] = None, beta: float = 1e-6,
         if not np.all((g == 0) | (g == 1)):
             raise ValueError("violations must be a 0/1 vector; pass n with a count")
         violations, n = int(np.count_nonzero(g)), g.size
-    return ViolationCertificate(int(violations), int(n), beta, tau,
-                                clopper_pearson_upper(violations, n, beta))
+    bound = clopper_pearson_upper(violations, n, beta)
+    return ViolationCertificate(int(violations), int(n), beta, tau, bound)
 
 
 class NestedBounds(NamedTuple):
@@ -243,6 +244,11 @@ def audited_violation_bound(k_strict: int, k_loose: int, n: int, beta: float,
     If an audit shows that at most a fraction ``rho_fp`` of the forgiven draws
     are, the true violation probability is at most ``loose + rho_fp * gap`` with
     confidence ``1 - 2 * beta``. The audit must be representative of the draws.
+
+    ``rho_fp`` is taken as known. If it is estimated from an audited sample, the
+    confidence does not cover the error of that estimate: pass an upper limit such
+    as :func:`clopper_pearson_upper` of the audit, and add its ``beta`` to the
+    failure probability.
     """
     if not 0.0 <= rho_fp <= 1.0:
         raise ValueError(f"rho_fp must be in [0, 1], got {rho_fp}")
@@ -267,6 +273,10 @@ class ClopperPearsonConfig:
         check_oracle: Evaluate a few draws again one at a time and raise if a
             decision changes. The counts are binomial only when each outcome
             depends on its own draw alone. Default ``True``.
+        dtype: Number type of the draws for a model that is a function, ``'float32'``
+            or ``'float64'``. ``None`` (the default) means float32. A PyTorch module
+            always receives its own type. A box that is too narrow for the type is
+            refused, because the draws could not be spread evenly over it.
     """
     n_samples: int = 1000
     beta: float = 1e-6
@@ -274,9 +284,11 @@ class ClopperPearsonConfig:
     batch_size: int = 100
     seed: Optional[int] = None
     check_oracle: bool = True
+    dtype: Optional[str] = None
 
     def __post_init__(self):
         name = type(self).__name__
+        check_dtype(self.dtype, name)
         for field in ('n_samples', 'batch_size'):
             if getattr(self, field) < 1:
                 raise ValueError(f"{name}.{field} must be >= 1, got {getattr(self, field)}")
@@ -342,9 +354,9 @@ def _as_callable(model):
     return fn
 
 
-def _uniform(box: Box) -> Sampler:
-    lb, ub = box.lb.reshape(-1), box.ub.reshape(-1)
-    return lambda n, rng: rng.uniform(lb, ub, size=(n, lb.size)).astype(np.float32)
+def _uniform(box: Box, model, dtype=None) -> Sampler:
+    dtype = draw_type(model, dtype)
+    return lambda n, rng: draw_uniform(box, n, rng, dtype)
 
 
 def _unsafe_indicator(spec) -> Callable[[np.ndarray], np.ndarray]:
@@ -384,8 +396,10 @@ def _count(model_fn, violates, x, config):
 
 
 def _verify(model, inputs, spec, config, bound) -> ViolationCertificate:
-    sampler = _uniform(inputs) if isinstance(inputs, Box) else inputs
+    sampler = _uniform(inputs, model, config.dtype) if isinstance(inputs, Box) else inputs
     x = np.asarray(sampler(config.n_samples, _stream(config.seed, _VERIFY_STREAM)))
+    if isinstance(model, nn.Module):
+        x = x.astype(draw_type(model), copy=False)     # so a counterexample is what the model saw
     if x.shape[:1] != (config.n_samples,):
         raise ValueError(f"the sampler must return {config.n_samples} draws, got shape {x.shape}")
     g = _count(_as_callable(model), _unsafe_indicator(spec), x, config)
@@ -458,7 +472,7 @@ def clopper_pearson_reach(
     config = _resolve(ClopperPearsonReachConfig, config, kwargs)
     if not isinstance(input_box, Box):
         raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
-    sampler, n = _uniform(input_box), config.n_samples
+    sampler, n = _uniform(input_box, model, config.dtype), config.n_samples
 
     model_fn = _as_callable(model)
     if config.candidate is not None:

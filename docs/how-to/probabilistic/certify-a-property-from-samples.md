@@ -112,6 +112,7 @@ Both methods called the model 9000 times here (the Clopper-Pearson method builds
 ## What the certificate needs
 
 - **Independent draws from the distribution you care about.** The certificate says nothing about another distribution or about the worst input. For a statement about every input, see [How to verify a specification](../verification/verify-a-specification.md).
+- **A box that is wide enough for the number type.** A box with fewer than 1024 numbers of the model's type along a side is refused. [A very narrow box](bound-a-black-box-model.md#variations) says what to do then.
 - **A property fixed before the draws.** Do not choose the property, or the box, by looking at the draws that certify it.
 - **An outcome that depends on its own draw alone.** A PyTorch module in training mode is refused. n2v also evaluates a few draws again one at a time, and stops with an error if an outcome changes with the batch.
 - **One certificate per claim.** To certify $K$ properties together at level $\beta$, pass `beta / K` to each. The same holds for $K$ attempts with new seeds.

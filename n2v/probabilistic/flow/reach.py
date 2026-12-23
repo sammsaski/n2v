@@ -31,6 +31,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from n2v.probabilistic._draws import inner_bounds
 from n2v.probabilistic.flow.calibrate import calibrate
 from n2v.probabilistic.flow.sampling import sample_box
 from n2v.probabilistic.flow.scores import FlowScore
@@ -280,8 +281,7 @@ def flow_reach(
     # Sample input box. Seed structure matches _calibrate_flow_for_spec
     # exactly for parity. ``Box`` stores ``lb``/``ub`` as column vectors
     # ``(dim, 1)``; flatten to ``(dim,)`` for ``sample_box``.
-    lb_arr = np.asarray(input_box.lb).reshape(-1).astype(np.float32)
-    ub_arr = np.asarray(input_box.ub).reshape(-1).astype(np.float32)
+    lb_arr, ub_arr = inner_bounds(input_box, np.float32)
     lb_t = torch.as_tensor(lb_arr, dtype=torch.float32)
     ub_t = torch.as_tensor(ub_arr, dtype=torch.float32)
     x_tr = sample_box(lb_t, ub_t, n_samples=config.n_train, seed=flow_seed)

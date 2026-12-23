@@ -119,6 +119,11 @@ class TestCertificate:
         assert certify_violations(3, 100, beta=.01).violation_bound == \
             clopper_pearson_upper(3, 100, .01)
 
+    @pytest.mark.parametrize('n', [100.5, np.nan, np.inf])
+    def test_count_of_draws_must_be_whole(self, n):
+        with pytest.raises(ValueError, match='n must be'):
+            certify_violations(2, n=n, beta=0.1)
+
     def test_guarantee_string(self):
         s = certify_violations(0, 1000, beta=1e-6, tau=.05).get_guarantee_string()
         assert "0 of 1000" in s and "1.38%" in s
