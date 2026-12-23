@@ -98,11 +98,13 @@ class NetworkDynamics:
                     f"the dynamics, and n2v has them for Linear, Tanh and Sigmoid")
 
     def evaluate(self, box: Interval) -> Interval:
+        """A range of the network over the box, layer by layer."""
         for step in self.steps:
             box = matrix_times(step[0], box) + step[1] if isinstance(step, tuple) else step(box)[0]
         return box
 
     def slopes(self, box: Interval) -> Interval:
+        """A range of the Jacobian over the box, by the chain rule."""
         slope = Interval(np.eye(len(box.lo)), np.eye(len(box.lo)))
         for step in self.steps:
             if isinstance(step, tuple):

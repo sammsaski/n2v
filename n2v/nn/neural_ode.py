@@ -102,6 +102,7 @@ class NeuralODE(nn.Module):
             return False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """The state at `time` for each row of x."""
         parameters = {name: value.double() for name, value in self.dynamics.named_parameters()}
         parameters.update((name, value.double() if value.is_floating_point() else value)
                           for name, value in self.dynamics.named_buffers())
@@ -111,6 +112,8 @@ class NeuralODE(nn.Module):
         y = x.double()
         if not self.is_linear:
             return self._integrated(f, y).to(x.dtype)
+        # The dynamics are A x + b. b is their value at 0, and the images of the unit vectors give A. The flow
+        # of (x, 1) is then the exponential of [[A, b], [0, 0]].
         n = y.shape[-1]
         unit = torch.eye(n, dtype=y.dtype, device=y.device)
         offset = f(torch.zeros_like(unit[:1]))
@@ -125,6 +128,8 @@ class NeuralODE(nn.Module):
         for _ in range(_MOST_STEPS):
             h = min(h, self.time - t)
             slopes = [slope]
+            # The method of Dormand and Prince. `_NODES` holds the weights of its stages, and `_ERROR` the
+            # difference between its solutions of order 5 and 4.
             for weights in _NODES:
                 stage = y + h * sum(w * k for w, k in zip(weights, slopes) if w)
                 slopes.append(f(stage))
@@ -136,6 +141,7 @@ class NeuralODE(nn.Module):
                 t, y, slope = t + h, stage, slopes[-1]
                 if t >= self.time * (1.0 - 1e-14):
                     return y
+            # The error of a step goes with h^5, so this step size aims at the tolerance, with some margin.
             if not math.isfinite(ratio):
                 h *= 0.1
             else:

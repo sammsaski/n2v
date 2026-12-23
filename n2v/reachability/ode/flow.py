@@ -101,6 +101,7 @@ def with_box(star: Star, radius: np.ndarray) -> Star:
 
 
 def require_finite(*arrays) -> None:
+    """Raise if a bound is infinite or NaN, since every set after it would be useless."""
     if not all(np.all(np.isfinite(array)) for array in arrays):
         raise SetGrowthError(
             "The states of one step were not enclosed by a bounded set. More substeps, a smaller "
@@ -204,6 +205,7 @@ class NonlinearFlow:
         return translated(self._reach, joint, step, between)
 
     def _reach(self, joint: Star, step: int, between: bool) -> Tuple[Star, List[Segment]]:
+        """`reach`, where a pole or an overflow still has its own exception."""
         n, dim = self.num_states, joint.dim
         # The length of a part, rounded up, and its square over 8.
         length = _mul_dir(self.duration / self.substeps, 1.0 + 2.0 ** -51, 1.0)
