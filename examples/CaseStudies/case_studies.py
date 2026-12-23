@@ -53,6 +53,7 @@ class Case:
 
 @dataclass
 class Row:
+    """The result for one input at one noise level."""
     case: str
     noise: float
     violations: int
@@ -96,6 +97,7 @@ def reach_interval(case, i, eps, n_samples=2000):
 # ------------------------------------------------------------------ networks
 
 def _numpy(net):
+    """The network as a function on NumPy batches."""
     def run(x):
         with torch.no_grad():
             return net(torch.from_numpy(x)).numpy()
@@ -103,6 +105,7 @@ def _numpy(net):
 
 
 def _train(net, x, y, loss, epochs, lr=3e-3):
+    """Train with Adam on batches of 64, reproducibly."""
     torch.manual_seed(0)
     opt = torch.optim.Adam(net.parameters(), lr)
     for _ in range(epochs):
@@ -114,6 +117,7 @@ def _train(net, x, y, loss, epochs, lr=3e-3):
 
 
 def _digits():
+    """The 8 x 8 digits that ship with scikit-learn, as training and test sets."""
     from sklearn.datasets import load_digits
     x, y = load_digits(return_X_y=True)
     x = torch.tensor(x / 16, dtype=torch.float32)
@@ -121,6 +125,9 @@ def _digits():
 
 
 def _classification(name, net, epochs, noise):
+    """Train a digit classifier. Its problems are the first ten test images that it classifies
+    correctly.
+    """
     x, y, x_test, y_test = _digits()
     _train(net, x, y, F.cross_entropy, epochs)
     model = _numpy(net)
@@ -132,6 +139,7 @@ def _classification(name, net, epochs, noise):
 
 
 def vision(quick=False) -> Case:
+    """A convolutional network that reads digits. It is small enough to compare with star sets."""
     torch.manual_seed(0)
     cnn = nn.Sequential(nn.Conv2d(1, 8, 3, padding=1), nn.ReLU(),
                         nn.Conv2d(8, 8, 3, stride=2, padding=1), nn.ReLU(),
@@ -166,6 +174,8 @@ class SpikingNet(nn.Module):
 
     def spikes(self, x):
         """Output spikes, steps x batch x classes."""
+        # The input is a constant current. v1 and v2 are the membrane potentials of the two layers,
+        # and a neuron spikes above 1.
         current = self.fc1(x)
         v1, v2, out = torch.zeros_like(current), 0.0, []
         for _ in range(self.steps):
@@ -183,6 +193,9 @@ class SpikingNet(nn.Module):
 
 
 def spiking(quick=False) -> Case:
+    """A spiking network that reads digits. Its step functions have no useful gradient, but sampling
+    only needs outputs.
+    """
     torch.manual_seed(0)
     return _classification('spiking', SpikingNet(), 5 if quick else 15, (0.02, 0.1, 0.2))
 
@@ -191,11 +204,14 @@ def _scenes(n, seed):
     """Shaded 24 x 24 views of a floor with two boxes, and their depth in metres."""
     rng = np.random.default_rng(seed)
     row = np.arange(24)[None, :, None]
+    # The floor below the horizon (row 11) comes closer towards the bottom of the image. The rest is
+    # a wall 10 m away.
     depth = np.broadcast_to(np.where(row > 11, 12 / np.maximum(row - 11, 1.2), 10.0),
                             (n, 24, 24)).copy()
     shade = np.broadcast_to(np.where(row > 11, 0.35, 0.9), (n, 24, 24)).copy()
     for _ in range(2):
         d = rng.uniform(1.5, 8, n); left = rng.integers(0, 18, n)
+        # A box stands on the floor at distance d, so d fixes its lower edge and its size.
         bottom = np.clip(11 + 12 / d, 12, 23); size = 14 / d
         r, c = np.arange(24)[None, :, None], np.arange(24)[None, None, :]
         inside = ((r <= bottom[:, None, None]) & (r > (bottom - size)[:, None, None])
@@ -213,6 +229,9 @@ def _ahead(log_depth):
 
 
 def depth(quick=False) -> Case:
+    """A network that estimates depth from one image. The nearest distance ahead must stay within 10 %
+    of the estimate without noise.
+    """
     torch.manual_seed(0)
     net = nn.Sequential(nn.Unflatten(1, (1, 24, 24)),
                         nn.Conv2d(1, 16, 3, stride=2, padding=1), nn.ReLU(),
@@ -241,6 +260,9 @@ def speech_available() -> bool:
 
 
 def speech(quick=False) -> Case:
+    """The pretrained Silero voice detector, run as an ONNX file. Noise must not hide the speech in a
+    clip.
+    """
     import onnxruntime
     folder = Path(importlib.util.find_spec('silero_vad').origin).parent
     options = onnxruntime.SessionOptions()
@@ -255,6 +277,7 @@ def speech(quick=False) -> Case:
         for frame in np.split(x, x.shape[1] // 512, axis=1):
             p, state = session.run(None, {'input': np.concatenate([context, frame], 1),
                                           'state': state, 'sr': np.array(16000)})
+            # The network reads each frame together with the last 64 samples of the one before.
             context = frame[:, -64:]
             out.append(p[:, 0])
         return np.stack(out, 1)
