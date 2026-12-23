@@ -33,6 +33,7 @@ BETA = 1e-6
 
 
 def bounds():
+    """The two bounds next to each other. The scenario bound covers more cases and is a little larger."""
     print("1. Upper bound on the violation probability, N = 1000, beta = 1e-6\n")
     print(f"{'violations':>11}{'scenario':>10}{'Clopper-Pearson':>17}")
     for k in (0, 5, 16, 20, 100):
@@ -43,6 +44,7 @@ def bounds():
 
 
 def reach_sets(budget=4000):
+    """Coverage and width for a growing number of outputs, with the same number of model evaluations."""
     print(f"2. Reach sets of 10-64-64-d ReLU networks, {budget} model evaluations each\n")
     print(f"{'d':>4}  {'method':<18}{'coverage':>10}{'measured':>10}{'mean width':>12}{'time (s)':>10}")
     ok, box = True, Box(-np.ones(10), np.ones(10))
@@ -53,6 +55,7 @@ def reach_sets(budget=4000):
         net = NeuralNetwork(module)
         x = np.random.default_rng(99).uniform(-1, 1, size=(200_000, 10)).astype(np.float32)
         y = numpy_fn(module)(x)
+        # Clopper-Pearson needs separate draws to shape the box, so it certifies with half of them.
         half = dict(n_samples=budget // 2, training_samples=budget // 2)
         for name, method, kw in (("scenario", "scenario", dict(n_samples=budget)),
                                  ("Clopper-Pearson", "clopper_pearson", half),
@@ -69,6 +72,7 @@ def reach_sets(budget=4000):
 
 
 def single_inputs():
+    """Certify a trained classifier around single images with both bounds."""
     print("3. Digit CNN, uniform noise of radius r around one test image, N = 1000\n")
     net, x_test, _ = train_digits_cnn()
     fn = numpy_fn(net)

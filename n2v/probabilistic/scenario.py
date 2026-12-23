@@ -57,6 +57,7 @@ from n2v.sets.probabilistic_box import ProbabilisticBox
 
 
 def _solve(k: int, n: int, beta: float) -> float:
+    """The root ``eps`` of the equation in the module docstring, for one complexity ``k``."""
     if k == n:
         return 1.0
     # sum_{i=k}^{n-1} C(i,k) t^(i-k) = eps^-(k+1) * BetaCDF(eps; k+1, n-k) with t = 1 - eps,
@@ -140,6 +141,7 @@ def _support_size(y: np.ndarray, lb: np.ndarray, ub: np.ndarray) -> int:
     on_face = np.concatenate([y == lb, y == ub], axis=1)
     k = 0
     while on_face.shape[1]:
+        # Keep the sample that touches most of the faces still open, and close those.
         on_face = on_face[:, ~on_face[np.argmax(on_face.sum(axis=1))]]
         k += 1
     return k
