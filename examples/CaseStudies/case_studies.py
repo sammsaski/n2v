@@ -33,7 +33,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from n2v.probabilistic import clopper_pearson_upper, scenario_reach, scenario_verify
-from n2v.sets import Box
+from n2v.sets import Box, HalfSpace
 
 TAU = 0.01      # tolerated probability of a violation
 BETA = 1e-6     # failure probability of a certificate
@@ -272,14 +272,13 @@ CASES = {'vision': vision, 'speech': speech, 'depth': depth, 'spiking': spiking}
 
 def robust_by_star(net, x, label, eps) -> bool:
     """Sound check with star sets: True means that no input in the ball changes the class."""
-    from n2v.nn import NeuralNetwork
-    from n2v.sets import ImageStar
-    x = x.reshape(8, 8, 1)
-    out, = NeuralNetwork(net).reach(ImageStar.from_bounds(x - eps, x + eps, 8, 8, 1),
-                                    method='approx')
-    margins = np.eye(10)[[label]] - np.eye(10)[[j for j in range(10) if j != label]]
-    low, _ = out.affine_map(margins).get_ranges()
-    return bool(low.min() > 0)
+    from n2v import NeuralNetwork, Spec, verify
+    # a list of half-spaces is their union: some other class scores at least as high
+    others = [HalfSpace(np.eye(10)[[label]] - np.eye(10)[[j]], np.zeros(1))
+              for j in range(10) if j != label]
+    result = verify(NeuralNetwork(net, input_size=(1, 8, 8)), Spec.from_box(x - eps, x + eps, others),
+                    methods='approx')
+    return result.verdict == 'UNSAT'
 
 
 def main():

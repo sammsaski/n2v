@@ -28,7 +28,7 @@ def _ambiguous_maxpool_input():
     between the two high pixels -> exact MaxPool splits into exactly 2 stars."""
     lb = np.array([[[0.4], [0.4]], [[-1.0], [-1.0]]])
     ub = np.array([[[0.6], [0.6]], [[-0.8], [-0.8]]])
-    return ImageStar.from_bounds(lb, ub, 2, 2, 1)
+    return ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
 
 # --------------------------------------------------------------------------- #

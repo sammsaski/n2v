@@ -143,19 +143,10 @@ class TestReach:
 
 
 class TestStatedConfidence:
-    """ProbabilisticBox carries a confidence that does not follow from (m, ell, epsilon)."""
-
-    def test_default_is_the_beta_formula(self):
-        b = ProbabilisticBox(np.zeros(1), np.ones(1), m=100, ell=99, epsilon=.05)
-        assert b.confidence == b._compute_confidence()
-
     def test_survives_affine_map_and_sum(self):
-        b = ProbabilisticBox(np.zeros(1), np.ones(1), m=100, ell=99, epsilon=.05, confidence=.9)
-        assert b.affine_map(np.array([[2.]])).confidence == .9
-        assert b.minkowski_sum(Box(np.zeros(1), np.ones(1))).confidence == .9
-        assert '90' in b.get_guarantee_string()
-
-    @pytest.mark.parametrize("c", [-.1, 1.1])
-    def test_must_be_a_probability(self, c):
-        with pytest.raises(ValueError):
-            ProbabilisticBox(np.zeros(1), np.ones(1), m=10, ell=9, epsilon=.1, confidence=c)
+        """The confidence is the stated one, not the beta formula of a conformal box."""
+        box = scenario_reach(lambda x: x, Box(np.zeros(2), np.ones(2)), beta=1e-3, seed=0)
+        image = box.affine_map(np.eye(2)).minkowski_sum(Box(np.zeros(2), np.ones(2)))
+        for b in (box, image):
+            assert b.confidence == 1 - 1e-3 and b.epsilon == box.epsilon
+        assert box.minkowski_sum(box).confidence == pytest.approx(1 - 2e-3)

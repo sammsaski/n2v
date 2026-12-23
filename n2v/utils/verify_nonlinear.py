@@ -1,253 +1,262 @@
-"""Sound verification of ``format='nonlinear'`` VNNLIB 2.0 specifications.
+"""Verification of a property that is kept as expression trees.
 
-VNN-COMP 2026 introduced specs outside the linear half-space fragment
-(e.g. ``adaptive_cruise_control_non_linear_2026``), whose output property
-contains products of variables (``Pow``/``Mul``). :func:`load_vnnlib` parses
-those to ``format='nonlinear'`` carrying the resolved assertion ASTs (see
-:func:`n2v.utils.vnnlib2._load_nonlinear`) instead of the linear ``'pairs'``
-structure the reach->verify pipeline normally consumes. This module supplies
-the missing verify path:
+A VNN-LIB 2.0 property outside the linear half-space fragment, such as a
+product or a quotient of variables, is read by `load_vnnlib` with
+`format='nonlinear'`: the trees of its assertions, whose conjunction is the
+unsafe region. This module answers for such a property.
 
-  * :func:`verify_nonlinear_reach` — sound UNSAT/UNKNOWN over a computed
-    reach set. Each output ``Star`` and the input set share predicate
-    variables (n2v star kernels are append-only on predicates, so the input
-    predicates are an aligned prefix of every output star). We build a joint
-    affine model ``[x; y] = c + V @ alpha`` over those shared predicates and
-    evaluate the assertion conjunction with three-valued interval/affine
-    arithmetic. If the conjunction (the *unsafe* region, per the SAT/UNSAT
-    convention) is provably FALSE over the predicate box, no reachable point
-    violates the spec -> ``UNSAT`` (safe). Otherwise ``UNKNOWN``.
+`verify_nonlinear_reach` answers UNSAT or UNKNOWN from computed reach sets.
+Each star gives the input `x` and the output `y` as affine functions of
+predicate variables in a box, and every assertion is evaluated over that
+box. UNSAT means that the conjunction is false at every point of every
+star. Two things make the region that is tested larger than the reach set,
+never smaller: the rows `C a <= d` of a star are not read, and a product or
+a quotient of two variables is bounded by intervals.
 
-  * :func:`falsify_nonlinear` — concrete counterexample search: sample inputs
-    in the box, forward through a caller-supplied backend (the runner passes
-    onnxruntime, the backend VNN-COMP 2026 grades against), and test
-    membership with :func:`n2v.utils.vnnlib2.evaluate_nonlinear`.
+By default `x` ranges over the predicate box of the input set and `y` over
+that of the output star, as if they were independent. That holds for any
+reach set. Where the caller states that the input's predicate variables are
+the first variables of every output star (`network_keeps_input_predicates`),
+`x` and `y` share them, and a relation between input and output is decided
+with the shared variables canceled.
 
-Soundness rests on two over-approximations, both in the safe direction:
-dropping the predicate constraints ``C alpha <= d`` (enlarges the region)
-and interval arithmetic on products (encloses the true range). A three-valued
-FALSE therefore means "provably false for every alpha in the predicate box",
-which is exactly what certifies the unsafe region empty.
+The arithmetic is rigorous in float64 (the assumptions of
+`n2v.utils.ns_certificate`, section "Rounding"). An affine value carries a
+bound on what the rounding of its own coefficients lost, every interval end
+is rounded outward, and the rounding radius of a star is part of each of its
+coordinates. A comparison is therefore decided with no margin.
+
+The proof speaks of the assertions over the real numbers. A checker that
+evaluates an assertion in float32 can accept a point at which the assertion
+is false over the reals.
+
+`falsify_nonlinear` searches a counterexample by sampling the input box.
 """
 
+import functools
+import itertools
 import logging
+from typing import NamedTuple, Optional
 
 import numpy as np
+import torch
 
 from n2v.sets import Star
-# ``_COMPARE`` shared from the parser so a new VNNLIB 2.0 relational operator
-# only has to be added in one place.
+from n2v.sets._rounding import abs_times, sum_rounding_error
+from n2v.utils.model_preprocessing import model_number_type
+from n2v.utils.ns_certificate import (_add_dir_scalar, _div_dir, _mul_dir,
+                                      outward_interval_bounds, rounded_sum_error)
+from n2v.utils.onnx_validate import check_witness
+from n2v.utils.verify_specification import _reach_sets
 from n2v.utils.vnnlib2 import _COMPARE, evaluate_nonlinear
 
 logger = logging.getLogger(__name__)
 
-# Outward soundness margin for the three-valued comparisons. ``_interval``
-# accumulates in round-to-nearest with no directed rounding, so the computed
-# ``[lo, hi]`` can sit a few ulp INSIDE the true range. We widen the
-# zero-thresholds in ``_eval_compare`` by ``_ROUND_EPS * (|lo| + |hi| + 1)`` so
-# a rounding error can never flip a conjunct to a wrong provable True/False (a
-# wrong *False* would yield an unsound UNSAT). The value is far above the real
-# accumulation error (~nVar * 2e-16 * magnitude) yet far below realistic spec
-# decision margins, so it costs no completeness on the benchmarks of interest.
-_ROUND_EPS = 1e-9
+
+class _Box(NamedTuple):
+    """The predicate box of one evaluation."""
+    lb: np.ndarray
+    ub: np.ndarray
+    reach: np.ndarray    # the largest magnitude of each variable
+    weight: float        # 1 + the sum of the finite entries of reach
 
 
-class _Aff:
-    """An expression value tracked as an affine form over predicate
-    variables ``alpha`` with a sound interval enclosure.
+def _box(lb: np.ndarray, ub: np.ndarray) -> _Box:
+    reach = np.maximum(np.abs(lb), np.abs(ub))
+    return _Box(lb, ub, reach, 1.0 + float(np.sum(reach[np.isfinite(reach)])))
 
-    ``lin`` is the linear coefficient vector (length ``nVar``) when the
-    value is affine in ``alpha``; ``None`` once a nonlinear op (a
-    variable*variable product) collapses it to an interval only. ``lo``/
-    ``hi`` always bound the value over the predicate box.
+
+class _Value:
+    """The value of an arithmetic expression at every point of a predicate box.
+
+    `lo <= value <= hi` holds at every point. While the expression is affine
+    in the predicate variables `a`, the value is also `c + lin a + e` with
+    `|e| <= err`: `c` and `lin` are the float64 numbers the arithmetic
+    computed, and `err` bounds what their rounding lost. The difference of
+    two such values is bounded with their shared variables canceled, which
+    two intervals cannot do. `lin` is None once a product or a quotient of
+    two variables has left the interval only.
     """
 
-    __slots__ = ("c", "lin", "lo", "hi", "plb", "pub")
+    __slots__ = ("c", "lin", "err", "lo", "hi", "box")
 
-    def __init__(self, c, lin, lo, hi, plb, pub):
+    def __init__(self, c: float, lin: Optional[np.ndarray], err: float,
+                 lo: float, hi: float, box: _Box):
         self.c = c
         self.lin = lin
+        self.err = err
         self.lo = lo
         self.hi = hi
-        self.plb = plb
-        self.pub = pub
+        self.box = box
 
     @property
-    def is_const(self):
-        return self.lin is not None and not np.any(self.lin)
-
-    @staticmethod
-    def _interval(c, lin, plb, pub):
-        """Tight per-coordinate interval of ``c + lin . alpha`` over the
-        predicate box. Zero-coefficient coordinates never touch their
-        (possibly infinite) bound, so an unbounded-but-unused predicate
-        does not poison the enclosure."""
-        lo = hi = float(c)
-        for i in np.nonzero(lin)[0]:
-            t1, t2 = lin[i] * plb[i], lin[i] * pub[i]
-            lo += min(t1, t2)
-            hi += max(t1, t2)
-        return lo, hi
-
-    @classmethod
-    def const(cls, value, plb, pub):
-        v = float(value)
-        return cls(v, np.zeros(len(plb)), v, v, plb, pub)
-
-    @classmethod
-    def affine(cls, c, lin, plb, pub):
-        lin = np.asarray(lin, dtype=np.float64)
-        lo, hi = cls._interval(c, lin, plb, pub)
-        return cls(float(c), lin, lo, hi, plb, pub)
-
-    @classmethod
-    def interval(cls, lo, hi, plb, pub):
-        """A value known only by its interval (post-nonlinear-op)."""
-        return cls(0.0, None, lo, hi, plb, pub)
+    def is_constant(self) -> bool:
+        """Whether the value is the number `c` exactly."""
+        return self.lin is not None and self.err == 0.0 and not self.lin.any()
 
 
-def _ival_mul(a, b):
-    ps = (a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi)
-    if any(np.isnan(p) for p in ps):
-        # 0 * inf -> NaN in IEEE; treat any NaN product as sound-unbounded.
-        return -np.inf, np.inf
-    return min(ps), max(ps)
+def _interval(lo: float, hi: float, box: _Box) -> _Value:
+    """A value known by its interval only."""
+    return _Value(0.0, None, 0.0, float(lo), float(hi), box)
 
 
-def _add(a, b):
-    # When both are affine, recompute the interval from the *combined*
-    # coefficient vector over the predicate box. Summing the two endpoint
-    # intervals would double-count shared predicates and lose the x<->y
-    # correlation that makes the joint model worthwhile.
-    if a.lin is not None and b.lin is not None:
-        return _Aff.affine(a.c + b.c, a.lin + b.lin, a.plb, a.pub)
-    return _Aff.interval(a.lo + b.lo, a.hi + b.hi, a.plb, a.pub)
+def _constant(number: float, box: _Box) -> _Value:
+    number = float(number)
+    return _Value(number, np.zeros(len(box.lb)), 0.0, number, number, box)
 
 
-def _neg(a):
-    lin = None if a.lin is None else -a.lin
-    return _Aff(-a.c, lin, -a.hi, -a.lo, a.plb, a.pub)
+def _affine(c: float, lin: np.ndarray, err: float, box: _Box) -> _Value:
+    """The value `c + lin a + e`, `|e| <= err`, with its interval over the
+    box. A variable with coefficient 0 never meets its bound, so an unbounded
+    variable that the value does not read leaves the interval finite."""
+    if not (np.isfinite(c) and np.isfinite(err) and np.all(np.isfinite(lin))):
+        return _interval(-np.inf, np.inf, box)
+    lo, hi = outward_interval_bounds(np.float64(c), lin, box.lb, box.ub)
+    return _Value(float(c), lin, float(err), _add_dir_scalar(lo, -err, -1.0),
+                  _add_dir_scalar(hi, err, 1.0), box)
 
 
-def _mul(a, b):
-    # Scaling by a constant preserves the affine form (and its tight box).
-    if a.is_const or b.is_const:
-        k, v = (a.c, b) if a.is_const else (b.c, a)
-        if k == 0.0:
-            # Exact algebraic zero, regardless of v -- avoids 0 * inf = NaN
-            # when v is an unbounded interval (e.g. from a div-by-zero).
-            return _Aff.const(0.0, v.plb, v.pub)
-        if v.lin is not None:
-            return _Aff.affine(k * v.c, k * v.lin, v.plb, v.pub)
-        lo, hi = (k * v.lo, k * v.hi) if k >= 0 else (k * v.hi, k * v.lo)
-        return _Aff.interval(lo, hi, v.plb, v.pub)
-    lo, hi = _ival_mul(a, b)
-    return _Aff.interval(lo, hi, a.plb, a.pub)
+def _sum(a: _Value, b: _Value) -> _Value:
+    """`a + b`. Two affine values add coefficient by coefficient, so shared
+    variables cancel, and the exact rounding error of each addition goes to
+    the error bound."""
+    if a.lin is None or b.lin is None:
+        return _interval(_add_dir_scalar(a.lo, b.lo, -1.0),
+                         _add_dir_scalar(a.hi, b.hi, 1.0), a.box)
+    with np.errstate(over='ignore', invalid='ignore'):
+        c, lin = a.c + b.c, a.lin + b.lin
+    if not (np.isfinite(c) and np.all(np.isfinite(lin))):
+        return _interval(-np.inf, np.inf, a.box)
+    lost = abs_times(sum_rounding_error(a.lin, b.lin)[None, :], a.box.reach,
+                     plus=sum_rounding_error(np.float64(a.c), np.float64(b.c))[None])[0]
+    return _affine(c, lin, _add_dir_scalar(_add_dir_scalar(a.err, b.err, 1.0), lost, 1.0), a.box)
 
 
-def _div(a, b):
-    if b.is_const:
-        if b.c == 0.0:
-            # Division by a constant zero: degrade to an unbounded interval
-            # (-> the enclosing comparison becomes UNKNOWN) rather than raising,
-            # which would abort the whole reach verdict and concede a spec that
-            # other conjuncts might prove UNSAT.
-            return _Aff.interval(-np.inf, np.inf, a.plb, a.pub)
-        return _mul(a, _Aff.const(1.0 / b.c, a.plb, a.pub))
+def _negated(a: _Value) -> _Value:
+    return _Value(-a.c, None if a.lin is None else -a.lin, a.err, -a.hi, -a.lo, a.box)
+
+
+def _scaled(v: _Value, k: float, quotient: bool) -> _Value:
+    """`k v`, or `v / k` for `quotient`, with a number `k` that is not 0.
+
+    An interval is scaled with each end rounded outward. An affine value
+    keeps its form: every coefficient is one rounded product or quotient, off
+    by at most one unit roundoff of its size plus the loss of an underflow,
+    and the sum of those over the box goes to the error bound.
+    """
+    if k == 1.0:
+        return v
+    if k == -1.0:
+        return _negated(v)
+    rounded = _div_dir if quotient else _mul_dir
+    if v.lin is None:
+        ends = np.array([v.lo, v.hi])
+        return _interval(rounded(ends, k, -1.0).min(), rounded(ends, k, 1.0).max(), v.box)
+    with np.errstate(over='ignore', invalid='ignore'):
+        c, lin = (v.c / k, v.lin / k) if quotient else (k * v.c, k * v.lin)
+    magnitude = abs_times(v.lin[None, :], v.box.reach, plus=np.array([abs(v.c)]))
+    own = rounded_sum_error(rounded(magnitude, abs(k), 1.0), v.box.weight, 1)
+    err = _add_dir_scalar(float(rounded(v.err, abs(k), 1.0)), float(own[0]), 1.0)
+    return _affine(c, lin, err, v.box)
+
+
+def _interval_product(a_lo: float, a_hi: float, b_lo: float, b_hi: float, box: _Box) -> _Value:
+    """The product of two intervals, each end rounded outward. Zero times an
+    infinite end is zero: the end stands for unbounded real numbers."""
+    x = np.array([a_lo, a_lo, a_hi, a_hi])
+    y = np.array([b_lo, b_hi, b_lo, b_hi])
+    return _interval(_mul_dir(x, y, -1.0).min(), _mul_dir(x, y, 1.0).max(), box)
+
+
+def _product(a: _Value, b: _Value) -> _Value:
+    if a.is_constant or b.is_constant:
+        k, v = (a.c, b) if a.is_constant else (b.c, a)
+        # Zero times any real number is zero, also where v is unbounded.
+        return _constant(0.0, v.box) if k == 0.0 else _scaled(v, k, quotient=False)
+    return _interval_product(a.lo, a.hi, b.lo, b.hi, a.box)
+
+
+def _quotient(a: _Value, b: _Value) -> _Value:
+    """`a / b`. A divisor whose interval holds 0 leaves the quotient
+    unbounded, so the comparison that reads it stays undecided."""
     if b.lo <= 0.0 <= b.hi:
-        # Denominator straddles zero: unbounded. Sound but useless interval.
-        return _Aff.interval(-np.inf, np.inf, a.plb, a.pub)
-    invs = (1.0 / b.lo, 1.0 / b.hi)
-    return _mul(a, _Aff.interval(min(invs), max(invs), a.plb, a.pub))
+        return _interval(-np.inf, np.inf, a.box)
+    if b.is_constant:
+        return _scaled(a, b.c, quotient=True)
+    return _interval_product(a.lo, a.hi, float(_div_dir(1.0, b.hi, -1.0)),
+                             float(_div_dir(1.0, b.lo, 1.0)), a.box)
 
 
-def _eval_arith(node, var_aff, plb, pub):
+_OPERATIONS = {"+": _sum, "-": lambda a, b: _sum(a, _negated(b)),
+               "*": _product, "/": _quotient}
+
+
+def _value(node, variable, box: _Box) -> _Value:
+    """The value of an arithmetic tree. A sum, a difference, a product and a
+    quotient of several operands are taken from left to right, as
+    `n2v.utils.vnnlib2.evaluate_ast` takes them."""
     op = node[0]
     if op == "const":
-        return _Aff.const(node[1], plb, pub)
+        return _constant(node[1], box)
     if op == "var":
-        return var_aff(node[1], node[2])
-    args = [_eval_arith(c, var_aff, plb, pub) for c in node[1:]]
-    if op == "+":
-        out = args[0]
-        for a in args[1:]:
-            out = _add(out, a)
-        return out
-    if op == "-":
-        if len(args) == 1:
-            return _neg(args[0])
-        out = args[0]
-        for a in args[1:]:
-            out = _add(out, _neg(a))
-        return out
-    if op == "*":
-        out = args[0]
-        for a in args[1:]:
-            out = _mul(out, a)
-        return out
-    if op == "/":
-        return _div(args[0], args[1])
-    raise ValueError(f"unsupported arithmetic op in nonlinear spec: {op!r}")
+        return variable(node[1], node[2])
+    if op not in _OPERATIONS:
+        raise ValueError(f"unsupported arithmetic op in nonlinear spec: {op!r}")
+    operands = [_value(child, variable, box) for child in node[1:]]
+    if op == "-" and len(operands) == 1:
+        return _negated(operands[0])
+    return functools.reduce(_OPERATIONS[op], operands)
 
 
-def _eval_compare(node, var_aff, plb, pub):
-    """Three-valued evaluation of a comparison: True/False if the relation
-    holds/fails for every ``alpha`` in the predicate box, else ``None``.
+def _never_holds(node, variable, box: _Box) -> bool:
+    """Whether a formula is proved false at every point of the box.
 
-    A magnitude-scaled outward margin (``tol``) guards every zero-threshold so
-    floating-point rounding in the interval accumulation cannot flip a conjunct
-    to a wrong provable ``False`` (which would yield an unsound UNSAT). The
-    ``False`` branches all require the interval to clear ``tol``; ties go to
-    ``None``. ``==``/``!=`` never return ``False`` for "provably equal" -- that
-    needs an *exact* zero-width interval, which floating point cannot certify."""
-    op = node[0]
-    d = _add(_eval_arith(node[1], var_aff, plb, pub),
-             _neg(_eval_arith(node[2], var_aff, plb, pub)))
-    lo, hi = d.lo, d.hi
-    if not (np.isfinite(lo) and np.isfinite(hi)):
-        return None  # unbounded / NaN term -> cannot decide (sound)
-    tol = _ROUND_EPS * (abs(lo) + abs(hi) + 1.0)
-    if op == "<=":
-        return True if hi <= -tol else (False if lo > tol else None)
-    if op == "<":
-        return True if hi <= -tol else (False if lo >= tol else None)
-    if op == ">=":
-        return True if lo >= tol else (False if hi < -tol else None)
-    if op == ">":
-        return True if lo >= tol else (False if hi <= -tol else None)
-    if op == "==":
-        # Provably false iff the interval excludes 0 by the margin; never
-        # provably true (would require certifying an exact zero).
-        return False if (lo > tol or hi < -tol) else None
-    if op == "!=":
-        # Provably true iff the interval excludes 0; never provably false.
-        return True if (lo > tol or hi < -tol) else None
-    raise ValueError(f"unsupported comparison in nonlinear spec: {op!r}")
-
-
-def _eval_bool(node, var_aff, plb, pub):
+    A conjunction is false where one part is, and a disjunction where every
+    part is. A comparison is false where the interval of left minus right
+    lies on the other side of zero, and a strict comparison also where it
+    ends at zero. `!=` is never proved false.
+    """
     op = node[0]
     if op == "and":
-        out = True
-        for c in node[1:]:
-            v = _eval_bool(c, var_aff, plb, pub)
-            if v is False:
-                return False
-            if v is None:
-                out = None
-        return out
+        return any(_never_holds(part, variable, box) for part in node[1:])
     if op == "or":
-        out = False
-        for c in node[1:]:
-            v = _eval_bool(c, var_aff, plb, pub)
-            if v is True:
-                return True
-            if v is None:
-                out = None
-        return out
-    if op in _COMPARE:
-        return _eval_compare(node, var_aff, plb, pub)
-    raise ValueError(f"unsupported boolean node in nonlinear spec: {op!r}")
+        return all(_never_holds(part, variable, box) for part in node[1:])
+    if op not in _COMPARE:
+        raise ValueError(f"unsupported boolean node in nonlinear spec: {op!r}")
+    difference = _sum(_value(node[1], variable, box), _negated(_value(node[2], variable, box)))
+    lo, hi = difference.lo, difference.hi
+    return {"<=": lo > 0.0, "<": lo >= 0.0, ">=": hi < 0.0, ">": hi <= 0.0,
+            "==": lo > 0.0 or hi < 0.0, "!=": False}[op]
+
+
+def _coordinates(out: Star, input_rows, in_off: int, box: _Box):
+    """The reader of the variables of a property over one output star.
+
+    A coordinate of the input or of the output is a row of its set over the
+    predicate variables of the box, with the rounding radius of the set as
+    its error bound. The input's variables start at `in_off`. A property
+    reads a variable several times, so each value is built once.
+    """
+    in_center, in_basis, in_radius = input_rows
+
+    @functools.lru_cache(maxsize=None)
+    def variable(kind: str, index: int) -> _Value:
+        lin = np.zeros(len(box.lb))
+        if kind == "in":
+            lin[in_off:in_off + in_basis.shape[1]] = in_basis[index]
+            return _affine(in_center[index], lin, in_radius[index], box)
+        lin[:out.num_generators] = out.V[index, 1:]
+        return _affine(out.V[index, 0], lin, out.rounding_radius[index], box)
+    return variable
+
+
+def _variables(node):
+    """Every `(kind, index)` that a tree reads."""
+    if node[0] == "var":
+        yield node[1], node[2]
+    elif node[0] != "const":
+        for child in node[1:]:
+            yield from _variables(child)
 
 
 def _input_affine(input_set):
@@ -277,115 +286,195 @@ def _input_affine(input_set):
     return V[:, 0], basis, n_in, n_pred
 
 
-def verify_nonlinear_reach(reach_sets, input_set, result):
-    """Sound verdict for a ``format='nonlinear'`` spec over a reach set.
+def network_keeps_input_predicates(network):
+    """True iff a flat-``Star`` ``'approx'``/``'exact'`` reach of ``network``
+    keeps the input predicates as an aligned prefix of every output star, so
+    that :func:`verify_nonlinear_reach` may share them between ``x`` and ``y``
+    (``input_predicates_shared=True``).
 
-    Returns ``'UNSAT'`` (provably safe) when every output ``Star`` is
-    provably free of any point satisfying the assertion conjunction (the
-    unsafe region), else ``'UNKNOWN'``. Never returns ``'SAT'`` — concrete
-    violations come from :func:`falsify_nonlinear`.
+    Decided from the traced graph: every node must be the input, the output,
+    or a call to an ``nn.Linear``, ``nn.ReLU`` or ``nn.Identity`` module. Their
+    star kernels only rewrite the basis ``V`` (affine map), add rows to
+    ``C``/``d`` (exact ReLU split), append one predicate per unstable neuron
+    (ReLU relaxation) or return the set unchanged. Any other node (a function
+    call, a constant, another module type) returns False: a kernel such as
+    softmax re-encodes its output with ``Star.fresh_from_bounds`` and mints
+    fresh predicates in the prefix. ``network`` is an ``n2v.nn.NeuralNetwork`` or a
+    ``torch.nn.Module``; an untraceable model returns False."""
+    import torch.fx as fx
+    import torch.nn as nn
+    from n2v.nn import NeuralNetwork
+
+    # Unwrap only a real NeuralNetwork. A plain torch module may have its own
+    # submodule called ``model``; vetting just that submodule would skip the
+    # rest of its forward (e.g. a softmax head after it).
+    model = network.model if isinstance(network, NeuralNetwork) else network
+    if not isinstance(model, nn.Module):
+        return False
+    if not isinstance(model, fx.GraphModule):
+        try:
+            model = fx.symbolic_trace(model)
+        except Exception:  # noqa: BLE001
+            return False
+    modules = dict(model.named_modules())
+    for node in model.graph.nodes:
+        if node.op in ("placeholder", "output"):
+            continue
+        if node.op != "call_module" or not isinstance(
+                modules.get(node.target), (nn.Linear, nn.ReLU, nn.Identity)):
+            return False
+    return True
+
+
+def verify_nonlinear_reach(reach_sets, input_set, result, *,
+                           input_predicates_shared=False):
+    """The verdict of a property kept as expression trees over reach sets.
+
+    Args:
+        reach_sets: What the reach function returned for `input_set`.
+        input_set: The input set of that reach.
+        result: The property as `load_vnnlib` read it, with the trees under
+            `'assertions'`.
+        input_predicates_shared: The caller's statement that the predicate
+            variables of `input_set` are the first variables of every output
+            star (`network_keeps_input_predicates`). `x` and `y` then share
+            them. A star whose first bounds are not those of the input set
+            is read with independent variables.
+
+    Returns:
+        `'UNSAT'` when the conjunction of the assertions is proved false at
+        every point of every reach set, otherwise `'UNKNOWN'`. `'UNKNOWN'` is
+        also the answer for a set this function does not read: a reach set
+        that is not a Star, or an input set that is not a Star with one
+        predicate variable per coordinate that is not fixed.
+
+    Raises:
+        ValueError: `result` has no assertions, `reach_sets` is an empty list
+            that the reach function did not return, or an assertion reads an
+            entry that the input set or a reach set does not have.
     """
-    assertions = result["assertions"]
+    assertions = result.get("assertions")
+    if assertions is None:
+        raise ValueError("the property has no 'assertions'. Pass a property that "
+                         "load_vnnlib read with format='nonlinear'")
+    sets = _reach_sets(reach_sets)
     aff = _input_affine(input_set)
     if aff is None:
         logger.debug("nonlinear verify: input set is not a flat box Star -> unknown")
+        return "UNKNOWN"
+    if input_set.predicate_lb is None or input_set.predicate_ub is None:
+        logger.debug("nonlinear verify: input set has no predicate box -> unknown")
         return "UNKNOWN"
     in_center, in_basis, n_in, n_pred = aff
     in_plb = np.asarray(input_set.predicate_lb, dtype=np.float64).ravel()
     in_pub = np.asarray(input_set.predicate_ub, dtype=np.float64).ravel()
 
-    if not reach_sets:
-        # An empty reach list is the sound kernels' representation of an empty
-        # (infeasible) reachable region -> nothing can violate -> UNSAT. Sound
-        # because n2v sound kernels return [] only for a provably-empty set; a
-        # failure raises (and is caught by the caller -> UNKNOWN), never [].
-        return "UNSAT"
+    read = {"in": -1, "out": -1}
+    for kind, index in itertools.chain.from_iterable(map(_variables, assertions)):
+        read[kind] = max(read[kind], index)
+    if read["in"] >= n_in:
+        raise ValueError(f"the property reads X[{read['in']}] and the input set has {n_in} entries")
+    for out in sets:
+        if isinstance(out, Star) and read["out"] >= out.dim:
+            raise ValueError(
+                f"the property reads Y[{read['out']}] and the reach set has {out.dim} entries")
+    input_rows = (in_center, in_basis, input_set.rounding_radius)
 
-    for out in reach_sets:
-        if not isinstance(out, Star) or out.predicate_lb is None:
+    for out in sets:
+        if not isinstance(out, Star) or out.predicate_lb is None \
+                or out.predicate_ub is None:
             return "UNKNOWN"
-        nVar = out.nVar
-        plb = np.asarray(out.predicate_lb, dtype=np.float64).ravel()
-        pub = np.asarray(out.predicate_ub, dtype=np.float64).ravel()
-        # The input predicates must be the aligned prefix of this output star's
-        # predicates (append-only kernels). We can only check the NECESSARY
-        # condition that the first n_pred predicate BOUNDS still equal the
-        # input's: a kernel that REBUILT the basis (e.g. softmax via
-        # Star.from_bounds) produces different bounds and is rejected here.
-        # Column provenance is not tracked, so a hypothetical kernel minting
-        # fresh [-1,1] predicates in the prefix would slip through -- no such
-        # kernel exists in n2v; this is the residual assumption of the joint
-        # model. Anything off -> conservative UNKNOWN.
-        if nVar < n_pred or not (
-            np.allclose(plb[:n_pred], in_plb) and np.allclose(pub[:n_pred], in_pub)
-        ):
-            logger.debug("nonlinear verify: input-prefix mismatch -> unknown")
+        nVar = out.num_generators
+        out_plb = np.asarray(out.predicate_lb, dtype=np.float64).ravel()
+        out_pub = np.asarray(out.predicate_ub, dtype=np.float64).ravel()
+
+        # Sharing the input predicates with this star needs the caller's
+        # guarantee: equal bounds alone prove nothing, since a star rebuilt
+        # from bounds (e.g. by Star.from_bounds) has [-1, 1] predicates
+        # whatever it came from, and reading them as the input would invent an
+        # x<->y correlation (a false UNSAT). Equal prefix bounds stay a
+        # necessary condition on top of the guarantee.
+        shared = input_predicates_shared and nVar >= n_pred and (
+            np.allclose(out_plb[:n_pred], in_plb)
+            and np.allclose(out_pub[:n_pred], in_pub))
+        if shared:
+            box = _box(out_plb, out_pub)
+            in_off = 0
+        else:
+            if input_predicates_shared:
+                logger.debug("nonlinear verify: input-prefix mismatch -> "
+                             "disjoint input predicates")
+            # x over its own predicate columns appended after the star's.
+            box = _box(np.concatenate([out_plb, in_plb]), np.concatenate([out_pub, in_pub]))
+            in_off = nVar
+
+        # The unsafe region is the conjunction of the assertions: this star
+        # is free of it where one assertion is false at every point.
+        variable = _coordinates(out, input_rows, in_off, box)
+        if not any(_never_holds(a, variable, box) for a in assertions):
             return "UNKNOWN"
-
-        out_center = out.V[:, 0].astype(np.float64)
-        out_basis = out.V[:, 1:].astype(np.float64)
-        in_basis_padded = np.zeros((n_in, nVar), dtype=np.float64)
-        in_basis_padded[:, :n_pred] = in_basis
-
-        # Bind every per-star value as a default arg so the closure cannot pick
-        # up a later iteration's state (the closure is only called synchronously
-        # today, but the defensive binding keeps it correct if that changes).
-        def var_aff(kind, idx, _oc=out_center, _ob=out_basis,
-                    _ic=in_center, _ib=in_basis_padded, _plb=plb, _pub=pub):
-            if kind == "in":
-                return _Aff.affine(_ic[idx], _ib[idx], _plb, _pub)
-            return _Aff.affine(_oc[idx], _ob[idx], _plb, _pub)
-
-        # The unsafe region is the conjunction of all assertions. Provably
-        # false over the predicate box => this star cannot witness it.
-        verdict = True
-        for a in assertions:
-            v = _eval_bool(a, var_aff, plb, pub)
-            if v is False:
-                verdict = False
-                break
-            if v is None:
-                verdict = None
-        if verdict is not False:
-            return "UNKNOWN"  # this star may contain a violation
 
     return "UNSAT"
 
 
-def falsify_nonlinear(model, lb, ub, result, input_shape, *,
-                      n_samples=2000, seed=42, forward=None):
-    """Sample inputs in ``[lb, ub]`` and return the first ``x`` (flat
-    float64 vector) whose forward witnesses the nonlinear spec (per
-    :func:`evaluate_nonlinear`), or ``None``.
+def _torch_forward(model, input_shape):
+    """The torch model as a batched forward `(N, d) -> (N, out)` in the
+    model's own number type, which its attribute `input_type` names."""
+    dtype = model_number_type(model)
 
-    ``forward`` is a BATCHED callable ``(N, d) -> (N, out)`` used as the
-    membership oracle. Pass the SAME backend the verdict is graded against
-    (VNN-COMP 2026 replays the witness through onnxruntime), so the search does
-    not miss a witness the grader would accept on a spec boundary where the
-    onnx2torch float32 forward and onnxruntime disagree. When ``forward`` is
-    ``None`` it defaults to the torch ``model`` in float32 -- fast, but only a
-    proposer that the caller must re-confirm on the grading backend. A
-    non-finite (NaN/Inf) forward output is never accepted as a witness."""
+    def forward(X):
+        X = np.atleast_2d(np.asarray(X))
+        batch = torch.as_tensor(X, dtype=dtype).reshape((X.shape[0],) + tuple(input_shape))
+        with torch.no_grad():
+            return model(batch).detach().cpu().numpy().reshape(X.shape[0], -1)
+
+    forward.input_type = torch.zeros((), dtype=dtype).numpy().dtype.type
+    return forward
+
+
+def falsify_nonlinear(model, lb, ub, result, input_shape, *,
+                      n_samples=2000, seed=42, forward=None, box='as_written'):
+    """Search the box `[lb, ub]` for a counterexample of a property that is
+    stated by its assertions. Returns the accepted `x` (a flat float64
+    vector) or None.
+
+    The candidates are the corners of a box of at most 12 inputs, then
+    uniform draws. One batched forward screens them. A candidate whose row
+    satisfies the assertions goes to `check_witness`, which replays it
+    alone, and the search goes on after a rejection. A non-finite output is
+    never accepted.
+
+    Args:
+        model: The torch model, run in its own number type when `forward`
+            is None.
+        lb: The lower bounds of the box, finite.
+        ub: The upper bounds, finite.
+        result: The reader's result with its `assertions`.
+        input_shape: The shape of one input of the model.
+        n_samples: The count of uniform draws.
+        seed: The seed of the draws.
+        forward: A batched callable `(N, d) -> (N, out)` that runs the
+            network in place of the torch model, for example the forward
+            of `make_onnx_forward`. Its attribute `input_type` names the
+            numpy type it feeds, float32 when it has none.
+        box: The box rule of `check_witness`.
+
+    Raises:
+        ValueError: A bound is not finite.
+    """
     lb = np.asarray(lb, dtype=np.float64).ravel()
     ub = np.asarray(ub, dtype=np.float64).ravel()
+    if not (np.all(np.isfinite(lb)) and np.all(np.isfinite(ub))):
+        raise ValueError("falsify_nonlinear needs finite bounds")
     rng = np.random.default_rng(seed)
-
     if forward is None:
-        import torch
-
-        def forward(X, _m=model, _s=input_shape):
-            X = np.asarray(X, np.float32)
-            if X.ndim == 1:
-                X = X.reshape(1, -1)
-            xt = torch.from_numpy(X.reshape((X.shape[0],) + tuple(_s)))
-            with torch.no_grad():
-                return _m(xt).detach().cpu().numpy().reshape(X.shape[0], -1)
+        forward = _torch_forward(model, input_shape)
+    input_type = getattr(forward, 'input_type', np.float32)
 
     # Box corners first (cheap, often decisive), then uniform interior draws.
     corners = []
     if lb.size <= 12:
-        from itertools import product
-        for bits in product((0, 1), repeat=lb.size):
+        for bits in itertools.product((0, 1), repeat=lb.size):
             corners.append(np.where(np.asarray(bits), ub, lb))
     interior = lb + (ub - lb) * rng.random((n_samples, lb.size))
     candidates = np.vstack(corners + [interior]) if corners else interior
@@ -395,8 +484,10 @@ def falsify_nonlinear(model, lb, ub, result, input_shape, *,
     Y = np.asarray(forward(candidates), dtype=np.float64)
     if Y.ndim == 1:
         Y = Y.reshape(candidates.shape[0], -1)
-    for i in range(candidates.shape[0]):
-        y = Y[i]
-        if np.all(np.isfinite(y)) and evaluate_nonlinear(result, candidates[i], y):
-            return candidates[i]
+    for x, y in zip(candidates, Y):
+        if np.all(np.isfinite(y)) and evaluate_nonlinear(result, x, y):
+            checked = check_witness(lambda fed: forward(fed.reshape(1, -1))[0], x, lb, ub,
+                                    assertions=result, input_type=input_type, box=box)
+            if checked is not None:
+                return checked[0]
     return None

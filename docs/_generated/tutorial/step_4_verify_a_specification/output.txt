@@ -1,0 +1,53 @@
+
+== The network and the image ==
+NeuralNetwork: 6 layers, weights float32
+  ref        layer    reads
+  Flatten_1  Flatten  input
+  Linear_2   Linear   Flatten_1
+  ReLU_3     ReLU     Linear_2
+  Linear_4   Linear   ReLU_3
+  ReLU_5     ReLU     Linear_4
+  Linear_6   Linear   ReLU_5
+The test image shows a 3, and the model predicts 3.
+
+== n2v.verify at four radii ==
+radius 0.01: UNSAT: approx: every region proved (1) (0.86 s)
+  falsify  UNKNOWN         0.80 s  no counterexample in 1 of 1 regions
+  approx   UNSAT           0.05 s  every region proved (1)
+radius 0.015: UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.96 s)
+  falsify  UNKNOWN         0.85 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.11 s  1 of 1 regions not proved
+radius 0.02: UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (1.05 s)
+  falsify  UNKNOWN         0.82 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.23 s  1 of 1 regions not proved
+radius 0.03: SAT: falsify: a counterexample in region 0 (0.13 s)
+  falsify  SAT             0.13 s  a counterexample in region 0
+
+== The counterexample ==
+largest pixel change: 0.0300
+scores at the counterexample: [-2.96 -3.33 -1.73  3.86 -7.18 -1.15 -1.69 -7.9   3.87 -6.73]
+the model classifies the counterexample as 8
+
+== Radius 0.015 with the exact stage ==
+UNSAT: exact: every region proved (1) (4.37 s)
+  falsify  UNKNOWN         0.80 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.09 s  1 of 1 regions not proved
+  exact    UNSAT           3.49 s  every region proved (1)
+
+== What the reach stages check ==
+approx  output sets:  1  lowest bound: -0.253 (class 8)  reach time: 0.03 s
+exact   output sets: 48  lowest bound:  0.205 (class 8)  reach time: 2.96 s
+
+== Searching at radius 0.02 ==
+default (random+pgd)  UNKNOWN  0.80 s
+random                UNKNOWN  0.05 s
+pgd                   UNKNOWN  0.74 s
+pgd, n_steps=200      SAT      0.09 s
+apgd                  SAT      0.02 s
+square                UNKNOWN  0.33 s
+strong                SAT      0.08 s
+
+== A stronger search inside n2v.verify ==
+SAT: falsify: a counterexample in region 0 (0.07 s)
+  falsify  SAT             0.07 s  a counterexample in region 0
+the model classifies the counterexample as 8

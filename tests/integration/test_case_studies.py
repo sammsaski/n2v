@@ -64,6 +64,18 @@ def test_star_sets_confirm_part_of_the_vision_study():
     assert not cs.robust_by_star(case.network, x, case.labels[0], 5.0)
 
 
+def test_star_sets_prove_nothing_that_a_sample_refutes():
+    """One other class that scores higher is enough to refute the property."""
+    case = _case('vision')
+    rng = np.random.default_rng(0)
+    for (x, violates), label in zip(case.problems[:4], case.labels):
+        assert not cs.robust_by_star(case.network, x, (label + 1) % 10, 0.0)   # the wrong label
+        for eps in (0.1, 0.3):
+            draws = (x + rng.uniform(-eps, eps, (2000, x.size))).astype(np.float32)
+            if violates(case.model(draws)).any():
+                assert not cs.robust_by_star(case.network, x, label, eps)
+
+
 def test_spiking_layer_emits_spikes():
     net = _case('spiking').network
     out = net.spikes(torch.rand(3, 64))

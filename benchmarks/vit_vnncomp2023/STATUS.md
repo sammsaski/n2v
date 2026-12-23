@@ -31,7 +31,7 @@ BaB on top of this sound reach engine — see §5.
 |---|---|
 | `docs/theory/sound-vit-reach.md` | Verified per-op sound design (Box/Zono/Star) + 2 adversarial-review soundness corrections |
 | `n2v/nn/layer_ops/bilinear_matmul_reach.py` | Sound set@set matmul (QKᵀ, A·V) via Rump interval matmul; 83 tests |
-| `n2v/nn/layer_ops/softmax_attention_reach.py` | Exact correlated row-softmax bound; 62 tests |
+| `n2v/nn/layer_ops/softmax_reach.py` | Exact correlated row-softmax bound; 62 tests |
 | `benchmarks/vit_vnncomp2023/model.py` | ViT_BN mirroring the ONNX + weight loader; parity 9.5e-7 |
 | `benchmarks/vit_vnncomp2023/reach.py` | `ViTReacher` — sound end-to-end driver |
 | `run_benchmark.py`, `measure.py`, `instances/` | Sweep harness + vendored 100 instances/model |
@@ -45,7 +45,7 @@ BaB on top of this sound reach engine — see §5.
   returns `True`. No reachable output is excluded.
 - The two soundness traps the adversarial review caught are handled in the
   design: the (i,j)-local softmax reciprocal, and provenance-aware residual
-  addition (n2v's structural `_same_predicate_system` gate is *not* relied on).
+  addition (n2v's structural `same_predicate_system` gate is *not* relied on).
 
 ## 3. Measured results (concretize / IBP-precision reach, `estimate` margins)
 
@@ -124,7 +124,7 @@ The sound reach engine is the right substrate; the missing ingredient is
 2. **Symbolic attention (precision lever, design Slices 1–2)** — keep the
    value-path correlation (sign-aware A·V affine in V) + prefix-aligned residual
    so each BaB node's bound is tighter, reducing the split count. Sound,
-   predicate-preserving; built on the existing `_mul_stars_mccormick` idiom.
+   predicate-preserving; built on the existing `mccormick_product` idiom.
 3. **Input splitting** as a fallback on the few most sensitive pixels.
 
 ## 5bis. BaB implemented — and the honest ViT outcome

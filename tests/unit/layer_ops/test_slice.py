@@ -3,7 +3,7 @@
 import numpy as np
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
-from n2v.nn.reach import _slice_set
+from tests.cell_support import slice_of_set
 
 
 class TestSliceStarSimple:
@@ -22,7 +22,7 @@ class TestSliceStarSimple:
 
         star = Star(V, C, d, pred_lb, pred_ub)
 
-        result = _slice_set(star, {0: slice(1, 3)})
+        result = slice_of_set(star, {0: slice(1, 3)})
 
         assert isinstance(result, Star)
         # V should be rows 1 and 2 of original V
@@ -52,7 +52,7 @@ class TestSliceStarWithStep:
 
         star = Star(V, C, d, pred_lb, pred_ub)
 
-        result = _slice_set(star, {0: slice(0, 4, 2)})
+        result = slice_of_set(star, {0: slice(0, 4, 2)})
 
         assert isinstance(result, Star)
         expected_V = V[0:4:2, :]
@@ -72,11 +72,11 @@ class TestSliceZono:
                       [0.0, 0.2]])
         zono = Zono(c, V)
 
-        result = _slice_set(zono, {0: slice(1, 3)})
+        result = slice_of_set(zono, {0: slice(1, 3)})
 
         assert isinstance(result, Zono)
-        assert np.allclose(result.c, c[1:3, :])
-        assert np.allclose(result.V, V[1:3, :])
+        assert np.allclose(result.center.reshape(-1, 1), c[1:3, :])
+        assert np.allclose(result.generators, V[1:3, :])
         assert result.dim == 2
 
 
@@ -89,7 +89,7 @@ class TestSliceBox:
         ub = np.array([[1.0], [2.0], [3.0], [4.0]])
         box = Box(lb, ub)
 
-        result = _slice_set(box, {0: slice(0, 2)})
+        result = slice_of_set(box, {0: slice(0, 2)})
 
         assert isinstance(result, Box)
         assert np.allclose(result.lb, lb[0:2, :])
@@ -104,10 +104,10 @@ class TestSliceImageStarChannel:
         """Slice ImageStar channel dim [0:2] (axis=2 in HWC) -> 2 of 3 channels."""
         lb = np.zeros((4, 4, 3))
         ub = np.ones((4, 4, 3))
-        istar = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=3)
+        istar = ImageStar.from_bounds(lb, ub, shape=(4, 4, 3))
 
         # Slice channels 0 and 1 (axis=2 in HWC)
-        result = _slice_set(istar, {2: slice(0, 2)})
+        result = slice_of_set(istar, {2: slice(0, 2)})
 
         assert isinstance(result, ImageStar)
         assert result.height == 4
@@ -126,10 +126,10 @@ class TestSliceImageStarSpatial:
         """Slice ImageStar H dim [1:3] (axis=0 in HWC) -> rows 1,2."""
         lb = np.zeros((4, 4, 2))
         ub = np.ones((4, 4, 2))
-        istar = ImageStar.from_bounds(lb, ub, height=4, width=4, num_channels=2)
+        istar = ImageStar.from_bounds(lb, ub, shape=(4, 4, 2))
 
         # Slice H dimension [1:3] (axis=0 in HWC)
-        result = _slice_set(istar, {0: slice(1, 3)})
+        result = slice_of_set(istar, {0: slice(1, 3)})
 
         assert isinstance(result, ImageStar)
         assert result.height == 2

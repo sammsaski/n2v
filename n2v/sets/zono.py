@@ -1,89 +1,119 @@
 """
-Zonotope set representation.
-
-Represents a zonotope: Z = c + sum_{i=1}^n alpha_i * v_i, where -1 <= alpha_i <= 1
-Translated from MATLAB NNV Zono.m
+The zonotope: the image of the cube [-1, 1]^m under an affine map.
 """
 
 import numpy as np
-from typing import Optional, Tuple, TYPE_CHECKING
-from scipy.linalg import svd
+from typing import Optional, Tuple, Union
 
-# TYPE_CHECKING imports for type hints (avoid circular import at runtime)
-if TYPE_CHECKING:
-    from n2v.sets.star import Star
-    from n2v.sets.box import Box
-    from n2v.sets.image_zono import ImageZono
-    from n2v.sets.image_star import ImageStar
-
-# NOTE: Runtime imports of n2v.sets.* modules are kept inline to avoid circular dependencies
+from n2v.sets._membership import points_as_rows
+from n2v.sets._rounding import (abs_times, midpoint_hull_error, radius_after_affine_map,
+                                radius_after_sum, widened)
+from n2v.sets.base import (ReachableSet, affine_operands, float64_copy,
+                           refuse_unordered_bounds)
+from n2v.sets.star import Star
+from n2v.utils.ns_certificate import outward_center_radius, outward_interval_bounds
 
 
-class Zono:
+class Zono(ReachableSet):
     """
     Zonotope class.
 
-    A Zonotope is defined by:
+    A Zonotope is defined by::
+
         Z = {c + V*alpha | -1 <= alpha_i <= 1 for all i}
-    where c is the center and V = [v1, v2, ..., vn] are generators.
+
+    where c is the center and V = [v1, v2, ..., vm] are generators.
 
     Attributes:
-        c: Center vector (n, 1)
-        V: Generator matrix (n, m) where m is number of generators
+        center: Center, a vector of n entries
+        generators: Generator matrix (n, m) where m is number of generators
         dim: Dimension of the zonotope
+        shape: The shape of one point, (n,)
+        rounding_radius: One number per entry: how far rounding in the
+            operations behind this set may have moved a point (0 for a set
+            built by the public constructor)
     """
 
-    def __init__(self, c: Optional[np.ndarray] = None, V: Optional[np.ndarray] = None):
+    def __init__(self, center: Optional[np.ndarray] = None,
+                 generators: Optional[np.ndarray] = None):
         """
-        Initialize a Zonotope.
+        Build a zonotope from the caller's arrays.
+
+        The arrays are checked and stored as float64 copies, so the zonotope
+        does not change when the caller changes an array afterwards. Its
+        rounding radius is zero.
 
         Args:
-            c: Center vector (n,) or (n, 1)
-            V: Generator matrix (n, m)
+            center: Center vector (n,) or (n, 1)
+            generators: Generator matrix (n, m). Without center and
+                generators the result is the zonotope of dimension 0.
 
         Raises:
-            ValueError: If dimensions are inconsistent
+            TypeError: an array cannot be read as numbers.
+            ValueError: only one of the two is given, an array holds NaN or
+                an infinite entry, or the shapes do not fit each other.
         """
-        if c is None and V is None:
-            # Empty constructor
-            self.c = np.array([]).reshape(-1, 1)
-            self.V = np.array([]).reshape(0, 0)
-            self.dim = 0
-        elif c is not None and V is not None:
-            # Full constructor - preserve dtype if float, otherwise default to float64
-            c = np.asarray(c)
-            V = np.asarray(V)
-            if not np.issubdtype(c.dtype, np.floating):
-                c = c.astype(np.float64)
-            if not np.issubdtype(V.dtype, np.floating):
-                V = V.astype(np.float64)
+        if center is None and generators is None:
+            self._store(np.zeros((0, 1)), np.zeros((0, 0)), rounding_radius=np.zeros(0))
+            return
+        if center is None or generators is None:
+            raise ValueError("Must provide both center and generators, or neither")
+        c = float64_copy("center", center, finite=True)
+        V = float64_copy("generators", generators, finite=True)
+        if c.ndim == 1:
+            c = c.reshape(-1, 1)
+        if c.ndim != 2 or c.shape[1] != 1:
+            raise ValueError("Center must be a column vector")
+        if V.ndim == 1:
+            V = V.reshape(-1, 1)
+        if V.ndim != 2:
+            raise ValueError(f"Generators must be a matrix, got an array of shape {V.shape}")
+        if c.shape[0] != V.shape[0]:
+            raise ValueError(
+                f"Dimension mismatch: center has {c.shape[0]} dims, "
+                f"generators have {V.shape[0]} dims"
+            )
+        self._store(c, V, rounding_radius=np.zeros(c.shape[0]))
 
-            # Ensure c is column vector
-            if c.ndim == 1:
-                c = c.reshape(-1, 1)
-            if c.shape[1] != 1:
-                raise ValueError("Center must be a column vector")
+    @classmethod
+    def _trusted(cls, center: np.ndarray, generators: np.ndarray, *,
+                 rounding_radius: np.ndarray) -> 'Zono':
+        """A zonotope over these very arrays: no check and no copy.
 
-            # Ensure V is 2D
-            if V.ndim == 1:
-                V = V.reshape(-1, 1)
+        For library code whose arrays are its own, float64 and finite: the
+        center a vector of n entries (or a column), the generators (n, m).
+        The rounding radius (n entries) is required, so that no caller
+        drops it.
+        """
+        zono = object.__new__(cls)
+        zono._store(center, generators, rounding_radius=rounding_radius)
+        return zono
 
-            # Validate dimensions
-            if c.shape[0] != V.shape[0]:
-                raise ValueError(
-                    f"Dimension mismatch: center has {c.shape[0]} dims, "
-                    f"generators have {V.shape[0]} dims"
-                )
+    def _store(self, center: np.ndarray, generators: np.ndarray, *,
+               rounding_radius: np.ndarray) -> None:
+        """Set every attribute of a zonotope. Both constructors end here.
 
-            self.c = c
-            self.V = V
-            self.dim = c.shape[0]
-        else:
-            raise ValueError("Must provide both c and V, or neither")
+        The class keeps the center as a column, _c (n, 1), beside the
+        generators, _V (n, m): its own arithmetic is written on columns.
+        """
+        self._c = center.reshape(-1, 1)
+        self._V = generators
+        self.dim = self._c.shape[0]
+        self.rounding_radius = rounding_radius
+
+    @property
+    def center(self) -> np.ndarray:
+        """The center, a vector of n entries."""
+        return self._c[:, 0]
+
+    @property
+    def generators(self) -> np.ndarray:
+        """The generators, (n, m)."""
+        return self._V
 
     def __repr__(self) -> str:
         """Return string representation of the Zonotope."""
-        return f"Zono(dim={self.dim}, n_generators={self.V.shape[1] if self.V.size > 0 else 0})"
+        return f"Zono(dim={self.dim}, n_generators={self._V.shape[1] if self._V.size > 0 else 0})"
 
     @classmethod
     def from_bounds(cls, lb: np.ndarray, ub: np.ndarray) -> 'Zono':
@@ -95,20 +125,23 @@ class Zono:
             ub: Upper bounds (n,) or (n, 1)
 
         Returns:
-            Zonotope with center=(lb+ub)/2 and generators for each dimension
+            Zonotope with center (lb+ub)/2 and one generator per dimension
+            whose half-width is rounded outward, so the zonotope contains the
+            box exactly.
+
+        Raises:
+            ValueError: the bounds differ in size, a bound holds NaN or is
+                infinite, or a lower bound lies above its upper bound.
         """
-        lb = np.asarray(lb, dtype=np.float64).reshape(-1, 1)
-        ub = np.asarray(ub, dtype=np.float64).reshape(-1, 1)
+        lb = float64_copy("lb", lb, finite=True).reshape(-1, 1)
+        ub = float64_copy("ub", ub, finite=True).reshape(-1, 1)
 
         if lb.shape != ub.shape:
             raise ValueError(f"lb and ub must have same shape, got {lb.shape} and {ub.shape}")
+        refuse_unordered_bounds(lb, ub)
 
-        # Center at midpoint
-        c = (lb + ub) / 2.0
-
-        # Generators: one per dimension, each with range (ub-lb)/2
-        lb.shape[0]
-        V = np.diag(((ub - lb) / 2.0).flatten())
+        c, r = outward_center_radius(lb, ub)
+        V = np.diag(r.flatten())
 
         return cls(c, V)
 
@@ -116,204 +149,208 @@ class Zono:
 
     def affine_map(self, W: np.ndarray, b: Optional[np.ndarray] = None) -> 'Zono':
         """
-        Apply affine transformation: W*Z + b.
+        The image of the zonotope under x -> W x + b.
+
+        The new center W c + b and the new generators W V are computed in
+        float64. The rounding of that computation is bounded and added to
+        the rounding radius (n2v.sets._rounding), so the result with its
+        radius holds the exact image.
 
         Args:
-            W: Affine mapping matrix (m, n)
-            b: Mapping vector (m,) or (m, 1), optional
+            W: Mapping matrix (m, dim), or one row of dim entries
+            b: Mapping vector with one entry per row of W, optional
 
         Returns:
-            New Zono object
+            New Zono of dimension m
+
+        Raises:
+            ValueError: W is not a matrix with dim columns, b does not have
+                one entry per row of W, W or b holds NaN or an infinite
+                entry, or an entry of the image overflows.
         """
-        W = np.asarray(W, dtype=np.float64)
+        W, b = affine_operands(W, b, self.dim, finite=True)
+        with np.errstate(over='ignore', invalid='ignore'):
+            new_c = W @ self._c
+            if b is not None:
+                new_c[:, 0] += b
+            new_V = W @ self._V
+        if not (np.all(np.isfinite(new_c)) and np.all(np.isfinite(new_V))):
+            raise ValueError("The image of the zonotope under this map has an entry that overflows")
+        radius = radius_after_affine_map(W, b, self._term_magnitude(), 1.0 + self._V.shape[1],
+                                         self.rounding_radius)
+        return Zono._trusted(new_c, new_V, rounding_radius=radius)
 
-        # Validate dimensions
-        if W.shape[1] != self.dim:
-            raise ValueError(f"Matrix W has {W.shape[1]} columns, expected {self.dim}")
-
-        # Transform center
-        new_c = W @ self.c
-        if b is not None:
-            b = np.asarray(b, dtype=np.float64).reshape(-1, 1)
-            new_c = new_c + b
-
-        # Transform generators
-        new_V = W @ self.V
-
-        return Zono(new_c, new_V)
+    def _term_magnitude(self) -> np.ndarray:
+        """What the rounding of an operation on this zonotope scales with:
+        |c_i| + sum_j |V_ij| per entry (its coefficients are in [-1, 1])."""
+        return abs_times(self._V, np.ones(self._V.shape[1]), plus=np.abs(self._c.reshape(-1)))
 
     def minkowski_sum(self, other: 'Zono') -> 'Zono':
         """
-        Compute Minkowski sum with another zonotope.
+        The Minkowski sum with another zonotope: every x + y with x in this
+        zonotope and y in the other.
+
+        The generators of both are kept. The two centers are added in
+        float64; the rounding of that addition and the radii of both make
+        the rounding radius of the result (n2v.sets._rounding).
 
         Args:
-            other: Another Zono object
+            other: Another Zono of the same dimension
 
         Returns:
-            New Zono representing Z1 ⊕ Z2
+            New Zono with the generators of both
+
+        Raises:
+            TypeError: `other` is not a Zono.
+            ValueError: the dimensions differ, or the sum of the centers
+                overflows.
         """
         if not isinstance(other, Zono):
             raise TypeError("Can only compute Minkowski sum with another Zono")
         if self.dim != other.dim:
             raise ValueError(f"Dimension mismatch: {self.dim} vs {other.dim}")
 
-        new_c = self.c + other.c
-        new_V = np.hstack([self.V, other.V])
-        return Zono(new_c, new_V)
+        with np.errstate(over='ignore', invalid='ignore'):
+            new_c = self._c + other._c
+        if not np.all(np.isfinite(new_c)):
+            raise ValueError("The sum of the two centers overflows")
+        radius = radius_after_sum(self._c.reshape(-1), other._c.reshape(-1),
+                                  self.rounding_radius, other.rounding_radius)
+        return Zono._trusted(new_c, np.hstack([self._V, other._V]), rounding_radius=radius)
 
     def convex_hull(self, other: 'Zono') -> 'Zono':
         """
-        Compute over-approximation of convex hull with another zonotope.
+        A zonotope that contains this one, the other one, and every point
+        between a point of each.
 
-        Based on Girard (HSCC 2005). Note: true convex hull is generally
-        not a zonotope; this returns an over-approximation.
+        The convex hull of two zonotopes is no zonotope in general; this is
+        the enclosure of Girard (HSCC 2005): the center is the midpoint
+        (c1 + c2) / 2, and the generators are those of both and the half
+        difference (c1 - c2) / 2. The midpoint and the half difference are
+        computed in float64. Where one of them is not exact, the entry gets
+        a generator of its own that covers the rounding, so the result holds
+        both operands exactly. The rounding radius of the result is the
+        larger one of the two operands, entry by entry.
 
         Args:
-            other: Another Zono object
+            other: Another Zono of the same dimension
 
         Returns:
-            New Zono over-approximating the convex hull
+            New Zono with the generators of both, the half difference, and
+            one generator per entry whose midpoint or half difference rounds
+
+        Raises:
+            TypeError: `other` is not a Zono.
+            ValueError: the dimensions differ, or the sum or the difference
+                of the centers overflows.
         """
         if not isinstance(other, Zono):
             raise TypeError("Can only compute convex hull with another Zono")
         if self.dim != other.dim:
             raise ValueError(f"Dimension mismatch: {self.dim} vs {other.dim}")
 
-        new_c = 0.5 * (self.c + other.c)
-        new_V = np.hstack([self.V, other.V, 0.5 * (self.c - other.c)])
-        return Zono(new_c, new_V)
-
-    def convex_hull_with_linear_transform(self, L: np.ndarray) -> 'Zono':
-        """
-        Convex hull of zonotope with its linear transformation.
-
-        Args:
-            L: Square transformation matrix (n, n)
-
-        Returns:
-            New Zono over-approximating hull(Z, L*Z)
-        """
-        L = np.asarray(L, dtype=np.float64)
-
-        if L.shape[0] != L.shape[1]:
-            raise ValueError("Transformation matrix L must be square")
-        if L.shape[0] != self.dim:
-            raise ValueError(f"Matrix dimension {L.shape[0]} doesn't match zonotope dim {self.dim}")
-
-        I = np.eye(self.dim)
-        M1 = I + L
-        M2 = I - L
-
-        new_c = 0.5 * M1 @ self.c
-        new_V = 0.5 * np.hstack([M1 @ self.V, M2 @ self.c, M2 @ self.V])
-        return Zono(new_c, new_V)
-
-    def intersect_half_space(self, H: np.ndarray, g: np.ndarray) -> 'Star':
-        """
-        Intersect zonotope with half-space H*x <= g.
-
-        Args:
-            H: Half-space matrix
-            g: Half-space vector
-
-        Returns:
-            Star object (result is not a zonotope in general)
-        """
-        # Convert to Star and use Star's intersection method
-        star = self.to_star()
-        return star.intersect_half_space(H, g)
+        c1, c2 = self._c.reshape(-1), other._c.reshape(-1)
+        with np.errstate(over='ignore', invalid='ignore'):
+            total, difference = c1 + c2, c1 - c2
+        if not (np.all(np.isfinite(total)) and np.all(np.isfinite(difference))):
+            raise ValueError("The sum or the difference of the two centers overflows")
+        error = midpoint_hull_error(c1, c2)
+        rounded = np.flatnonzero(error)
+        cover = np.zeros((self.dim, rounded.size))
+        cover[rounded, np.arange(rounded.size)] = error[rounded]
+        new_V = np.hstack([self._V, other._V, (0.5 * difference).reshape(-1, 1), cover])
+        radius = np.maximum(self.rounding_radius, other.rounding_radius)
+        return Zono._trusted((0.5 * total).reshape(-1, 1), new_V, rounding_radius=radius)
 
     # ======================== Order Reduction ========================
 
     def order_reduction_box(self, n_max: int) -> 'Zono':
         """
-        Reduce zonotope order (number of generators).
+        A zonotope with at most n_max generators that contains this one.
+
+        The n_max - dim generators of largest 2-norm are kept. The others are
+        replaced by their interval hull: at most dim generators along the
+        axes, with radii rounded outward. With n_max = dim the result is the
+        interval hull of all generators. The center and the rounding radius
+        are kept.
 
         Based on: Girard (HSCC 2008), Althoff (CDC 2017), Combastel (ECC 2003)
 
         Args:
-            n_max: Maximum number of generators to keep
+            n_max: The largest number of generators of the result, at least dim
 
         Returns:
-            New Zono with at most n_max generators
+            New Zono. It has the generators of this one when those are no
+            more than n_max.
+
+        Raises:
+            ValueError: n_max is no integer or is below dim.
         """
+        if isinstance(n_max, bool) or not isinstance(n_max, (int, np.integer)):
+            raise ValueError(f"n_max must be an integer, got {n_max!r}")
         if n_max < self.dim:
             raise ValueError(f"n_max ({n_max}) must be >= dimension ({self.dim})")
 
-        n_gens = self.V.shape[1]
+        n_gens = self._V.shape[1]
         if n_gens <= n_max:
-            return Zono(self.c, self.V)
+            return Zono._trusted(self._c, self._V, rounding_radius=self.rounding_radius)
 
-        # Compute 2-norm of each generator
-        gen_norms = np.linalg.norm(self.V, axis=0)
+        # The generators by 2-norm, largest first: the first n_max - dim stay.
+        sorted_indices = np.argsort(-np.linalg.norm(self._V, axis=0))
+        n_keep = n_max - self.dim
+        V_kept = self._V[:, sorted_indices[:n_keep]]
 
-        # Sort generators by norm (descending)
-        sorted_indices = np.argsort(-gen_norms)
+        # Over-approximate removed generators with interval hull. The radius
+        # sum_j |V_removed[i, j]| is rounded outward (the upper bound of
+        # V_removed alpha over [-1, 1]^k): a round-to-nearest sum lands below
+        # the exact one about half the time, and the reduced Zono then misses
+        # the original by a few ulps.
+        V_removed = self._V[:, sorted_indices[n_keep:]]
+        n_removed = V_removed.shape[1]
+        _, radius = outward_interval_bounds(
+            np.zeros(self.dim), V_removed,
+            -np.ones(n_removed), np.ones(n_removed))
+        V_hull = np.diag(radius)[:, radius != 0]
 
-        # Keep n_max largest generators
-        kept_indices = sorted_indices[:n_max]
-        removed_indices = sorted_indices[n_max:]
-
-        V_kept = self.V[:, kept_indices]
-
-        # Over-approximate removed generators with interval hull
-        V_removed = self.V[:, removed_indices]
-        interval_hull = np.sum(np.abs(V_removed), axis=1, keepdims=True)
-        V_hull = np.diag(interval_hull.flatten())
-
-        # Remove zero columns from hull
-        non_zero = np.any(V_hull != 0, axis=0)
-        V_hull = V_hull[:, non_zero]
-
-        # Combine kept generators and hull
-        new_V = np.hstack([V_kept, V_hull])
-        return Zono(self.c, new_V)
+        return Zono._trusted(self._c, np.hstack([V_kept, V_hull]),
+                             rounding_radius=self.rounding_radius)
 
     def reduce_order(self, target_order: int) -> 'Zono':
         """
-        Reduce zonotope to target order (generators per dimension).
+        A zonotope of at most the given order that contains this one.
 
-        Order = n_generators / dim. Target order of k means at most k*dim generators.
-
-        The reduction keeps the largest generators and over-approximates the
-        removed ones with an interval hull. Since the hull can add up to dim
-        generators, we keep (target_order - 1) * dim generators to ensure the
-        final result has at most target_order * dim generators.
+        The order of a zonotope is its number of generators divided by its
+        dimension. The reduction is order_reduction_box with a budget of
+        target_order * dim generators.
 
         Args:
-            target_order: Target order (max generators = target_order * dim)
+            target_order: The largest order of the result, at least 1
 
         Returns:
             New Zono with at most target_order * dim generators
+
+        Raises:
+            ValueError: target_order is no integer or is below 1.
         """
+        if isinstance(target_order, bool) or not isinstance(target_order, (int, np.integer)):
+            raise ValueError(f"target_order must be an integer, got {target_order!r}")
         if target_order < 1:
             raise ValueError(f"target_order must be >= 1, got {target_order}")
-
-        # Current order
-        current_order = self.V.shape[1] / self.dim if self.dim > 0 else 0
-        if current_order <= target_order:
-            return Zono(self.c.copy(), self.V.copy())
-
-        # Keep (target_order - 1) * dim generators, hull adds up to dim more
-        # This ensures final result has at most target_order * dim generators
-        n_keep = max(self.dim, (target_order - 1) * self.dim)
-        return self.order_reduction_box(n_keep)
+        return self.order_reduction_box(target_order * self.dim)
 
     # ======================== Conversion Methods ========================
 
     def to_star(self) -> 'Star':
         """
-        Convert zonotope to Star set.
+        The same set as a star; the rounding radius is kept.
 
         Returns:
             Star object with constraints -1 <= alpha_i <= 1
         """
-        from .star import Star
-
-        n_gens = self.V.shape[1]
+        n_gens = self._V.shape[1]
 
         # V matrix: [c, v1, v2, ..., vn]
-        V_star = np.hstack([self.c, self.V])
+        V_star = np.hstack([self._c, self._V])
 
         # Constraints: -1 <= alpha_i <= 1 for all generators
         # This gives: -alpha_i <= 1 and alpha_i <= 1
@@ -323,153 +360,105 @@ class Zono:
         pred_lb = -np.ones((n_gens, 1))
         pred_ub = np.ones((n_gens, 1))
 
-        return Star(V_star, C, d, pred_lb, pred_ub)
-
-    def to_image_zono(self, height: int, width: int, num_channels: int) -> 'ImageZono':
-        """
-        Convert zonotope to ImageZono format.
-
-        Args:
-            height: Image height
-            width: Image width
-            num_channels: Number of channels
-
-        Returns:
-            ImageZono object
-        """
-        from .image_zono import ImageZono
-
-        if height * width * num_channels != self.dim:
-            raise ValueError(
-                f"Image dimensions {height}x{width}x{num_channels} = "
-                f"{height * width * num_channels} don't match zonotope dim {self.dim}"
-            )
-
-        return ImageZono(self.c, self.V, height, width, num_channels)
-
-    def to_image_star(self, height: int, width: int, num_channels: int) -> 'ImageStar':
-        """Convert zonotope to ImageStar format."""
-        star = self.to_star()
-        return star.to_image_star(height, width, num_channels)
+        return Star._trusted(V_star, C, d, pred_lb, pred_ub,
+                             rounding_radius=self.rounding_radius)
 
     # ======================== Bounds and Range Methods ========================
 
-    def get_box(self) -> 'Box':
+    def bounds(self, *, lp_solver: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Get axis-aligned bounding box.
+        The lower and the upper bound of every entry.
 
-        Returns:
-            Box object
-        """
-        from .box import Box
-
-        # For each dimension: lb[i] = c[i] - ||V[i,:]||_1
-        #                     ub[i] = c[i] + ||V[i,:]||_1
-        radius = np.sum(np.abs(self.V), axis=1, keepdims=True)
-        lb = self.c - radius
-        ub = self.c + radius
-
-        return Box(lb, ub)
-
-    def get_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Get bounds of zonotope.
-
-        For Z = {c + V*alpha | alpha in [-1, 1]^m}, the bounds are:
-        lb[i] = c[i] - sum_j |V[i,j]|
-        ub[i] = c[i] + sum_j |V[i,j]|
-
-        Returns:
-            Tuple of (lb, ub) arrays
-        """
-        # Sum absolute values of generators
-        sum_abs_generators = np.sum(np.abs(self.V), axis=1, keepdims=True)
-
-        lb = self.c - sum_abs_generators
-        ub = self.c + sum_abs_generators
-
-        return lb, ub
-
-    def get_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """Get ranges (same as get_box bounds)."""
-        box = self.get_box()
-        return box.lb, box.ub
-
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Estimate lower and upper bounds for all dimensions.
-
-        For zonotopes, this is exact (not an estimate) since bounds
-        can be computed analytically from the generators.
-
-        Returns:
-            Tuple of (lb, ub) arrays
-        """
-        return self.get_bounds()
-
-    def get_range(self, index: int) -> Tuple[float, float]:
-        """
-        Get range at specific dimension.
+        The bounds are `c_i -+ sum_j |V_ij|`, rounded outward and moved
+        outward by the rounding radius, so every point of the zonotope lies
+        inside them, and every point of the exact set that the zonotope
+        was computed for.
 
         Args:
-            index: Dimension index (0-based)
+            lp_solver: Not used. Every set type takes it; a zonotope solves no LP.
 
         Returns:
-            Tuple of (lb, ub) for that dimension
+            (lb, ub): two new vectors of n entries.
         """
-        if index < 0 or index >= self.dim:
-            raise ValueError(f"Invalid index {index}, dimension is {self.dim}")
+        return widened(*self._stored_bounds(), self.rounding_radius)
 
-        radius = np.sum(np.abs(self.V[index, :]))
-        lb = self.c[index, 0] - radius
-        ub = self.c[index, 0] + radius
+    def _stored_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The bounds of the stored arrays, without the rounding radius: two
+        new vectors of n entries."""
+        # SOUNDNESS: the sums are round-to-nearest; move each bound outward by
+        # a rigorous bound on its own rounding so the interval is an enclosure
+        # (same computation as Star._stored_estimate -- zonotope bounds feed
+        # neuron classification).
+        n_gens = self._V.shape[1]
+        return outward_interval_bounds(self._c.reshape(-1), self._V,
+                                       -np.ones(n_gens), np.ones(n_gens))
 
-        return lb, ub
+    def estimate_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The same as bounds(): the bounds of a zonotope need no LP."""
+        return self.bounds()
 
-    def contains(self, x: np.ndarray) -> bool:
-        """
-        Check if zonotope contains a point.
+    def is_empty(self, *, lp_solver: Optional[str] = None) -> bool:
+        """False: a zonotope always holds its center.
 
         Args:
-            x: Point vector (n,) or (n, 1)
+            lp_solver: Not used. Every set type takes it; a zonotope solves no LP.
+        """
+        return False
+
+    def sample(self, n: int, *, seed: Optional[int] = None) -> np.ndarray:
+        """
+        Draw points of the zonotope.
+
+        Each point is c + V a for coefficients a drawn uniformly from the
+        cube [-1, 1]^m. The points are not uniform over the zonotope. The sum
+        is computed in float64, so a point can miss the set by the rounding
+        of that sum.
+
+        Args:
+            n: Number of points
+            seed: Seed of the draw; the same seed gives the same points
 
         Returns:
-            True if x is in the zonotope
+            The points as rows, (n, dim).
+
+        Raises:
+            ValueError: n is negative.
         """
-        x = np.asarray(x).reshape(-1, 1)
+        if n < 0:
+            raise ValueError(f"The number of points must not be negative, got {n}")
+        a = np.random.default_rng(seed).uniform(-1.0, 1.0, size=(n, self._V.shape[1]))
+        return self._c.reshape(1, -1) + a @ self._V.T
 
-        if x.shape[0] != self.dim:
-            raise ValueError(f"Point dimension {x.shape[0]} doesn't match zonotope dim {self.dim}")
-
-        d = x - self.c
-        d1 = np.sum(np.abs(self.V), axis=1, keepdims=True)
-
-        return np.all(np.abs(d) <= d1)
-
-    def get_oriented_box(self) -> 'Zono':
+    def contains(self, points: np.ndarray, *, tol: float = 0.0,
+                 lp_solver: Optional[str] = None) -> Union[bool, np.ndarray]:
         """
-        Get oriented rectangular hull using SVD.
+        Whether points lie in the zonotope (Star.contains on its star).
 
-        Based on MATTISE (Prof. Girard, 2005).
+        A point of the zonotope is never rejected: False is answered only
+        with a proof that the point is outside. A point outside is accepted
+        when it is too close to the zonotope for a proof: within rounding
+        for independent generators, within the accuracy of the LP solver
+        otherwise. A point with a NaN or an infinite entry is not a member.
+
+        Args:
+            points: One point (dim entries, as a vector or a column), or
+                several points as rows, (N, dim)
+            tol: How far outside a point may lie in an entry and still be
+                accepted; 0 by default
+            lp_solver: The LP solver (None is the one set with
+                n2v.set_lp_solver)
 
         Returns:
-            Zono object representing oriented box
+            A bool for one point; an array of N bools for N rows.
+
+        Raises:
+            ValueError: the points do not have dim entries each, or tol is
+                negative, infinite or NaN.
+            LPFailure: no solve decided a point.
         """
-        if self.V.shape[1] == 0:
-            return Zono(self.c, self.V)
-
-        # SVD decomposition
-        Q, _, _ = svd(self.V, full_matrices=False)
-
-        # Project generators onto principal directions
-        P = Q.T @ self.V
-
-        # Compute interval hull in rotated space
-        D = np.diag(np.sum(np.abs(P), axis=1))
-
-        # Rotate back
-        new_V = Q @ D
-        return Zono(self.c, new_V)
+        rows, one_point = points_as_rows(points, self.dim, "zonotope")
+        inside = self.to_star().contains(rows, tol=tol, lp_solver=lp_solver)
+        return bool(inside[0]) if one_point else inside
 
     def get_interval_hull(self) -> 'Zono':
         """
@@ -478,25 +467,30 @@ class Zono:
         Returns:
             Zono with dim generators (axis-aligned)
         """
-        box = self.get_box()
-        return box.to_zono()
+        return Zono.from_bounds(*self.bounds())
 
     def get_vertices(self) -> np.ndarray:
         """
-        Get all vertices of the zonotope.
+        The points c + V a for every a with entries -1 and 1.
 
-        Warning: Exponential in number of generators (2^n vertices).
+        Every vertex of the zonotope is among them; with more generators than
+        dimensions most of them are inside points.
+
+        Warning: Exponential in number of generators (2^m points).
 
         Returns:
-            Array where each column is a vertex
+            Array where each column is one of the points, (dim, 2^m)
+
+        Raises:
+            ValueError: the zonotope has more than 20 generators.
         """
-        n_gens = self.V.shape[1]
+        n_gens = self._V.shape[1]
         n_vertices = 2 ** n_gens
 
         if n_gens > 20:
             raise ValueError(
                 f"Too many generators ({n_gens}) for vertex enumeration. "
-                "This would create 2^{n_gens} = {n_vertices} vertices."
+                f"This would create 2^{n_gens} = {n_vertices} points."
             )
 
         vertices = np.zeros((self.dim, n_vertices))
@@ -507,45 +501,6 @@ class Zono:
             alpha = (2 * binary - 1).reshape(-1, 1)  # Map {0, 1} to {-1, +1}, column vector
 
             # Compute vertex: c is (dim, 1), V @ alpha is (dim, 1)
-            vertices[:, i] = (self.c + self.V @ alpha).flatten()
+            vertices[:, i] = (self._c + self._V @ alpha).flatten()
 
         return vertices
-
-    # ======================== Utility Methods ========================
-
-    def change_vars_precision(self, precision: str) -> 'Zono':
-        """
-        Change numerical precision.
-
-        Args:
-            precision: 'float32' or 'float64'
-
-        Returns:
-            New Zono with converted precision
-        """
-        if precision == 'float32':
-            dtype = np.float32
-        elif precision == 'float64':
-            dtype = np.float64
-        else:
-            raise ValueError(f"Unknown precision: {precision}")
-
-        new_c = self.c.astype(dtype)
-        new_V = self.V.astype(dtype)
-        return Zono(new_c, new_V)
-
-    # ======================== Reachability Analysis ========================
-    # Note: Reachability analysis should be performed through NeuralNetwork.reach()
-    # instead of calling reach() on set objects directly. This maintains proper
-    # separation of concerns where sets represent geometric objects and reachability
-    # is a neural network operation.
-    #
-    # Example usage:
-    #     from n2v.nn import NeuralNetwork
-    #     from n2v.sets import Zono
-    #     import torch.nn as nn
-    #
-    #     model = nn.Sequential(nn.Linear(2, 5), nn.ReLU(), nn.Linear(5, 1))
-    #     net = NeuralNetwork(model)
-    #     input_zono = Zono.from_bounds(lb, ub)
-    #     output_zonos = net.reach(input_zono, method='approx')

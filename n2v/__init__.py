@@ -8,10 +8,17 @@ Translated from the original MATLAB NNV tool by the VeriVital research group.
 """
 
 __version__ = "0.1.0"
-__author__ = "NNV Team"
 
+from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, HalfSpace, ProbabilisticBox, GraphStar
 from n2v.nn import NeuralNetwork, ReachConfig
+from n2v.nn.reach import reach
+from n2v.results import ReachResult, SupportReport, VerifyResult
+from n2v.specs import InputRegion, Spec
+from n2v.utils.falsify import FalsifyConfig
+from n2v.utils.load_vnnlib import load_vnnlib
+from n2v._api.support import check_support
+from n2v._api.verify import falsify, verify
 from n2v.probabilistic import (
     ClopperPearsonConfig,
     ClopperPearsonReachConfig,
@@ -29,8 +36,7 @@ from n2v.probabilistic import (
 )
 from n2v import utils
 from n2v import probabilistic
-from n2v.config import config, set_parallel, set_lp_solver, get_config
-from n2v.utils.lp_solver_enum import Backend, LPSolver
+from n2v.config import config_context, get_config, set_lp_solver, set_parallel
 
 __all__ = [
     # Sets
@@ -45,9 +51,22 @@ __all__ = [
     "Octatope",
     "HalfSpace",
     "GraphStar",
+    # Properties and verdicts
+    "verify",
+    "falsify",
+    "check_support",
+    "load_vnnlib",
+    "Spec",
+    "InputRegion",
+    "FalsifyConfig",
+    "VerifyResult",
+    "SupportReport",
+    "UnsupportedError",
     # OO reach
     "NeuralNetwork",
     "ReachConfig",
+    "reach",
+    "ReachResult",
     # Probabilistic reach (model-agnostic free functions + configs)
     "flow_reach",
     "FlowReachConfig",
@@ -64,11 +83,9 @@ __all__ = [
     # Sub-packages
     "utils",
     "probabilistic",
-    # Config
-    "config",
+    # Settings
     "set_parallel",
     "set_lp_solver",
     "get_config",
-    "Backend",
-    "LPSolver",
+    "config_context",
 ]

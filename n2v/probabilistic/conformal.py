@@ -67,7 +67,7 @@ def compute_normalization(
     """
     Compute per-dimension normalization factors τ.
 
-    Faithful to Paper 1 equation (6) / Paper 2 section 3.1:
+    Faithful to Paper 1 equation (6) / Paper 2 section 3.1::
 
         τ[k] = max(τ*, max_{j ∈ train ∪ calib} |err[j, k]|)
         τ* = τ_star_factor * mean(|training_errors|)
@@ -84,7 +84,7 @@ def compute_normalization(
         training_errors: Array of shape (t, n) where t is number of training
                          samples and n is output dimension
         calibration_errors: Optional array of shape (m, n). If provided,
-                            its per-component max |err| is unioned with the
+                            its per-component max `|err|` is unioned with the
                             training errors' per-component max.
         tau_star_factor: Factor for computing τ* (default: 1e-5)
 
@@ -141,7 +141,7 @@ def compute_nonconformity_scores(
     """
     Compute nonconformity scores for calibration samples.
 
-    R_i = max_k(|q_i[k] - c[k]| / τ[k])
+    `R_i = max_k(|q_i[k] - c[k]| / τ[k])`
 
     Args:
         prediction_errors: Array of shape (m, n) where m is number of

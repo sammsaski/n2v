@@ -5,12 +5,11 @@ This module provides helper functions for model loading, LP solving,
 conversions, verification, falsification, and other utilities.
 """
 
-from n2v.utils.lp_solver_enum import Backend, LPSolver, resolve as resolve_lp_solver
 from n2v.utils.lpsolver import solve_lp, solve_lp_batch
 from n2v.utils.model_loader import load_onnx, load_pytorch
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.falsify import falsify
-from n2v.utils.model_preprocessing import fuse_batchnorm, strip_final_softmax
+from n2v.utils.model_preprocessing import strip_final_softmax
 
 # NOTE: ``verify_specification`` (and ``spec_summary``) are intentionally
 # NOT re-exported here. ``verify_specification.py`` imports from
@@ -21,8 +20,8 @@ from n2v.utils.model_preprocessing import fuse_batchnorm, strip_final_softmax
 # (which is what every existing caller in the tree does anyway).
 
 from n2v.utils.gnn_loader import (
-    load_gnn_mat, GNNModel, GCNModel,
-    GCNLayerSpec, SAGELayerSpec, GINELayerSpec, NormStats,
+    load_gnn_mat, GNNModel,
+    GCNLayerSpec, SAGELayerSpec, GINELayerSpec, GlobalAddPoolSpec, GlobalMeanPoolSpec, NormStats,
 )
 from n2v.utils.gnn_verify import (
     verify_graph_output, verify_node_bounds,
@@ -30,7 +29,7 @@ from n2v.utils.gnn_verify import (
 )
 from n2v.utils.subgraph import khop_subgraph_matrix, khop_subgraph_edges
 from n2v.utils.gnn_pyg import convert_pyg
-from n2v.utils.gnn_falsify import falsify_node_bounds, FalsifyResult
+from n2v.utils.gnn_falsify import falsify_node_bounds
 
 __all__ = [
     "solve_lp",
@@ -39,17 +38,14 @@ __all__ = [
     "load_pytorch",
     "load_vnnlib",
     "falsify",
-    "fuse_batchnorm",
     "strip_final_softmax",
-    "Backend",
-    "LPSolver",
-    "resolve_lp_solver",
     "load_gnn_mat",
     "GNNModel",
-    "GCNModel",
     "GCNLayerSpec",
     "SAGELayerSpec",
     "GINELayerSpec",
+    "GlobalAddPoolSpec",
+    "GlobalMeanPoolSpec",
     "NormStats",
     "verify_graph_output",
     "verify_node_bounds",
@@ -59,5 +55,4 @@ __all__ = [
     "khop_subgraph_edges",
     "convert_pyg",
     "falsify_node_bounds",
-    "FalsifyResult",
 ]
