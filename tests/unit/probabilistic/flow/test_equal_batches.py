@@ -109,11 +109,10 @@ def test_a_box_that_is_a_single_point_is_evaluated(wrap, no_flow):
     assert (reach_set.m, reach_set.ell, reach_set.epsilon, reach_set.dim) == (350, 349, 0.02, 2)
 
 
-def test_a_box_that_is_a_single_point_in_float32_is_evaluated(no_flow):
-    """The samples are float32 numbers, so this box has one sample only."""
-    box = Box(_CENTER, _CENTER + 1e-12)
-    reach_set = flow_reach(_RoundsByRow(), box, _config())
-    assert reach_set.estimate_coverage(_RoundsByRow(), box, n_test=300, seed=8) >= 0.98
+def test_a_box_that_is_a_single_point_only_in_float32_is_refused():
+    """The samples are float32 numbers and would all be the same corner of the box."""
+    with pytest.raises(ValueError, match="float32"):
+        flow_reach(_RoundsByRow(), Box(_CENTER, _CENTER + 1e-12), _config())
 
 
 def test_the_set_of_a_point_covers_the_rounding_of_the_model(no_flow):

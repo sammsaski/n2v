@@ -198,14 +198,14 @@ def flow_reach(
           (``y_white = (y_raw - y_mean) / y_std``).
         - ``m``, ``ell``, ``epsilon``, ``dim``: calibration parameters.
 
-        A box that is a single point in float32 needs no flow. The model is
+        A box that is a single point needs no flow. The model is
         evaluated there, and the set is a small box around the output: the
         score is the distance to it, and the threshold covers the rounding of
         the model. ``affine_transform`` is ``None`` then.
 
     Raises:
-        ValueError: The input box is a single point, and the output there is
-            not finite.
+        ValueError: The input box is a single point and the output there is
+            not finite, or it becomes a single point in float32 only.
 
     Note:
         The model gets the samples in batches of a fixed size, see
@@ -258,8 +258,13 @@ def flow_reach(
     if config is None:
         config = FlowReachConfig(**kwargs)
     point = np.float32(input_box.lb)
-    if np.array_equal(point, np.float32(input_box.ub)):
+    if np.array_equal(input_box.lb, input_box.ub):
         return _reach_of_a_point(model, torch.from_numpy(point.reshape(1, -1)), config)
+    if np.array_equal(point, np.float32(input_box.ub)):
+        raise ValueError(
+            "the input box is no single point, but it is one in float32, the type of "
+            "the samples, so the samples say nothing about the rest of the box"
+        )
 
     flow_seed = (config.flow_seed
                  if config.flow_seed is not None else config.seed)
