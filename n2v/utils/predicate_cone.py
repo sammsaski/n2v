@@ -185,7 +185,7 @@ class _Cones:
         sparse = csr_matrix(self.C)
         sparse.eliminate_zeros()
         self._indptr, self._columns = sparse.indptr, sparse.indices
-        # Rows with a single entry become part of the predicate box, see `box`.
+        # Rows of one owner with a single entry become part of the predicate box, see `box`.
         entries = np.diff(sparse.indptr)
         single = np.flatnonzero((entries == 1) & (C.owner != SHARED))
         self._bound_row = single
