@@ -58,14 +58,18 @@ def _bump(d: Callable, lo, hi):
 
 
 def _relu(slope):
+    """Ranges of a (leaky) ReLU and of its slope over an interval."""
     def value(lo, hi):
         f = lambda x: np.where(x > 0, x, slope * x)              # noqa: E731
         a, b = f(lo), f(hi)
+        # With a negative slope the function falls before the kink, so 0 may be the minimum.
         low = np.where((lo < 0) & (hi > 0), np.minimum(np.minimum(a, b), 0.0),
                        np.minimum(a, b))
         return low, np.maximum(a, b)
 
     def derivative(lo, hi):
+        # A kink at an end counts only with the slope inside the interval. NetworkEnclosure
+        # widens the interval first if both sides are needed.
         left, right = np.where(lo < 0, slope, 1.0), np.where(hi > 0, 1.0, slope)
         return np.minimum(left, right), np.maximum(left, right)
     return value, derivative
@@ -104,6 +108,7 @@ def _dsilu(x):
 
 
 def _silu_value(lo, hi):
+    """Range of SiLU: the ends, and its one minimum if that lies between them."""
     a, b = _silu(lo), _silu(hi)
     low = np.where((lo <= _SILU_MIN) & (hi >= _SILU_MIN),
                    _silu(_SILU_MIN) - 1e-15, np.minimum(a, b))
@@ -111,6 +116,7 @@ def _silu_value(lo, hi):
 
 
 def _silu_derivative(lo, hi):
+    """Range of the slope of SiLU: the ends, and its two extremes at ``-p`` and ``p``."""
     a, b = _dsilu(lo), _dsilu(hi)
     low, high = np.minimum(a, b), np.maximum(a, b)
     p = _SILU_PEAK
@@ -119,6 +125,9 @@ def _silu_derivative(lo, hi):
 
 
 def _activation(m: nn.Module):
+    """``(value, slope)``, two functions that map an interval to a range, or ``None`` if the
+    layer is not supported.
+    """
     if isinstance(m, nn.ReLU):
         return _relu(0.0)
     if isinstance(m, nn.LeakyReLU):
@@ -204,6 +213,8 @@ class _Affine:
         """One new symbol per unit with a non-zero error somewhere."""
         i = np.nonzero(err.any(axis=(0, 2)))[0]
         new = np.zeros(err.shape + (len(i),))
+        # Symbol number g belongs to unit i[g], with the error of that unit as its
+        # coefficient.
         new[:, i, :, np.arange(len(i))] = np.moveaxis(err[:, i], 1, 0)
         self.G = np.concatenate([self.G, new], axis=-1)
 
@@ -262,6 +273,8 @@ class NetworkEnclosure:
         self._steps: list = []
         self.n_in = self.n_out = None
         widest = 1
+        # One step per layer: ('linear', W, b), ('kan', edges), or ('act', value range,
+        # slope range, kinked, smooth derivatives, negative slope).
         for m in sequential_layers(self.net):
             if isinstance(m, _IGNORED):
                 continue
@@ -397,6 +410,9 @@ class NetworkEnclosure:
                          Jhi[..., n:]), p, q
 
     def _relaxations(self, trace, K):
+        """The layer relaxations for :func:`crown.backward`, from the bounds that a forward
+        pass recorded in ``trace``, and the sizes for its rounding pad.
+        """
         layers, sizes = [], []
         for step, (a, b, tl, tu) in zip(self._steps, trace):
             sizes.append((_size(a, b), _size(tl, tu)))
@@ -414,6 +430,15 @@ class NetworkEnclosure:
         return layers, sizes
 
     def _bounds(self, lo, hi, centred, V, trace=None):
+        """One forward pass over a chunk of boxes.
+
+        Bounds of the values ``[a, b]`` and of the derivatives ``[Jlo, Jhi]`` go through the
+        network together. The columns of the derivatives are the unit vectors, followed by
+        the directions ``V``.
+
+        Returns ``(a, b, Jlo, Jhi)``. ``trace``, if given, receives the bounds at the input
+        of every step, for the last direction.
+        """
         B, n = lo.shape
         c = 0.5 * (lo + hi)
         # radius as seen from the rounded centre
@@ -459,16 +484,21 @@ class NetworkEnclosure:
                 Jlo, Jhi = _product(dlo[..., None], dhi[..., None],
                                     Jlo[:, None], Jhi[:, None])      # (B, Q, P, n)
                 Jlo, Jhi = Jlo.sum(2), Jhi.sum(2)
+            # Pad every step for rounding, by the size of its terms.
             pad = _ROUND * (1.0 + size)
             a, b = a - pad, b + pad
             jpad = _ROUND * (1.0 + _size(Jlo, Jhi))
             Jlo, Jhi = Jlo - jpad, Jhi + jpad
             if along is not None:
                 along.R = along.R + _ROUND * (1.0 + along.size())
+                # The affine form of the directions is a second bound, so the tighter one
+                # counts.
                 r_ = along.size() - np.abs(along.c)
                 Jlo[..., n:] = np.maximum(Jlo[..., n:], along.c - r_)
                 Jhi[..., n:] = np.minimum(Jhi[..., n:], along.c + r_)
             if centred:
+                # Mean value form: |h(x) - h(c)| <= sum_i max|dh/dx_i| r_i. It beats the
+                # interval bounds on small boxes.
                 dev = (_size(Jlo, Jhi)[..., :n] * r[:, None]).sum(-1) + pad
                 a, b = np.maximum(a, z - dev), np.minimum(b, z + dev)
         return a, b, Jlo, Jhi

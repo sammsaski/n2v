@@ -108,6 +108,7 @@ def _sum(values: np.ndarray, direction: float) -> np.ndarray:
 
 
 def _check(layer: KANLinear, sets: List, node: NodeInputs, rule: str) -> None:
+    """Refuse sets of a wrong kind or size, with a message that says what to do."""
     for s in sets:
         if isinstance(s, (ImageStar, ImageZono)):
             raise UnsupportedError(
@@ -191,6 +192,8 @@ def _split(first: _Leaf, edges: EdgeFunctions, options: RuleOptions, exact: bool
             star, lo, hi, over = leaf
             pieces = edges.pieces(lo[None], hi[None])
             mine = np.flatnonzero(pieces.p == p)
+            # The leaves so far, the pieces of this one, and at least one for each that is
+            # left.
             if cap is not None and len(done) + len(mine) + len(leaves) - number - 1 > cap:
                 if exact:
                     raise RuntimeError(
@@ -312,6 +315,7 @@ def _image(star: Star, r: _Edges, tighten: Optional[bool]) -> Star:
 
 
 def _stars(layer: KANLinear, sets: List[Star], node: NodeInputs, options: RuleOptions, exact: bool) -> List[Star]:
+    """The output stars: find the ranges, cut at the knots if wanted, relax what is left."""
     edges = EdgeFunctions(layer)
     leaves = []
     for star in sets:

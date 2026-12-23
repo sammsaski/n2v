@@ -305,6 +305,9 @@ class EdgeFunctions:
                     poly, pc.p[r], pc.cell[r], pc.a[r], pc.b[r], m, order)
 
     def _sample_chunk(self, poly, p, cell, a, b, m, order):
+        """``X, low, high`` of :meth:`_samples` for pieces that all have ``m`` steps. ``poly``
+        holds the coefficients of the function, or of its derivative for ``order=1``.
+        """
         frac = np.linspace(0.0, 1.0, m + 1)
         X = a[:, None] * (1.0 - frac) + b[:, None] * frac              # (n, m+1)
         inside = cell >= 0
@@ -328,14 +331,19 @@ class EdgeFunctions:
             w = self.base[:, p][..., None]
             val = val + w * (_dsilu(X) if order else _silu(X))
             if order:
+                # Sampling silu', so the bound is one of the third derivative.
                 base_curv = np.full((len(p), m), _SILU_D3)
             else:
                 crosses = (X[:, :-1] <= 0) & (X[:, 1:] >= 0)
+                # The curvature of silu falls with the distance to 0, so each step uses its
+                # own.
                 near = np.where(crosses, 0.0, np.minimum(
                     np.abs(X[:, :-1]), np.abs(X[:, 1:])))
                 base_curv = silu_curvature_bound(near)
             curv = curv + np.abs(w) * base_curv[None]                  # (Q, n, m)
         h = ((b - a) / m)[None, :, None]
+        # A line between two samples is off by at most max|f''| h^2 / 8. A sample has to
+        # cover the steps on both of its sides, so it gets the larger margin.
         margin = np.broadcast_to(curv * h * h / 8.0, (self.n_out, len(p), m))
         if deg >= 2 or self.base is not None:
             pad = np.zeros((self.n_out, len(p), m + 1))
@@ -389,6 +397,7 @@ class EdgeFunctions:
         return np.swapaxes(lo, 1, 2), np.swapaxes(hi, 1, 2)
 
     def _query(self, lo, hi):
+        """The bounds as arrays ``(B, P)``, checked, and whether they were a single box."""
         lo = np.asarray(lo, dtype=np.float64)
         hi = np.asarray(hi, dtype=np.float64)
         single = lo.ndim == 1

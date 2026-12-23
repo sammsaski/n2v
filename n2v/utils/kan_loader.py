@@ -89,9 +89,11 @@ def save_kan(model: nn.Module, path: Union[str, Path]) -> None:
 
 
 def _save_mat(layers, path) -> None:
+    """The ``.mat`` format of :func:`save_kan`, which NNV reads."""
     from scipy.io import savemat
 
     def cells(arrays):
+        """Arrays of different shapes as a MATLAB cell array, empty for ``None``."""
         out = np.empty((1, len(arrays)), dtype=object)
         for i, a in enumerate(arrays):
             out[0, i] = (np.zeros((0, 0)) if a is None
@@ -105,6 +107,7 @@ def _save_mat(layers, path) -> None:
 
 
 def _load_mat(path) -> "KAN":
+    """Read what :func:`_save_mat` wrote."""
     from scipy.io import loadmat
     from n2v.nn.kan import KAN, KANLinear
     z = loadmat(path)
@@ -159,6 +162,7 @@ def convert_kan(model: nn.Module) -> nn.Sequential:
 
 
 def _fill(layer, coef, base, grid=None):
+    """Copy parameters into ``layer``. ``copy_`` checks their shapes."""
     with torch.no_grad():
         layer.spline_weight.copy_(torch.as_tensor(coef))
         if base is not None:
@@ -168,6 +172,7 @@ def _fill(layer, coef, base, grid=None):
 
 
 def _require_silu(fn):
+    """Refuse any other base function, as :class:`KANLinear` has SiLU built in."""
     if isinstance(fn, nn.SiLU) or (isinstance(fn, type) and issubclass(fn, nn.SiLU)):
         return
     raise NotImplementedError(
@@ -175,6 +180,7 @@ def _require_silu(fn):
 
 
 def _from_efficient(m) -> "KANLinear":
+    """One efficient-kan layer, with its spline scaler multiplied into the weights."""
     from n2v.nn.kan import KANLinear
     if isinstance(m, KANLinear):
         return m
@@ -188,6 +194,12 @@ def _from_efficient(m) -> "KANLinear":
 
 
 def _from_pykan(m) -> nn.Sequential:
+    """A pykan model, layer by layer.
+
+    pykan computes ``mask (scale_base silu(x) + scale_sp spline(x))`` per edge, and then an
+    affine map of every node. Masks, scales and the slope of that map go into the weights.
+    Its offset needs an ``nn.Linear`` layer of its own.
+    """
     from n2v.nn.kan import KAN, KANLinear
     layers = []
     n_in = m.act_fun[0].in_dim

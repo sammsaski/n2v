@@ -56,6 +56,7 @@ def _unit(n: int) -> float:
 
 
 def _largest(box) -> np.ndarray:
+    """The largest magnitude in a box, per coordinate."""
     return np.maximum(np.abs(box[0]), np.abs(box[1]))
 
 
@@ -120,6 +121,7 @@ class KANBounder:
 
     @property
     def is_piecewise_affine(self) -> bool:
+        """Whether every KAN layer is, so that the exact methods apply."""
         return all(self.layers[i].is_piecewise_affine for i in self.kan)
 
     # ----------------------------------------------------- intermediate boxes
@@ -152,12 +154,14 @@ class KANBounder:
                 break
             if use_crown and any(j < i for j in self.kan):
                 eye = np.eye(len(nlo))
+                # Lower bounds of z and of -z give the box.
                 clo = self._substitute(eye, i, boxes, relax)[0]
                 chi = -self._substitute(-eye, i, boxes, relax)[0]
                 nlo, nhi = np.maximum(nlo, clo), np.minimum(nhi, chi)
             if i + 1 in splits:
                 nlo = np.maximum(nlo, splits[i + 1][0])
                 nhi = np.minimum(nhi, splits[i + 1][1])
+            # Bounds that cross by more than rounding prove that the subdomain is empty.
             slack = 1e-9 * (1.0 + np.abs(nlo) + np.abs(nhi))
             if np.any(nlo > nhi + slack):
                 return None
@@ -177,6 +181,8 @@ class KANBounder:
             else:
                 size = _line_size(relax[i], largest)
                 own = layer.allowance(largest, relax[i].slope).sum(axis=1)
+            # The error of this step: that of the lines themselves, and that of the products
+            # below.
             off += np.abs(Lam) @ (own + _unit(Lam.shape[1] + len(largest)) * size) \
                 + _unit(1) * np.abs(const)
             if isinstance(layer, _Linear):
@@ -187,6 +193,7 @@ class KANBounder:
                 const = const + (np.maximum(Lam, 0) @ r.off_lo.sum(axis=1)
                                  + np.minimum(Lam, 0) @ r.off_hi.sum(axis=1))
                 Lam = Lam @ r.slope
+        # A linear function is smallest at the corner that the signs select.
         x = np.where(Lam >= 0, *boxes[0])
         off += _unit(x.shape[1]) * (np.abs(Lam) @ _largest(boxes[0]) + np.abs(const))
         return const + (Lam * x).sum(axis=1) - off * (1.0 + 1e-9), x
@@ -231,6 +238,7 @@ class KANBounder:
         top = self.kan[-1]
         largest, unit = _largest(boxes[top]), _unit(self.layers[top].n_in)
         off = off + unit * np.abs(dt)
+        # One edge per row and input, which keeps the outputs of the last layer together.
         g = self.layers[top].combine(Ct)
         r = g.relax(*boxes[top])
         ibp = r.lo.sum(axis=1) + dt - (1.0 + 1e-9) * (
@@ -266,15 +274,21 @@ class KANBounder:
         """
         T = lambda v: torch.as_tensor(v, dtype=torch.float64)      # noqa: E731
         K, top = g.n_out, self.kan[-1]
+        # params: free slopes (i, 'lo'/'hi') and multipliers (i, 'up'/'dn') of layer i.
+        # table: samples of its edges, from which the offset of any slope follows.
         params, table = {}, {}
 
         def start(i, side, shape):
+            """The value of the parent domain if it fits, otherwise zero."""
             old = None if warm is None else warm.get((i, side))
             if old is None or old.shape != tuple(shape):
                 return torch.zeros(shape, dtype=torch.float64)
             return T(old).clone()
 
         def add(i, edges, slope, shape):
+            """Make the slopes of layer ``i`` free, as deviations from the chord. The last
+            layer needs one line per edge, as its rows are lower bounds already.
+            """
             X, low, high = edges.table(*boxes[i])
             width = np.maximum(boxes[i][1] - boxes[i][0], 1e-12)
             # natural unit of a slope: how much the edge varies per input width
@@ -286,6 +300,8 @@ class KANBounder:
         add(top, g, r.slope, (K, g.n_in))
         for i in self.kan[:-1]:
             e = self.layers[i]
+            # 33 samples per piece, for the piece-richest input: an estimate of the table's
+            # size.
             n = int(np.bincount(e.pieces(*(b[None] for b in boxes[i])).p).max()) * 33
             if K * e.n_out * e.n_in * n <= _MAX_TABLE:
                 add(i, e, relax[i].slope, (K, e.n_out, e.n_in))
@@ -301,6 +317,9 @@ class KANBounder:
                             .allowance_parts(_largest(boxes[i]))) for i in table}
 
         def multipliers(i, Lam, const):
+            """Attach the splits ``z <= up`` and ``z >= dn`` of layer ``i``. Their terms are
+            never positive on the subdomain, so the bound stays valid.
+            """
             for side, sign, t in (("up", 1.0, 1), ("dn", -1.0, 0)):
                 if (i, side) in params:
                     limit = splits[i][t]
@@ -332,6 +351,10 @@ class KANBounder:
             return size, (fixed + a.abs() * per_slope).sum(-1)
 
         def bound(record=False):
+            """The bound of every row for the current parameters. With ``record`` its rounding
+            error is subtracted, and ``gaps`` tells how much each input's relaxation costs,
+            which guides the branching.
+            """
             gaps, off_ = {}, T(off)
             X, low, high, base, unit = table[top]
             a = base + unit * params[top, "lo"]
@@ -354,6 +377,8 @@ class KANBounder:
                     Lam = Lam @ T(layer.W)
                 elif i in table:
                     X, low, high, base, unit = table[i]
+                    # A positive coefficient needs the lower line of an edge, a negative one
+                    # the upper.
                     pos = Lam >= 0
                     a = base + unit * torch.where(
                         pos[..., None], params[i, "lo"], params[i, "hi"])
@@ -367,6 +392,8 @@ class KANBounder:
                         gaps[i] = (Lam.abs()[..., None] * (up - dn)).sum(1)
                     Lam = (Lam[..., None] * a).sum(1)
                 else:
+                    # The table of this layer would be too large, so its slopes stay the
+                    # chords.
                     q = relax[i]
                     if record:
                         off_ = off_ + rounding(
@@ -389,6 +416,7 @@ class KANBounder:
                 lb = lb - (1.0 + 1e-9) * off_
             return lb, x, gaps
 
+        # The rows do not depend on each other, so the best parameters are kept per row.
         best = torch.full((K,), -np.inf, dtype=torch.float64)
         best_x = torch.zeros(K, len(lo0), dtype=torch.float64)
         kept = {k: v.detach().clone() for k, v in params.items()}
@@ -449,6 +477,7 @@ def crown_bounds(model, lb, ub, C=None, method="crown", iters=40):
 
 @dataclass
 class BaBOutcome:
+    """Result of :func:`branch_and_bound`."""
     verdict: str                                # VERIFIED | FALSIFIED | UNKNOWN
     margin: Optional[float]                     # certified, over the whole box
     counterexample: Optional[np.ndarray]
@@ -528,6 +557,8 @@ def branch_and_bound(
         if time.monotonic() > deadline:
             reason = "timeout"
             break
+        # The subdomain with the worst bound comes first, since it decides the overall
+        # margin.
         m, _, a, b, splits, r = heap[0]
         choice = _branch(net, a, b, r, input_only)
         if choice is None:
@@ -537,6 +568,7 @@ def branch_and_bound(
         i, p, t = choice
         for side in (0, 1):
             a2, b2, s2 = a, b, dict(splits)
+            # Layer 0 halves the input box. A deeper layer adds a constraint on its input p.
             if i == 0:
                 a2, b2 = a.copy(), b.copy()
                 (b2 if side == 0 else a2)[p] = t
@@ -585,6 +617,7 @@ def _branch(net, lo, hi, r, input_only=False) -> Optional[Tuple[int, int, float]
         if s[p] > score:
             knots = (net.layers[i].knots[p] if i in net.kan else np.empty(0))
             best, score = (i, p, _split_point(knots, a[p], b[p])), s[p]
+    # No relaxation is to blame, so halve the widest input.
     if best is None:
         p = int(np.argmax(hi - lo))
         if hi[p] - lo[p] > 1e-9 * (1.0 + abs(lo[p]) + abs(hi[p])):

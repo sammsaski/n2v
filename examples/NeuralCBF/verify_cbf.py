@@ -35,6 +35,7 @@ def in_physical_units(name):
 
 
 def kan_certificates():
+    """The barrier and controller KANs of an inverted pendulum, order 3 and order 1."""
     b = np.pi / 4
     plant = ControlAffineSystem(
         f=lambda x: [x[1], 9.8 * np.sin(x[0])],
@@ -53,6 +54,7 @@ def kan_certificates():
 
 
 def tanh_barrier():
+    """A tanh barrier, with a given controller and with the best admissible input."""
     plant, P, K = pendulum()
     h = fit_barrier(architectures(2)["tanh"], plant, P)
     initial, unsafe = regions(plant, P)

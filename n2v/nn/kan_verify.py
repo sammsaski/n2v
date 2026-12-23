@@ -80,6 +80,7 @@ class _Spec:
                        for ids in self.index], axis=0)
 
     def margin_torch(self, y: torch.Tensor) -> torch.Tensor:
+        """:meth:`margin` of a batch of outputs ``(B, n_out)``, differentiable."""
         rows = y @ torch.as_tensor(self.G).T - torch.as_tensor(self.g)
         return torch.stack([torch.stack([rows[:, list(r)].amax(1) for r in ids]).amin(0)
                             for ids in self.index]).amax(0)
@@ -153,11 +154,13 @@ def verify_kan(
     exact64 = copy.deepcopy(model).cpu().double().eval()
 
     def unsafe(x):
+        """Whether the network itself, run in float64, gives an unsafe output for ``x``."""
         with torch.no_grad():
             y = exact64(torch.as_tensor(x[None], dtype=torch.float64))
         return float(prop.margin_torch(y)[0]) <= 0.0
 
     def finish(r, used):
+        """Add the method and the time to a result."""
         r.method, r.time_s = used, time.monotonic() - t0
         return r
 
@@ -210,6 +213,7 @@ def _attack(model, lb, ub, prop, seed, n=2000, restarts=16, steps=60):
 
 
 def _decide(margin, candidates, unsafe, nodes=0) -> KANVerifyResult:
+    """A verdict from a certified margin, or from a candidate that the network confirms."""
     if margin > 0:
         return KANVerifyResult("VERIFIED", float(margin), nodes=nodes)
     for x in candidates:
@@ -220,11 +224,13 @@ def _decide(margin, candidates, unsafe, nodes=0) -> KANVerifyResult:
 
 
 def _by_bounds(net, lb, ub, prop, unsafe, method):
+    """Bound every row of the specification once, without branching."""
     r = net.lower_bounds(lb, ub, prop.G, -prop.g, method=method)
     return _decide(prop.margin(r.lb), np.unique(r.x, axis=0), unsafe)
 
 
 def _by_stars(model, lb, ub, prop, unsafe, method, options):
+    """Margin of the specification over the output stars of :meth:`NeuralNetwork.reach`."""
     from n2v.nn.neural_network import NeuralNetwork
     from n2v.sets import Star
     start = Star.from_bounds(lb, ub)
@@ -295,6 +301,8 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
     big-M constants, and its linear relaxation is the convex hull of all edges
     leaving a coordinate.
     """
+    # Variables: the inputs, then per KAN layer a binary "pick" and a copy "part" of the
+    # coordinate per cell, and the outputs of the hidden layers.
     boxes = net._forward_boxes(lb, ub, {})[0]
     n_var = len(lb)
     v_lo, v_hi = [lb], [ub]
@@ -303,6 +311,7 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
     current = [([p], [1.0], 0.0) for p in range(n_var)]     # affine expressions
 
     def new(lo, hi, is_int=0):
+        """Add variables with the given bounds, and return their indices."""
         nonlocal n_var
         ids = np.arange(n_var, n_var + len(lo))
         n_var += len(lo)
@@ -312,6 +321,7 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
         return ids
 
     def combine(weights, exprs, const=0.0):
+        """The weighted sum of affine expressions ``(columns, values, constant)``."""
         cols, vals = [], []
         for w, (c, v, k) in zip(weights, exprs):
             if w != 0.0:
@@ -335,6 +345,8 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
             a, b, cell = pc.a[mine], pc.b[mine], pc.cell[mine]
             pick = new(np.zeros(len(mine)), np.ones(len(mine)), 1)
             part = new(np.minimum(a, 0), np.maximum(b, 0))
+            # Exactly one cell is picked. l pick <= part <= h pick: a copy lies in its cell
+            # if the cell is picked, and is 0 otherwise.
             rows.append((pick, np.ones(len(mine)), 1.0, 1.0))
             for c, x, l, h in zip(pick, part, a, b):
                 rows.append(([x, c], [1.0, -h], -np.inf, 0.0))
@@ -344,6 +356,7 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
                          + [-v for v in vals], const, const))
             coef = np.where((cell >= 0)[None, :, None],
                             layer.poly[:, p, np.maximum(cell, 0), :2], 0.0)
+            # On cell [l, h] the edge is c0 + c1 (x - left), linear in part and pick.
             left = layer.knots[p, np.maximum(cell, 0)]
             for q in range(layer.n_out):
                 sl = coef[q, :, 1]
@@ -358,8 +371,10 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
                 rows.append(([zq] + cols, [1.0] + [-v for v in vals], const, const))
             out = [([zq], [1.0], 0.0) for zq in z]
         current = out
+    # The objective: t is at least every row of a half-space, and is minimised.
     t = new([-np.inf], [np.inf])[0]
 
+    # The network's rows are the same for every half-space, so they are built once.
     base = lil_matrix((len(rows), n_var))
     lo_r, hi_r = np.empty(len(rows)), np.empty(len(rows))
     for k, (cols, vals, l, h) in enumerate(rows):

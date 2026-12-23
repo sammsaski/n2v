@@ -177,6 +177,11 @@ class _Region:
 
     @staticmethod
     def _part(p, system, name, must_fit):
+        """The part as ``(lo, hi, rows)``.
+
+        ``lo`` and ``hi`` bound its box within the domain. ``rows`` gives functions that are
+        ``<= 0`` inside the part, or is ``None`` if the box is the part.
+        """
         if isinstance(p, Box):
             lo, hi = p.lb.ravel().astype(float), p.ub.ravel().astype(float)
             if len(lo) != system.dim:
@@ -198,6 +203,8 @@ class _Region:
 
             def rows(x):                         # <= 0 inside, one row at a time
                 return [G[i] @ x - g[i, 0] for i in range(len(g))]
+            # The corner where each row is smallest. If a row is positive there, no state
+            # fits.
             corner = np.where(G > 0, system.lb, system.ub)
             if np.any((G * corner).sum(1) > g[:, 0]):
                 raise ValueError(f"the {name} region lies outside the system's domain")
@@ -273,6 +280,8 @@ def _search(starts, margin, violated, scale, budget, rng) -> ConditionResult:
             worst = min(worst, float(m[ok].min()))
         if ok.all():
             continue
+        # Try the centres of the open boxes, then split each one in half where it is wide
+        # and the condition is uncertain.
         lo, hi, weight = lo[~ok], hi[~ok], weight[~ok]
         x = violated(0.5 * (lo + hi), lo, hi)
         if x is not None:
@@ -336,6 +345,7 @@ class _Problem:
         if self.h.n_in != system.dim:
             raise ValueError(f"the barrier has {self.h.n_in} inputs, the system "
                              f"{system.dim} states")
+        # One evaluation of g shows the number of inputs.
         probe = self.system.input_matrix(0.5 * (system.lb + system.ub)[:, None])
         self.n_u = len(probe[0])
         self.controller = controller
@@ -392,6 +402,7 @@ class _Problem:
         states with ``h >= -band`` (and ``h <= 0`` if ``boundary``), and weights for
         the split."""
         h, low, weight = self._slack(lo, hi, boundary, 0)
+        # Optimise the slopes only on the boxes that are relevant and still open.
         again = (low < 0) & (h.hi >= -self.band)
         if self.linear and self.steps and again.any():
             low = low.copy()
@@ -413,6 +424,7 @@ class _Problem:
             return [fi + sum((g * uj for g, uj in zip(row, u)), 0.0)
                     for fi, row in zip(f, G)]
         try:
+            # The partial derivatives of the closed loop over the box give A and its error.
             x = Dual.variable(Interval(lo.T, hi.T))
             if u is not None:
                 box = point = u.T
@@ -427,6 +439,7 @@ class _Problem:
             slopes = [_parts(v, n)[1] for v in closed(x, box)]
         except NoDerivativeRule:
             return None
+        # F(c) is computed in intervals as well, so that its rounding goes into e.
         at_c = [_full(v, B) for v in closed(Interval(c.T, c.T), point)]
         Fc = np.stack([_middle(v) for v in at_c], 1)
         D = [Interval(np.broadcast_to(d.lo, (B, n)), np.broadcast_to(d.hi, (B, n)))
@@ -471,6 +484,8 @@ class _Problem:
             return [_full(fi + sum((_iv(gij) * uj for gij, uj in zip(row, u)), _iv(0.0)), B)
                     for fi, row in zip(f, G)]
 
+        # The vector fields whose derivatives are needed: the closed loop, or, if the input is
+        # free, the loop under one fixed input, the drift and the columns of g.
         if self.controller is not None or not self.n_u:
             u = None if self.n_u else np.zeros((B, 0))
             fields = [closed(self.control(lo, hi) if self.n_u else [])]
@@ -486,12 +501,17 @@ class _Problem:
                       [_full(_iv(fi), B) for fi in f]]
             fields += [[_full(_iv(row[j]), B) for row in G] for j in range(self.n_u)]
         mid = np.stack([np.stack([_middle(c) for c in field], 1) for field in fields], 2)
+        # mid holds the fixed vector of every field. The linear bound also needs the
+        # products of the gradient with the columns of A, and its direction F(c) comes last.
         plant = self._field(lo, hi, u) if self.linear else None
         if plant is None:
             e = self.h.bounds(lo, hi, directions=mid)
         else:
             a = 0.0 if self.alpha is None or callable(self.alpha) else float(self.alpha)
             s = self.sign
+            # Rows (value, derivative) to bound from below: the condition, the constraint
+            # -h <= band, and for the boundary h <= 0. An alpha given as a function is added
+            # later.
             queries = [[s * a, s], [-s, 0.0]] + ([[s, 0.0]] if boundary else [])
             e, p, q = self.h._with_lines(lo, hi, np.concatenate(
                 [mid, plant[1], plant[0][..., None]], 2), queries, steps)
@@ -499,6 +519,8 @@ class _Problem:
                               e.jac_lo[:, 0], e.jac_hi[:, 0])
         along = self._oriented(None, None, e.dir_lo[:, 0], e.dir_hi[:, 0])[1]
 
+        # Per field: the derivative along its fixed vector plus the gradient times the
+        # remainder.
         total = []
         for k, field in enumerate(fields):
             t = along[:, k]
@@ -507,6 +529,7 @@ class _Problem:
             total.append(t)
         low = total[0].lo
         if len(fields) > 1:
+            # Second choice of the input: the best one for every gradient, input by input.
             t = total[1]
             for j in range(self.n_u):
                 t = t + self._best(total[2 + j], self.system.u_lb[j], self.system.u_ub[j])
@@ -527,6 +550,7 @@ class _Problem:
         return h, low, np.ones_like(lo)
 
     def _oriented(self, vlo, vhi, Jlo, Jhi):
+        """The bounds of ``h`` and its gradient, negated if ``{h <= 0}`` is the safe set."""
         if self.sign < 0:
             Jlo, Jhi = -Jhi, -Jlo
             if vlo is not None:
@@ -550,6 +574,7 @@ class _Problem:
 
     # -------------------------------------------------------------- concrete
 
+    # These evaluate the conditions at single states, to confirm counterexamples.
     def point(self, X):
         y, J = self.h.value_and_jacobian(X)
         return self.sign * y[:, 0], self.sign * J[:, 0]
@@ -565,6 +590,7 @@ class _Problem:
                          for row in self.system.input_matrix(X.T)], 1)
 
     def point_slack(self, X, h, J):
+        """``dh/dt + alpha(h)`` at the rows of ``X``, for the controller or the best input."""
         F = np.stack([np.broadcast_to(v, len(X)) for v in self.system.drift(X.T)], 1)
         total = (J * F).sum(1)
         if self.n_u:
@@ -572,6 +598,7 @@ class _Problem:
             if self.controller is not None:
                 total = total + (v * self.point_control(X)).sum(1)
             else:
+                # The derivative is linear in every input, so the best input is at a limit.
                 total = total + np.maximum(v * self.system.u_lb, v * self.system.u_ub).sum(1)
         return total if self.alpha is None else total + self._alpha(h)
 
@@ -595,6 +622,7 @@ def _full(x, B: int) -> Interval:
 
 
 def _middle(x: Interval) -> np.ndarray:
+    """The midpoint, or 0 for an unbounded interval, whose remainder is then unbounded."""
     with np.errstate(invalid="ignore"):
         m = 0.5 * (x.lo + x.hi)
     return np.where(np.isfinite(m), m, 0.0)
@@ -613,9 +641,12 @@ def _region_search(prob, part, sign, budget, rng, strict):
     def margin(lo, hi):
         m, J = prob.value(lo, hi, sign)
         if not strict:                           # equality is allowed: h >= 0
+            # The search proves m > 0. The smallest positive number turns h = 0 into a
+            # proof.
             m = np.where(m >= 0, np.maximum(m, 5e-324), m)
         if rows is not None:
             for r in rows(Interval(lo.T, hi.T)):
+                # The box is outside the region, so the condition does not apply.
                 m = np.where(_iv(r).lo > 0, np.inf, m)
         return m, _weight(J)
 
@@ -672,6 +703,7 @@ def _check_pointwise(function, system, name, rng, scalar=False) -> None:
          rng.uniform(system.lb, system.ub, (size, system.dim)).T)
 
     def entries(x, n):                                 # nested lists -> (entries, n)
+        """The entries of ``function(x)`` as an array ``(entries, n)``."""
         def flat(v):
             return [e for w in v for e in flat(w)] if isinstance(v, (list, tuple)) else [v]
         rows = [np.asarray(v, dtype=np.float64) for v in flat(function(x))]
@@ -828,6 +860,7 @@ def verify_cbf(
                              for part in regions[c].parts])
         elif c == "containment":
             faces = []
+            # Every face is the domain with one coordinate fixed at its limit.
             for i in range(system.dim):
                 for end in (system.lb, system.ub):
                     lo, hi = system.lb.copy(), system.ub.copy()
@@ -847,11 +880,13 @@ def verify_cbf(
             u_lb, u_ub = system.u_lb, system.u_ub
 
             def slack(lo, hi):
+                """``h``, and the distance of the controller output to the nearest input limit."""
                 return prob.barrier(lo, hi)[0], np.min(
                     [np.minimum(_iv(u).lo - a, b - _iv(u).hi) + 0.0 * lo[:, 0]
                      for u, a, b in zip(prob.control(lo, hi), u_lb, u_ub)], axis=0), np.ones_like(lo)
 
             def excess(X, h_, J):
+                """How far the controller output is beyond an input limit."""
                 u = prob.point_control(X)
                 return np.maximum(u_lb - u, u - u_ub).max(1)
 

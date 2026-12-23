@@ -83,6 +83,7 @@ class KANLinear(nn.Module):
         self.grid_size = grid_size
         self.spline_order = spline_order
 
+        # G + k basis functions of order k need G + 2k + 1 knots, k of them beyond each end.
         step = (hi - lo) / grid_size
         knots = lo + step * torch.arange(
             -spline_order, grid_size + spline_order + 1, dtype=torch.get_default_dtype())
@@ -104,6 +105,9 @@ class KANLinear(nn.Module):
         """B-spline basis values, shape ``(batch, in_features, G + k)``."""
         t = self.grid
         x = x.unsqueeze(-1)
+        # Cox-de Boor recursion. Order 0 marks the cell of x, and every round raises the
+        # order by one. Outside the knots all basis functions are 0, so the spline is 0
+        # there.
         b = ((x >= t[:, :-1]) & (x < t[:, 1:])).to(x.dtype)
         for k in range(1, self.spline_order + 1):
             left = (x - t[:, :-(k + 1)]) / (t[:, k:-1] - t[:, :-(k + 1)])
@@ -112,6 +116,7 @@ class KANLinear(nn.Module):
         return b
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """The layer on inputs of shape ``(..., in_features)``."""
         if x.shape[-1] != self.in_features:
             raise ValueError(
                 f"KANLinear expects {self.in_features} input features, "

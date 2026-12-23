@@ -48,6 +48,9 @@ def slack(h, system, policy, alpha, X):
 
 
 def is_consistent(result, h, system, policy, alpha, initial, unsafe, samples):
+    """Check a verdict without n2v bounds: random states for a proof, the network and dynamics
+    themselves for a counterexample.
+    """
     rng = np.random.default_rng(1)
     if result.verdict == "VERIFIED":
         y, s = slack(h, system, policy, alpha,

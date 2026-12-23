@@ -60,6 +60,7 @@ class _Table:
 
 
 def _chord(f, a, b):
+    """Slope between the end points, and 0 on an interval without width."""
     with np.errstate(divide="ignore", invalid="ignore"):
         s = (f(b) - f(a)) / (b - a)
     return np.where(np.isfinite(s), s, 0.0)
@@ -96,6 +97,7 @@ def _bilinear(gl, gu, tl, tu):
 
 
 class _Linear:
+    """``z = W y + b`` and ``s = W t``. Exact, so there is nothing to tune."""
     parameters = ()
 
     def __init__(self, W, b):
@@ -110,6 +112,7 @@ class _Activation:
 
     def __init__(self, f, df, curvatures, a, b, dlo, dhi, tl, tu, kinks, K, slope=0.0):
         self.kinks = kinks
+        # The bounds get an axis for the queries, so that they broadcast with (B, K, m).
         self.dl, self.du, self.tl, self.tu = (
             torch.as_tensor(v)[:, None] for v in (dlo, dhi, tl, tu))
         if kinks:
@@ -124,6 +127,8 @@ class _Activation:
     def __call__(self, Lz, Lt, par):
         p, off = self.f.line(Lz, par[:2])
         if self.kinks:
+            # The value of a kinked unit is relaxed by a line. Its slope is an unknown
+            # number in [dl, du], so the tangent term is bilinear.
             g = torch.stack([Lt * self.dl, Lt * self.du])
             s, o = _bilinear(g.amin(0), g.amax(0), self.tl, self.tu)
             return p, s, (off + o).sum(-1)
@@ -159,6 +164,7 @@ class _Edges:
     def __call__(self, Lz, Lt, _):
         def lower(L, lo, hi):
             return L.clamp(min=0) @ lo + L.clamp(max=0) @ hi
+        # The values: two parallel lines per edge, the one on the side of the sign counts.
         p, off = Lz @ self.S, lower(Lz, self.lo, self.hi).sum(-1)
         if self.kinks:
             # All edges leaving an input see the same side of its knot.
@@ -166,6 +172,9 @@ class _Edges:
             s, o = _bilinear(g - h, g + h, self.tl, self.tu)
             size = torch.maximum(self.tl.abs(), self.tu.abs())
             return p, s, off + (o - Lt.abs() @ self.rad * size).sum(-1)
+        # Smooth edges: phi'(y) t = mid t + (phi'(y) - mid) tm + (phi'(y) - mid) (t - tm).
+        # The middle term is linear in phi', which has lines of its own. The last one is at
+        # most rad rt.
         tm, rt = 0.5 * (self.tl + self.tu), 0.5 * (self.tu - self.tl)
         s = Lt @ self.mid
         # tm multiplies whole columns, so its sign decides which side is needed
@@ -199,6 +208,9 @@ def backward(steps, sizes, c, r, v, queries, iterations=0):
     par = [list(s.parameters) for s in steps]
 
     def sweep():
+        """One backward pass: the slopes ``p`` and the offset ``q``, padded for rounding."""
+        # Lz and Lt are the coefficients of the values and of the tangents at the current
+        # layer.
         Lz = Q[None, :, :1].expand(B, -1, -1)
         Lt = Q[None, :, 1:].expand(B, -1, -1)
         q = torch.zeros(B, len(Q), dtype=torch.float64)
@@ -207,10 +219,13 @@ def backward(steps, sizes, c, r, v, queries, iterations=0):
             Lz, Lt, off = s(Lz, Lt, w)
             q = q + off
             mag = mag + off.abs() + (Lz.abs() * z).sum(-1) + (Lt.abs() * t).sum(-1)
+        # At the input the tangent is the fixed direction v, and the state is written as
+        # c + (x - c).
         q = q + (Lz * c[:, None]).sum(-1) + (Lt * v[:, None]).sum(-1)
         return Lz, q - _EPS * (1.0 + mag)
 
     def low(p, q):
+        """The minimum of the bound over the box, which the ascent raises."""
         return q - (p.abs() * r[:, None]).sum(-1)
 
     free = [w for ws in par for w in ws]
@@ -223,6 +238,7 @@ def backward(steps, sizes, c, r, v, queries, iterations=0):
     opt = torch.optim.Adam(free, lr=0.1)
     best = None
     with torch.enable_grad():
+        # Every iterate is a valid bound, so the best one per box and query is kept.
         for i in range(iterations + 1):
             p, q = sweep()
             m = low(p, q)
@@ -265,6 +281,7 @@ def minimum_on_box(p, q, r, g=None, k=None):
         return low
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         beta = -p / g
+    # The candidates for beta. An unusable one becomes 0, which repeats the bound above.
     beta = np.where(np.isfinite(beta) & (beta > 0), beta, 0.0)            # (B, n)
     coef = p[:, None] + beta[..., None] * g[:, None]                      # (B, n, n)
     value = q[:, None] + beta * k[:, None] - (np.abs(coef) * r[:, None]).sum(2)
@@ -315,6 +332,7 @@ class Dual(np.lib.mixins.NDArrayOperatorsMixin):
 
     def __getitem__(self, key):
         full = key if isinstance(key, tuple) else (key,)
+        # An ellipsis would otherwise swallow the last axis of the derivatives.
         if any(k is Ellipsis for k in full):
             full = full + (slice(None),)
         return Dual(self.val[key], self.der[full])
@@ -347,16 +365,19 @@ def _parts(x, n):
 
 
 def _width(*xs):
+    """The number of variables that the duals among ``xs`` are differentiated by."""
     return next(x.der.shape[-1] for x in xs if isinstance(x, Dual))
 
 
 def _d_add(x, y):
+    """Sum rule. One of the two may be a constant."""
     n = _width(x, y)
     (a, da), (b, db) = _parts(x, n), _parts(y, n)
     return Dual(a + b, da + db)
 
 
 def _d_mul(x, y):
+    """Product rule. One of the two may be a constant."""
     n = _width(x, y)
     (a, da), (b, db) = _parts(x, n), _parts(y, n)
     return Dual(a * b, a[..., None] * db + b[..., None] * da)
@@ -370,6 +391,7 @@ def _chain(f, df):
 
 
 def _d_power(x, k):
+    """Power rule for one constant exponent, an integer or 1/2."""
     if isinstance(k, Dual) or np.ndim(k):
         raise NoDerivativeRule("an uncertain exponent")
     if float(k) == 0.5:
@@ -381,6 +403,7 @@ def _d_power(x, k):
 
 
 def _d_matmul(A, x):
+    """A constant matrix times a dual, one partial derivative at a time."""
     if isinstance(A, Dual):
         raise NoDerivativeRule("a state-dependent matrix on the left of @")
     d = [np.matmul(A, x.der[..., j]) for j in range(x.der.shape[-1])]
@@ -388,6 +411,9 @@ def _d_matmul(A, x):
 
 
 def _d_sum(x, axis=None):
+    """``np.sum``. The axis counts from the front, because ``der`` has one axis more than
+    ``val``.
+    """
     ndim = x.val.ndim
     if axis is None:
         d = [np.sum(x.der[..., j]) for j in range(x.der.shape[-1])]
@@ -396,6 +422,9 @@ def _d_sum(x, axis=None):
 
 
 def _d_join(f):
+    """Rule for ``np.stack`` and ``np.concatenate``. The axis is made positive for the same
+    reason as in :func:`_d_sum`.
+    """
     def rule(xs, axis=0):
         n = _width(*xs)
         parts = [_parts(x, n) for x in xs]
@@ -409,6 +438,8 @@ def _d_join(f):
     return rule
 
 
+# What the dynamics may use. A function that is missing here raises NoDerivativeRule, and
+# the verifier then bounds the condition with intervals only.
 _DUAL_RULES = {
     np.add: _d_add,
     np.negative: lambda x: Dual(-x.val, -x.der),

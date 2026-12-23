@@ -55,6 +55,7 @@ def unsafe_set(d, i, n_out):
 
 
 def reference(d, i):
+    """The verdict that the data set stores for query ``i``, if one of its methods decided it."""
     for k in d:
         if k.startswith("ref_") and k.endswith("_verdict"):
             v = SAFE.get(str(d[k][i]), str(d[k][i]))
@@ -64,6 +65,7 @@ def reference(d, i):
 
 
 def run_network(name, step, timeout):
+    """One row per method: verdicts, contradictions with the reference, tightness and time."""
     with np.load(DATA / f"{name}.npz", allow_pickle=False) as z:
         d = {k: z[k] for k in z.files}
     net = load_kan(DATA / f"{name}.npz")
@@ -73,6 +75,8 @@ def run_network(name, step, timeout):
                               unsafe_set(d, i, net[-1].out_features),
                               method=m, timeout_s=timeout) for i in queries]
                for m in methods}
+    # The tightest certified margin per query. beta-crown stops as soon as it has a proof,
+    # so its margins do not count.
     best = np.array([max((r[k].margin for m, r in results.items()
                           if m != "beta-crown" and r[k].margin is not None),
                          default=np.nan)
@@ -95,6 +99,9 @@ def run_network(name, step, timeout):
 
 
 def width_scaling(widths=(2, 8, 32, 128)):
+    """All edges of an input share its cells, so the number of stars does not depend on the
+    width of the layer.
+    """
     rows = []
     for w in widths:
         net = KAN([2, w], grid_size=5, spline_order=1, use_base=False).double()

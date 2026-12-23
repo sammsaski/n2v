@@ -99,6 +99,7 @@ class Interval(np.lib.mixins.NDArrayOperatorsMixin):
 
 
 def _iv(x) -> Interval:
+    """``x`` as an interval; a number becomes an interval without width."""
     if isinstance(x, Interval):
         return x
     x = np.asarray(x)
@@ -119,12 +120,14 @@ def _neg(x):
 
 
 def _mul(x, y):
+    """The extremes of a product are among the products of the ends."""
     x, y = _iv(x), _iv(y)
     p = [_times(a, b) for a in (x.lo, x.hi) for b in (y.lo, y.hi)]
     return _out(np.minimum.reduce(p), np.maximum.reduce(p))
 
 
 def _reciprocal(x):
+    """``1 / x``, the whole real line where ``x`` may be zero."""
     zero = (x.lo <= 0) & (x.hi >= 0)
     with np.errstate(divide="ignore"):
         lo, hi = 1.0 / x.hi, 1.0 / x.lo
@@ -132,6 +135,9 @@ def _reciprocal(x):
 
 
 def _power(x, n):
+    """``x ** n`` for one constant exponent, an integer or 1/2. This is tighter than a repeated
+    product, which forgets that its factors are equal.
+    """
     if isinstance(n, Interval) or not isinstance(x, Interval):
         raise TypeError("no interval rule for an uncertain exponent")
     n = np.asarray(n)
@@ -148,14 +154,17 @@ def _power(x, n):
     a, b = x.lo ** n, x.hi ** n
     if n % 2 or n == 0:
         return _out(a, b)
+    # An even power has its minimum at zero if the interval contains it.
     lo = np.where((x.lo <= 0) & (x.hi >= 0), 0.0, np.minimum(a, b))
     return _out(lo, np.maximum(a, b))
 
 
 def _matmul(A, x):
+    """A constant matrix times an interval vector or batch."""
     if isinstance(A, Interval) or not isinstance(x, Interval):
         raise TypeError("interval rule for @ needs a constant matrix on the left")
     A = np.asarray(A, dtype=np.float64)
+    # Positive entries keep the order of the ends, negative ones swap it.
     P, N = np.maximum(A, 0), np.minimum(A, 0)
     lo, hi = P @ x.lo + N @ x.hi, P @ x.hi + N @ x.lo
     # sums of many terms: scale the pad by the terms, not by the result
@@ -164,6 +173,7 @@ def _matmul(A, x):
 
 
 def _sum(x, axis=None):
+    """``np.sum``, padded by the size of the terms, since the result may be much smaller."""
     n = x.lo.size if axis is None else x.lo.shape[axis]
     pad = _EPS * n * np.maximum(np.abs(x.lo), np.abs(x.hi)).sum(axis)
     return Interval(x.lo.sum(axis) - pad, x.hi.sum(axis) + pad)
@@ -172,6 +182,7 @@ def _sum(x, axis=None):
 # ------------------------------------------------------------------ functions
 
 def _monotone(f, floor=None):
+    """Rule for an increasing function, defined from ``floor`` on."""
     def rule(x):
         if floor is not None and np.any(x.lo < floor):
             raise ValueError(f"np.{f.__name__} of an interval below {floor}; "
@@ -188,11 +199,16 @@ def _hits(x, start, period):
     """Whether ``start + k * period`` lies in the interval, erring towards yes."""
     pad = 1e-12 * (1.0 + np.maximum(np.abs(x.lo), np.abs(x.hi)))
     with np.errstate(invalid="ignore"):
+        # k gives the first such point from the lower end on. The comparison is negated,
+        # because it is false for NaN, so that an unbounded interval counts as a hit.
         k = np.ceil((x.lo - pad - start) / period)
         return ~(start + k * period > x.hi + pad)
 
 
 def _wave(f, top):
+    """Rule for sine and cosine, whose maximum lies at ``top`` plus multiples of 2 pi. Between
+    two extremes the function is monotone, so the ends give the range.
+    """
     def rule(x):
         with np.errstate(invalid="ignore"):
             a, b = f(x.lo), f(x.hi)
@@ -203,7 +219,9 @@ def _wave(f, top):
 
 
 def _tan(x):
+    """``tan``, the whole real line if a pole may lie in the interval."""
     pole = _hits(x, np.pi / 2, np.pi)
+    # 0 and 1 only stand in for the values next to a pole, which are replaced below.
     r = _out(np.where(pole, 0.0, np.tan(x.lo)), np.where(pole, 1.0, np.tan(x.hi)))
     return Interval(np.where(pole, -np.inf, r.lo), np.where(pole, np.inf, r.hi))
 
@@ -214,6 +232,7 @@ def _abs(x):
                     np.maximum(a, b))
 
 
+# Minimum and maximum increase in both arguments and do not round, so the ends are exact.
 def _minimum(x, y):
     x, y = _iv(x), _iv(y)
     return Interval(np.minimum(x.lo, y.lo), np.minimum(x.hi, y.hi))
@@ -224,6 +243,8 @@ def _maximum(x, y):
     return Interval(np.maximum(x.lo, y.lo), np.maximum(x.hi, y.hi))
 
 
+# The NumPy functions that the user's dynamics, controllers and regions may use. Every rule
+# must contain all values over the interval. Anything else raises an error.
 _RULES = {
     np.add: _add,
     np.subtract: lambda x, y: _add(x, _neg(_iv(y))),
@@ -251,6 +272,7 @@ _RULES = {
 
 
 def _join(f):
+    """Rule for ``np.stack`` and ``np.concatenate``."""
     def rule(xs, axis=0):
         xs = [_iv(x) for x in xs]
         if f is np.stack:                       # let constants sit next to batches
