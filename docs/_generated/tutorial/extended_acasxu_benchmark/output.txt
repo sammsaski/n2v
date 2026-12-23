@@ -1,0 +1,71 @@
+
+=== network 2_1, property 2, the default stages ===
+SAT: falsify: a counterexample in region 0 (0.04 s)
+  falsify  SAT             0.01 s  a counterexample in region 0
+
+=== the counterexample ===
+x: [ 0.65063542 -0.00342831 -0.3364566   0.48368669 -0.48409915]
+y: [ 0.02677    -0.02316976  0.01907088 -0.01560953  0.02052739]
+largest score: clear of conflict
+
+=== the counterexample, run by ONNX Runtime ===
+input: input [1, 1, 1, 5] tensor(float)
+y: [ 0.02676997 -0.02316976  0.01907087 -0.01560953  0.02052739]
+largest score: clear of conflict
+
+=== network 1_5, property 3, the default stages ===
+UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.62 s)
+  falsify  UNKNOWN         0.56 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.05 s  1 of 1 regions not proved
+
+=== network 1_5, property 3, with an exact stage ===
+UNSAT: exact: every region proved (1) (23.59 s)
+  falsify  UNKNOWN         0.54 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.04 s  1 of 1 regions not proved
+  exact    UNSAT          23.00 s  every region proved (1)
+
+=== the network as n2v loads it ===
+NeuralNetwork: 22 layers, weights float32
+  ref        layer    output shape  reads
+  Sub_1      Sub      (1, 1, 1, 5)  input
+  Flatten_2  Flatten  (1, 5)        Sub_1
+  MatMul_3   MatMul   (1, 50)       Flatten_2
+  Add_4      Add      (1, 50)       MatMul_3
+  ReLU_5     ReLU     (1, 50)       Add_4
+  MatMul_6   MatMul   (1, 50)       ReLU_5
+  Add_7      Add      (1, 50)       MatMul_6
+  ReLU_8     ReLU     (1, 50)       Add_7
+  MatMul_9   MatMul   (1, 50)       ReLU_8
+  Add_10     Add      (1, 50)       MatMul_9
+  ReLU_11    ReLU     (1, 50)       Add_10
+  MatMul_12  MatMul   (1, 50)       ReLU_11
+  Add_13     Add      (1, 50)       MatMul_12
+  ReLU_14    ReLU     (1, 50)       Add_13
+  MatMul_15  MatMul   (1, 50)       ReLU_14
+  Add_16     Add      (1, 50)       MatMul_15
+  ReLU_17    ReLU     (1, 50)       Add_16
+  MatMul_18  MatMul   (1, 50)       ReLU_17
+  Add_19     Add      (1, 50)       MatMul_18
+  ReLU_20    ReLU     (1, 50)       Add_19
+  MatMul_21  MatMul   (1, 5)        ReLU_20
+  Add_22     Add      (1, 5)        MatMul_21
+
+=== the property as n2v reads it ===
+input regions: 1
+lower ends: [-0.30353116 -0.0095493   0.49338032  0.3         0.3       ]
+upper ends: [-0.29855281  0.0095493   0.5         0.5         0.5       ]
+unsafe when G y <= g, with
+G =
+[[ 1. -1.  0.  0.  0.]
+ [ 1.  0. -1.  0.  0.]
+ [ 1.  0.  0. -1.  0.]
+ [ 1.  0.  0.  0. -1.]]
+g = [0. 0. 0. 0.]
+
+=== the pieces, verified ===
+every layer has an exact rule: True
+UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.59 s)
+  falsify  UNKNOWN         0.55 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.04 s  1 of 1 regions not proved
+
+figure: counterexample.svg

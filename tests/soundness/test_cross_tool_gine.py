@@ -15,7 +15,7 @@ import pytest
 from scipy.io import loadmat
 
 from n2v.sets import GraphStar
-from n2v.nn.layer_ops.gine_reach import gine_stack_reach
+from n2v.nn import GraphNeuralNetwork
 from n2v.utils import load_gnn_mat
 from tests.fixtures.gnn import checkpoint, matlab_reference
 
@@ -69,10 +69,11 @@ def test_n2v_contains_matlab_box(cross_tool_case, reference, model):
     ii, jj, inst_idx, eps = cross_tool_case
     X = model.X_test[inst_idx - 1]                       # MATLAB indices are 1-based
     gs_in = GraphStar.from_bounds(X - eps, X + eps)
-    outs = gine_stack_reach(gs_in, model.E, model.edge_index, model.layers,
-                            variant=model.gine_variant, edge_weights=model.edge_weights)
+    net = GraphNeuralNetwork(model.layers, edge_index=model.edge_index, E=model.E,
+                             edge_weights=model.edge_weights, gine_variant=model.gine_variant)
+    outs = net.reach(gs_in)
     assert len(outs) == 1
-    lb_n2v, ub_n2v = outs[0].get_ranges()
+    lb_n2v, ub_n2v = outs[0].bounds()
 
     lb_mat = np.asarray(reference["lb"][ii, jj], dtype=float)
     ub_mat = np.asarray(reference["ub"][ii, jj], dtype=float)

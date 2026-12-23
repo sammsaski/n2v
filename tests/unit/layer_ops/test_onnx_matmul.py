@@ -14,8 +14,8 @@ class TestZonoMatMul:
         W_identity = np.eye(n)  # x @ I = x, so W^T = I^T = I
         result = simple_zono.affine_map(W_identity.T)
 
-        np.testing.assert_array_almost_equal(result.c, simple_zono.c)
-        np.testing.assert_array_almost_equal(result.V, simple_zono.V)
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1), simple_zono.center.reshape(-1, 1))
+        np.testing.assert_array_almost_equal(result.generators, simple_zono.generators)
 
     def test_projection_weight_reduces_dimension(self, simple_zono):
         """MatMul with a projection weight should reduce output dimension."""
@@ -26,8 +26,8 @@ class TestZonoMatMul:
         result = simple_zono.affine_map(W.T)
 
         assert result.dim == 2
-        assert result.c.shape == (2, 1)
-        assert result.V.shape[0] == 2
+        assert result.center.shape == (2,)
+        assert result.generators.shape[0] == 2
 
     def test_soundness_samples_within_bounds(self):
         """Random samples through matmul should stay within Zono output bounds."""
@@ -41,7 +41,7 @@ class TestZonoMatMul:
         result = zono.affine_map(W.T)
 
         # Get bounds of the output zonotope
-        result_lb, result_ub = result.get_ranges()
+        result_lb, result_ub = result.bounds()
 
         # Sample from input zonotope and transform
         n_samples = 500
@@ -49,8 +49,8 @@ class TestZonoMatMul:
             alpha = np.random.uniform(-1, 1, size=(V.shape[1], 1))
             x = c + V @ alpha  # point in input zono
             y = W.T @ x  # apply W^T (column-vector matmul)
-            assert np.all(y >= result_lb - 1e-10), f"Sample below lb: {y.T} < {result_lb.T}"
-            assert np.all(y <= result_ub + 1e-10), f"Sample above ub: {y.T} > {result_ub.T}"
+            assert np.all(y.reshape(-1) >= result_lb - 1e-10), f"Sample below lb: {y.T} < {result_lb.T}"
+            assert np.all(y.reshape(-1) <= result_ub + 1e-10), f"Sample above ub: {y.T} > {result_ub.T}"
 
     def test_scaling_weight(self):
         """MatMul with a diagonal scaling weight should scale center and generators."""
@@ -63,10 +63,10 @@ class TestZonoMatMul:
         W = np.diag([2.0, 3.0])
         result = zono.affine_map(W.T)
 
-        np.testing.assert_array_almost_equal(result.c, np.array([[2.0], [6.0]]))
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1), np.array([[2.0], [6.0]]))
         expected_V = np.array([[0.2, 0.0],
                                [0.0, 0.6]])
-        np.testing.assert_array_almost_equal(result.V, expected_V)
+        np.testing.assert_array_almost_equal(result.generators, expected_V)
 
 
 class TestBoxMatMul:

@@ -21,6 +21,7 @@ from n2v.sets import Star, Zono, Box, ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.nn.layer_ops.dispatcher import reach_layer, _set_nbytes
 from n2v.profiling import profile, LAYER
+from n2v.reachability.rule import NodeInputs
 
 # Optional ONNX-wrapped op types (onnx2torch is a required dep, but guard anyway)
 try:
@@ -59,13 +60,13 @@ def flat_box(n=3):
 def img_star(h=4, w=4, c=2):
     lb = -0.3 * np.ones((h, w, c))
     ub = 0.3 * np.ones((h, w, c))
-    return ImageStar.from_bounds(lb, ub, h, w, c)
+    return ImageStar.from_bounds(lb, ub, shape=(h, w, c))
 
 
 def img_zono(h=4, w=4, c=2):
     lb = -0.3 * np.ones((h, w, c))
     ub = 0.3 * np.ones((h, w, c))
-    return ImageZono.from_bounds(lb, ub, h, w, c)
+    return ImageZono.from_bounds(lb, ub, shape=(h, w, c))
 
 
 def img_star_one_window():
@@ -73,7 +74,7 @@ def img_star_one_window():
     bounded 2 stars (a full image would explode exponentially under exact)."""
     lb = np.array([[[0.4], [0.4]], [[-1.0], [-1.0]]])
     ub = np.array([[[0.6], [0.6]], [[-0.8], [-0.8]]])
-    return ImageStar.from_bounds(lb, ub, 2, 2, 1)
+    return ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
 
 def _linear(nin, nout):
@@ -127,7 +128,7 @@ def _cases():
         ("tanh-star", nn.Tanh(), [flat_star()], "approx"),
         ("tanh-box", nn.Tanh(), [flat_box()], "approx"),
         ("softmax-star", nn.Softmax(dim=-1), [flat_star()], "approx"),
-        ("dropout-passthrough", nn.Dropout(), [flat_star()], "approx"),
+        ("dropout-passthrough", nn.Dropout().eval(), [flat_star()], "approx"),
         ("identity-passthrough", nn.Identity(), [flat_star()], "approx"),
         # --- image / conv / pool layers ---
         ("conv2d-imagestar", _conv2d(), [img_star()], "exact"),
@@ -150,10 +151,11 @@ def _cases():
     if _ONNX_OK:
         cases += [
             ("neg-star", OnnxNeg(), [flat_star()], "approx"),
-            ("transpose-star", OnnxTranspose(perm=[0, 1]), [flat_star()], "exact"),
+            ("transpose-imagestar", OnnxTranspose(perm=[0, 2, 3, 1]), [img_star()], "exact"),
             # reduce over the feature dim (ONNX axis 1 = after the batch axis)
+            # of a (1, 4) tensor, whose shape the rule takes from the node
             ("reduce-star", OnnxReduceStaticAxes("ReduceMean", axes=[1], keepdims=0),
-             [flat_star(4)], "approx"),
+             [flat_star(4)], "approx", NodeInputs(shapes=((1, 4),))),
         ]
     return cases
 
@@ -163,7 +165,7 @@ _CASES = _cases()
 
 def _repr_arrays(s):
     out = []
-    for attr in ("V", "C", "d", "c", "lb", "ub", "center", "generators"):
+    for attr in ("V", "C", "d", "lb", "ub", "center", "generators"):
         v = getattr(s, attr, None)
         if isinstance(v, np.ndarray):
             out.append((attr, v))
@@ -184,11 +186,12 @@ def _assert_identical(off, on):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("case", _CASES, ids=[c[0] for c in _CASES])
 def test_layer_non_interference(case):
-    _id, layer, inputs, method = case
+    _id, layer, inputs, method = case[:4]
+    node = case[4] if len(case) > 4 else None
 
-    off = reach_layer(layer, inputs, method)
+    off = reach_layer(layer, inputs, method, node=node)
     with profile(level="operation") as p:
-        on = reach_layer(layer, inputs, method)
+        on = reach_layer(layer, inputs, method, node=node)
 
     _assert_identical(off, on)
 
@@ -226,10 +229,15 @@ def test_conv2d_flops_accounts_for_groups():
 # Edge cases.
 # --------------------------------------------------------------------------- #
 def test_edge_empty_input_no_region():
-    """Empty input list short-circuits before opening a region (returns [])."""
+    """An empty input list opens no LAYER region, whether the call returns or
+    refuses. What it should do is refuse: that contract, and today's ``[]``,
+    are in tests/contracts/test_verify_api.py
+    (``test_reach_layer_refuses_an_empty_list_of_input_sets``)."""
     with profile() as p:
-        out = reach_layer(nn.ReLU(), [], "exact")
-    assert out == []
+        try:
+            reach_layer(nn.ReLU(), [], "exact")
+        except ValueError:
+            pass
     assert [r.name for r in p.records()] == ["run"]  # no LAYER region opened
 
 
@@ -237,7 +245,7 @@ def test_edge_passthrough_returns_same_objects():
     """Pass-through layers (Identity/Dropout) return inputs unchanged, and the
     profiler records the region without perturbing them."""
     s = flat_star()
-    for layer in (nn.Identity(), nn.Dropout()):
+    for layer in (nn.Identity(), nn.Dropout().eval()):
         with profile(level="layer") as p:
             out = reach_layer(layer, [s], "approx")
         assert len(out) == 1 and out[0] is s

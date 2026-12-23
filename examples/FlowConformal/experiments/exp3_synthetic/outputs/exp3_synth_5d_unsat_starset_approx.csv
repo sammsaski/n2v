@@ -1,6 +1,0 @@
-benchmark,spec_type,seed,verdict,wall_s,n_output_sets,starset_bbox_vol,volume_exact,volume_ratio,cex_x,cex_y,error,timestamp
-synth_5d,unsat,0,UNSAT,0.01,1,2.722680e+00,1.209622e-02,225.0852,,,,2026-05-06T18:14:23.997862+00:00
-synth_5d,unsat,1,UNSAT,0.01,1,3.785903e+00,3.035058e-02,124.7391,,,,2026-05-06T18:14:24.004299+00:00
-synth_5d,unsat,2,UNSAT,0.01,1,6.941921e+00,5.510513e-04,12597.5949,,,,2026-05-06T18:14:24.010565+00:00
-synth_5d,unsat,3,UNSAT,0.01,1,6.059525e-01,2.273258e-03,266.5569,,,,2026-05-06T18:14:24.016739+00:00
-synth_5d,unsat,4,UNSAT,0.01,1,1.633730e+00,1.095678e-03,1491.0678,,,,2026-05-06T18:14:24.022935+00:00

@@ -12,7 +12,8 @@ from n2v.sets import Star, Box
 from n2v.sets.image_star import ImageStar
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.layer_ops import sign_reach, softmax_reach
-from n2v.nn.reach import _mul_sets_by_constant
+from n2v.reachability.layers._elementwise import scale_sets as _mul_sets_by_constant
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _np_softmax(x):
@@ -25,7 +26,7 @@ class TestSoftmaxStar:
         x = np.array([1.0, -2.0, 0.5, 3.0])
         s = Star.from_bounds(x, x)
         out = reach_layer(nn.Softmax(dim=-1), [s], 'approx')[0]
-        lo, hi = out.get_ranges()
+        lo, hi = out.bounds()
         np.testing.assert_allclose(np.asarray(lo).flatten(),
                                    _np_softmax(x), atol=1e-9)
         np.testing.assert_allclose(np.asarray(hi).flatten(),
@@ -36,7 +37,7 @@ class TestSoftmaxStar:
         lb, ub = center - 0.3, center + 0.3
         s = Star.from_bounds(lb, ub)
         out = reach_layer(nn.Softmax(dim=1), [s], 'approx')[0]
-        lo, hi = out.get_ranges()
+        lo, hi = out.bounds()
         lo = np.asarray(lo).flatten()
         hi = np.asarray(hi).flatten()
         rng = np.random.default_rng(3)
@@ -52,8 +53,9 @@ class TestSoftmaxStar:
     def test_box_path(self):
         lb = np.array([0.0, 1.0])
         ub = np.array([0.5, 1.5])
-        out = softmax_reach.softmax_box(nn.Softmax(dim=-1),
-                                        [Box(lb, ub)])[0]
+        out = softmax_reach.softmax_box_approx(nn.Softmax(dim=-1),
+                                               [Box(lb, ub)], NodeInputs(),
+                                               RuleOptions())[0]
         rng = np.random.default_rng(4)
         for _ in range(200):
             y = _np_softmax(rng.uniform(lb, ub))
@@ -62,7 +64,7 @@ class TestSoftmaxStar:
 
 
 class TestSignImageStar:
-    """I-36: Sign used to call the flat get_range(i) signature on
+    """I-36: Sign used to call the flat bounds(i) signature on
     ImageStar and crashed; it now flattens, applies, and restores the
     spatial type."""
 
@@ -70,12 +72,11 @@ class TestSignImageStar:
         H = W = 2
         C = 1
         vals = np.array([-1.5, -0.2, 0.3, 2.0]).reshape(-1, 1)
-        s = ImageStar.from_bounds(vals, vals, height=H, width=W,
-                                  num_channels=C)
-        out = sign_reach.sign_star(None, [s], method='approx',
-                                   lp_solver='linprog')[0]
+        s = ImageStar.from_bounds(vals, vals, shape=(H, W, C))
+        out = sign_reach.sign_star_approx(None, [s], NodeInputs(),
+                                          RuleOptions(lp_solver='highs'))[0]
         assert isinstance(out, ImageStar)
-        lo, hi = out.get_ranges()
+        lo, hi = out.bounds()
         expected = np.sign(vals.flatten())
         np.testing.assert_allclose(np.asarray(lo).flatten(), expected,
                                    atol=1e-9)
@@ -90,8 +91,7 @@ class TestImageStarConstantOps:
 
     def _point_imagestar(self, vec_chw, C, H, W):
         img = vec_chw.reshape(C, H, W).transpose(1, 2, 0).reshape(-1, 1)
-        return ImageStar.from_bounds(img, img, height=H, width=W,
-                                     num_channels=C)
+        return ImageStar.from_bounds(img, img, shape=(H, W, C))
 
     def test_mul_full_size_constant_is_nchw(self):
         C, H, W = 2, 2, 3
@@ -99,7 +99,7 @@ class TestImageStarConstantOps:
         scale = np.linspace(0.5, 2.0, C * H * W)  # NCHW flat
         s = self._point_imagestar(x, C, H, W)
         out = _mul_sets_by_constant([s], scale)[0]
-        lo, _ = out.get_ranges()
+        lo, _ = out.bounds()
         expected = (x * scale).reshape(C, H, W).transpose(1, 2, 0).flatten()
         np.testing.assert_allclose(np.asarray(lo).flatten(), expected,
                                    atol=1e-9)
@@ -109,8 +109,12 @@ class TestImageStarConstantOps:
         x = np.ones(C * H * W)
         scale = np.array([1.0, 2.0, 3.0])
         s = self._point_imagestar(x, C, H, W)
-        out = _mul_sets_by_constant([s], scale)[0]
-        lo, _ = out.get_ranges()
+        # The walk broadcasts a constant by its shape before the helper: a
+        # (C, 1, 1) constant arrives with one value per entry, in (C, H, W)
+        # order.
+        full = np.broadcast_to(scale.reshape(C, 1, 1), (C, H, W)).reshape(-1)
+        out = _mul_sets_by_constant([s], full)[0]
+        lo, _ = out.bounds()
         expected = (x.reshape(C, H, W) * scale.reshape(C, 1, 1)) \
             .transpose(1, 2, 0).flatten()
         np.testing.assert_allclose(np.asarray(lo).flatten(), expected,

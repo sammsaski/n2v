@@ -2,8 +2,12 @@
 
 import numpy as np
 import pytest
+import torch
 
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.sets import Star, Zono
+from n2v.sets.image_star import ImageStar
+from n2v.sets.image_zono import ImageZono
 
 # Import OnnxNeg (skip tests if onnx2torch not installed)
 try:
@@ -53,12 +57,12 @@ class TestOnnxNegZono:
         layer = OnnxNeg()
         result = reach_layer(layer, [simple_zono], method='approx')
         assert len(result) == 1
-        np.testing.assert_allclose(result[0].c, -simple_zono.c)
+        np.testing.assert_allclose(result[0].center.reshape(-1, 1), -simple_zono.center.reshape(-1, 1))
 
     def test_neg_zono_generators_are_negated(self, simple_zono):
         layer = OnnxNeg()
         result = reach_layer(layer, [simple_zono], method='approx')
-        np.testing.assert_allclose(result[0].V, -simple_zono.V)
+        np.testing.assert_allclose(result[0].generators, -simple_zono.generators)
 
 
 class TestOnnxNegBox:
@@ -86,3 +90,50 @@ class TestOnnxNegOtherTypes:
         layer = OnnxNeg()
         result = reach_layer(layer, [simple_octatope], method='approx')
         assert len(result) == 1
+
+
+def _with_radius(kind):
+    """A set of four entries, (2, 2, 1) for an image set, whose rounding
+    radius has four different entries."""
+    lo = np.array([0.5, -1.0, 2.0, 0.25])
+    hi = lo + np.array([0.5, 1.0, 0.0, 0.75])
+    radius = 1e-9 * (1 + np.arange(4.0))
+    if kind == "Star":
+        s = Star.from_bounds(lo, hi)
+        return Star._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                             rounding_radius=radius)
+    if kind == "ImageStar":
+        s = ImageStar.from_bounds(lo, hi, shape=(2, 2, 1))
+        return ImageStar._trusted(s.V, s.C, s.d, s.predicate_lb, s.predicate_ub,
+                                  rounding_radius=radius.reshape(2, 2, 1))
+    if kind == "Zono":
+        s = Zono.from_bounds(lo, hi)
+        return Zono._trusted(s.center.reshape(-1, 1), s.generators, rounding_radius=radius)
+    s = ImageZono.from_bounds(lo, hi, shape=(2, 2, 1))
+    return ImageZono._trusted(s.center.reshape(-1, 1), s.generators.reshape(s.dim, -1), 2, 2, 1,
+                              rounding_radius=radius.reshape(2, 2, 1))
+
+
+@pytest.mark.parametrize("kind", ["Star", "ImageStar", "Zono", "ImageZono"])
+def test_negation_keeps_the_rounding_radius(kind):
+    """Unit test of the API (the rounding radius):
+    multiplying by -1 is exact in floating point, so the result carries the
+    input's radius entry for entry."""
+    s = _with_radius(kind)
+    result = reach_layer(OnnxNeg(), [s], method='approx')[0]
+    assert np.array_equal(result.rounding_radius, s.rounding_radius), (
+        f"{kind}: radius {result.rounding_radius.reshape(-1)} after negation, "
+        f"{s.rounding_radius.reshape(-1)} before")
+
+
+@pytest.mark.parametrize("fixture", ["simple_hexatope", "simple_octatope"])
+def test_negation_draws_nothing_from_torchs_random_generator(request, fixture):
+    """Unit test of the API (no side effect): the negation of a Hexatope or
+    an Octatope leaves torch's global random generator as it was, so the
+    draw after it is the draw with no call in between."""
+    s = request.getfixturevalue(fixture)
+    torch.manual_seed(0)
+    expected = torch.rand(3)
+    torch.manual_seed(0)
+    reach_layer(OnnxNeg(), [s], method='approx')
+    assert torch.equal(torch.rand(3), expected)

@@ -1,0 +1,73 @@
+
+== The approximate method ==
+reach: method 'approx'; input Star, 2 dimensions, bounds [-1, -1] to [1, 1]; run precision float64; weights float32
+  ref       rule               sets in  sets out  seconds
+  Linear_1  linear_star_exact        1         1    0.001
+  ReLU_2    relu_star_approx         1         1    0.001
+  Linear_3  linear_star_exact        1         1    0.001
+result: 1 Star, over-approximation at 1 of 3 layers
+Star(dim=2, num_generators=5, nConstraints=13)
+
+== Exact and approximate ==
+exact   6 stars  dimension 1 in [-1.500,  2.500]   dimension 2 in [-1.500,  2.000]
+approx  1 star   dimension 1 in [-1.500,  3.000]   dimension 2 in [-1.750,  2.500]
+output at the corner (1, -1): [ 2.5 -1.5]
+
+== One layer approximate ==
+reach: method 'exact', layer_methods {'ReLU_2': 'approx'}; input Star, 2 dimensions, bounds [-1, -1] to [1, 1]; run precision float64; weights float32
+  ref       rule               sets in  sets out  seconds
+  Linear_1  linear_star_exact        1         1    0.001
+  ReLU_2    relu_star_approx         1         1    0.001
+  Linear_3  linear_star_exact        1         1    0.001
+result: 1 Star, over-approximation at 1 of 3 layers
+
+== One layer exact ==
+reach: method 'approx', layer_methods {'ReLU_2': 'exact'}; input Star, 2 dimensions, bounds [-1, -1] to [1, 1]; run precision float64; weights float32
+  ref       rule               sets in  sets out  seconds
+  Linear_1  linear_star_exact        1         1    0.001
+  ReLU_2    relu_star_exact          1         6    0.010
+  Linear_3  linear_star_exact        6         6    0.001
+result: 6 Stars, exact
+
+== What check_support reports ==
+every layer has a rule
+  Linear_1  exact   linear_star_exact
+  ReLU_2    exact   relu_star_exact
+  Linear_3  exact   linear_star_exact
+
+every layer has a rule
+  Linear_1  exact   linear_star_exact
+  ReLU_2    approx  relu_star_approx
+  Linear_3  exact   linear_star_exact
+
+== A network with a Tanh layer ==
+NeuralNetwork: 4 layers, weights float32
+  ref       layer   reads
+  Linear_1  Linear  input
+  ReLU_2    ReLU    Linear_1
+  Linear_3  Linear  ReLU_2
+  Tanh_4    Tanh    Linear_3
+
+== The exact method is refused ==
+The exact method has no rule for 1 layer of this network on a Star: Tanh_4. The rule of each is an over-approximation. To accept it there, pass layer_methods={'Tanh_4': 'approx'}, or layer_methods={'Tanh': 'approx'} to accept it at every Tanh layer
+
+== The gap before a run ==
+1 layer without a rule
+  Linear_1  exact   linear_star_exact
+  ReLU_2    exact   relu_star_exact
+  Linear_3  exact   linear_star_exact
+  Tanh_4    exact   no rule
+Tanh_4: the rule of Tanh on a Star is an over-approximation. To accept it there, pass layer_methods={'Tanh_4': 'approx'}
+
+== The approximation accepted at the Tanh layer ==
+reach: method 'exact', layer_methods {'Tanh': 'approx'}; input Star, 2 dimensions, bounds [-1, -1] to [1, 1]; run precision float64; weights float32
+  ref       rule               sets in  sets out  seconds
+  Linear_1  linear_star_exact        1         1    0.000
+  ReLU_2    relu_star_exact          1         6    0.010
+  Linear_3  linear_star_exact        6         6    0.001
+  Tanh_4    tanh_star_approx         6         6    0.030
+result: 6 Stars, over-approximation at 1 of 4 layers
+exact ReLU, approximate Tanh  6 stars  dimension 1 in [-0.905,  0.987]   dimension 2 in [-0.905,  0.964]
+approximate everywhere        1 star   dimension 1 in [-0.905,  0.995]   dimension 2 in [-0.941,  0.987]
+
+figures: step_3_relaxation.svg step_3_exact_and_approx.svg

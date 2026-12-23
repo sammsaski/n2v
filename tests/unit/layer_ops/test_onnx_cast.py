@@ -1,7 +1,9 @@
-"""Tests for OnnxCast dispatch — cast should be pass-through identity for verification."""
+"""Tests for OnnxCast dispatch: a cast to float32 or float64 is the identity,
+and a cast to any other type is refused."""
 
 import pytest
 
+from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.dispatcher import reach_layer
 
 # Import OnnxCast (skip tests if onnx2torch not installed)
@@ -16,7 +18,7 @@ pytestmark = pytest.mark.skipif(OnnxCast is None, reason="onnx2torch not install
 
 
 class TestOnnxCastPassthrough:
-    """OnnxCast should be identity for all set types (type cast is irrelevant for verification)."""
+    """OnnxCast to float32 or float64 is the identity for all set types."""
 
     def test_cast_star(self, simple_star):
         layer = OnnxCast(int(TensorProto.FLOAT))
@@ -59,3 +61,18 @@ class TestOnnxCastPassthrough:
         result = reach_layer(layer, [simple_image_zono], method='approx')
         assert len(result) == 1
         assert result[0] is simple_image_zono
+
+
+@pytest.mark.parametrize("fixture,target", [
+    ("simple_star", "INT64"), ("simple_image_star", "FLOAT16"),
+    ("simple_zono", "BOOL"), ("simple_image_zono", "UINT8"),
+    ("simple_box", "INT32"), ("simple_hexatope", "INT8"),
+    ("simple_octatope", "INT16")])
+def test_a_cast_that_changes_the_values_is_refused(request, fixture, target):
+    """Unit test of the API (a refusal): a cast to a type other than float32
+    and float64 rounds, truncates or saturates the values, so every Cast rule
+    refuses it with UnsupportedError naming the target type. One set type per
+    rule, with a different target each."""
+    layer = OnnxCast(int(getattr(TensorProto, target)))
+    with pytest.raises(UnsupportedError, match=str(layer.torch_dtype)):
+        reach_layer(layer, [request.getfixturevalue(fixture)], method='approx')

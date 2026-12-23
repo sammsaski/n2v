@@ -13,11 +13,9 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
-from n2v.nn.layer_ops.gine_reach import (
-    gine_evaluate,
-    gine_stack_evaluate,
-    gine_stack_reach,
-)
+from n2v.nn import GraphNeuralNetwork
+from n2v.nn.graph_neural_network import gine_stack_reach
+from n2v.nn.layer_ops.gine_reach import gine_stack_evaluate
 from n2v.utils import GINELayerSpec, load_gnn_mat
 from tests.fixtures.gnn import checkpoint
 
@@ -61,8 +59,8 @@ class TestGINESingleLayerSoundness:
                             eps=0.2 if variant == "pyg" else 0.0)
         base = rng.normal(size=(N, F_in))
         gs = GraphStar.from_bounds(base - eps, base + eps)
-        out = gine_stack_reach(gs, E, edge_index, [layer], variant=variant)[0]
-        lb, ub = out.get_ranges()
+        out = GraphNeuralNetwork([layer], edge_index=edge_index, E=E, gine_variant=variant).reach(gs)[0]
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 120):
             Y = gine_stack_evaluate(X, E, edge_index, [layer], variant=variant)
             assert np.all(Y >= lb - 1e-6) and np.all(Y <= ub + 1e-6)
@@ -81,8 +79,8 @@ class TestGINEStackSoundness:
         base = rng.normal(size=(N, F))
         eps = 5e-3
         gs = GraphStar.from_bounds(base - eps, base + eps)
-        out = gine_stack_reach(gs, E, edge_index, layers, variant=variant)[0]
-        lb, ub = out.get_ranges()
+        out = GraphNeuralNetwork(layers, edge_index=edge_index, E=E, gine_variant=variant).reach(gs)[0]
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 100):
             Y = gine_stack_evaluate(X, E, edge_index, layers, variant=variant)
             assert np.all(Y >= lb - 1e-6) and np.all(Y <= ub + 1e-6)
@@ -105,7 +103,7 @@ class TestGINEEdgePerturbationSoundness:
         node_gs = GraphStar.from_bounds(Xb - en, Xb + en)
         edge_gs = GraphStar.from_bounds(Eb - ee, Eb + ee)
         out = gine_stack_reach(node_gs, edge_gs, edge_index, layers, variant=variant)[0]
-        lb, ub = out.get_ranges()
+        lb, ub = out.bounds()
         for _ in range(100):
             Xi = Xb + rng.uniform(-en, en, size=Xb.shape)
             Ei = Eb + rng.uniform(-ee, ee, size=Eb.shape)
@@ -122,9 +120,10 @@ class TestGINEIEEE24Soundness:
         v = model.gine_variant
         X = model.X_test[0]
         gs = GraphStar.from_bounds(X - eps, X + eps)
-        out = gine_stack_reach(gs, model.E, model.edge_index, model.layers,
-                               variant=v, edge_weights=model.edge_weights)[0]
-        lb, ub = out.get_ranges()
+        net = GraphNeuralNetwork(model.layers, edge_index=model.edge_index, E=model.E,
+                                 edge_weights=model.edge_weights, gine_variant=v)
+        out = net.reach(gs)[0]
+        lb, ub = out.bounds()
         for Xi in _samples(rng, X, eps, 50):
             Y = gine_stack_evaluate(Xi, model.E, model.edge_index, model.layers,
                                     variant=v, edge_weights=model.edge_weights)

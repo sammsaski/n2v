@@ -231,6 +231,7 @@ def flow_reach(
         Identical seeds + identical config produce bit-identical reach
         sets (modulo non-determinism in third-party libraries). The seed
         derivation matches the legacy ``_calibrate_flow_for_spec``:
+
         - flow training uses ``flow_seed`` (default ``seed``).
         - calibration sampling uses ``cal_seed + 1_000_000`` (default
           ``seed + 1_000_000``).
@@ -253,7 +254,7 @@ def flow_reach(
         :meth:`n2v.nn.NeuralNetwork.reach` — the OO entry point that
         wraps this function. Use it when you already have a
         ``NeuralNetwork`` instance and want to share the dispatch
-        surface with sound reach methods:
+        surface with sound reach methods::
 
             net = NeuralNetwork(model)
             prob_set = net.reach(box, method='flow_matching',

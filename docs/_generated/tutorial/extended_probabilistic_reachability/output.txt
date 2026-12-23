@@ -1,0 +1,37 @@
+
+=== the conformal method through n2v.reach ===
+ProbabilisticBox(dim=2, coverage=0.9900, confidence=0.9995, m=1000, ℓ=999, ε=0.01)
+
+=== reading the probabilistic box ===
+lower bounds: [-1.44330382 -1.5345608 ]
+upper bounds: [2.44098222 1.99393857]
+coverage: 0.99
+confidence: 0.999521
+With 99.95% confidence, at least 99.00% of outputs are contained in this set
+
+=== the same samples, three values of epsilon ===
+epsilon 0.001  same box: True  coverage 0.999  confidence 0.2642
+epsilon 0.01   same box: True  coverage 0.990  confidence 0.9995
+epsilon 0.05   same box: True  coverage 0.950  confidence 1.0000
+
+=== beside the sound methods ===
+method              output 1          output 2
+exact       [-1.500,  2.500]  [-1.500,  2.000]
+approx      [-1.500,  3.000]  [-1.750,  2.500]
+conformal   [-1.443,  2.441]  [-1.535,  1.994]
+
+=== an empirical check with fresh samples ===
+inside the box: 99871 of 100000 fresh outputs, a share of 0.9987
+
+=== what the box does not give ===
+output at x = (1, -1): [ 2.5 -1.5]
+inside the probabilistic box: False
+inside an exact set: True
+a Box: False
+to_star() refused: UnsupportedError
+
+=== a model that is only a function ===
+ProbabilisticBox(dim=2, coverage=0.9900, confidence=0.9995, m=1000, ℓ=999, ε=0.01)
+the same bounds as through n2v.reach: True
+
+figure: probabilistic_box.svg
