@@ -98,4 +98,4 @@ def sample_box(
     perturbations = (
         torch.rand(n_samples, dim, generator=gen) * 2 - 1
     ) * half_width
-    return center + perturbations
+    return (center + perturbations).clamp(lb, ub)
