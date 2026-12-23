@@ -143,6 +143,7 @@ class Plant(abc.ABC):
         return self.trajectory(np.atleast_2d(x), np.atleast_2d(u))[:, -1].reshape(x.shape)
 
     def _sizes_text(self) -> str:
+        """The sizes of the plant, for its text."""
         def count(n: int, what: str) -> str:
             return f"{n} {what}{'' if n == 1 else 's'}"
         return ", ".join([count(self.num_states, "state"), count(self.num_inputs, "input"),

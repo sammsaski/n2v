@@ -38,6 +38,7 @@ def _is_number(value) -> bool:
 
 
 def _integer(exponent) -> int:
+    """The exponent as an int. Other exponents have no rule here."""
     if not isinstance(exponent, numbers.Real) or exponent != int(exponent):
         raise TypeError("no rule for a power whose exponent is not an integer")
     return int(exponent)
@@ -85,6 +86,8 @@ class _Arithmetic:
     def square(self):
         return self ** 2
 
+    # Each function passes itself and its first two derivatives to `_apply`. An `Interval` uses the first of
+    # them, a `_Jet` all three.
     def sin(self):
         return self._apply(_sin, _cos, lambda x: -_sin(x))
 
@@ -162,12 +165,14 @@ class Interval(_Arithmetic):
         return Interval(_div_dir(1.0, self.hi, -1.0), _div_dir(1.0, self.lo, 1.0))
 
     def _apply(self, value, *_) -> 'Interval':
+        """An interval needs the value only, not the derivatives."""
         return value(self)
 
     def hull(self, other: 'Interval') -> 'Interval':
         return Interval(np.minimum(self.lo, other.lo), np.maximum(self.hi, other.hi))
 
     def sum(self, axis: int) -> 'Interval':
+        """The sum along an axis, rounded outward at every addition."""
         total = self[(slice(None),) * axis + (0,)]
         for i in range(1, self.shape[axis]):
             total = total + self[(slice(None),) * axis + (i,)]
@@ -193,6 +198,7 @@ def _widened(lo, hi) -> Interval:
 
 
 def _increasing(function: Callable) -> Callable:
+    """The range of an increasing function: its values at the two ends."""
     def value(x: Interval) -> Interval:
         with np.errstate(over='ignore', under='ignore'):
             return _widened(function(x.lo), function(x.hi))
@@ -200,6 +206,7 @@ def _increasing(function: Callable) -> Callable:
 
 
 def _clipped(value: Interval, low: float, high: float) -> Interval:
+    """The interval cut to the range that the function is known to have."""
     return Interval(np.maximum(value.lo, low), np.minimum(value.hi, high))
 
 
@@ -238,6 +245,8 @@ def _wave(function: Callable, top: float) -> Callable:
         return np.floor(last + slack) >= np.ceil(first - slack)
 
     def value(x: Interval) -> Interval:
+        # Far from 0 the reduction by 2 pi loses its accuracy, so the range is [-1, 1]. The negation also
+        # catches NaN.
         far = ~(x.size() < 1e6)
         near = Interval(np.where(far, 0.0, x.lo), np.where(far, 0.0, x.hi))
         ends = function(near.lo), function(near.hi)
@@ -252,6 +261,7 @@ _cos = _wave(np.cos, 0.0)
 
 
 def _integer_power(x: Interval, n: int) -> Interval:
+    """x^n. An even power is smallest at 0 if x holds it, and an odd one is increasing."""
     if n < 0:
         return _integer_power(x, -n).reciprocal()
     if n == 0:
@@ -280,6 +290,7 @@ def _power(n: int) -> Tuple[Callable, Callable, Callable]:
 
 
 def _outer(a: Interval, b: Interval) -> Interval:
+    """The outer product of two gradients."""
     return a[:, None] * b[None, :]
 
 
@@ -309,6 +320,7 @@ class _Jet(_Arithmetic):
             return _Jet(self.value * other, self.gradient * other, self.hessian * other)
         if not isinstance(other, _Jet):
             return NotImplemented
+        # Product rule for the Hessian: (fg)'' = f'' g + f g'' + f' g'^T + g' f'^T.
         cross = _outer(self.gradient, other.gradient)
         turned = Interval(cross.lo.T, cross.hi.T)
         return _Jet(self.value * other.value,
@@ -320,6 +332,7 @@ class _Jet(_Arithmetic):
 
     def _apply(self, value, first, second) -> '_Jet':
         # The value comes first: it names the function whose pole the box holds.
+        # Chain rule: (s(f))'' = s''(f) f' f'^T + s'(f) f''.
         at, slope = value(self.value), first(self.value)
         return _Jet(at, self.gradient * slope,
                     _outer(self.gradient, self.gradient) * second(self.value) + self.hessian * slope)
@@ -369,6 +382,9 @@ for _name in ("sin", "cos", "tan", "exp", "log", "sqrt", "tanh", "arctan"):
 
 
 def _called(dynamics: Callable, arguments: Sequence) -> np.ndarray:
+    """The outputs of the dynamics for vectors of the given entries, with an error that names the supported
+    operations.
+    """
     entries = [np.array(list(part), dtype=object) for part in arguments]
     try:
         return np.array(list(dynamics(*entries)), dtype=object).reshape(-1)
@@ -379,6 +395,7 @@ def _called(dynamics: Callable, arguments: Sequence) -> np.ndarray:
 
 
 def _split(entries, sizes):
+    """The entries of all arguments, cut into one list per argument."""
     if sizes is None:
         return [entries]
     ends = np.cumsum((0, *sizes))
