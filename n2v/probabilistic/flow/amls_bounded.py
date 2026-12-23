@@ -736,6 +736,7 @@ class AMLSBoundedSpecResult:
     eps_2_upper: float           # max pi_upper over all halfspaces
     per_hs_results: List         # list[list[AMLSBoundedResult]]
     spec_groups: List
+    certifying_group_idx: Optional[int] = None   # the group the UNSAT rests on
 
 
 def amls_bounded_certify_spec(
@@ -838,22 +839,23 @@ def amls_bounded_certify_spec(
     # designed to catch. See conversation 2026-05-04 for the audit
     # that motivated reverting from the relaxed gate back to this
     # strict scenario+mass gate.
-    unsat_certified = False
-    for group_results in per_hs_results:
+    certifying_group_idx = None
+    for idx, group_results in enumerate(per_hs_results):
         if all(
             (not r.detected_unsafe) and (r.pi_upper <= eps_2_target)
             for r in group_results
         ):
-            unsat_certified = True
+            certifying_group_idx = idx
             break
 
     return AMLSBoundedSpecResult(
-        unsat_certified=unsat_certified,
+        unsat_certified=certifying_group_idx is not None,
         detected_any=detected_any,
         eps_2_target=eps_2_target,
         eps_2_upper=eps_2_upper_max,
         per_hs_results=per_hs_results,
         spec_groups=spec_groups,
+        certifying_group_idx=certifying_group_idx,
     )
 
 
@@ -936,19 +938,20 @@ def amls_bounded_certify_spec_union(
     # Same scenario+mass gate as in amls_bounded_certify_spec above:
     # certify only when AMLS found NO samples in U (scenario check)
     # AND the formal pi_upper bound is met (mass check).
-    unsat_certified = False
-    for group_results in per_hs_results:
+    certifying_group_idx = None
+    for idx, group_results in enumerate(per_hs_results):
         # Each group has exactly one union-mass result.
         r = group_results[0]
         if (not r.detected_unsafe) and (r.pi_upper <= eps_2_target):
-            unsat_certified = True
+            certifying_group_idx = idx
             break
 
     return AMLSBoundedSpecResult(
-        unsat_certified=unsat_certified,
+        unsat_certified=certifying_group_idx is not None,
         detected_any=detected_any,
         eps_2_target=eps_2_target,
         eps_2_upper=eps_2_upper_max,
         per_hs_results=per_hs_results,
         spec_groups=spec_groups,
+        certifying_group_idx=certifying_group_idx,
     )

@@ -15,9 +15,29 @@ the attribute process-wide). Registering here closes that gap.
 NOTE: ``tests/unit/conftest.py`` (and the ``layer_ops`` / ``sets`` unit
 conftests) still define their own copies of these helpers. Those are now
 redundant with this file; consolidating them is a safe follow-up cleanup.
+
+This file also holds the suite-wide infrastructure:
+
+* two autouse fixtures that keep tests independent of each other: one
+  snapshots the settings of n2v and fails a test that changed them without
+  restoring them, the other seeds the global RNGs from the test id and
+  restores their state afterwards;
+* the ``engine_device`` fixture that runs the certified GPU bound engine on
+  CPU torch (the path CI takes) and, where a CUDA device exists, on CUDA;
+* a report hook that turns a skip into a failure when the ``gpu`` or
+  ``corpus`` tier was selected explicitly with ``-m`` but the resource is
+  missing, so a requested tier can never pass vacuously.
 """
 
+import random
+import re
+import zlib
+
+import numpy as np
 import pytest
+import torch
+
+from n2v.config import config_context, get_config
 
 
 def assert_star_valid(star):
@@ -25,16 +45,14 @@ def assert_star_valid(star):
     assert star.V is not None
     assert star.C is not None
     assert star.d is not None
-    assert star.V.shape[1] == star.nVar + 1
-    assert star.C.shape[1] == star.nVar
+    assert star.V.shape[1] == star.num_generators + 1
+    assert star.C.shape[1] == star.num_generators
 
 
 def assert_zono_valid(zono):
     """Assert that a Zonotope is valid."""
-    assert zono.c is not None
-    assert zono.V is not None
-    assert len(zono.c.shape) == 2
-    assert zono.c.shape[1] == 1
+    assert zono.center.shape == (zono.dim,)
+    assert zono.generators.shape[0] == zono.dim
 
 
 def assert_image_star_valid(img_star):
@@ -44,8 +62,8 @@ def assert_image_star_valid(img_star):
     assert img_star.C is not None
     assert img_star.d is not None
     assert img_star.V.ndim == 4, f"ImageStar V should be 4D, got {img_star.V.ndim}D"
-    assert img_star.V.shape[3] == img_star.nVar + 1
-    assert img_star.C.shape[1] == img_star.nVar
+    assert img_star.V.shape[3] == img_star.num_generators + 1
+    assert img_star.C.shape[1] == img_star.num_generators
     assert img_star.height > 0
     assert img_star.width > 0
     assert img_star.num_channels > 0
@@ -61,7 +79,7 @@ def assert_hexatope_valid(hexatope):
     assert hexatope.generators is not None
     assert hexatope.dcs is not None
     assert hexatope.generators.shape[0] == hexatope.dim
-    assert hexatope.generators.shape[1] == hexatope.nVar
+    assert hexatope.generators.shape[1] == hexatope.num_generators
 
 
 def assert_octatope_valid(octatope):
@@ -70,7 +88,7 @@ def assert_octatope_valid(octatope):
     assert octatope.generators is not None
     assert octatope.utvpi is not None
     assert octatope.generators.shape[0] == octatope.dim
-    assert octatope.generators.shape[1] == octatope.nVar
+    assert octatope.generators.shape[1] == octatope.num_generators
 
 
 # Make helpers available via the pytest module namespace.
@@ -79,3 +97,114 @@ pytest.assert_zono_valid = assert_zono_valid
 pytest.assert_image_star_valid = assert_image_star_valid
 pytest.assert_hexatope_valid = assert_hexatope_valid
 pytest.assert_octatope_valid = assert_octatope_valid
+
+
+# ---------------------------------------------------------------------------
+# Opt-in tiers: an explicitly requested tier must not pass by skipping
+# ---------------------------------------------------------------------------
+
+_TIER_MARKERS = ("gpu", "corpus")
+
+
+def pytest_configure(config):
+    expr = config.getoption("markexpr") or ""
+    config._n2v_explicit_tiers = {
+        name for name in _TIER_MARKERS
+        if re.search(rf"(?<!not )\b{name}\b", expr)}
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if not rep.skipped or hasattr(rep, "wasxfail"):
+        return
+    explicit = getattr(item.config, "_n2v_explicit_tiers", set())
+    hit = [m for m in _TIER_MARKERS
+           if m in explicit and item.get_closest_marker(m) is not None]
+    if hit:
+        reason = (rep.longrepr[2] if isinstance(rep.longrepr, tuple)
+                  else str(rep.longrepr))
+        rep.outcome = "failed"
+        rep.longrepr = (
+            f"the {hit} tier was selected explicitly with -m, but the test "
+            f"skipped ({reason}). A missing resource is an error when its tier "
+            f"is requested; run without that -m to deselect the tier instead.")
+
+
+# ---------------------------------------------------------------------------
+# Test independence: global config and global RNGs
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _isolate_global_config():
+    """Fail a test that leaves the settings of n2v changed, and restore them
+    anyway.
+
+    ``set_parallel`` and ``set_lp_solver`` are process-wide. A test (or the
+    code it calls) that switches them on and does not switch them back changes
+    how every later test solves its LPs, which made at least one regression
+    guard's verdict depend on test order (MUTATIONS.md, row C9). A test that
+    needs other settings sets them and restores them itself, with a
+    config_context block."""
+    before = get_config()
+    with config_context():      # restores the settings when the block ends
+        yield
+        after = get_config()
+    changed = {k: (before[k], after[k]) for k in before if before[k] != after[k]}
+    if changed:
+        pytest.fail(
+            f"the test changed the settings of n2v without restoring them: "
+            f"{changed}",
+            pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _seed_global_rngs(request):
+    """Seed ``random``, ``numpy`` and ``torch`` from the test id, then restore
+    their previous state, so a test's random draws depend on nothing but the
+    test itself and reseeding inside a test leaks nowhere."""
+    seed = zlib.crc32(request.node.nodeid.encode()) & 0x7FFFFFFF
+    py_state = random.getstate()
+    np_state = np.random.get_state()
+    torch_state = torch.get_rng_state()
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    yield
+    random.setstate(py_state)
+    np.random.set_state(np_state)
+    torch.set_rng_state(torch_state)
+
+
+# ---------------------------------------------------------------------------
+# The certified GPU bound engine on CPU torch and on CUDA
+# ---------------------------------------------------------------------------
+
+def _cuda_usable():
+    try:
+        from n2v.utils.lpsolver_gpu import gpu_available
+        return bool(gpu_available())
+    except Exception:  # noqa: BLE001 - no torch, no CUDA
+        return False
+
+
+needs_cuda = pytest.mark.skipif(not _cuda_usable(), reason="no CUDA device")
+
+
+@pytest.fixture(params=[
+    pytest.param("cpu", id="cpu-torch"),
+    pytest.param("cuda", id="cuda", marks=[pytest.mark.gpu, needs_cuda]),
+])
+def engine_device(request, monkeypatch):
+    """Run the certified GPU bound engine (``dual_gpu`` bounds, prune and
+    witnesses) on CPU torch and, where a CUDA device exists, on CUDA.
+
+    ``device=None`` resolves through ``n2v.utils.lpsolver_gpu.gpu_available``,
+    so patching it to False on a CUDA host forces the CPU-torch path that a
+    CPU-only CI takes. Soundness guards of that engine must use this fixture
+    rather than a CUDA-only skip: the engine is the production default on
+    CUDA hosts and must be exercised on every host."""
+    if request.param == "cpu":
+        monkeypatch.setattr("n2v.utils.lpsolver_gpu.gpu_available", lambda: False)
+    return request.param

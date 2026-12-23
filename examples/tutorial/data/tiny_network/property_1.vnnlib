@@ -1,0 +1,20 @@
+; Property 1 of the tiny network of the n2v tutorial (2 inputs, 2 outputs):
+; for every input of the box [-1, 1] x [-1, 1], the first output stays below 3.5.
+;
+; A VNN-LIB file states what a counterexample is, an input of the input set whose output is unsafe.
+; VNN-LIB counts from 0, so X_0 is the first input and Y_0 is the first output.
+
+(declare-const X_0 Real)
+(declare-const X_1 Real)
+
+(declare-const Y_0 Real)
+(declare-const Y_1 Real)
+
+; The input set: the box [-1, 1] x [-1, 1]
+(assert (>= X_0 -1.0))
+(assert (<= X_0 1.0))
+(assert (>= X_1 -1.0))
+(assert (<= X_1 1.0))
+
+; The unsafe outputs: the first output is 3.5 or more
+(assert (>= Y_0 3.5))

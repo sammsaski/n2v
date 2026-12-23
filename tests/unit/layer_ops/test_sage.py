@@ -4,17 +4,15 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.sage_reach import (
     sage_evaluate,
-    sage_graph_star,
     sage_stack_evaluate,
-    sage_stack_reach,
+    sage_star_exact,
 )
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.utils import load_gnn_mat, SAGELayerSpec
 from tests.fixtures.gnn import checkpoint
-
-
-pytestmark = pytest.mark.unit
 
 
 IEEE24_SAGE_PF = checkpoint("sage")
@@ -61,7 +59,7 @@ def test_sage_evaluate_validates_shapes():
 # ================================================================= Reach (exact)
 
 
-def test_sage_graph_star_is_exact_affine():
+def test_sage_star_exact_is_exact_affine():
     """SAGEConv is linear in X, so the reach center equals forward(center)."""
     rng = np.random.default_rng(2)
     N, F_in, F_out = 6, 3, 5
@@ -71,24 +69,26 @@ def test_sage_graph_star_is_exact_affine():
     b = rng.normal(size=(F_out,))
     base = rng.normal(size=(N, F_in))
     gs = GraphStar.from_bounds(base - 0.1, base + 0.1, adjacency=A)
-    out = sage_graph_star(gs, Wn, We, b, A)
-    np.testing.assert_allclose(out.center(), sage_evaluate(gs.center(), A, Wn, We, b), atol=1e-10)
-    assert out.nVar == gs.nVar          # no new predicates introduced
-    assert out.V.shape == (N, F_out, gs.nVar + 1)
+    [out] = sage_star_exact(SAGELayerSpec(Wn, We, b), [gs], NodeInputs(constants={"adjacency": A}),
+                            RuleOptions())
+    np.testing.assert_allclose(out.center, sage_evaluate(gs.center, A, Wn, We, b), atol=1e-10)
+    assert out.num_generators == gs.num_generators          # no new predicates introduced
+    assert out.V.shape == (N, F_out, gs.num_generators + 1)
 
 
-def test_sage_graph_star_uses_attached_adjacency():
+def test_sage_star_exact_uses_attached_adjacency():
     rng = np.random.default_rng(3)
     A = (rng.uniform(size=(4, 4)) > 0.5).astype(float)
     base = rng.normal(size=(4, 2))
     gs = GraphStar.from_bounds(base - 0.05, base + 0.05, adjacency=A)
     Wn = rng.normal(size=(2, 3))
     We = rng.normal(size=(2, 3))
-    out = sage_graph_star(gs, Wn, We, None)             # A taken from set
-    np.testing.assert_allclose(out.center(), sage_evaluate(gs.center(), A, Wn, We, None), atol=1e-10)
+    [out] = sage_star_exact(SAGELayerSpec(Wn, We, None), [gs], NodeInputs(),  # A taken from set
+                            RuleOptions())
+    np.testing.assert_allclose(out.center, sage_evaluate(gs.center, A, Wn, We, None), atol=1e-10)
 
 
-def test_sage_stack_reach_contains_sampled_forward():
+def test_sage_network_reach_contains_sampled_forward():
     rng = np.random.default_rng(4)
     N, F = 5, 3
     A = (rng.uniform(size=(N, N)) > 0.4).astype(float)
@@ -99,8 +99,8 @@ def test_sage_stack_reach_contains_sampled_forward():
     base = rng.normal(size=(N, F))
     eps = 0.02
     gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
-    out = sage_stack_reach(gs, layers, has_relu=True, A=A)[0]
-    olb, oub = out.get_ranges()
+    out = GraphNeuralNetwork(layers, adjacency=A, has_relu=True).reach(gs)[0]
+    olb, oub = out.bounds()
     for _ in range(100):
         Xi = base + rng.uniform(-eps, eps, size=base.shape)
         Yi = sage_stack_evaluate(Xi, A, layers, has_relu=True)

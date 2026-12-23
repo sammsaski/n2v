@@ -29,7 +29,7 @@ reachable outputs; an instance is **verified** iff every margin
 - `model.py` — `ViT_BN` + `build_model(name, onnx_path)` (ONNX weight loader).
 - `reach.py` — `ViTReacher`: conv → +cls/+pos → blocks(BN, attention, residual,
   MLP/ReLU, residual) → mean-pool → BN → head; margins. Attention uses the
-  sound `bilinear_matmul` (QKᵀ, A·V) and `softmax_attention` reach ops; the
+  sound `bilinear_matmul` (QKᵀ, A·V) and `softmax` reach rules; the
   multi-head reshape is exact row-permutation so all heads run in single
   batched matmul calls.
 - `run_benchmark.py` — sweep instances, tally verified/unknown, write CSV.

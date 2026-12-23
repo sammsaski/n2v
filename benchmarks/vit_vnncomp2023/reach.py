@@ -18,20 +18,20 @@ Multi-head reshape is handled as exact row-permutations of the token-major
 state, so all heads run in single batched matmul calls.
 """
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono
-from n2v.nn.layer_ops.conv2d_reach import conv2d_star, conv2d_zono
+from n2v.nn.layer_ops.conv2d_reach import conv2d_star_exact, conv2d_zono_exact
 from n2v.nn.layer_ops.relu_reach import (
-    relu_star_approx, relu_zono_approx, relu_box)
+    relu_star_approx, relu_zono_approx, relu_box_exact)
 from n2v.nn.layer_ops.bilinear_matmul_reach import (
-    bilinear_matmul_star, bilinear_matmul_zono, bilinear_matmul_box,
-    av_envelope_star)
-from n2v.nn.layer_ops.softmax_attention_reach import (
-    softmax_attn_star, softmax_attn_zono, softmax_attn_box)
-from n2v.nn.reach import _add_sets
+    matmul_star_approx, matmul_zono_approx, matmul_box_approx)
+from n2v.nn.layer_ops.softmax_reach import (
+    softmax_star_approx, softmax_zono_approx, softmax_box_approx)
+from n2v.reachability.layers.add import add_box_approx, add_star_approx, add_zono_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _lin(layer) -> Tuple[np.ndarray, np.ndarray]:
@@ -45,7 +45,7 @@ def _prefix_add(x: Star, full: Star) -> Star:
     full's (the attention/MLP case: the branch only appends relaxation
     predicates to the shared stream). Keeps the residual correlation that a
     block-diagonal join drops (design SS6.2 / I-35)."""
-    nx, nf = x.nVar, full.nVar
+    nx, nf = x.num_generators, full.num_generators
     if nx > nf or x.dim != full.dim:
         raise ValueError("prefix_add: x is not a prefix-compatible operand")
     Vx = np.zeros((x.dim, 1 + nf))
@@ -60,7 +60,7 @@ def _permute_rows(s, shape, axes):
     if isinstance(s, Star):
         return Star(s.V[idx, :].copy(), s.C, s.d, s.predicate_lb, s.predicate_ub)
     if isinstance(s, Zono):
-        return Zono(s.c.reshape(-1, 1)[idx].copy(), s.V[idx, :].copy())
+        return Zono(s.center[idx].copy(), s.generators[idx, :].copy())
     # Box
     lb = np.asarray(s.lb).reshape(-1)[idx]
     ub = np.asarray(s.ub).reshape(-1)[idx]
@@ -78,17 +78,99 @@ def _prepend_const_token(s, cls_vec: np.ndarray):
         V[d:, :] = s.V
         return Star(V, s.C, s.d, s.predicate_lb, s.predicate_ub)
     if isinstance(s, Zono):
-        c = np.vstack([cls_vec.reshape(-1, 1), s.c.reshape(-1, 1)])
-        V = np.vstack([np.zeros((d, s.V.shape[1])), s.V])
+        c = np.concatenate([cls_vec, s.center])
+        V = np.vstack([np.zeros((d, s.num_generators)), s.generators])
         return Zono(c, V)
     lb = np.concatenate([cls_vec, np.asarray(s.lb).reshape(-1)])
     ub = np.concatenate([cls_vec, np.asarray(s.ub).reshape(-1)])
     return Box(lb, ub)
 
 
+def av_envelope_star(
+    a_lb: np.ndarray, a_ub: np.ndarray, v_star: Star,
+    H: int, M: int, K: int, D: int,
+) -> Star:
+    """Sound symbolic ``O = A @ V`` keeping V's predicates (value-path correlation).
+
+    ``A`` is a concretized interval ``[a_lb, a_ub]`` of attention weights, shape
+    ``(H, M, K)`` with ``a_lb >= 0`` (softmax invariant); ``v_star`` is a symbolic
+    Star of dim ``H*K*D`` (row-major ``(H, K, D)``). Returns a Star of dim
+    ``H*M*D`` (row-major ``(H, M, D)``) where each output is a fresh predicate
+    constrained by the sign-aware A·V envelope (affine in V's predicates), so the
+    output stays correlated with V (hence the network input). See
+    ``docs/theory/sound-vit-reach.md`` SS3.4/SS6bis.
+    """
+    a_lb = np.asarray(a_lb, dtype=np.float64).reshape(H, M, K)
+    a_ub = np.asarray(a_ub, dtype=np.float64).reshape(H, M, K)
+    if np.any(a_lb < -1e-12):
+        raise ValueError("av_envelope_star requires a_lb >= 0 (softmax invariant)")
+    vlo, vhi = (b.reshape(H, K, D) for b in v_star._stored_estimate())
+    n_old = v_star.num_generators
+    cV = v_star.V[:, 0].reshape(H, K, D)
+    GV = v_star.V[:, 1:].reshape(H, K, D, n_old)
+
+    alb = a_lb[:, :, :, None]      # (H,M,K,1)
+    aub = a_ub[:, :, :, None]
+    vl = vlo[:, None, :, :]        # (H,1,K,D)
+    vh = vhi[:, None, :, :]
+    pos = vl >= 0
+    neg = vh <= 0
+    mixed = ~(pos | neg)
+    width = np.where(mixed, vh - vl, 1.0)
+    up_slope_mixed = (aub * vh - alb * vl) / width
+    low_slope_mixed = (alb * vh - aub * vl) / width
+    up_slope = np.where(pos, aub, np.where(neg, alb, up_slope_mixed))
+    low_slope = np.where(pos, alb, np.where(neg, aub, low_slope_mixed))
+    up_bias = np.where(mixed, alb * vl - up_slope_mixed * vl, 0.0)
+    low_bias = np.where(mixed, aub * vl - low_slope_mixed * vl, 0.0)
+    up_slope = np.maximum(up_slope, 0.0)      # FP guard (no-op when a_lb>=0)
+    low_slope = np.maximum(low_slope, 0.0)
+
+    n_out = H * M * D
+    coef_up = np.einsum("hmkd,hkdn->hmdn", up_slope, GV).reshape(n_out, n_old)
+    coef_low = np.einsum("hmkd,hkdn->hmdn", low_slope, GV).reshape(n_out, n_old)
+    const_up = (np.einsum("hmkd,hkd->hmd", up_slope, cV)
+                + up_bias.sum(axis=2)).reshape(-1)
+    const_low = (np.einsum("hmkd,hkd->hmd", low_slope, cV)
+                 + low_bias.sum(axis=2)).reshape(-1)
+    o_lb = (np.einsum("hmkd,hkd->hmd", low_slope, vlo)
+            + low_bias.sum(axis=2)).reshape(-1)
+    o_ub = (np.einsum("hmkd,hkd->hmd", up_slope, vhi)
+            + up_bias.sum(axis=2)).reshape(-1)
+
+    V_out = np.zeros((n_out, 1 + n_old + n_out))
+    V_out[:, 1 + n_old:] = np.eye(n_out)      # O_k = alpha_new_k
+
+    old_C = np.asarray(v_star.C, dtype=np.float64).reshape(-1, n_old) \
+        if np.asarray(v_star.C).size else np.zeros((0, n_old))
+    old_d = np.asarray(v_star.d, dtype=np.float64).reshape(-1, 1) \
+        if np.asarray(v_star.d).size else np.zeros((0, 1))
+    nc = old_C.shape[0]
+    I = np.eye(n_out)
+    C = np.zeros((nc + 2 * n_out, n_old + n_out))
+    C[:nc, :n_old] = old_C
+    C[nc:nc + n_out, :n_old] = -coef_up        # O <= up facet
+    C[nc:nc + n_out, n_old:] = I
+    C[nc + n_out:, :n_old] = coef_low          # O >= low facet
+    C[nc + n_out:, n_old:] = -I
+    d = np.vstack([old_d, const_up.reshape(-1, 1), (-const_low).reshape(-1, 1)])
+
+    def _pb(p, fill):
+        return (np.asarray(p, dtype=np.float64).reshape(-1, 1) if p is not None
+                else np.full((n_old, 1), fill))
+    plb = np.vstack([_pb(v_star.predicate_lb, -np.inf), o_lb.reshape(-1, 1)])
+    pub = np.vstack([_pb(v_star.predicate_ub, np.inf), o_ub.reshape(-1, 1)])
+    return Star(V_out, C, d, plb, pub)
+
+
 class ViTReacher:
     def __init__(self, model, mode: str = "concretize", relax_factor: float = 0.5,
                  set_type=Star):
+        # relax_factor 0 makes relu_star_approx hand off to the exact
+        # (splitting) ReLU; this reacher carries one star, so that would drop
+        # the other pieces' states.
+        if not 0.0 < relax_factor <= 1.0:
+            raise ValueError(f"relax_factor must be in (0, 1], got {relax_factor}")
         self.m = model
         self.mode = mode
         self.relax_factor = relax_factor
@@ -97,25 +179,41 @@ class ViTReacher:
     # ---- set-type-generic primitives ----
     def _bilinear(self, left, right, lshape, rshape, scale=1.0):
         if self.set_type is Star:
-            return bilinear_matmul_star([left], [right], lshape, rshape,
-                                        scale=scale, mode="concretize")[0]
+            return matmul_star_approx(
+                None, [left],
+                NodeInputs(operands=([right],), shapes=(lshape, rshape),
+                           constants={"scale": scale},
+                           arguments={"mode": "concretize"}),
+                RuleOptions())[0]
         if self.set_type is Zono:
-            return bilinear_matmul_zono([left], [right], lshape, rshape, scale=scale)[0]
-        return bilinear_matmul_box([left], [right], lshape, rshape, scale=scale)[0]
+            return matmul_zono_approx(
+                None, [left],
+                NodeInputs(operands=([right],), shapes=(lshape, rshape),
+                           constants={"scale": scale}),
+                RuleOptions())[0]
+        return matmul_box_approx(
+            None, [left],
+            NodeInputs(operands=([right],), shapes=(lshape, rshape),
+                       constants={"scale": scale}),
+            RuleOptions())[0]
 
     def _softmax(self, s, shape, axis=-1):
+        node = NodeInputs(shapes=(shape,), arguments={"axis": axis})
         if self.set_type is Star:
-            return softmax_attn_star([s], shape, axis)[0]
+            return softmax_star_approx(None, [s], node, RuleOptions())[0]
         if self.set_type is Zono:
-            return softmax_attn_zono([s], shape, axis)[0]
-        return softmax_attn_box([s], shape, axis)[0]
+            return softmax_zono_approx(None, [s], node, RuleOptions())[0]
+        return softmax_box_approx(None, [s], node, RuleOptions())[0]
 
     def _relu(self, s):
         if self.set_type is Star:
-            return relu_star_approx([s], relax_factor=self.relax_factor)[0]
+            out = relu_star_approx(None, [s], NodeInputs(), RuleOptions())
+            if len(out) != 1:
+                raise RuntimeError(f"ReLU produced {len(out)} stars, expected 1")
+            return out[0]
         if self.set_type is Zono:
-            return relu_zono_approx([s])[0]
-        return relu_box([s])[0]
+            return relu_zono_approx(None, [s], NodeInputs(), RuleOptions())[0]
+        return relu_box_exact(None, [s], NodeInputs(), RuleOptions())[0]
 
     def _add(self, x, branch):
         if self.set_type is Star and self.mode.startswith("symbolic"):
@@ -123,7 +221,8 @@ class ViTReacher:
                 return _prefix_add(x, branch)
             except ValueError:
                 pass
-        return _add_sets([x], [branch], "add")[0]
+        add = {Star: add_star_approx, Zono: add_zono_approx, Box: add_box_approx}[type(x)]
+        return add(None, [x], NodeInputs(operands=([branch],)), RuleOptions())[0]
 
     def _patch_embed(self, lb_chw, ub_chw):
         """Conv patch-embed -> token-major flat set of self.set_type."""
@@ -131,16 +230,16 @@ class ViTReacher:
         lb_hwc = np.transpose(lb_chw, (1, 2, 0)).reshape(-1)
         ub_hwc = np.transpose(ub_chw, (1, 2, 0)).reshape(-1)
         if self.set_type is Zono:
-            iz = ImageZono.from_bounds(lb_hwc, ub_hwc, H, W, Cin)
-            cz = conv2d_zono(self.m.projection, [iz])[0]
+            iz = ImageZono.from_bounds(lb_hwc, ub_hwc, shape=(H, W, Cin))
+            cz = conv2d_zono_exact(self.m.projection, [iz], NodeInputs(), RuleOptions())[0]
             return cz.to_zono(), cz.height, cz.width, cz.num_channels
         # Star and Box both route the (exact) conv through ImageStar.
-        ist = ImageStar.from_bounds(lb_hwc, ub_hwc, H, W, Cin)
-        cs = conv2d_star(self.m.projection, [ist])[0]
+        ist = ImageStar.from_bounds(lb_hwc, ub_hwc, shape=(H, W, Cin))
+        cs = conv2d_star_exact(self.m.projection, [ist], NodeInputs(), RuleOptions())[0]
         star = cs.to_star()
         if self.set_type is Box:
-            lb, ub = star.estimate_ranges()   # exact interval (input box -> affine conv)
-            return Box(lb.reshape(-1), ub.reshape(-1)), cs.height, cs.width, cs.num_channels
+            lb, ub = star._stored_estimate()   # exact interval (input box -> affine conv)
+            return Box(lb, ub), cs.height, cs.width, cs.num_channels
         return star, cs.height, cs.width, cs.num_channels
 
     # ---- ViT blocks ----
@@ -156,7 +255,7 @@ class ViTReacher:
         S = self._bilinear(qp, kT, (H, L, D), (H, D, L), scale=scale)   # (H,L,L)
         A = self._softmax(S, (H, L, L), axis=-1)
         if self.set_type is Star and self.mode.startswith("symbolic"):
-            a_lb, a_ub = (b.reshape(H, L, L) for b in A.estimate_ranges())
+            a_lb, a_ub = (b.reshape(H, L, L) for b in A._stored_estimate())
             O = av_envelope_star(a_lb, a_ub, vp, H, L, L, D)
         else:
             O = self._bilinear(A, vp, (H, L, L), (H, L, D))
@@ -184,7 +283,7 @@ class ViTReacher:
         if isinstance(lb_chw, ImageStar):  # back-compat: reach(imagestar)
             input_imagestar, lb_chw = lb_chw, None
         if input_imagestar is not None:    # legacy Star path
-            cs = conv2d_star(m.projection, [input_imagestar])[0]
+            cs = conv2d_star_exact(m.projection, [input_imagestar], NodeInputs(), RuleOptions())[0]
             Hp, Wp, dim = cs.height, cs.width, cs.num_channels
             star = cs.to_star()
         else:
@@ -206,7 +305,7 @@ class ViTReacher:
         return star.affine_map(Wh, bh.reshape(-1, 1))
 
     def margins(self, out, label: int, margin_mode: str = "estimate",
-                lp_solver: str = "default") -> dict:
+                lp_solver: Optional[str] = None) -> dict:
         K = out.dim
         res = {}
         for i in range(K):
@@ -217,16 +316,16 @@ class ViTReacher:
             if isinstance(ms, Box):
                 mlb = float(np.asarray(ms.lb).reshape(-1)[0])
             elif isinstance(ms, Star) and margin_mode == "lp":
-                mlb = ms.get_min(0, lp_solver=lp_solver)
+                mlb = ms._stored_min(0, lp_solver=lp_solver)
             elif isinstance(ms, Star):
-                lb, _ = ms.estimate_ranges(); mlb = float(lb.reshape(-1)[0])
+                mlb = float(ms._stored_estimate()[0][0])
             else:  # Zono
-                lb, _ = ms.get_bounds(); mlb = float(np.asarray(lb).reshape(-1)[0])
+                mlb = float(ms._stored_bounds()[0][0])
             res[i] = float(mlb) if mlb is not None else None
         return res
 
     def verify(self, lb_chw, ub_chw, label, margin_mode="estimate",
-               lp_solver="default") -> dict:
+               lp_solver=None) -> dict:
         out = self.reach(np.asarray(lb_chw, float), np.asarray(ub_chw, float))
         m = self.margins(out, label, margin_mode=margin_mode, lp_solver=lp_solver)
         verified = all(v is not None and v > 0 for v in m.values())

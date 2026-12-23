@@ -179,15 +179,13 @@ def scenario_reach(
         raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
     n = config.n_samples
     x = _uniform(input_box)(n, _stream(config.seed, _SCENARIO_STREAM))
-    with _as_callable(model) as model_fn:
-        y = _batched_inference(model_fn, x, config.batch_size)
-        if config.check_oracle:
-            again = _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1)
+    model_fn = _as_callable(model)
+    y = _batched_inference(model_fn, x, config.batch_size)
     if not np.all(np.isfinite(y)):
         raise ValueError("the model returned NaN or infinite outputs, so no box contains them; "
                          "use scenario_verify, which counts NaN as a violation")
     if config.check_oracle:
-        head = y[:_ORACLE_CHECK_DRAWS]
+        head, again = y[:_ORACLE_CHECK_DRAWS], _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1)
         # rounding differs a little between batch sizes, which is harmless here
         if not np.allclose(again, head, rtol=1e-3, atol=1e-5 + 1e-3 * np.abs(head).max()):
             raise RuntimeError(_BATCH_DEPENDENT)
@@ -196,5 +194,5 @@ def scenario_reach(
     if k == n:
         raise ValueError(f"all {n} samples support the box, so there is nothing to certify; "
                          "increase n_samples or use method='clopper_pearson'")
-    return ProbabilisticBox(lb, ub, m=n, ell=n - k, epsilon=scenario_upper(k, n, config.beta),
-                            confidence=1.0 - config.beta)
+    return ProbabilisticBox._with_statement(Box(lb, ub), scenario_upper(k, n, config.beta),
+                                            1.0 - config.beta, n, n - k)

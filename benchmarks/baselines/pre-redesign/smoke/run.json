@@ -1,0 +1,237 @@
+{
+  "configs": {
+    "12edfd662980": {
+      "falsify_kwargs": {
+        "n_iters": 20000
+      },
+      "falsify_method": "random+square",
+      "n_rand": 5000,
+      "reach_methods": [
+        [
+          "approx",
+          {}
+        ],
+        [
+          "exact",
+          {}
+        ]
+      ]
+    },
+    "19c6a371ab7b": {
+      "falsify_kwargs": {
+        "n_restarts": 3,
+        "n_steps": 50
+      },
+      "falsify_method": "random+apgd",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "approx",
+          {}
+        ]
+      ]
+    },
+    "35917a758cba": {
+      "falsify_kwargs": {
+        "n_restarts": 1,
+        "n_steps": 30
+      },
+      "falsify_method": "random+apgd",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "approx",
+          {
+            "relax_factor": 1.0,
+            "relax_method": "area"
+          }
+        ]
+      ]
+    },
+    "3eb437b00039": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 500,
+      "reach_methods": [
+        [
+          "approx",
+          {}
+        ],
+        [
+          "exact",
+          {}
+        ]
+      ]
+    },
+    "50a74d501c32": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 500,
+      "reach_methods": [
+        [
+          "exact",
+          {}
+        ]
+      ]
+    },
+    "6285a867d781": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "exact",
+          {}
+        ]
+      ]
+    },
+    "69ecd78cb4a3": {
+      "falsify_kwargs": {
+        "n_restarts": 1,
+        "n_steps": 30
+      },
+      "falsify_method": "random+apgd",
+      "n_rand": 100,
+      "reach_methods": []
+    },
+    "7961a79de96a": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "approx",
+          {
+            "relax_factor": 0.9,
+            "relax_method": "area"
+          }
+        ],
+        [
+          "approx",
+          {}
+        ]
+      ]
+    },
+    "7f050e3d862c": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "approx",
+          {}
+        ]
+      ]
+    },
+    "8e06921c44a2": {
+      "falsify_kwargs": {
+        "n_iters": 20000
+      },
+      "falsify_method": "random+square",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "approx",
+          {}
+        ],
+        [
+          "exact",
+          {}
+        ]
+      ]
+    },
+    "c7b9db16e080": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 5000,
+      "reach_methods": [
+        [
+          "approx",
+          {}
+        ],
+        [
+          "exact",
+          {}
+        ]
+      ]
+    },
+    "f0f474448248": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "approx",
+          {}
+        ],
+        [
+          "exact",
+          {}
+        ]
+      ]
+    },
+    "f663168717a7": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 100,
+      "reach_methods": [
+        [
+          "approx",
+          {
+            "relax_factor": 0.8,
+            "relax_method": "area"
+          }
+        ],
+        [
+          "approx",
+          {}
+        ]
+      ]
+    },
+    "fe2717646d0f": {
+      "falsify_kwargs": {},
+      "falsify_method": "random+pgd",
+      "n_rand": 200,
+      "reach_methods": []
+    }
+  },
+  "sessions": [
+    {
+      "already_recorded": 0,
+      "concurrency": 8,
+      "dirty": "no",
+      "finished": "2026-12-02T21:17:20-06:00",
+      "instances": 27,
+      "machine": {
+        "cpus": 112,
+        "memory_gb": 503,
+        "platform": "Linux-6.8.0-137-generic-x86_64-with-glibc2.39"
+      },
+      "n2v_commit": "ebd5361523f4",
+      "note": "Converted from the records of the internal harness that preceded benchmarks/run.py: results and times are copied, and the witness of every sat was checked afterwards by benchmarks/witness.py.",
+      "results": {
+        "error": 0,
+        "sat": 9,
+        "timeout": 1,
+        "unknown": 6,
+        "unsat": 11
+      },
+      "started": "2026-12-02T21:15:10-06:00",
+      "stopped_early": false,
+      "timeout_cap": 120.0,
+      "timeout_scale": 1.0,
+      "tree_hash": "e3b0c44298fc1c14",
+      "versions": {
+        "highspy": "1.13.1",
+        "numpy": "2.3.3",
+        "onnx": "1.21.0",
+        "onnx2torch": "1.5.15",
+        "onnxruntime": "1.26.0",
+        "python": "3.12.11",
+        "scipy": "1.16.2",
+        "torch": "2.8.0"
+      },
+      "workers": 14
+    }
+  ]
+}

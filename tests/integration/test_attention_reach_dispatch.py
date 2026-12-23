@@ -16,7 +16,7 @@ import torch
 import torch.nn as nn
 
 from n2v.nn import NeuralNetwork
-from n2v.nn.reach import _const_set_like
+from n2v.reachability.layers.concat import point_set_like as _const_set_like
 from n2v.sets import Star, Zono, Box
 from n2v.utils.model_loader import load_onnx
 
@@ -62,7 +62,7 @@ def test_attention_general_reach_is_sound(tmp_path):
     o = out[0] if isinstance(out, list) else out
     assert o.dim == N  # pipeline completed end-to-end
 
-    rlb, rub = (np.asarray(t).reshape(-1) for t in o.estimate_ranges())
+    rlb, rub = (np.asarray(t).reshape(-1) for t in o.estimate_bounds())
 
     def fwd(xx):
         return gm(torch.tensor(xx.reshape(1, N).astype(np.float32))
@@ -110,7 +110,7 @@ def test_reshape_transpose_conv_stays_supported(tmp_path):
     out = NeuralNetwork(gm).reach(Star.from_bounds(x0 - eps, x0 + eps),
                                   method="approx")
     o = out[0] if isinstance(out, list) else out
-    rlb, rub = (np.asarray(t).reshape(-1) for t in o.estimate_ranges())
+    rlb, rub = (np.asarray(t).reshape(-1) for t in o.estimate_bounds())
 
     def fwd(xx):
         return gm(torch.tensor(xx.reshape(1, N).astype(np.float32))
@@ -134,7 +134,6 @@ def test_const_set_like_is_exact_constant(ctor):
     const = np.array([7.0, -3.0])
     cset = _const_set_like(template, const)
     assert cset.dim == const.size
-    lb, ub = (cset.estimate_ranges() if hasattr(cset, "estimate_ranges")
-              else cset.get_bounds())
+    lb, ub = cset.estimate_bounds()
     np.testing.assert_allclose(np.asarray(lb).reshape(-1), const, atol=1e-9)
     np.testing.assert_allclose(np.asarray(ub).reshape(-1), const, atol=1e-9)

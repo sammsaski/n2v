@@ -6,8 +6,8 @@ Complements the per-layer soundness suites with:
   * subgraph-reach soundness (target output contained, at scale),
   * higher-eps regimes (more crossing neurons => more relaxation),
   * degenerate graphs (eps=0, self-loops only, parallel edges, isolated targets),
-  * verifier soundness: NO false "verified" — a reachable point that violates a
-    spec must yield "unknown", never "verified".
+  * verifier soundness: NO false UNSAT — a reachable point that violates a
+    spec must yield UNKNOWN, never UNSAT.
 
 Everything is sound if the reach box contains every sampled forward output and
 the verifier never certifies a box that a reachable point escapes.
@@ -87,7 +87,7 @@ def _make_input(net, rng, n, f_in, eps):
 
 def _assert_reach_contains_samples(net, base, gs, eps, rng, k=80):
     out = net.reach(gs)[0]
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
     for _ in range(k):
         Xi = base + rng.uniform(-eps, eps, size=base.shape)
         Yi = net.evaluate(Xi)
@@ -132,7 +132,7 @@ def test_fuzz_subgraph_reach_soundness(family):
         targets = sorted(rng.choice(n, size=min(3, n), replace=False).tolist())
         results = net.reach_subgraph(gs, targets)
         for r in results:
-            tlb, tub = r.target_ranges()
+            tlb, tub = r.target_bounds()
             for _ in range(40):
                 Xi = base + rng.uniform(-eps, eps, size=base.shape)
                 Yi = net.evaluate(Xi)[r.target_node]
@@ -153,7 +153,7 @@ def test_high_eps_real_checkpoint_soundness(case, eps):
     X = model.X_test[0]
     gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.adjacency)
     out = net.reach(gs)[0]
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
     for _ in range(120):
         Y = net.evaluate(X + rng.uniform(-eps, eps, size=X.shape))
         assert np.all(Y >= lb - TOL) and np.all(Y <= ub + TOL)
@@ -167,10 +167,10 @@ def test_eps_zero_point_set():
     X = rng.normal(size=(4, 2))
     gs = GraphStar.from_bounds(X, X, adjacency=net.adjacency)   # zero width
     out = net.reach(gs)[0]
-    lb, ub = out.get_ranges()
-    assert out.nVar == 0
+    lb, ub = out.bounds()
+    assert out.num_generators == 0
     assert np.allclose(lb, ub, atol=1e-9)
-    assert np.allclose(out.center(), net.evaluate(X), atol=1e-9)
+    assert np.allclose(out.center, net.evaluate(X), atol=1e-9)
 
 
 def test_gine_self_loops_only_sound():
@@ -185,7 +185,7 @@ def test_gine_self_loops_only_sound():
     base = rng.normal(size=(n, 2))
     gs = GraphStar.from_bounds(base - 0.05, base + 0.05)
     out = net.reach(gs)[0]
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
     for _ in range(150):
         Y = net.evaluate(base + rng.uniform(-0.05, 0.05, size=base.shape))
         assert np.all(Y >= lb - TOL) and np.all(Y <= ub + TOL)
@@ -202,7 +202,7 @@ def test_gine_parallel_duplicate_edges_sound():
     base = rng.normal(size=(2, 2))
     gs = GraphStar.from_bounds(base - 0.03, base + 0.03)
     out = net.reach(gs)[0]
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
     for _ in range(150):
         Y = net.evaluate(base + rng.uniform(-0.03, 0.03, size=base.shape))
         assert np.all(Y >= lb - TOL) and np.all(Y <= ub + TOL)
@@ -212,10 +212,10 @@ def test_gine_parallel_duplicate_edges_sound():
 
 @pytest.mark.parametrize("family", ["gcn", "sage", "gine_hugine"])
 def test_verifier_no_false_verified(family):
-    """A reachable point that violates the spec must NOT be certified 'verified'.
+    """A reachable point that violates the spec must NOT be certified UNSAT.
 
     The network's own center output is reachable; a spec box that excludes it
-    must come back 'unknown' (sound), never 'verified' (which would be a false
+    must come back UNKNOWN (sound), never UNSAT (which would be a false
     safety certificate — the worst verifier bug).
     """
     rng = np.random.default_rng(7 + len(family))
@@ -232,12 +232,12 @@ def test_verifier_no_false_verified(family):
     spec_lb = Yc + 0.1
     spec_ub = Yc + 100.0
     verdict = verify_node_bounds([out], spec_lb, spec_ub)
-    assert verdict != "verified", (
+    assert verdict != "UNSAT", (
         f"{family}: verifier certified a box that a reachable point escapes")
 
-    # sanity: a box that contains the whole reach set IS verified
-    lb, ub = out.get_ranges()
-    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "verified"
+    # sanity: a box that contains the whole reach set IS proven (UNSAT)
+    lb, ub = out.bounds()
+    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "UNSAT"
 
 
 def test_verifier_no_false_verified_on_real_checkpoint():
@@ -250,6 +250,6 @@ def test_verifier_no_false_verified_on_real_checkpoint():
     gs = GraphStar.from_bounds(X - 1e-2, X + 1e-2, adjacency=model.adjacency)
     out = net.reach(gs)[0]
     Yc = net.evaluate(X)
-    assert verify_node_bounds([out], Yc + 0.05, Yc + 50.0) != "verified"
-    lb, ub = out.get_ranges()
-    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "verified"
+    assert verify_node_bounds([out], Yc + 0.05, Yc + 50.0) != "UNSAT"
+    lb, ub = out.bounds()
+    assert verify_node_bounds([out], lb - 0.5, ub + 0.5) == "UNSAT"

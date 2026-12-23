@@ -7,64 +7,64 @@ from n2v.sets.image_zono import ImageZono
 
 
 class TestZonoBiasAdd:
-    """Test bias addition for Zono sets in _handle_onnx_binary_op."""
+    """Test bias addition for Zono sets by the Add rule."""
 
     def test_positive_bias_shifts_center(self, simple_zono):
         """Adding a positive bias should shift the center without affecting generators."""
         bias = np.array([0.1, 0.2, 0.3])
         bias_reshaped = bias.reshape(-1, 1)
 
-        original_c = simple_zono.c.copy()
-        original_V = simple_zono.V.copy()
+        original_c = simple_zono.center.reshape(-1, 1).copy()
+        original_V = simple_zono.generators.copy()
 
-        new_c = simple_zono.c + bias_reshaped
-        result = Zono(new_c, simple_zono.V)
+        new_c = simple_zono.center.reshape(-1, 1) + bias_reshaped
+        result = Zono(new_c, simple_zono.generators)
 
-        np.testing.assert_array_almost_equal(result.c, original_c + bias_reshaped)
-        np.testing.assert_array_almost_equal(result.V, original_V)
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1), original_c + bias_reshaped)
+        np.testing.assert_array_almost_equal(result.generators, original_V)
 
     def test_negative_bias_shifts_center(self, simple_zono):
         """Adding a negative bias should shift the center in the negative direction."""
         bias = np.array([-0.5, -0.3, -0.1])
         bias_reshaped = bias.reshape(-1, 1)
 
-        original_c = simple_zono.c.copy()
-        original_V = simple_zono.V.copy()
+        original_c = simple_zono.center.reshape(-1, 1).copy()
+        original_V = simple_zono.generators.copy()
 
-        new_c = simple_zono.c + bias_reshaped
-        result = Zono(new_c, simple_zono.V)
+        new_c = simple_zono.center.reshape(-1, 1) + bias_reshaped
+        result = Zono(new_c, simple_zono.generators)
 
-        np.testing.assert_array_almost_equal(result.c, original_c + bias_reshaped)
-        np.testing.assert_array_almost_equal(result.V, original_V)
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1), original_c + bias_reshaped)
+        np.testing.assert_array_almost_equal(result.generators, original_V)
 
     def test_zero_bias_no_change(self, simple_zono):
         """Adding a zero bias should not change the zonotope."""
         bias = np.array([0.0, 0.0, 0.0])
         bias_reshaped = bias.reshape(-1, 1)
 
-        original_c = simple_zono.c.copy()
-        original_V = simple_zono.V.copy()
+        original_c = simple_zono.center.reshape(-1, 1).copy()
+        original_V = simple_zono.generators.copy()
 
-        new_c = simple_zono.c + bias_reshaped
-        result = Zono(new_c, simple_zono.V)
+        new_c = simple_zono.center.reshape(-1, 1) + bias_reshaped
+        result = Zono(new_c, simple_zono.generators)
 
-        np.testing.assert_array_almost_equal(result.c, original_c)
-        np.testing.assert_array_almost_equal(result.V, original_V)
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1), original_c)
+        np.testing.assert_array_almost_equal(result.generators, original_V)
 
     def test_generators_unchanged(self, simple_zono):
         """Generators must remain identical after bias addition."""
         bias = np.array([10.0, -5.0, 3.0])
         bias_reshaped = bias.reshape(-1, 1)
 
-        original_V = simple_zono.V.copy()
-        new_c = simple_zono.c + bias_reshaped
-        result = Zono(new_c, simple_zono.V)
+        original_V = simple_zono.generators.copy()
+        new_c = simple_zono.center.reshape(-1, 1) + bias_reshaped
+        result = Zono(new_c, simple_zono.generators)
 
-        np.testing.assert_array_equal(result.V, original_V)
+        np.testing.assert_array_equal(result.generators, original_V)
 
 
 class TestBoxBiasAdd:
-    """Test bias addition for Box sets in _handle_onnx_binary_op."""
+    """Test bias addition for Box sets by the Add rule."""
 
     def test_positive_bias_shifts_bounds(self, simple_box):
         """Adding a positive bias should shift both lb and ub."""
@@ -131,11 +131,11 @@ class TestImageZonoBiasAdd:
         else:
             bias_flat = bias_reshaped
 
-        original_V = simple_image_zono.V.copy()
-        new_c = simple_image_zono.c + bias_flat
-        result = ImageZono(new_c, simple_image_zono.V, h, w, c_ch)
+        original_V = simple_image_zono.generators.reshape(simple_image_zono.dim, -1).copy()
+        new_c = simple_image_zono.center.reshape(-1, 1) + bias_flat
+        result = ImageZono(new_c.reshape(h, w, c_ch), simple_image_zono.generators.reshape(simple_image_zono.dim, -1).reshape(h, w, c_ch, -1))
 
         # Center should be shifted by bias_flat
-        np.testing.assert_array_almost_equal(result.c - simple_image_zono.c, bias_flat)
+        np.testing.assert_array_almost_equal(result.center.reshape(-1, 1) - simple_image_zono.center.reshape(-1, 1), bias_flat)
         # Generators unchanged
-        np.testing.assert_array_equal(result.V, original_V)
+        np.testing.assert_array_equal(result.generators.reshape(result.dim, -1), original_V)
