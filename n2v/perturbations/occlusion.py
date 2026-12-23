@@ -45,6 +45,7 @@ class Occlusion:
         rows, columns = height - self.size[0], width - self.size[1]
         if positions is None:
             stride = positive_integer("stride", stride)
+            # The last row and column are always included, so that the patch also reaches the far edges.
             positions = [(r, c) for r in sorted({*range(0, rows, stride), rows})
                          for c in sorted({*range(0, columns, stride), columns})]
         self.positions = [(int(r), int(c)) for r, c in positions]
@@ -77,6 +78,7 @@ class Occlusion:
         return [self._star(position) for position in self.positions]
 
     def _star(self, position) -> ImageStar:
+        # Outside the patch both images agree, so only the pixels of the patch become variables.
         low, high = (self.apply(position, value).transpose(1, 2, 0) for value in self.values)
         return ImageStar.from_bounds(low, high)
 
@@ -106,6 +108,8 @@ class Occlusion:
             return PerturbationResult(verdict, reason, parameter, image, left, done, time.perf_counter() - started)
 
         for position in self.positions if samples else ():
+            # The outputs of a ReLU network tend to be worst at corners, so the colors are mixtures of the two
+            # ends.
             patches = [self.values[0], self.values[1]] + [rng.choice(self.values, size=shape) for _ in range(samples - 2)]
             images = np.stack([self.apply(position, patch) for patch in patches[:samples]])
             found = question.broken(images)

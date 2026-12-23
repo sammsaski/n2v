@@ -61,6 +61,7 @@ class Setting:
                 raise ValueError("normalize must be (mean, std) with finite means and positive deviations")
 
     def normalized(self, images: np.ndarray) -> np.ndarray:
+        """The images as the network takes them."""
         return (images - self.mean) / self.std
 
 
@@ -81,6 +82,7 @@ class Question:
             unsafe = []
             for other in range(outputs):
                 if other != label:
+                    # Class `other` wins where y[label] - y[other] <= 0. A tie counts as unsafe.
                     row = np.zeros((1, outputs))
                     row[0, label], row[0, other] = 1.0, -1.0
                     unsafe.append(HalfSpace(row, np.zeros((1, 1))))
@@ -120,6 +122,7 @@ class Question:
 
 
 def positive_integer(name: str, value, least: int = 1) -> int:
+    """The value as an int, or an error that names the argument."""
     if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < least:
         raise ValueError(f"{name} must be an integer of at least {least}, got {value!r}")
     return int(value)

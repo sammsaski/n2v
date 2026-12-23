@@ -29,6 +29,7 @@ def _located(image: np.ndarray, i: np.ndarray, j: np.ndarray):
 
 
 def _at(image: np.ndarray, i: np.ndarray, j: np.ndarray) -> np.ndarray:
+    """The pixels at (i, j) for every value of the parameter, as (S, channels, height, width)."""
     return image[:, i, j].transpose(1, 0, 2, 3)
 
 
@@ -66,10 +67,12 @@ class _Motion(PathPerturbation):
         return int(np.clip(np.ceil(5 * (high - low) * max(np.abs(dr).max(), np.abs(dc).max())), 16, 512))
 
     def _slopes(self, middle, half):
+        """Bounds of the derivative of every pixel: the chain rule for the image at a moving point."""
         r, c, dr, dc = self._points(middle)
         bend_r, bend_c = self._bend(middle, half)
         h, w = self.image.shape[1:]
         r, c = r + (h - 1) / 2, c + (w - 1) / 2
+        # How far the point can move from its place at the middle. The last term covers rounding.
         spread_r = (np.abs(dr) + bend_r * half) * half + 1e-9
         spread_c = (np.abs(dc) + bend_c * half) * half + 1e-9
         r0, r1, c0, c1 = r - spread_r, r + spread_r, c - spread_c, c + spread_c
@@ -93,6 +96,7 @@ class _Motion(PathPerturbation):
                         ranges[2 * k] = np.where(visited, np.minimum(ranges[2 * k], value), ranges[2 * k])
                         ranges[2 * k + 1] = np.where(visited, np.maximum(ranges[2 * k + 1], value), ranges[2 * k + 1])
 
+        # The derivative of a pixel is the sum over both axes of slope times speed, each within its range.
         least = most = 0.0
         for low, high, speed, bend in ((ranges[0], ranges[1], dr, bend_r), (ranges[2], ranges[3], dc, bend_c)):
             speeds = (speed - bend * half)[:, None], (speed + bend * half)[:, None]
@@ -251,6 +255,7 @@ class GaussianBlur(PathPerturbation):
         g, slope = self._weights(middle)
         total = g.sum(axis=1, keepdims=True)
         w = g / total
+        # Quotient rule for w = g / sum(g).
         dw = (slope - w * slope.sum(axis=1, keepdims=True)) / total
 
         # Ranges of the weights and of their derivatives for every width within `half` of the middle.
@@ -261,8 +266,11 @@ class GaussianBlur(PathPerturbation):
         between = (peak >= low[:, None]) & (peak <= high[:, None]) & (self._steps > 0)
         at_peak = np.where(self._steps > 0, math.exp(-1.5) * 3 * math.sqrt(3) / np.maximum(self._steps, 1), 0.0)
         top, bottom = np.where(between, np.maximum(top, at_peak), top), np.minimum(d0, d1)
+        # g grows with sigma. The least weight has its own g smallest and all others largest, and the largest
+        # weight the other way round.
         w0 = g0 / (g0 + g1.sum(axis=1, keepdims=True) - g1)
         w1 = g1 / (g1 + g0.sum(axis=1, keepdims=True) - g0)
+        # The same quotient rule in interval arithmetic: bounds of the numerator, over those of the sum.
         numbers = bottom - w1 * top.sum(axis=1, keepdims=True), top - w0 * bottom.sum(axis=1, keepdims=True)
         sums = g0.sum(axis=1, keepdims=True), g1.sum(axis=1, keepdims=True)
         dw0 = np.minimum(numbers[0] / sums[0], numbers[0] / sums[1])

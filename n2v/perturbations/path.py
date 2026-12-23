@@ -81,9 +81,13 @@ class PathPerturbation:
         return self._setting.image
 
     def _images(self, values: np.ndarray) -> np.ndarray:
+        """The perturbed images for S values, before clipping: (S, channels, height, width)."""
         raise NotImplementedError
 
     def _slopes(self, middle: np.ndarray, half: float) -> Tuple[np.ndarray, np.ndarray]:
+        """Bounds (least, most) of the derivative of every pixel by the parameter, for all values within `half` of
+        each middle.
+        """
         raise NotImplementedError
 
     def _intervals(self, low: float, high: float) -> int:
@@ -91,6 +95,7 @@ class PathPerturbation:
         return 24
 
     def _clipped(self, images: np.ndarray) -> np.ndarray:
+        """The images cut to the range of a pixel, if they can leave it at all."""
         clip = self._setting.clip
         return images if clip is None or not self._leaves_range else np.clip(images, *clip)
 
@@ -121,6 +126,12 @@ class PathPerturbation:
         return [self._star(low, high) for low, high in zip(cuts, cuts[1:])]
 
     def _star(self, low: float, high: float) -> ImageStar:
+        """The image star of one piece of the range.
+
+        Every pixel is written as slope * s + offset, with an error of its own. The error is proven: the pixel
+        is evaluated at the middles of many short intervals, and the bounds of its derivative cover the rest of
+        each interval.
+        """
         count = self._intervals(low, high)
         ends = np.linspace(low, high, count + 1)
         middle = (ends[:-1] + ends[1:]) / 2
@@ -138,6 +149,8 @@ class PathPerturbation:
         slopes.append(np.sum(s * value, axis=0) / max(np.sum(s ** 2), 1e-300) if count > 1 else slopes[0])
 
         slope = offset = error = None
+        # Per pixel, keep the line with the smaller error. Within an interval, the pixel minus the line moves by
+        # at most `miss` from its value at the middle.
         for a in slopes:
             rest = value - a * s
             miss = np.maximum(np.abs(least * length - a), np.abs(most * length - a)) * (half / length)
@@ -168,6 +181,7 @@ class PathPerturbation:
         return np.clip(value, *clip), least, most
 
     def _as_star(self, slope, offset, error, slack) -> ImageStar:
+        """The star of the normalized pixels slope * s + offset, each off by at most error + slack."""
         setting = self._setting
         # An error of the size of the rounding needs no variable of its own.
         small = error <= slack
@@ -235,6 +249,7 @@ class PathPerturbation:
         while waiting and done < max_pieces:
             low, high = waiting.pop(0)
             done += 1
+            # A sixth lies between the lengths after two and after three halvings.
             if not question.proves(self._star(low, high), programs=high - low < whole / 6):
                 middle = (low + high) / 2
                 if min(middle - low, high - middle) < self._narrowest:
