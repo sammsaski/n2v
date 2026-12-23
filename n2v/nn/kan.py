@@ -25,6 +25,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from n2v.utils.model_preprocessing import refuse_changed_forward
+
 
 class KANLinear(nn.Module):
     """One fully connected KAN layer.
@@ -131,9 +133,10 @@ def sequential_layers(model: nn.Module) -> List[nn.Module]:
     """The layers of a possibly nested ``nn.Sequential``, in order.
 
     Raises:
-        NotImplementedError: If a module overrides ``forward``: its layers alone
-            do not say what it computes.
+        NotImplementedError: If a module overrides ``forward`` or has a forward
+            hook: its layers alone do not say what it computes.
     """
+    refuse_changed_forward(model)
     if not str(getattr(model.forward, "__module__", "")).startswith(("torch.", "n2v.")):
         raise NotImplementedError(
             f"{type(model).__name__} defines its own forward(), so its layers alone "

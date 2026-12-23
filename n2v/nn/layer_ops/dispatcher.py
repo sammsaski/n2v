@@ -21,6 +21,7 @@ from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
 from n2v.sets.base import is_probabilistic
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.utils.model_preprocessing import refuse_changed_forward
 
 # The reach methods that the entry answers.
 _METHODS = ('exact', 'approx')
@@ -91,25 +92,7 @@ def _check_layer(layer) -> None:
     word = layer_word(layer)
     if word is None and not isinstance(layer, nn.Sequential):
         return
-    cls = type(layer)
-    forwards = [k for k in cls.__mro__ if k is not nn.Module and 'forward' in vars(k)]
-    if len(forwards) > 1:
-        stock = forwards[-1].forward
-        base = next(k for k in cls.__mro__ if getattr(k, 'forward', None) is stock)
-        raise UnsupportedError(
-            f"{cls.__name__} is a subclass of {base.__name__} that defines its own forward; "
-            f"the rule of {base.__name__} models the forward of {base.__name__} only")
-    if 'forward' in vars(layer):
-        raise UnsupportedError(
-            f"this {cls.__name__} carries a forward of its own on the instance; "
-            f"the rule of {cls.__name__} models the forward of the class only")
-    if nn.modules.module._global_forward_hooks or nn.modules.module._global_forward_pre_hooks:
-        raise UnsupportedError(
-            "torch's global forward hooks are set; they change the function of every layer, "
-            "which no rule models")
-    if layer._forward_pre_hooks or layer._forward_hooks:
-        raise UnsupportedError(
-            f"{type(layer).__name__} has a forward hook; the rule models the layer without it")
+    refuse_changed_forward(layer)
     if word in _TRAINING_WORDS and layer.training:
         raise UnsupportedError(
             f"{type(layer).__name__} is in training mode, where it computes another function than "

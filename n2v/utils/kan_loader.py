@@ -68,8 +68,8 @@ def save_kan(model: nn.Module, path: Union[str, Path]) -> None:
     knots) and ``base`` (empty without base branch), and the spline orders in
     ``order``. NNV loads it with ``load_KAN_from_mat``.
     """
-    from n2v.nn.kan import KANLinear
-    layers = list(model) if isinstance(model, nn.Sequential) else [model]
+    from n2v.nn.kan import KANLinear, sequential_layers
+    layers = sequential_layers(model)
     if not all(isinstance(m, KANLinear) for m in layers):
         raise TypeError("save_kan writes networks made of KANLinear layers only")
     if Path(path).suffix == ".mat":
