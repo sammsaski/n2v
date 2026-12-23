@@ -570,6 +570,31 @@ def _falsify_impl(
     return 2, None
 
 
+def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property: Property, *,
+             box: str = 'as_written', assertions: Optional[dict] = None
+             ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """The candidate `x` as a counterexample `(x, y)`, both flat, when
+    `check_witness` accepts it on the model run alone, at batch size 1 and in
+    the model's own number type. None otherwise. `lb`, `ub`, `property`,
+    `box` and `assertions` are those of `falsify`.
+
+    Raises:
+        UnsupportedError: A model of another type than float64, float32 and
+            float16.
+    """
+    dtype, np_type = _model_types(model)
+    device = _detect_model_device(model)
+    model.eval()
+
+    def forward(fed):
+        with torch.no_grad():
+            out = model(torch.as_tensor(fed, dtype=dtype, device=device).reshape(1, *lb.shape))
+        return out.detach().cpu().numpy()
+
+    return check_witness(forward, x, lb, ub, unsafe_groups(property),
+                         assertions=assertions, input_type=np_type, box=box)
+
+
 def falsify(
     model: torch.nn.Module,
     lb: np.ndarray,
@@ -679,16 +704,7 @@ def falsify(
                                 seed=seed, box=box, **kwargs)
     if cex is None:
         return result, cex
-    dtype, np_type = _model_types(model)
-    device = _detect_model_device(model)
-
-    def forward(fed):
-        with torch.no_grad():
-            out = model(torch.as_tensor(fed, dtype=dtype, device=device).reshape(1, *lb.shape))
-        return out.detach().cpu().numpy()
-
-    checked = check_witness(forward, cex[0], lb, ub, unsafe_groups(property),
-                            assertions=assertions, input_type=np_type, box=box)
+    checked = replayed(model, cex[0], lb, ub, property, box=box, assertions=assertions)
     if checked is None:
         return 2, None
     return result, (checked[0].reshape(np.asarray(cex[0]).shape), checked[1])

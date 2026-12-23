@@ -1,6 +1,7 @@
 """API unit tests of the top-level functions: one test each for n2v.verify,
-n2v.falsify and n2v.check_support, and one for the image set that n2v.verify
-builds for a convolutional network.
+n2v.falsify and n2v.check_support, one for the image set that n2v.verify
+builds for a convolutional network, and the counterexamples that the exact
+stage of n2v.verify takes from its sets.
 
 The network of the first two is y = relu(x0) + relu(x1), so that on a box of
 nonnegative inputs y = x0 + x1 and every answer is known by hand.
@@ -111,9 +112,152 @@ def test_verify_builds_an_image_star_for_a_convolutional_network():
     proved = n2v.verify(handle, Spec.from_box(lb, ub, _at_least(-3.5)), methods="exact")
     assert proved.verdict == "UNSAT", str(proved)
     assert [stage.outcome for stage in proved.stages] == ["UNSAT"]
-    # y reaches -4, and a reach stage alone never answers SAT.
+    # y reaches -4.
     reached = n2v.verify(handle, Spec.from_box(lb, ub, _at_least(-4.5)), methods="exact")
-    assert reached.verdict == "UNKNOWN", str(reached)
+    assert reached.verdict == "SAT", str(reached)
+    _assert_replayed(net, (2, 2, 2), reached, lb, ub, lambda y: y[0] >= -4.5)
+
+
+def _assert_replayed(net, shape, result, lb, ub, unsafe):
+    """The counterexample lies in the box, its output is the one that the
+    network computes for it alone, and that output is unsafe."""
+    x, y = result.counterexample.x, result.counterexample.y
+    assert np.all((x >= lb) & (x <= ub)), x
+    with torch.no_grad():
+        dtype = next(net.parameters()).dtype
+        replayed = net(torch.as_tensor(x, dtype=dtype).reshape(1, *shape)).numpy().reshape(-1)
+    assert np.array_equal(y, replayed), (y, replayed)
+    assert unsafe(y), y
+
+
+def test_exact_stage_finds_a_counterexample_that_the_search_missed():
+    """y = x0 + x1 >= 1.99999 holds on [0, 1]^2 only next to the corner
+    (1, 1), which 50 uniform samples miss. The first region is safe, so the
+    counterexample is one of the second. Catches a stage that keeps the point
+    of its set to itself, and a wrong region index."""
+    net = _sum_of_relus()
+    spec = Spec((InputRegion([0.0, 0.0], [0.5, 0.5], _at_least(1.5)),
+                 InputRegion([0.0, 0.0], [1.0, 1.0], _at_least(1.99999))))
+    result = n2v.verify(net, spec, methods=(n2v.FalsifyConfig(method="random", n_samples=50), "exact"))
+    assert [stage.outcome for stage in result.stages] == ["UNKNOWN", "SAT"], str(result)
+    assert result.verdict == "SAT" and result.counterexample.region == 1
+    _assert_replayed(net, (2,), result, 0.0, 1.0, lambda y: y[0] >= 1.99999)
+
+
+def test_exact_stage_reads_an_image_in_the_order_of_the_network():
+    """y is the sum over the 2 x 3 pixels of w (channel 0 - channel 1) with
+    signs w that no exchange of the axes keeps, on the box [0, 1]^12. Its
+    maximum 6 is reached at one corner only and every other corner gives at
+    most 5. Catches the entries of the image set, which are ordered (height,
+    width, channel), handed to the network as (channel, height, width)."""
+    net = nn.Sequential(nn.Conv2d(2, 1, 1, bias=False), nn.Flatten(), nn.Linear(6, 1)).double()
+    with torch.no_grad():
+        net[0].weight.copy_(torch.tensor([1.0, -1.0]).reshape(1, 2, 1, 1))
+        net[2].weight.copy_(torch.tensor([[1.0, -1.0, -1.0, -1.0, 1.0, 1.0]]))
+        net[2].bias.zero_()
+    handle = n2v.NeuralNetwork(net.eval(), input_size=(2, 2, 3))
+    lb, ub = np.zeros(12), np.ones(12)
+    result = n2v.verify(handle, Spec.from_box(lb, ub, _at_least(5.5)), methods="exact")
+    assert result.verdict == "SAT", str(result)
+    _assert_replayed(net, (2, 2, 3), result, lb, ub, lambda y: y[0] >= 5.5)
+
+
+def test_exact_stage_keeps_an_input_that_is_fixed():
+    """x0 is fixed at 0.25, so the set has one variable, that of x1. Unsafe is
+    y = x0 + x1 >= 1.2. Catches the variable of x1 read as the one of x0."""
+    net, lb, ub = _sum_of_relus(), np.array([0.25, 0.0]), np.array([0.25, 1.0])
+    result = n2v.verify(net, Spec.from_box(lb, ub, _at_least(1.2)), methods="exact")
+    assert result.verdict == "SAT", str(result)
+    _assert_replayed(net, (2,), result, lb, ub, lambda y: y[0] >= 1.2)
+
+
+def test_exact_stage_reads_the_input_from_a_set_with_added_variables():
+    """The tiny network of the documentation on [-1, 1]^2. Output 1 reaches
+    2.5, at the corner (1, -1) only, and is at least 2 in one piece of the
+    network. The exact set of that piece has three variables: a neuron whose
+    range ends within the solver tolerance of 0 is not split but given a thin
+    band, with a variable behind those of the input. Catches a set passed
+    over because its variables are not as many as those of the input, and
+    the input read from other variables than the first ones."""
+    net = nn.Sequential(nn.Linear(2, 3, bias=False), nn.ReLU(), nn.Linear(3, 2, bias=False))
+    with torch.no_grad():
+        net[0].weight.copy_(torch.tensor([[1.0, 0.5], [-0.5, 1.0], [1.0, -1.0]]))
+        net[2].weight.copy_(torch.tensor([[1.0, -1.0, 1.0], [1.0, 1.0, -1.0]]))
+    lb, ub = np.array([-1.0, -1.0]), np.array([1.0, 1.0])
+    unsafe = HalfSpace(np.array([[-1.0, 0.0]]), np.array([[-2.0]]))
+    meeting = [s for s in n2v.reach(net.eval(), Star.from_bounds(lb, ub), "exact") if s.bounds()[1][0] >= 2.0]
+    assert [s.num_generators for s in meeting] == [3]       # the case this test is about
+    result = n2v.verify(net, Spec.from_box(lb, ub, unsafe), methods="exact")
+    assert result.verdict == "SAT", str(result)
+    _assert_replayed(net, (2,), result, lb, ub, lambda y: y[0] >= 2.0)
+
+
+def test_exact_stage_meets_every_group_of_the_property():
+    """Unsafe is (y >= 1.9 or y <= -1) and y <= 1.95, which on [0, 1]^2 is the
+    band 1.9 <= x0 + x1 <= 1.95. Catches a point taken for one group alone:
+    the farthest one for y >= 1.9 has y = 2, and for y <= 1.95 it has y = 0."""
+    net = _sum_of_relus()
+    at_most = lambda bound: HalfSpace(np.array([[1.0]]), np.array([[float(bound)]]))  # noqa: E731
+    groups = [{"Hg": [_at_least(1.9), at_most(-1.0)]}, {"Hg": at_most(1.95)}]
+    result = n2v.verify(net, Spec.from_box([0.0, 0.0], [1.0, 1.0], groups), methods="exact")
+    assert result.verdict == "SAT", str(result)
+    _assert_replayed(net, (2,), result, 0.0, 1.0, lambda y: 1.9 <= y[0] <= 1.95)
+
+
+def test_exact_stage_answers_sat_only_for_an_input_of_the_box():
+    """A float32 network with x0 fixed at 0.1, which is no float32 number. The
+    exact set meets y >= 1, but no input that the network can be fed lies in
+    the box as written: UNKNOWN. With the box rounded to float32 there is one:
+    SAT. Catches a point accepted from the set without the check on the
+    network, and a check against the widened box of the proof."""
+    net, lb, ub = _sum_of_relus().float(), np.array([0.1, 0.0]), np.array([0.1, 1.0])
+    spec = Spec.from_box(lb, ub, _at_least(1.0))
+    as_written = n2v.verify(net, spec, methods="exact")
+    assert as_written.verdict == "UNKNOWN" and as_written.counterexample is None, str(as_written)
+    rounded = n2v.verify(net, spec, methods="exact", counterexample_box="input_type")
+    assert rounded.verdict == "SAT", str(rounded)
+    _assert_replayed(net, (2,), rounded, lb, ub, lambda y: y[0] >= 1.0)
+
+
+@pytest.mark.parametrize("method", ["approx", n2v.ReachConfig(method="exact", layer_methods={"ReLU_2": "approx"})],
+                         ids=["approx", "one-approximate-layer"])
+def test_a_stage_that_is_not_exact_never_answers_sat(method):
+    """The network reaches y = 2 >= 1.9 on [0, 1]^2. No neuron changes its
+    sign there, so the approximate rule adds no variable and the farthest
+    point of the set is a true counterexample. The stage still answers only
+    UNSAT or UNKNOWN: SAT comes from the search and from exact runs. Catches
+    points taken from the sets of any run."""
+    result = n2v.verify(_sum_of_relus(), Spec.from_box([0.0, 0.0], [1.0, 1.0], _at_least(1.9)), methods=method)
+    assert result.verdict == "UNKNOWN", str(result)
+
+
+def test_the_approx_stage_of_an_affine_network_stays_unknown():
+    """Every rule of the affine network y = x0 + x1 is exact, also in the
+    stage 'approx'. The answers of a stage go by its name, so this one says
+    UNKNOWN where 'exact' says SAT. Catches a stage that goes by its rules."""
+    net = nn.Sequential(nn.Linear(2, 1)).double().eval()
+    with torch.no_grad():
+        net[0].weight.fill_(1.0)
+        net[0].bias.zero_()
+    spec = Spec.from_box([0.0, 0.0], [1.0, 1.0], _at_least(1.5))
+    assert n2v.verify(net, spec, methods="approx").verdict == "UNKNOWN"
+    assert n2v.verify(net, spec, methods="exact").verdict == "SAT"
+
+
+def test_exact_stage_without_a_way_to_run_the_network_stays_unknown(tmp_path):
+    """The ONNX file declares the input (2,), without a batch axis. The sets
+    are computed, but the network cannot be run on one input as the search
+    runs it. The stage says UNKNOWN, as a set alone is no counterexample.
+    Catches the refusal of the run reported as a refusal of the exact stage."""
+    nodes = [helper.make_node("Gemm", ["X2", "W", "B"], ["Y"]), ]
+    nodes.insert(0, helper.make_node("Unsqueeze", ["X", "axes"], ["X2"]))
+    inits = {"W": np.ones((2, 1), dtype=np.float32), "B": np.zeros(1, dtype=np.float32),
+             "axes": np.array([0], dtype=np.int64)}
+    path = save_onnx(tmp_path, nodes, (2,), (1, 1), inits, name="flat")
+    spec = Spec.from_box([0.0, 0.0], [1.0, 1.0], _at_least(1.5))
+    result = n2v.verify(path, spec, methods="exact")
+    assert result.verdict == "UNKNOWN", str(result)
+    assert [stage.outcome for stage in result.stages] == ["UNKNOWN"], str(result)
 
 
 def test_falsify_returns_a_counterexample_or_unknown():

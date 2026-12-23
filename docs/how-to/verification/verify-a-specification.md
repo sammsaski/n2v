@@ -47,9 +47,9 @@ The verdict is `UNSAT`. No input of the box has an unsafe output, so the specifi
 
 - `'falsify'` searches the input region for a counterexample. It answers `SAT`, with the input it found, or `UNKNOWN`. A search cannot prove a specification, so it never answers `UNSAT`.
 - `'approx'` computes reachable sets with the approximate method and checks whether they miss the unsafe region. The approximate sets hold every output of the region, so a miss proves the specification, and the stage answers `UNSAT`. A set that meets the unsafe region proves nothing, and the stage answers `UNKNOWN`.
-- `'exact'` does the same with the exact method. It also answers `UNSAT` or `UNKNOWN`, never `SAT`.
+- `'exact'` does the same with the exact method. Where its sets meet the unsafe region, it takes an input from them and runs the model on it. If the output is unsafe, the stage answers `SAT` with that input.
 
-So a `SAT` always comes with a concrete input found by the search, and an `UNSAT` always comes from a stage that computed sets. When no stage decides, the verdict is `UNKNOWN`. [From sets to a verdict](../../overview/from-sets-to-a-verdict.md) explains the check of a set against the unsafe region.
+So a `SAT` always comes with a concrete input that the model confirmed, and an `UNSAT` always comes from a stage that computed sets. When no stage decides, the verdict is `UNKNOWN`. [From sets to a verdict](../../overview/from-sets-to-a-verdict.md) explains the check of a set against the unsafe region.
 
 ## Read the result
 
