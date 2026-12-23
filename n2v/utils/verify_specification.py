@@ -313,6 +313,8 @@ def verify_specification(
       * :class:`ProbabilisticSet` — uses ``config`` to run one of the
         sampling-based certify methods. Whitens the spec via the set's
         ``affine_transform`` (when present) before disjointness checks.
+        The set of an input box that is a single point is a box. It is
+        checked like a sound box, and ``config`` is not used.
       * ``list[Star]`` / ``list[Box]`` (or anything with ``.to_star()`` /
         Box-shaped ``.lb``/``.ub``) — uses interval arithmetic + LP-based
         disjointness, returns a deterministic verdict.
@@ -466,6 +468,9 @@ def _verify_specification_probabilistic(
     (``'amls'``, ``'is_tilted'``), ``epsilon_total`` is ``None`` — only
     the conformal-layer ``epsilon`` from the set itself applies, and
     the verification is detection-style (UNKNOWN on any detection).
+
+    A set whose score has ``bounds`` (:class:`PointScore`) is a box. The
+    check for sound boxes decides it without samples, so ``epsilon_2`` is 0.
     """
     import time
 
@@ -501,7 +506,8 @@ def _verify_specification_probabilistic(
     # Extract the underlying FlowODE from the score function. All
     # flow-based score functions used by ``flow_reach`` (FlowScore,
     # _WhiteningFlowScore) expose ``.flow_model``.
-    if not hasattr(prob_set.score_fn, 'flow_model'):
+    is_box = hasattr(prob_set.score_fn, 'bounds')
+    if not is_box and not hasattr(prob_set.score_fn, 'flow_model'):
         raise TypeError(
             "verify_specification's probabilistic dispatch requires a "
             "flow-based score function (with .flow_model attribute); "
@@ -509,13 +515,22 @@ def _verify_specification_probabilistic(
             "score functions (HyperrectScore, etc.) only support the "
             "set's own .contains() / .estimate_volume()."
         )
-    flow_ode = prob_set.score_fn.flow_model
+    flow_ode = None if is_box else prob_set.score_fn.flow_model
 
     method = config.method
     q = prob_set.threshold
     tests = 1     # the tests whose bounds must hold together for an UNSAT
 
-    if method == 'scenario':
+    if is_box:
+        unsat = _unsafe_set_is_missed(spec_groups, [Box(*prob_set.score_fn.bounds(q))])
+        eps_2 = 0.0
+        tests = 0
+        n_used = 0
+        amls_levels = None
+        amls_eps2_upper = None
+        amls_detected = None
+
+    elif method == 'scenario':
         result = certify_spec_disjoint(
             flow_ode=flow_ode, threshold_q=q, spec_groups=spec_groups,
             n_samples=config.n_samples, beta_2=config.beta,

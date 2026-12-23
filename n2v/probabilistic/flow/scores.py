@@ -45,6 +45,35 @@ class HyperrectScore(NonconformityScore):
         return (2 * q * self.scales).prod().item()
 
 
+class PointScore(NonconformityScore):
+    """The largest distance of a coordinate from ``center``, the output at one input.
+
+    It is the score of ``flow_reach`` for an input box that is a single point. Its
+    sublevel sets are boxes, and ``bounds`` gives them to the specification check.
+    """
+
+    def __init__(self, center: Tensor):
+        self.center = center
+
+    def __call__(self, y: Tensor) -> Tensor:
+        return (y - self.center.to(y.device)).abs().max(dim=1).values
+
+    def bounds(self, q: float) -> tuple[np.ndarray, np.ndarray]:
+        """Lower and upper bounds, in float64, of {y : score(y) <= q}.
+
+        The score rounds the difference to the nearest number of its type, so a point
+        that it accepts can lie a little outside center +- q. Rounding keeps the order:
+        what rounds to at most q is below the number after q.
+        """
+        center = np.asarray(self.center.detach().cpu())
+        radius = np.float64(np.nextafter(center.dtype.type(q), center.dtype.type(np.inf)))
+        center = center.astype(np.float64)
+        return np.nextafter(center - radius, -np.inf), np.nextafter(center + radius, np.inf)
+
+    def sublevel_set_volume(self, q: float) -> float:
+        return float((2.0 * q) ** self.center.numel())
+
+
 class EllipsoidScore(NonconformityScore):
     """Mahalanobis score: sqrt((y-c)^T Sigma^{-1} (y-c)).
 
