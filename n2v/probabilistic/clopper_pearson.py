@@ -143,7 +143,8 @@ class ViolationCertificate:
         tau: Tolerated violation rate.
         violation_bound: ``CP+(k, N, beta)``; the violation probability is at
             most this value with confidence ``1 - beta``.
-        counterexample: A violating input, when the inputs are known.
+        counterexample: A violating input as the model received it, or None. After rounding
+            it can lie outside the box by half the distance between two numbers of its type.
     """
     n_violations: int
     n_samples: int

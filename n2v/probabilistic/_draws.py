@@ -1,12 +1,15 @@
-"""Uniform draws from a box, as numbers of the type the model computes in.
+"""Uniform draws from a box, rounded to the type the model computes in.
 
-A model sees a draw only after it is rounded to its number type. On a side of the
-box that holds few numbers of that type, the rounded draws bunch up on a few
-points or leave the box, and a certificate would describe another input region.
-Such a box is refused, and every draw is kept inside the box.
+The rounding is what the model itself does to a uniform input, so a certificate
+holds for the model as it runs. A draw can therefore lie outside the box by half
+the distance between two numbers of that type. It is not moved back: on one side
+this is rare, but it adds up over many inputs, and violations would be missed.
+
+On a side that holds few numbers of the type, the rounded draws bunch up on a few
+points, and a certificate would say little about the box. Such a box is refused.
 """
 
-from typing import Callable, Optional, Tuple, Union
+from typing import Callable, Optional, Union
 
 import numpy as np
 import torch
@@ -44,22 +47,18 @@ def draw_type(model: Union[Callable, nn.Module], dtype=None) -> np.dtype:
     return own
 
 
-def inner_bounds(box: Box, dtype) -> Tuple[np.ndarray, np.ndarray]:
-    """The smallest and the largest number of type ``dtype`` in each side of the box.
-
-    A side that is a single point gives the number nearest to it.
+def check_width(box: Box, dtype) -> None:
+    """Refuses a box with a side that is too narrow for draws of type ``dtype``.
 
     Raises:
-        ValueError: A side that is not a point holds fewer than
+        ValueError: A side that is not a single point holds fewer than
             ``MIN_NUMBERS_PER_SIDE`` numbers of the type.
     """
     lb, ub = (np.asarray(b, dtype=np.float64).reshape(-1) for b in (box.lb, box.ub))
     dtype = np.dtype(dtype)
-    low, high = lb.astype(dtype), ub.astype(dtype)
-    wide = ub > lb
     # the numbers are spaced widest at the end of the side farther from zero
-    spacing = np.spacing(np.maximum(np.abs(low), np.abs(high))).astype(np.float64)
-    narrow = wide & ~(ub - lb >= MIN_NUMBERS_PER_SIDE * spacing)
+    spacing = np.spacing(np.maximum(np.abs(lb), np.abs(ub)).astype(dtype)).astype(np.float64)
+    narrow = (ub > lb) & ~(ub - lb >= MIN_NUMBERS_PER_SIDE * spacing)
     if np.any(narrow):
         i = int(np.argmax(narrow))
         more = f" ({np.count_nonzero(narrow)} sides are too narrow)" if np.count_nonzero(narrow) > 1 else ""
@@ -70,18 +69,14 @@ def inner_bounds(box: Box, dtype) -> Tuple[np.ndarray, np.ndarray]:
             f"side {i} of the box, [{float(lb[i])!r}, {float(ub[i])!r}], is too narrow for {dtype} draws: it holds about "
             f"{(ub[i] - lb[i]) / spacing[i]:.0f} numbers of that type, and a certificate needs at least "
             f"{MIN_NUMBERS_PER_SIDE}, or draws would not be spread evenly over the box{more}. {way_out}")
-    low = np.where(wide & (low.astype(np.float64) < lb), np.nextafter(low, dtype.type(np.inf)), low)
-    high = np.where(wide & (high.astype(np.float64) > ub), np.nextafter(high, dtype.type(-np.inf)), high)
-    return low, high
 
 
 def draw_uniform(box: Box, n: int, rng, dtype) -> np.ndarray:
-    """``n`` uniform draws from the box as an ``(n, dim)`` array of type ``dtype``.
+    """``n`` uniform draws from the box, rounded to ``dtype``, as an ``(n, dim)`` array.
 
     Args:
         rng: A NumPy generator, or ``numpy.random`` for the global state.
     """
-    low, high = inner_bounds(box, dtype)
+    check_width(box, dtype)
     lb, ub = box.lb.reshape(-1), box.ub.reshape(-1)
-    x = rng.uniform(lb, ub, size=(n, lb.size)).astype(low.dtype)
-    return np.clip(x, low, high, out=x)
+    return rng.uniform(lb, ub, size=(n, lb.size)).astype(dtype)

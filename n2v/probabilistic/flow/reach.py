@@ -31,7 +31,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from n2v.probabilistic._draws import inner_bounds
+from n2v.probabilistic._draws import check_width
 from n2v.probabilistic.flow.calibrate import calibrate
 from n2v.probabilistic.flow.sampling import sample_box
 from n2v.probabilistic.flow.scores import FlowScore
@@ -281,14 +281,15 @@ def flow_reach(
     # Sample input box. Seed structure matches _calibrate_flow_for_spec
     # exactly for parity. ``Box`` stores ``lb``/``ub`` as column vectors
     # ``(dim, 1)``; flatten to ``(dim,)`` for ``sample_box``.
-    lb_arr, ub_arr = inner_bounds(input_box, np.float32)
-    lb_t = torch.as_tensor(lb_arr, dtype=torch.float32)
-    ub_t = torch.as_tensor(ub_arr, dtype=torch.float32)
-    x_tr = sample_box(lb_t, ub_t, n_samples=config.n_train, seed=flow_seed)
+    # The draws are computed in float64 and only then rounded for the model.
+    check_width(input_box, np.float32)
+    lb_t = torch.as_tensor(np.asarray(input_box.lb, dtype=np.float64).reshape(-1))
+    ub_t = torch.as_tensor(np.asarray(input_box.ub, dtype=np.float64).reshape(-1))
+    x_tr = sample_box(lb_t, ub_t, n_samples=config.n_train, seed=flow_seed).float()
     x_ca = sample_box(lb_t, ub_t, n_samples=config.m,
-                      seed=cal_seed + 1_000_000)
+                      seed=cal_seed + 1_000_000).float()
     x_te = sample_box(lb_t, ub_t, n_samples=2_000,
-                      seed=cal_seed + 2_000_000)
+                      seed=cal_seed + 2_000_000).float()
 
     y_tr = _forward_for_pipeline(model, x_tr)
     y_ca = _forward_for_pipeline(model, x_ca)
