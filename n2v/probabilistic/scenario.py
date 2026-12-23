@@ -68,7 +68,8 @@ def _solve(k: int, n: int, beta: float) -> float:
                 - log_binom - (n - k) * np.log1p(-eps))
 
     lo, hi = max(k, 1e-6) / n, 1.0 - 1e-15          # the root lies above the observed rate
-    return float(brentq(g, lo, hi, xtol=1e-15, rtol=1e-13)) if g(hi) > 0 else 1.0
+    eps = float(brentq(g, lo, hi, xtol=1e-15, rtol=1e-13)) if g(hi) > 0 else 1.0
+    return min(1.0, eps * (1.0 + 1e-12))             # rounded up, past the error of the solver
 
 
 def scenario_upper(k, n: int, beta: float):
@@ -178,7 +179,7 @@ def scenario_reach(
     if not isinstance(input_box, Box):
         raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
     n = config.n_samples
-    x = _uniform(input_box)(n, _stream(config.seed, _SCENARIO_STREAM))
+    x = _uniform(input_box, model, config.dtype)(n, _stream(config.seed, _SCENARIO_STREAM))
     model_fn = _as_callable(model)
     y = _batched_inference(model_fn, x, config.batch_size)
     if not np.all(np.isfinite(y)):

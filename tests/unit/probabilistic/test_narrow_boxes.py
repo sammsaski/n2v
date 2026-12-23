@@ -12,7 +12,7 @@ import torch.nn as nn
 
 import n2v
 from n2v.probabilistic import (ClopperPearsonConfig, clopper_pearson_reach, clopper_pearson_verify,
-                               conformal_reach)
+                               conformal_reach, scenario_reach)
 from n2v.probabilistic._draws import MIN_NUMBERS_PER_SIDE, draw_uniform, inner_bounds
 from n2v.probabilistic.flow.reach import flow_reach
 from n2v.sets import Box, HalfSpace
@@ -24,6 +24,7 @@ NARROW = [(0.1, 0.1 + 1e-9, 0.1 + 0.999e-9, 0.999),
 METHODS = {
     'verify': lambda model, box, **kw: clopper_pearson_verify(model, box, _below(0.0), **kw),
     'reach': clopper_pearson_reach,
+    'scenario': scenario_reach,
     'conformal': lambda model, box, **kw: conformal_reach(model, box, m=200, epsilon=0.05, **kw),
 }
 
@@ -90,7 +91,7 @@ class TestMethods:
                                       n_samples=100_000, seed=0, dtype='float64')
         assert cert.violation_bound >= rate and cert.empirical_rate == pytest.approx(rate, abs=0.005)
 
-    @pytest.mark.parametrize('method', ['reach', 'conformal'])
+    @pytest.mark.parametrize('method', ['reach', 'scenario', 'conformal'])
     def test_float64_set_holds_the_share_it_claims(self, method):
         lb, ub = NARROW[0][:2]
         pbox = METHODS[method](_identity, _box(lb, ub), seed=0, dtype='float64')
@@ -136,6 +137,6 @@ class TestMethods:
         assert cert.counterexample.dtype == np.float32
 
     def test_n2v_reach_refuses_them(self):
-        for method in ('conformal', 'clopper_pearson'):
+        for method in ('conformal', 'clopper_pearson', 'scenario'):
             with pytest.raises(ValueError, match='float32'):
                 n2v.reach(nn.Identity().eval(), _box(0.1, 0.1 + 1e-9), method=method)

@@ -1,4 +1,7 @@
 """Scenario-approach (wait-and-judge) bounds, certificates and reach sets."""
+import math
+from fractions import Fraction
+
 import numpy as np
 import pytest
 import torch.nn as nn
@@ -40,7 +43,16 @@ class TestUpperBound:
             assert np.all(scenario_upper(k, n, 1e-6) >= clopper_pearson_upper(k, n, 1e-6) - 1e-12)
 
     def test_monotone_in_k(self):
-        assert np.all(np.diff(scenario_upper(np.arange(500), 500, 1e-6)) > 0)
+        bound = scenario_upper(np.arange(500), 500, 1e-6)
+        assert np.all(np.diff(bound) >= 0) and np.all(np.diff(bound[bound < 1]) > 0)
+
+    @pytest.mark.parametrize("n", [2, 10, 40])
+    @pytest.mark.parametrize("beta", [0.3, 1e-6, 1e-12])
+    def test_never_below_the_root_in_exact_arithmetic(self, n, beta):
+        for k in range(n):
+            t = 1 - Fraction(scenario_upper(k, n, beta))
+            left = Fraction(beta) / n * sum(math.comb(i, k) * t ** (i - k) for i in range(k, n))
+            assert left >= math.comb(n, k) * t ** (n - k), k
 
     @pytest.mark.parametrize("n", [1, 2, 10])
     def test_all_support_is_vacuous(self, n):
