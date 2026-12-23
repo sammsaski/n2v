@@ -17,7 +17,7 @@ class Occlusion:
         image: The image as the network takes it, (channels, height, width).
         size: (height, width) of the patch in pixels.
         values: The color of the patch: a range (low, high), from which each
-            of its pixels takes any value, or one number.
+            of its pixels takes any value, or one number, within `clip`.
         positions: The (row, column) of the upper left corner of the patch,
             a list. By default every position inside the image.
         stride: For the default positions, the step between two of them. The
@@ -38,6 +38,10 @@ class Occlusion:
         self.values = (float(low), float(high))
         if not (np.all(np.isfinite(self.values)) and low <= high):
             raise ValueError(f"values must be a number or a range (low, high), got {values!r}")
+        clip = self._setting.clip
+        if clip is not None and (low < clip[0] or high > clip[1]):
+            raise ValueError(f"The patch takes values in [{low:g}, {high:g}], outside clip=({clip[0]:g}, {clip[1]:g}). "
+                             f"Pass values within it, the range of a pixel as clip, or None as clip")
         rows, columns = height - self.size[0], width - self.size[1]
         if positions is None:
             stride = positive_integer("stride", stride)

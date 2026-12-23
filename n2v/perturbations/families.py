@@ -168,8 +168,8 @@ class Scaling(_Motion):
 
     Args:
         image: The image, (channels, height, width).
-        factors: The range (low, high) of the factor. Above 1 the image
-            grows, below 1 it shrinks and `fill` surrounds it.
+        factors: The range (low, high) of the factor, at least 0.01. Above
+            1 the image grows, below 1 it shrinks and `fill` surrounds it.
         fill: The color outside the image.
         clip: As in PathPerturbation.
         normalize: As in PathPerturbation.
@@ -179,6 +179,8 @@ class Scaling(_Motion):
         super().__init__(image, factors, fill=fill, clip=clip, normalize=normalize)
         if self.range[0] <= 0:
             raise ValueError(f"The factors must be positive, got {factors!r}")
+        if self.range[0] < 0.01:
+            raise ValueError(f"The factors must be at least 0.01, got {factors!r}")
 
     def _points(self, values):
         t = values[:, None, None]

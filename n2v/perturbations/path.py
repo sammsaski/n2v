@@ -29,6 +29,9 @@ from n2v.sets import ImageStar
 
 # How many pixels times intervals are worked on at once.
 _BLOCK = 4_000_000
+# A shorter range, relative to the size of its ends, is too close to the rounding of the parameter.
+_NARROWEST = 1e-9
+_LARGEST = 1e6
 
 
 class PathPerturbation:
@@ -46,7 +49,7 @@ class PathPerturbation:
     Args:
         image: The image as the network takes it, (channels, height, width).
             A matrix is a gray image, and a batch of one image is taken too.
-        values: The range (low, high) of the parameter.
+        values: The range (low, high) of the parameter, at least 1e-9 wide.
         clip: The range of a pixel, (0, 1) by default. A perturbed pixel
             outside is set to the nearer end. None for no limit.
         normalize: (mean, std), one number per channel or one for all, if
@@ -64,6 +67,12 @@ class PathPerturbation:
         low, high = (float(v) for v in values)
         if not (np.isfinite(low) and np.isfinite(high) and low < high):
             raise ValueError(f"The range of the parameter must be (low, high) with low < high, got {values!r}")
+        if max(-low, high) > _LARGEST:
+            raise ValueError(f"The range of the parameter, ({low!r}, {high!r}), reaches beyond {_LARGEST:g}")
+        self._narrowest = _NARROWEST * max(1.0, -low, high)
+        if high - low < self._narrowest:
+            raise ValueError(f"The range of the parameter, ({low!r}, {high!r}), is narrower than {self._narrowest:g}. "
+                             f"For one value, apply(value) gives the image")
         self.range = (low, high)
 
     @property
@@ -91,7 +100,10 @@ class PathPerturbation:
 
     def cuts(self, pieces: int) -> np.ndarray:
         """The ends of the pieces of `sets(pieces)`, one more than there are pieces."""
-        return np.linspace(*self.range, positive_integer("pieces", pieces) + 1)
+        pieces, width = positive_integer("pieces", pieces), self.range[1] - self.range[0]
+        if width / pieces < 1e-3 * self._narrowest:
+            raise ValueError(f"{pieces} pieces are too many for a range that is {width:g} wide")
+        return np.linspace(*self.range, pieces + 1)
 
     def sets(self, pieces: int = 1) -> List[ImageStar]:
         """Image stars that together hold every perturbed image.
@@ -203,7 +215,7 @@ class PathPerturbation:
         """
         started = time.perf_counter()
         question = Question(model, self.apply(self.range[0]), label, unsafe, config)
-        waiting = list(zip(self.cuts(pieces), self.cuts(pieces)[1:]))
+        waiting, too_short = list(zip(self.cuts(pieces), self.cuts(pieces)[1:])), []
         max_pieces, samples = positive_integer("max_pieces", max_pieces), positive_integer("samples", samples, 0)
         done, whole = 0, waiting[0][1] - waiting[0][0]
 
@@ -225,7 +237,11 @@ class PathPerturbation:
             done += 1
             if not question.proves(self._star(low, high), programs=high - low < whole / 6):
                 middle = (low + high) / 2
-                waiting += [(low, middle), (middle, high)]
+                if min(middle - low, high - middle) < self._narrowest:
+                    too_short.append((low, high))
+                else:
+                    waiting += [(low, middle), (middle, high)]
+        waiting += too_short
         low, high = self.range
         if not waiting:
             return answer('UNSAT', f"{question.about}, for every value from {low:g} to {high:g}{self.unit}")

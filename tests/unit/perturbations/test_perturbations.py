@@ -15,6 +15,8 @@ def picture(seed=0, shape=(2, 7, 9)):
     return np.clip(np.random.default_rng(seed).uniform(-0.1, 1.1, size=shape), 0.0, 1.0)
 
 
+IMAGE = picture() / 2
+
 FAMILIES = {
     "rotation": lambda x, **o: P.Rotation(x, (-20, 35), **o),
     "vertical translation": lambda x, **o: P.Translation(x, (-1.5, 2.2), direction=(1, 0), **o),
@@ -313,3 +315,49 @@ def test_the_image_may_be_a_tensor_with_a_batch_axis_or_a_gray_matrix():
 def test_a_wrong_argument_is_named(make, message):
     with pytest.raises((ValueError, TypeError), match=message):
         make()
+
+
+@pytest.mark.parametrize("make, message", [
+    (lambda: P.Brightness(IMAGE, (0.5, np.nextafter(0.5, 1))), r"0\.5.*narrower than"),
+    (lambda: P.Contrast(IMAGE, (1, 1 + 1e-12)), "narrower than"),
+    (lambda: P.Rotation(IMAGE, (-1e-10, 1e-10)), "narrower than"),
+    (lambda: P.Scaling(IMAGE, (1e-320, 2e-320)), "narrower than"),
+    (lambda: P.Scaling(IMAGE, (1e-5, 1)), "at least 0.01"),
+    (lambda: P.Rotation(IMAGE, (1e300, 1.1e300)), r"1\.1e\+300.*beyond"),
+    (lambda: P.Translation(IMAGE, (0, 1e9)), "beyond"),
+    (lambda: P.Rotation(IMAGE, (0, 2e-9)).sets(10 ** 6), "too many"),
+    (lambda: P.Occlusion(IMAGE, (1, 1), values=(0, 2)), "clip"),
+    (lambda: P.Occlusion(IMAGE, (1, 1), values=-0.1), "clip"),
+    (lambda: P.Occlusion(IMAGE, (1, 1), values=(0, 1), clip=(0, 0.5)), "clip"),
+])
+def test_a_range_that_cannot_be_computed_is_named(make, message):
+    with pytest.raises(ValueError, match=message):
+        make()
+
+
+@pytest.mark.parametrize("family, values", [
+    (P.Brightness, (0.1, 0.1 + 2e-9)), (P.Contrast, (1, 1 + 2e-9)), (P.Rotation, (0, 2e-9)), (P.Scaling, (1, 1 + 2e-9)),
+    (P.Scaling, (0.01, 0.011)), (P.Gamma, (1, 1 + 2e-9)), (P.Translation, (-2e-9, 0)), (P.GaussianBlur, (1, 1 + 2e-9)),
+])
+def test_the_narrowest_ranges_still_give_sets_that_hold_the_images(family, values):
+    options = {"radius": 1} if family is P.GaussianBlur else {}
+    perturbation = family(IMAGE, values, **options)
+    lower, upper = perturbation.sets()[0].bounds()
+    for t in np.linspace(*values, 7):
+        image = perturbation.apply(t).transpose(1, 2, 0).reshape(-1)
+        assert np.all(image >= lower.reshape(-1)) and np.all(image <= upper.reshape(-1))
+
+
+def test_a_colour_outside_the_clip_is_taken_without_a_clip():
+    assert P.Occlusion(IMAGE, (1, 1), values=(0, 2), clip=None).values == (0.0, 2.0)
+
+
+def test_a_piece_is_not_halved_without_end(monkeypatch):
+    """One value that no set proves used to be halved until its piece was empty."""
+    from n2v.perturbations import _common, path
+    monkeypatch.setattr(path.PathPerturbation, "_star", lambda self, low, high: (low, high))
+    monkeypatch.setattr(_common.Question, "proves", lambda self, piece, programs=True: not piece[0] <= 0.3 <= piece[1])
+    result = P.Brightness(np.zeros((1, 2, 2)), (0, 1)).verify(margin_network(5.0), label=1, max_pieces=10_000, samples=0)
+    assert result.verdict == "UNKNOWN" and result.num_sets < 200
+    (low, high), = result.open
+    assert low <= 0.3 <= high and 0 < high - low < 1e-8
