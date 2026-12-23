@@ -1,8 +1,10 @@
-"""The draws of the probabilistic methods lie in the box and are spread over it.
+"""The draws of the probabilistic methods are uniform on the box, rounded to the type the model computes in.
 
-A draw is a number of the type the model computes in. On a box that holds few
-such numbers, rounding used to move the draws to a point of the box or outside
-it, and the certificate described another input region than the one asked for.
+On a box that holds few numbers of that type, rounding moves the draws to a few
+points, and a certificate would say little about the box that was asked for, so
+such a box is refused. On every other box the draws are not moved in any other
+way: moving them back into the box would hide violations that the rounding of the
+model causes.
 """
 
 import numpy as np
@@ -12,9 +14,9 @@ import torch.nn as nn
 
 import n2v
 from n2v.probabilistic import (ClopperPearsonConfig, clopper_pearson_reach, clopper_pearson_verify,
-                               conformal_reach, scenario_reach)
-from n2v.probabilistic._draws import MIN_NUMBERS_PER_SIDE, draw_uniform, inner_bounds
-from n2v.probabilistic.flow.reach import flow_reach
+                               conformal_reach, scenario_reach, scenario_verify)
+from n2v.probabilistic._draws import MIN_NUMBERS_PER_SIDE, check_width, draw_uniform
+from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
 from n2v.sets import Box, HalfSpace
 
 # the boxes of the review of sammsaski/n2v#99, with the unsafe region x <= threshold
@@ -44,10 +46,10 @@ def _identity(x):
 class TestDraws:
     @pytest.mark.parametrize('dtype', [np.float16, np.float32, np.float64])
     @pytest.mark.parametrize('lb, ub', [(0.01, 0.3), (-0.7, -0.01), (0.0, 1e-3), (-1e-3, 1.0), (0.3, 9.9)])
-    def test_every_draw_lies_in_the_box(self, dtype, lb, ub):
+    def test_draws_are_rounded_uniform_numbers(self, dtype, lb, ub):
         x = draw_uniform(_box(lb, ub), 200_000, np.random.default_rng(0), dtype)
-        assert x.dtype == dtype
-        assert np.float64(x.min()) >= lb and np.float64(x.max()) <= ub
+        exact = np.random.default_rng(0).uniform(lb, ub, (200_000, 1))
+        assert x.dtype == dtype and np.array_equal(x, exact.astype(dtype))
 
     @pytest.mark.parametrize('dtype', [np.float32, np.float64])
     def test_smallest_box_that_is_taken_is_covered_evenly(self, dtype):
@@ -65,11 +67,57 @@ class TestDraws:
     @pytest.mark.parametrize('lb, ub, _, __', NARROW)
     def test_refusal_names_the_side_and_the_way_out(self, lb, ub, _, __):
         with pytest.raises(ValueError, match=r"side 1 .*float32.*double\(\).*float64"):
-            inner_bounds(_box([0.0, lb], [1.0, ub]), np.float32)
+            check_width(_box([0.0, lb], [1.0, ub]), np.float32)
 
     def test_float64_has_its_own_limit(self):
         with pytest.raises(ValueError, match='float64'):
-            inner_bounds(_box(1000.1, 1000.1 + 1e-12), np.float64)
+            check_width(_box(1000.1, 1000.1 + 1e-12), np.float64)
+
+
+def _box_that_rounding_leaves():
+    """300 sides of 1024 float32 numbers. A uniform input is rounded below its
+    lower end with probability 1/4096 on each side, 7.06 percent over all sides."""
+    spacing = float(np.spacing(np.float32(1)))
+    lb = np.full(300, 1 + spacing / 4)
+    return Box(lb, lb + 1024 * spacing), lb, 1 - (1 - 1 / 4096) ** 300
+
+
+class TestRoundingIsNotHidden:
+    """The example of the review of sammsaski/n2v#99."""
+
+    def test_verify_counts_the_violations(self):
+        box, lb, rate = _box_that_rounding_leaves()
+        cert = clopper_pearson_verify(_identity, box, lambda y: (y.astype(np.float64) < lb).any(axis=1),
+                                      n_samples=20_000, seed=0)
+        assert cert.empirical_rate == pytest.approx(rate, abs=0.01) and cert.violation_bound >= rate
+
+    def test_scenario_methods_count_them_too(self):
+        box, lb, rate = _box_that_rounding_leaves()
+
+        def low(x):                                   # 1 when an input lies below its lower end
+            return (x.astype(np.float64) < lb).any(axis=1, keepdims=True).astype(np.float32)
+
+        cert = scenario_verify(low, box, lambda y: y[:, 0] > 0, n_samples=20_000, seed=0)
+        assert cert.empirical_rate == pytest.approx(rate, abs=0.01) and cert.violation_bound >= rate
+        assert scenario_reach(low, box, n_samples=1000, seed=0).ub.item() == 1
+
+    @pytest.mark.parametrize('method', ['conformal', 'flow'])
+    def test_calibration_inputs_are_not_moved(self, method):
+        box, lb, rate = _box_that_rounding_leaves()
+        seen = []
+
+        def model(x):
+            seen.append(np.asarray(x, dtype=np.float64))
+            return np.asarray(x)[:, :2]
+
+        if method == 'conformal':
+            conformal_reach(model, box, m=20_000, training_samples=100, seed=0, batch_size=20_000)
+        else:
+            flow_reach(model, box, FlowReachConfig(
+                epsilon=0.1, n_train=64, m=20_000, flow_epochs=1, flow_config='base', flow_coupling='none',
+                flow_use_ema=False, infer_steps=2, infer_solver='euler', seed=0))
+        x = max(seen, key=len)
+        assert np.mean((x < lb).any(axis=1)) == pytest.approx(rate, abs=0.01)
 
 
 class TestMethods:
@@ -124,12 +172,14 @@ class TestMethods:
         with pytest.raises(ValueError, match='dtype'):
             ClopperPearsonConfig(dtype='int32')
 
-    def test_counterexample_lies_in_the_box(self):
+    def test_counterexample_is_an_input_that_violates(self):
         box = _box(0.7 - 2 / 255, 0.7 + 2 / 255)
+        half = 0.5 * float(np.spacing(np.float32(0.7)))
         for edge in (HalfSpace(np.array([[1.0]]), box.lb + 1e-7), HalfSpace(np.array([[-1.0]]), -box.ub + 1e-7)):
             cert = clopper_pearson_verify(_identity, box, edge, n_samples=2_000_000, batch_size=10 ** 6, seed=0)
-            assert cert.counterexample is not None
-            assert box.lb.item() <= float(cert.counterexample[0]) <= box.ub.item()
+            x = float(cert.counterexample[0])
+            assert edge.contains(np.array([[x]]))
+            assert box.lb.item() - half <= x <= box.ub.item() + half        # up to the rounding to float32
 
     def test_counterexample_of_a_sampler_is_the_input_the_model_saw(self):
         cert = clopper_pearson_verify(nn.Identity().eval(), lambda n, rng: rng.uniform(0, 1, (n, 1)),
