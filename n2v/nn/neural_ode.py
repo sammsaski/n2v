@@ -8,6 +8,9 @@ import torch
 import torch.nn as nn
 from torch.func import functional_call
 
+from n2v.errors import UnsupportedError
+from n2v.utils.model_preprocessing import refuse_changed_forward
+
 # The tableau of Dormand and Prince, order 5 with an error estimate of order 4.
 _NODES = ((1 / 5,),
           (3 / 40, 9 / 40),
@@ -17,6 +20,13 @@ _NODES = ((1 / 5,),
           (35 / 384, 0.0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84))
 _ERROR = (71 / 57600, 0.0, -71 / 16695, 71 / 1920, -17253 / 339200, 22 / 525, -1 / 40)
 _MOST_STEPS = 100_000
+
+
+def _leaves(module: nn.Module) -> List[nn.Module]:
+    """The layers inside a module in order, without containers and identities."""
+    if isinstance(module, nn.Sequential):
+        return [layer for child in module for layer in _leaves(child)]
+    return [] if isinstance(module, nn.Identity) else [module]
 
 
 class NeuralODE(nn.Module):
@@ -29,7 +39,9 @@ class NeuralODE(nn.Module):
     Args:
         dynamics: f, an nn.Linear or an nn.Sequential. The sets need Linear,
             Tanh and Sigmoid layers. With Linear layers only, the sets are
-            exact.
+            exact. They read the layers, so they refuse dynamics with a
+            forward of their own, such as a subclass of nn.Sequential, or
+            with a forward hook. The forward takes both into account.
         time: The time T at which the output is read.
         substeps: In how many parts the time is cut for the sets of nonlinear
             dynamics. More parts give tighter sets and take longer. The
@@ -62,7 +74,7 @@ class NeuralODE(nn.Module):
             raise ValueError(f"tolerance must lie between 0 and 1, got {tolerance!r}")
         self.dynamics, self.time, self.substeps = dynamics, float(time), int(substeps)
         self.tolerance = float(tolerance)
-        linear = [layer for layer in self.layers() if isinstance(layer, nn.Linear)]
+        linear = [layer for layer in _leaves(dynamics) if isinstance(layer, nn.Linear)]
         if not linear:
             raise ValueError("dynamics must hold at least one Linear layer")
         if linear[0].in_features != linear[-1].out_features:
@@ -70,17 +82,24 @@ class NeuralODE(nn.Module):
                              f"{linear[-1].out_features}; the two must be equal")
 
     def layers(self) -> List[nn.Module]:
-        """The layers of the dynamics in order, without containers and identities."""
-        def walk(module):
-            if isinstance(module, nn.Sequential):
-                return [layer for child in module for layer in walk(child)]
-            return [] if isinstance(module, nn.Identity) else [module]
-        return walk(self.dynamics)
+        """The layers of the dynamics in order, without containers and identities.
+
+        Raises:
+            UnsupportedError: If the dynamics are not these layers one after
+                the other, because a module has a forward of its own or a
+                forward hook.
+        """
+        for module in self.dynamics.modules():
+            refuse_changed_forward(module)
+        return _leaves(self.dynamics)
 
     @property
     def is_linear(self) -> bool:
-        """Whether the dynamics are affine: Linear layers only."""
-        return all(type(layer) is nn.Linear for layer in self.layers())
+        """Whether the dynamics are Linear layers one after the other, and so affine."""
+        try:
+            return all(type(layer) is nn.Linear for layer in self.layers())
+        except UnsupportedError:
+            return False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         parameters = {name: value.double() for name, value in self.dynamics.named_parameters()}

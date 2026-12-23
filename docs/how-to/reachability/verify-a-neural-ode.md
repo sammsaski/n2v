@@ -27,6 +27,7 @@ print(n2v.reach(net, box.to_star(), "approx")[0].bounds())
 | `Linear` layers only | exact | |
 | `Linear`, `Tanh` and `Sigmoid` layers | approximate | `substeps` |
 | any other layer, such as `ReLU` | refused, since the method needs smooth dynamics | |
+| a module with a `forward` of its own or a forward hook | refused, since the rules read the layers only | |
 
 The layer takes a vector. In a convolutional network, put an `nn.Flatten` in front of it.
 

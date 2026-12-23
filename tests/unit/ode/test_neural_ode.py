@@ -129,3 +129,85 @@ def test_the_states_on_the_way_are_available():
         for t in (t0, (t0 + t1) / 2, t1):
             y = x if t == 0 else NeuralODE(block.dynamics, time=float(t), tolerance=1e-11)(x).detach()
             assert np.all(y.numpy() >= low - 1e-8) and np.all(y.numpy() <= high + 1e-8)
+
+
+class Residual(nn.Sequential):
+    """Its layers alone are x, and its forward is x - 3 x."""
+    def forward(self, x):
+        return super().forward(x) - 3 * x
+
+
+def one_to_one():
+    layer = nn.Linear(1, 1, dtype=torch.float64)
+    with torch.no_grad():
+        layer.weight.fill_(1.0)
+        layer.bias.zero_()
+    return layer
+
+
+def _own_forward():
+    return Residual(one_to_one()), -2.0
+
+
+def _own_forward_inside():
+    return nn.Sequential(Residual(one_to_one()), nn.Identity()), -2.0
+
+
+def _own_forward_on_the_instance():
+    f = nn.Sequential(one_to_one())
+    f.forward = lambda x: -2 * x
+    return f, -2.0
+
+
+def _hook_on_the_layer():
+    f = one_to_one()
+    f.register_forward_hook(lambda module, inputs, output: -output)
+    return f, -1.0
+
+
+def _hook_on_the_container():
+    f = nn.Sequential(one_to_one())
+    f.register_forward_hook(lambda module, inputs, output: -output)
+    return f, -1.0
+
+
+def _hook_on_an_identity():
+    f = nn.Sequential(one_to_one(), nn.Identity())
+    f[1].register_forward_pre_hook(lambda module, inputs: (-inputs[0],))
+    return f, -1.0
+
+
+@pytest.mark.parametrize("make", [_own_forward, _own_forward_inside, _own_forward_on_the_instance, _hook_on_the_layer,
+                                  _hook_on_the_container, _hook_on_an_identity])
+def test_dynamics_that_are_more_than_their_layers_are_refused_by_the_sets_only(make):
+    """The sets read the layers, so a forward or a hook of the user would go unseen in them."""
+    f, rate = make()
+    block = NeuralODE(f, time=1.0)
+    out = block(torch.ones(1, 1, dtype=torch.float64))
+    np.testing.assert_allclose(out.detach(), [[np.exp(rate)]], atol=1e-7)
+    box = n2v.Box([1.0], [1.0])
+    for s in (box, box.to_star(), box.to_zono()):
+        with pytest.raises(n2v.UnsupportedError, match="forward"):
+            n2v.reach(nn.Sequential(block).eval(), s, "approx")
+    with pytest.raises(n2v.UnsupportedError, match="forward"):
+        n2v.nncs.reach_flow(block, box)
+
+
+def test_a_forward_that_is_not_affine_is_solved_as_it_is():
+    """The matrix exponential is only for dynamics that are plain Linear layers."""
+    class Cubic(nn.Sequential):
+        def forward(self, x):
+            return -super().forward(x) ** 3
+    out = NeuralODE(Cubic(one_to_one()), time=1.0)(torch.ones(1, 1, dtype=torch.float64))
+    np.testing.assert_allclose(out.detach(), [[1 / np.sqrt(3)]], atol=1e-7)
+
+
+def test_a_global_hook_is_refused_by_the_sets_and_not_by_the_forward():
+    net = nn.Sequential(NeuralODE(one_to_one())).eval()
+    handle = nn.modules.module.register_module_forward_hook(lambda module, inputs, output: None)
+    try:
+        np.testing.assert_allclose(net(torch.ones(1, 1, dtype=torch.float64)).detach(), [[np.e]], atol=1e-6)
+        with pytest.raises(n2v.UnsupportedError, match="hook"):
+            n2v.reach(net, n2v.Box([1.0], [1.0]), "approx")
+    finally:
+        handle.remove()
