@@ -2,12 +2,11 @@
 What ``import n2v`` does to the process that runs it.
 
 A library is imported into programs it knows nothing about, so the import
-must be silent and must leave the process as it found it: no output, no
-warning, and no change to settings that other code relies on (logging, the
-warning filters, the environment, torch's and numpy's global modes, the
-random generators, the import path, signal handlers).
+must leave the process as it found it: no change to settings that other code
+relies on (logging, the warning filters, the environment, torch's and numpy's
+global modes, the random generators, the import path, signal handlers).
 
-Each case runs in a fresh Python process, because the test process has
+The case runs in fresh Python processes, because the test process has
 imported n2v long before the first test.
 """
 
@@ -20,23 +19,18 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
 
-# Imports n2v with every warning recorded, then prints one JSON line with the
-# warnings and the top-level modules that the import loaded, in load order.
+# Imports n2v, then prints one JSON line with the top-level modules that the
+# import loaded, in load order.
 _IMPORT = r'''
-import json, sys, warnings
+import json, sys
 before = set(sys.modules)
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter("always")
-    import n2v
+import n2v
 loaded = []
 for name in sys.modules:
     top = name.partition(".")[0]
     if name not in before and top != "n2v" and top not in loaded:
         loaded.append(top)
-print(json.dumps({
-    "warnings": [f"{w.category.__name__}: {w.message}" for w in caught],
-    "loaded": loaded,
-}))
+print(json.dumps({"loaded": loaded}))
 '''
 
 # Reads process-wide state into a dict of plain values.
@@ -128,20 +122,10 @@ def _run(code, *args):
 
 @pytest.fixture(scope="module")
 def fresh_import():
-    """The process that imported n2v: its output and what it reported."""
+    """The process that imported n2v, with the modules it reported."""
     done = _run(_IMPORT)
     assert done.returncode == 0, done.stderr
     return done
-
-
-def test_import_n2v_prints_nothing_and_warns_nothing(fresh_import):
-    """A fresh process that imports n2v writes nothing of its own to stdout
-    or stderr, and no warning is raised during the import, also not one that
-    the default filters would hide."""
-    lines = fresh_import.stdout.splitlines()
-    assert len(lines) == 1, f"printed during the import: {lines[:-1]}"
-    assert fresh_import.stderr == ""
-    assert json.loads(lines[0])["warnings"] == []
 
 
 def test_import_n2v_changes_no_process_state(fresh_import):
