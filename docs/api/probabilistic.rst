@@ -1,32 +1,40 @@
-Probabilistic Verification
+Probabilistic reachability
 ==========================
 
-Model-agnostic probabilistic verification via conformal inference and exact
-binomial (Clopper-Pearson) bounds.
+Methods that sample the model instead of mapping sets through its layers. Their result is a set that holds the output of a random input of the input box with the probability of its coverage, at its confidence. It is not a sound set: it can miss outputs.
 
-Main Interface
---------------
+.. automodule:: n2v.probabilistic
+   :no-members:
 
-.. autofunction:: n2v.probabilistic.conformal_reach
+Conformal reachability
+----------------------
 
-.. autofunction:: n2v.probabilistic.flow_reach
+.. autofunction:: n2v.conformal_reach
 
-.. autofunction:: n2v.probabilistic.clopper_pearson_reach
+.. autoclass:: n2v.ConformalReachConfig
+   :no-members:
+   :no-show-inheritance:
 
-.. autofunction:: n2v.probabilistic.clopper_pearson_verify
+.. autoclass:: n2v.ProbabilisticBox
+   :members:
 
-Clopper-Pearson Certificates
+Clopper-Pearson certificates
 ----------------------------
 
-.. autoclass:: n2v.probabilistic.ClopperPearsonConfig
-   :no-index:
+.. autofunction:: n2v.clopper_pearson_verify
 
-.. autoclass:: n2v.probabilistic.ClopperPearsonReachConfig
-   :no-index:
+.. autoclass:: n2v.ClopperPearsonConfig
+   :no-members:
+   :no-show-inheritance:
 
 .. autoclass:: n2v.probabilistic.ViolationCertificate
    :members:
-   :no-index:
+
+.. autofunction:: n2v.clopper_pearson_reach
+
+.. autoclass:: n2v.ClopperPearsonReachConfig
+   :no-members:
+   :no-show-inheritance:
 
 .. autofunction:: n2v.probabilistic.certify_violations
 
@@ -42,24 +50,14 @@ Clopper-Pearson Certificates
 
 .. autofunction:: n2v.probabilistic.audited_violation_bound
 
-Conformal Guarantee
--------------------
+Flow-matching reachability
+--------------------------
 
-.. autoclass:: n2v.probabilistic.ConformalGuarantee
+.. autofunction:: n2v.flow_reach
+
+.. autoclass:: n2v.FlowReachConfig
+   :no-members:
+   :no-show-inheritance:
+
+.. autoclass:: n2v.ProbabilisticSet
    :members:
-   :no-index:
-
-Conformal Inference Functions
------------------------------
-
-.. autofunction:: n2v.probabilistic.conformal_inference
-
-.. autofunction:: n2v.probabilistic.compute_confidence
-
-.. autofunction:: n2v.probabilistic.compute_normalization
-
-.. autofunction:: n2v.probabilistic.compute_nonconformity_scores
-
-.. autofunction:: n2v.probabilistic.compute_threshold
-
-.. autofunction:: n2v.probabilistic.compute_inflation

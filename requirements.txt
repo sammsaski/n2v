@@ -18,9 +18,10 @@ scikit-learn>=1.0.0  # GMMScore (n2v.probabilistic.flow) + exp3 score baselines
 jupyter>=1.0.0
 ipykernel>=6.0.0
 
-# Optional: For ONNX model export/import (CompareMATLAB examples)
+# ONNX model loading
 onnx==1.21.0
 onnxruntime==1.26.0
+onnxsim
 # onnx2torch is installed from git submodule (see installation instructions)
 # To install: pip install -e third_party/onnx2torch
 

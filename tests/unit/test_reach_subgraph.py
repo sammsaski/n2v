@@ -14,9 +14,6 @@ from n2v.utils import load_gnn_mat, GCNLayerSpec, SAGELayerSpec, GINELayerSpec
 from tests.fixtures.gnn import checkpoint
 
 
-pytestmark = pytest.mark.unit
-
-
 def _ring_adjacency(n):
     A = np.eye(n)
     for i in range(n):
@@ -34,11 +31,11 @@ def _ring_edges(n):
 
 def _assert_subgraph_matches_full(net, gs, targets):
     full = net.reach(gs)[0]
-    flb, fub = full.get_ranges()
+    flb, fub = full.bounds()
     results = net.reach_subgraph(gs, targets)
     assert all(isinstance(r, SubgraphResult) for r in results)
     for r in results:
-        slb, sub = r.target_ranges()
+        slb, sub = r.target_bounds()
         np.testing.assert_allclose(slb, flb[r.target_node], atol=1e-7)
         np.testing.assert_allclose(sub, fub[r.target_node], atol=1e-7)
     return results
@@ -83,6 +80,17 @@ def test_subgraph_exact_for_gine_synthetic():
     gs = GraphStar.from_bounds(base - 0.01, base + 0.01)
     res = _assert_subgraph_matches_full(net, gs, [0, 5])
     assert all(r.n_sub_nodes < N for r in res)
+
+
+def test_refuses_an_input_set_over_another_number_of_nodes():
+    """Soundness test: for an input set over more nodes than the adjacency
+    matrix, reach_subgraph read the first rows of the set and answered, where
+    reach refuses."""
+    N, F = 8, 3
+    net = GraphNeuralNetwork([GCNLayerSpec(np.eye(F), None)], adjacency=_ring_adjacency(N))
+    gs = GraphStar.from_bounds(np.zeros((N + 2, F)), np.ones((N + 2, F)))
+    with pytest.raises(ValueError, match="over the 8 nodes"):
+        net.reach_subgraph(gs, [0])
 
 
 @pytest.mark.parametrize("case", ["gcn", "sage", "gine_pretrain"])

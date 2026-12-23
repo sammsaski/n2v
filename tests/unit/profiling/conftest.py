@@ -108,7 +108,7 @@ def zono_split_net():
 
 @pytest.fixture
 def hexa_split_net():
-    """tiny_split_net with a Hexatope input (splits crossing neurons; MCF)."""
+    """tiny_split_net with a Hexatope input (splits crossing neurons)."""
     net = _split_net_model()
     X = Hexatope.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     return net, X
@@ -116,7 +116,7 @@ def hexa_split_net():
 
 @pytest.fixture
 def octa_split_net():
-    """tiny_split_net with an Octatope input (splits crossing neurons; MCF)."""
+    """tiny_split_net with an Octatope input (splits crossing neurons)."""
     net = _split_net_model()
     X = Octatope.from_bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     return net, X
@@ -141,5 +141,5 @@ def cnn_net():
     C = 1
     lb = -0.1 * np.ones((H, W, C))
     ub = 0.1 * np.ones((H, W, C))
-    X = ImageStar.from_bounds(lb, ub, H, W, C)
+    X = ImageStar.from_bounds(lb, ub, shape=(H, W, C))
     return net, X

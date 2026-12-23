@@ -7,7 +7,7 @@ Clopper-Pearson certification in n2v: validity, comparison and scale.
   4. black box        noise robustness of a trained CNN, with a nested specification
                      (needs scikit-learn for its digits data)
 
-Run:  python benchmarks/clopper_pearson/run.py          (about a minute on one core)
+Run:  python benchmarks/clopper_pearson/run.py          (about 20 s on one core)
 Exits non-zero if a bound fails more often than its stated error rate allows.
 """
 

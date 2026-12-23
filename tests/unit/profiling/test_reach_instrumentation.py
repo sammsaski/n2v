@@ -53,7 +53,7 @@ def test_t2_counters_exact(tiny_split_net, lp_oracle):
     )
 
     # LP count matches the independent oracle (and equals 2: one min+max
-    # get_range for the single crossing neuron)
+    # bounds for the single crossing neuron)
     assert c["n_lp_solves"] == lp_oracle["n"]
     assert c["n_lp_solves"] == 2
 

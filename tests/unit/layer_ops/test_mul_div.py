@@ -5,7 +5,7 @@ import pytest
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.nn.reach import _mul_sets_by_constant
+from n2v.reachability.layers._elementwise import scale_sets as _mul_sets_by_constant
 
 
 class TestMulStarPositive:
@@ -147,12 +147,15 @@ class TestMulImageStar:
         """Channel-wise scale applied to V tensor (H, W, C, nVar+1)."""
         lb = np.zeros((2, 3, 2))
         ub = np.ones((2, 3, 2))
-        istar = ImageStar.from_bounds(lb, ub, height=2, width=3, num_channels=2)
+        istar = ImageStar.from_bounds(lb, ub, shape=(2, 3, 2))
 
-        # Scale per channel: [2.0, -0.5]
+        # Scale per channel: [2.0, -0.5]. The walk broadcasts a constant by
+        # its shape before the helper, so a (C, 1, 1) constant arrives with
+        # one value per entry, in (C, H, W) order.
         scale = np.array([2.0, -0.5])
+        full = np.broadcast_to(scale.reshape(2, 1, 1), (2, 2, 3)).reshape(-1)
 
-        result = _mul_sets_by_constant([istar], scale)
+        result = _mul_sets_by_constant([istar], full)
         out = result[0]
 
         assert isinstance(out, ImageStar)
@@ -170,7 +173,7 @@ class TestMulImageStar:
         """Uniform scale across all channels."""
         lb = np.zeros((3, 3, 1))
         ub = np.ones((3, 3, 1))
-        istar = ImageStar.from_bounds(lb, ub, height=3, width=3, num_channels=1)
+        istar = ImageStar.from_bounds(lb, ub, shape=(3, 3, 1))
 
         scale = np.array([3.0])
 
@@ -184,7 +187,7 @@ class TestMulImageStar:
         """ImageStar Mul preserves constraints."""
         lb = np.zeros((2, 2, 1))
         ub = np.ones((2, 2, 1))
-        istar = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        istar = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
         scale = np.array([5.0])
         result = _mul_sets_by_constant([istar], scale)
@@ -199,7 +202,7 @@ class TestMulImageStar:
         """Full H*W*C scale applied element-wise."""
         lb = np.zeros((2, 2, 1))
         ub = np.ones((2, 2, 1))
-        istar = ImageStar.from_bounds(lb, ub, height=2, width=2, num_channels=1)
+        istar = ImageStar.from_bounds(lb, ub, shape=(2, 2, 1))
 
         # Scale each pixel independently (H*W*C = 4)
         scale = np.array([1.0, 2.0, 3.0, 4.0])
@@ -219,7 +222,7 @@ class TestMulImageStar:
         raised because only ``scale.size in {C, H*W*C}`` was handled."""
         lb = np.zeros((2, 3, 4))
         ub = np.ones((2, 3, 4))
-        istar = ImageStar.from_bounds(lb, ub, height=2, width=3, num_channels=4)
+        istar = ImageStar.from_bounds(lb, ub, shape=(2, 3, 4))
 
         scale = np.array([0.25])  # single scalar, C = 4 > 1
 
@@ -246,8 +249,8 @@ class TestMulZono:
 
         assert isinstance(out, Zono)
         scale_col = scale.reshape(-1, 1)
-        assert np.allclose(out.c, scale_col * c)
-        assert np.allclose(out.V, scale_col * V)
+        assert np.allclose(out.center.reshape(-1, 1), scale_col * c)
+        assert np.allclose(out.generators, scale_col * V)
 
     def test_zono_mul_negative(self):
         """Zono Mul with negative scale: c and V both scaled."""
@@ -261,8 +264,8 @@ class TestMulZono:
         out = result[0]
 
         scale_col = scale.reshape(-1, 1)
-        assert np.allclose(out.c, scale_col * c)
-        assert np.allclose(out.V, scale_col * V)
+        assert np.allclose(out.center.reshape(-1, 1), scale_col * c)
+        assert np.allclose(out.generators, scale_col * V)
 
     def test_zono_mul_mixed(self):
         """Zono Mul with mixed positive/negative scale."""
@@ -276,8 +279,8 @@ class TestMulZono:
         out = result[0]
 
         scale_col = scale.reshape(-1, 1)
-        assert np.allclose(out.c, scale_col * c)
-        assert np.allclose(out.V, scale_col * V)
+        assert np.allclose(out.center.reshape(-1, 1), scale_col * c)
+        assert np.allclose(out.generators, scale_col * V)
 
 
 class TestMulImageZono:
@@ -287,12 +290,14 @@ class TestMulImageZono:
         """ImageZono Mul: c and V scaled channel-wise."""
         c = np.array([[1.0], [2.0], [3.0], [4.0]])  # H*W*C = 2*1*2 = 4
         V = np.array([[0.1, 0.0], [0.2, 0.0], [0.0, 0.1], [0.0, 0.2]])
-        iz = ImageZono(c, V, height=2, width=1, num_channels=2)
+        iz = ImageZono(c.reshape(2, 1, 2), V.reshape(2, 1, 2, -1))
 
-        # Scale per channel
+        # Scale per channel, one value per entry in (C, H, W) order, as the
+        # walk hands a (C, 1, 1) constant over.
         scale = np.array([3.0, -1.0])
+        full = np.broadcast_to(scale.reshape(2, 1, 1), (2, 2, 1)).reshape(-1)
 
-        result = _mul_sets_by_constant([iz], scale)
+        result = _mul_sets_by_constant([iz], full)
         out = result[0]
 
         assert isinstance(out, ImageZono)
@@ -303,15 +308,15 @@ class TestMulImageZono:
         # For HWC layout: pixels are stored as (h0w0c0, h0w0c1, h1w0c0, h1w0c1)
         # scale_flat should be tiled: [3.0, -1.0, 3.0, -1.0]
         scale_flat = np.tile(scale, 2).reshape(-1, 1)  # h*w=2, tile by 2
-        assert np.allclose(out.c, scale_flat * c)
-        assert np.allclose(out.V, scale_flat * V)
+        assert np.allclose(out.center.reshape(-1, 1), scale_flat * c)
+        assert np.allclose(out.generators.reshape(out.dim, -1), scale_flat * V)
 
     def test_imagezono_mul_scalar_broadcast_multichannel(self):
         """A size-1 scalar broadcasts to every element of a multi-channel
         ImageZono (sibling of the ImageStar scalar-broadcast regression)."""
         c = np.array([[1.0], [2.0], [3.0], [4.0]])  # H*W*C = 2*1*2 = 4
         V = np.array([[0.1, 0.0], [0.2, 0.0], [0.0, 0.1], [0.0, 0.2]])
-        iz = ImageZono(c, V, height=2, width=1, num_channels=2)
+        iz = ImageZono(c.reshape(2, 1, 2), V.reshape(2, 1, 2, -1))
 
         scale = np.array([0.5])  # single scalar, C = 2 > 1
 
@@ -319,8 +324,8 @@ class TestMulImageZono:
 
         assert isinstance(out, ImageZono)
         assert out.num_channels == 2
-        assert np.allclose(out.c, 0.5 * c)
-        assert np.allclose(out.V, 0.5 * V)
+        assert np.allclose(out.center.reshape(-1, 1), 0.5 * c)
+        assert np.allclose(out.generators.reshape(out.dim, -1), 0.5 * V)
 
 
 class TestMulBox:
@@ -417,5 +422,5 @@ class TestDivByConstant:
         result_div = _mul_sets_by_constant([z], 1.0 / divisor)
         result_mul = _mul_sets_by_constant([z], np.array([0.2, 0.5]))
 
-        assert np.allclose(result_div[0].c, result_mul[0].c)
-        assert np.allclose(result_div[0].V, result_mul[0].V)
+        assert np.allclose(result_div[0].center.reshape(-1, 1), result_mul[0].center.reshape(-1, 1))
+        assert np.allclose(result_div[0].generators, result_mul[0].generators)

@@ -21,18 +21,20 @@ Reference: Wooding and Johnson, "Roger? Probabilistic Certificates for
 Safety-Critical ATC Speech Recognition", TMLR, 2026.
 """
 
-from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable, NamedTuple, Optional, Union
 
 import numpy as np
+import torch
 import torch.nn as nn
 from scipy.stats import beta as _beta_dist
 
-from n2v.probabilistic.conformal_reach import _batched_inference, _module_as_numpy_callable
+from n2v.probabilistic.conformal_reach import _batched_inference
 from n2v.sets.box import Box
 from n2v.sets.halfspace import HalfSpace
-from n2v.sets.probabilistic_box import ProbabilisticBox, _percent_up
+from n2v.sets.probabilistic_box import ProbabilisticBox
+from n2v.specs.types import unsafe_groups
+from n2v.utils.model_preprocessing import model_number_type, refuse_training_mode
 
 Sampler = Callable[[int, np.random.Generator], np.ndarray]
 _ORACLE_CHECK_DRAWS = 32
@@ -46,6 +48,12 @@ _VERIFY_STREAM, _TRAINING_STREAM, _CERTIFICATION_STREAM = 1, 2, 3
 
 
 # ===================================================================== bounds
+
+def _percent_up(p: float) -> str:
+    """Percentage that is never below ``p``, with at least two decimals."""
+    digits = 2 if p >= 1e-3 or p <= 0 else 1 - int(np.floor(np.log10(100 * p)))
+    return f"{np.ceil(100 * p * 10 ** digits - 1e-9) / 10 ** digits:.{digits}f}%"
+
 
 def _check_counts(k, n, beta):
     k_arr = np.asarray(k)
@@ -306,20 +314,19 @@ def _stream(seed, stream: int) -> np.random.Generator:
     return np.random.default_rng(None if seed is None else [seed, stream])
 
 
-@contextmanager
 def _as_callable(model):
-    """NumPy view of a model. An ``nn.Module`` is evaluated in eval mode, and every
-    submodule gets its previous mode back."""
+    """NumPy view of a model. An ``nn.Module`` runs on its own device and in its
+    own number type, and one in training mode is refused."""
     if not isinstance(model, nn.Module):
-        yield model
-        return
-    modes = [(m, m.training) for m in model.modules()]
-    model.eval()
-    try:
-        yield _module_as_numpy_callable(model)
-    finally:
-        for m, training in modes:
-            m.training = training
+        return model
+    refuse_training_mode(model)
+    tensors = [*model.parameters(), *model.buffers()]
+    device, dtype = tensors[0].device if tensors else 'cpu', model_number_type(model)
+
+    def fn(x):
+        with torch.no_grad():
+            return model(torch.as_tensor(x, dtype=dtype, device=device)).detach().cpu().numpy()
+    return fn
 
 
 def _uniform(box: Box) -> Sampler:
@@ -332,12 +339,12 @@ def _unsafe_indicator(spec) -> Callable[[np.ndarray], np.ndarray]:
     form :func:`n2v.utils.verify_specification.verify_specification` accepts."""
     if callable(spec):
         return spec
-    from n2v.utils.verify_specification import _parse_property_groups
-    groups = _parse_property_groups(spec)
+    groups = unsafe_groups(spec)
 
     def inside(hs: HalfSpace, y):
         # NaN compares false, so an undefined output counts as inside
-        return ~np.any(y @ hs.G.T > hs.g.reshape(1, -1), axis=1)
+        with np.errstate(invalid='ignore'):
+            return ~np.any(y @ hs.G.T > hs.g.reshape(1, -1), axis=1)
 
     return lambda y: np.all([np.any([inside(h, y) for h in g], axis=0) for g in groups], axis=0)
 
@@ -368,8 +375,7 @@ def _verify(model, inputs, spec, config, bound) -> ViolationCertificate:
     x = np.asarray(sampler(config.n_samples, _stream(config.seed, _VERIFY_STREAM)))
     if x.shape[:1] != (config.n_samples,):
         raise ValueError(f"the sampler must return {config.n_samples} draws, got shape {x.shape}")
-    with _as_callable(model) as model_fn:
-        g = _count(model_fn, _unsafe_indicator(spec), x, config)
+    g = _count(_as_callable(model), _unsafe_indicator(spec), x, config)
     k = int(g.sum())
     return ViolationCertificate(k, config.n_samples, config.beta, config.tau,
                                 bound(k, config.n_samples, config.beta),
@@ -387,7 +393,7 @@ def clopper_pearson_verify(
 
     Args:
         model: A numpy callable ``y = model(x)`` on batches, or an ``nn.Module``,
-            which is evaluated in eval mode. NaN outputs count as violations.
+            which must be in eval mode. NaN outputs count as violations.
         inputs: A :class:`Box` (sampled uniformly) or a sampler
             ``sampler(n, rng) -> (n, ...)`` for any other input distribution.
         spec: The unsafe region, as for :func:`verify_specification` (a
@@ -441,17 +447,17 @@ def clopper_pearson_reach(
         raise TypeError(f"input_box must be a Box, got {type(input_box).__name__}")
     sampler, n = _uniform(input_box), config.n_samples
 
-    with _as_callable(model) as model_fn:
-        if config.candidate is not None:
-            lb, ub = config.candidate.lb.reshape(-1), config.candidate.ub.reshape(-1)
-        else:
-            x = sampler(config.training_samples, _stream(config.seed, _TRAINING_STREAM))
-            y = _batched_inference(model_fn, x, config.batch_size)
-            lb, ub = y.min(axis=0).astype(np.float64), y.max(axis=0).astype(np.float64)
-            pad = config.margin * (ub - lb)
-            lb, ub = lb - pad, ub + pad
-        outside = _count(model_fn, lambda y: ~np.all((y >= lb) & (y <= ub), axis=1),
-                         sampler(n, _stream(config.seed, _CERTIFICATION_STREAM)), config)
+    model_fn = _as_callable(model)
+    if config.candidate is not None:
+        lb, ub = config.candidate.lb.reshape(-1), config.candidate.ub.reshape(-1)
+    else:
+        x = sampler(config.training_samples, _stream(config.seed, _TRAINING_STREAM))
+        y = _batched_inference(model_fn, x, config.batch_size)
+        lb, ub = y.min(axis=0).astype(np.float64), y.max(axis=0).astype(np.float64)
+        pad = config.margin * (ub - lb)
+        lb, ub = lb - pad, ub + pad
+    outside = _count(model_fn, lambda y: ~np.all((y >= lb) & (y <= ub), axis=1),
+                     sampler(n, _stream(config.seed, _CERTIFICATION_STREAM)), config)
     k = int(outside.sum())
     if k == n:
         raise ValueError("every certification output lies outside the candidate box, so there "

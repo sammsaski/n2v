@@ -164,6 +164,9 @@ class ProbabilisticSet:
             compatibility with callers that don't whiten.
     """
 
+    # Read by is_probabilistic() of n2v.sets.base.
+    _n2v_probabilistic = True
+
     def __init__(
         self,
         score_fn: NonconformityScore,

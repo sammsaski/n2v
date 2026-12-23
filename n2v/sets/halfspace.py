@@ -5,39 +5,52 @@ A HalfSpace represents the constraint: G @ x <= g
 where G is a matrix and g is a vector.
 """
 
+from typing import Optional
+
 import numpy as np
 
 
 class HalfSpace:
     """
-    HalfSpace class defining G @ x <= g
+    The points x with G @ x <= g, row by row.
+
+    A row marked strict states G[i] @ x < g[i]. No row is the whole space.
 
     Attributes:
         G: Half-space matrix (n x m) where n is number of constraints, m is dimension
         g: Half-space vector (n x 1)
+        strict: one bool per row, True where the row is a strict inequality
         dim: Dimension of the half-space (m)
+
+    The arrays are copies of the arguments and cannot be written.
     """
 
-    def __init__(self, G: np.ndarray, g: np.ndarray):
+    def __init__(self, G: np.ndarray, g: np.ndarray,
+                 strict: Optional[np.ndarray] = None):
         """
         Constructor for HalfSpace.
 
         Args:
-            G: Half-space matrix (n x m)
-            g: Half-space vector (n x 1)
+            G: Half-space matrix (n x m), or one row of length m
+            g: Half-space vector (n x 1) or (n,)
+            strict: one bool per row, None for no strict row
 
         Raises:
-            ValueError: If dimensions are inconsistent
+            ValueError: If dimensions are inconsistent, if an entry is NaN
+                or infinite, or if G has no columns
         """
-        G = np.asarray(G, dtype=np.float64)
-        g = np.asarray(g, dtype=np.float64)
+        G = np.array(G, dtype=np.float64)
+        g = np.array(g, dtype=np.float64)
 
-        # Ensure g is 2D
         if g.ndim == 1:
             g = g.reshape(-1, 1)
-
         if G.ndim == 1:
             G = G.reshape(1, -1)
+        if G.ndim != 2 or g.ndim != 2:
+            raise ValueError(
+                f'Half-space matrix should have two axes and the vector one '
+                f'column, got shapes {G.shape} and {g.shape}'
+            )
 
         n1, m1 = G.shape
         n2, m2 = g.shape
@@ -51,19 +64,40 @@ class HalfSpace:
         if m2 != 1:
             raise ValueError(f'Half-space vector should have one column, got {m2}')
 
+        if m1 == 0:
+            raise ValueError('Half-space matrix should have at least one column, got 0')
+
+        if not (np.isfinite(G).all() and np.isfinite(g).all()):
+            raise ValueError('Half-space matrix and vector should hold finite numbers, got NaN or infinity')
+
+        if strict is None:
+            strict = np.zeros(n1, dtype=bool)
+        else:
+            strict = np.array(strict, dtype=bool).reshape(-1)
+            if strict.shape[0] != n1:
+                raise ValueError(
+                    f'strict should hold one entry per row: G has {n1} rows '
+                    f'but strict has {strict.shape[0]} entries'
+                )
+
+        for array in (G, g, strict):
+            array.setflags(write=False)
         self.G = G
         self.g = g
+        self.strict = strict
         self.dim = m1
 
-    def contains(self, x: np.ndarray) -> bool:
+    def contains(self, x: np.ndarray, *, tol: float = 0.0) -> bool:
         """
         Check if the half-space contains point x.
 
         Args:
             x: Input vector (dim x 1) or (dim,)
+            tol: a row holds when G[i] @ x <= g[i] + tol, and a strict
+                row when G[i] @ x < g[i] + tol
 
         Returns:
-            True if G @ x <= g, False otherwise
+            True if every row holds, False otherwise
 
         Raises:
             ValueError: If dimensions are inconsistent
@@ -84,9 +118,9 @@ class HalfSpace:
         if m != 1:
             raise ValueError(f'Input vector x should have one column, got {m}')
 
-        # Check if G @ x <= g
-        result = self.G @ x
-        return np.all(result <= self.g + 1e-8)  # Small tolerance for numerical errors
+        value = (self.G @ x)[:, 0]
+        bound = self.g[:, 0] + tol
+        return bool(np.all(np.where(self.strict, value < bound, value <= bound)))
 
     def __repr__(self) -> str:
         """String representation of HalfSpace."""

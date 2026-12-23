@@ -4,18 +4,16 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.gcn_reach import (
     gcn_evaluate,
-    gcn_graph_star,
     gcn_stack_evaluate,
-    gcn_stack_reach,
-    relu_graph_star,
+    gcn_star_exact,
 )
-from n2v.utils import load_gnn_mat
+from n2v.nn.layer_ops.relu_reach import relu_star_approx, relu_star_exact
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.utils import GCNLayerSpec, load_gnn_mat
 from tests.fixtures.gnn import checkpoint
-
-
-pytestmark = pytest.mark.unit
 
 
 IEEE24_GCN_PF = checkpoint("gcn")
@@ -59,7 +57,7 @@ def test_gcn_evaluate_validates_shapes():
 # ======================================================== GraphStar reach
 
 
-def test_gcn_graph_star_center_matches_evaluate():
+def test_gcn_star_exact_center_matches_evaluate():
     rng = np.random.default_rng(2)
     N, F_in, F_out = 4, 3, 5
     X = rng.normal(size=(N, F_in))
@@ -68,22 +66,22 @@ def test_gcn_graph_star_center_matches_evaluate():
     b = rng.normal(size=(F_out,))
 
     gs = GraphStar.from_bounds(X - 0.05, X + 0.05, adjacency=A)
-    out = gcn_graph_star(gs, W, b)
-    np.testing.assert_allclose(out.center(), gcn_evaluate(X, A, W, b), atol=1e-10)
+    [out] = gcn_star_exact(GCNLayerSpec(W, b), [gs], NodeInputs(), RuleOptions())
+    np.testing.assert_allclose(out.center, gcn_evaluate(X, A, W, b), atol=1e-10)
 
 
-def test_gcn_graph_star_uses_attached_adjacency():
+def test_gcn_star_exact_uses_attached_adjacency():
     rng = np.random.default_rng(3)
     A = rng.normal(size=(3, 3))
     X = np.zeros((3, 2))
     W = rng.normal(size=(2, 2))
     gs = GraphStar.from_bounds(X, X + 0.1, adjacency=A)
-    out = gcn_graph_star(gs, W)
+    [out] = gcn_star_exact(GCNLayerSpec(W, None), [gs], NodeInputs(), RuleOptions())
     # attached adjacency should propagate to the result for downstream layers
     np.testing.assert_array_equal(out.adjacency, A)
 
 
-def test_gcn_graph_star_soundness_against_samples():
+def test_gcn_star_exact_soundness_against_samples():
     """Every sampled forward output must be inside the reach output's box."""
     rng = np.random.default_rng(4)
     N, F_in, F_out = 4, 3, 5
@@ -94,8 +92,8 @@ def test_gcn_graph_star_soundness_against_samples():
     b = rng.normal(size=(F_out,))
 
     gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-    out = gcn_graph_star(gs, W, b)
-    lb, ub = out.get_ranges()
+    [out] = gcn_star_exact(GCNLayerSpec(W, b), [gs], NodeInputs(), RuleOptions())
+    lb, ub = out.bounds()
 
     for _ in range(64):
         delta = rng.uniform(-eps, eps, size=X.shape)
@@ -107,24 +105,24 @@ def test_gcn_graph_star_soundness_against_samples():
 # ====================================================================== ReLU
 
 
-def test_relu_graph_star_exact_zero_perturbation_returns_relu_of_center():
+def test_relu_of_a_graph_star_exact_zero_perturbation_returns_relu_of_center():
     X = np.array([[1.0, -2.0], [3.0, -4.0]])
     gs = GraphStar.from_bounds(X, X)
-    outs = relu_graph_star(gs, method="exact")
+    outs = relu_star_exact(None, [gs], NodeInputs(), RuleOptions())
     # No perturbation -> single output set whose center is ReLU(X).
     assert len(outs) == 1
-    np.testing.assert_allclose(outs[0].center(), np.maximum(X, 0))
+    np.testing.assert_allclose(outs[0].center, np.maximum(X, 0))
 
 
-def test_relu_graph_star_approx_is_sound():
+def test_relu_of_a_graph_star_approx_is_sound():
     rng = np.random.default_rng(5)
     X = rng.normal(size=(3, 4))
     eps = 0.5  # large enough that some neurons cross zero
     gs = GraphStar.from_bounds(X - eps, X + eps)
-    outs = relu_graph_star(gs, method="approx")
+    outs = relu_star_approx(None, [gs], NodeInputs(), RuleOptions())
     assert len(outs) == 1
     out = outs[0]
-    lb, ub = out.get_ranges()
+    lb, ub = out.bounds()
 
     for _ in range(64):
         delta = rng.uniform(-eps, eps, size=X.shape)
@@ -160,9 +158,10 @@ def test_ieee24_pf_reach_zero_perturbation_recovers_prediction():
     expected = model.python_predictions[0]
 
     gs_in = GraphStar.from_bounds(X, X, adjacency=model.A_norm)
-    out_sets = gcn_stack_reach(gs_in, model.gcn_layers, has_relu=model.has_relu)
+    net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm, has_relu=model.has_relu)
+    out_sets = net.reach(gs_in)
     assert len(out_sets) == 1
-    np.testing.assert_allclose(out_sets[0].center(), expected, atol=1e-5)
+    np.testing.assert_allclose(out_sets[0].center, expected, atol=1e-5)
 
 
 @NEEDS_IEEE24_GCN_PF
@@ -172,9 +171,10 @@ def test_ieee24_pf_reach_soundness_small_perturbation():
     X = model.X_test[0]
     eps = 0.01
     gs_in = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_norm)
-    out_sets = gcn_stack_reach(gs_in, model.gcn_layers, has_relu=model.has_relu)
+    net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm, has_relu=model.has_relu)
+    out_sets = net.reach(gs_in)
     assert len(out_sets) == 1
-    lb, ub = out_sets[0].get_ranges()
+    lb, ub = out_sets[0].bounds()
 
     rng = np.random.default_rng(123)
     for _ in range(16):

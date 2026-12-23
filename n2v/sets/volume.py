@@ -1,57 +1,97 @@
-"""Volume computation for reach sets represented as Stars or lists of Stars.
+"""Volume of a set and of a union of sets.
 
-Three families of methods are provided:
+A volume is measured in the space of the set: a set of dimension n in n
+dimensions. A set that is flat there (a point, a segment in the plane, a
+star whose basis has a rank below n) has volume 0, by every method.
 
-* Monte-Carlo volume estimation with Hoeffding confidence intervals
-  (:func:`star_volume`, :func:`star_union_volume_mc`).
-* Exact (deterministic) single-Star volume via halfspace-intersection +
-  simplex triangulation (:func:`star_volume` with ``method='exact'``).
-* Sound (deterministic) lower bound on a Star union
-  (:func:`star_union_volume_sound_lower`).
+    box_volume      the closed form of a box (Box.volume)
+    star_volume     one star (Star.volume; every other set type is measured
+                    as a star, through its to_star)
+    union_volume    a union of sets. It is never the sum of its members:
+                    the sets that reach returns overlap.
+    union_bbox      the box around a union
 
-Sound upper bounds are deferred to a future iteration.
+Two methods measure a star. Both work in the space of the star, for any
+number of predicate variables.
 
-See ``docs/plans/2026-04-22-volume-toolbox.md`` for the design discussion
-and motivation (resolved a membership-correctness issue in the flow-conformal
-3D visualization that conflated the box envelope of Stars with their true
-C/d-constrained images).
+    'exact'  The corners of the predicate polytope are listed and mapped to
+             the space of the star, and the volume is that of their convex
+             hull. Exact in real arithmetic. The number of corners can
+             double with each predicate variable.
+    'mc'     Points are drawn uniformly from a box around the set and tested
+             for membership. The estimate comes with an interval that holds
+             the volume with the confidence asked for.
+
+No verdict of n2v rests on a volume.
 """
-
-from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, List, Optional, Tuple
+import multiprocessing
+import numbers
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from dataclasses import dataclass, field, replace
+from functools import reduce
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
+from scipy.spatial import ConvexHull, HalfspaceIntersection, QhullError
 
-from n2v.sets.star import Star
-
-if TYPE_CHECKING:
-    import torch
-
+from n2v.config import resolve_lp_solver
+from n2v.sets.base import is_probabilistic
+from n2v.utils.lpsolver import LPFailure, solve_lp
+from n2v.utils.ns_certificate import _add_dir, _mul_dir
 
 logger = logging.getLogger(__name__)
+
+# With no method named, the corners are listed for a star with at most this
+# many predicate variables that move its points, and the volume is sampled
+# for a larger one. A cube in 10 variables has 1024 corners, listed and
+# measured in well under a second; in 14 variables the list takes seconds and
+# the hull of the mapped corners can fail.
+_MAX_LISTED_VARIABLES = 10
+
+# The room that every row must leave a point for it to count as inside the
+# predicate polytope, in the coordinates where the box of the predicate
+# variables is the unit cube and every row has length 1. A polytope with no
+# such point is treated as one without interior.
+_ROOM = 1e-9
+
+# The LPs that place the corners run on HiGHS whatever solver the caller
+# names: the room of a row is read to 1e-9, an accuracy that the first-order
+# solvers do not reach.
+_CORNER_LP_SOLVER = 'highs'
+
+# The exact method computes in floating point. Its lower and upper bound are
+# the value moved by this share of the volume of the box around the mapped
+# corners. Measured against exact arithmetic on random stars in 1 to 4
+# dimensions, the error stays below 1e-15 of that volume.
+_ROUNDING = 1e-12
 
 
 @dataclass
 class VolumeEstimate:
-    """Container for a volume estimate.
+    """A volume and what is known about it.
 
     Attributes:
-        mean: Point estimate of the volume.
-        se: 1-sigma standard error for Monte-Carlo estimates. ``None`` for
-            deterministic methods (exact and sound bounds).
-        ci_low: Lower end of the confidence interval. Equal to ``mean`` for
-            deterministic methods.
-        ci_high: Upper end of the confidence interval. Equal to ``mean`` for
-            deterministic methods.
-        method: String tag identifying which method produced this estimate
-            (e.g. ``'mc'``, ``'exact'``, ``'mc_union'``, ``'sound_lower/max_star'``).
-        n_samples: Number of Monte-Carlo samples used. ``None`` for deterministic.
-        meta: Open bag of method-specific metadata (bbox, confidence level,
-            seed, notes about degenerate inputs, ...).
+        mean: The volume: the computed value of the exact method, the
+            estimate of the sampling method.
+        se: The standard error of a sampled estimate; None for a value that
+            is not sampled.
+        ci_low, ci_high: The interval that holds the volume with the
+            confidence asked for (Hoeffding's bound). Both are the value
+            itself when it is not sampled.
+        method: 'exact' or 'mc', the method that gave the value. A volume of
+            0 that is known before any sample is 'exact'.
+        n_samples: The number of points drawn; None without a sample.
+        lower, upper: Bounds that do not rest on the sample. For the exact
+            method: the value moved down and up by a margin for the rounding
+            of the computation. For a sampled star: 0 and the volume of the
+            box around it. For a union: see union_volume.
+        meta: More about the run: 'notes' says why a volume is 0;
+            'confidence' and 'bbox' (the sampled box) belong to a sample;
+            'largest_member' to a union.
     """
 
     mean: float
@@ -60,705 +100,608 @@ class VolumeEstimate:
     ci_high: float
     method: str
     n_samples: Optional[int]
+    lower: float = 0.0
+    upper: float = math.inf
     meta: dict = field(default_factory=dict)
 
 
-def _hoeffding_half_width(
-    scale: float, n_samples: int, confidence: float,
-) -> float:
-    """Hoeffding half-width for a bounded [0, scale] MC estimate.
+def _no_volume(reason: str) -> VolumeEstimate:
+    """Volume 0, known without a sample."""
+    return VolumeEstimate(mean=0.0, se=None, ci_low=0.0, ci_high=0.0, method='exact',
+                          n_samples=None, lower=0.0, upper=0.0, meta={'notes': reason})
 
-    P(|mean_hat - mean| >= eps) <= 2 exp(-2 n eps^2 / scale^2). Setting the
-    RHS equal to ``1 - confidence`` yields
-    ``eps = scale * sqrt(ln(2 / (1 - c)) / (2 n))``.
+
+def _product(factors: np.ndarray, direction: float) -> float:
+    """The product of factors that are not negative, rounded toward
+    direction * inf and never below 0."""
+    return max(0.0, float(reduce(lambda a, b: _mul_dir(a, b, direction), factors, 1.0)))
+
+
+def box_volume(lb, ub) -> VolumeEstimate:
+    """The volume of the box [lb, ub]: the product of its widths.
+
+    A box with an entry of width 0 is flat and has volume 0, also where
+    another entry is unbounded. Any other box with an unbounded entry has an
+    infinite volume.
+
+    Args:
+        lb, ub: The two ends of the box, lb <= ub in every entry.
+
+    Returns:
+        The volume with method 'exact'. lower and upper are the product
+        rounded down and up, so they hold the product of the stored numbers.
     """
-    if n_samples <= 0:
-        return float('inf')
+    lb = np.asarray(lb, dtype=np.float64).reshape(-1)
+    ub = np.asarray(ub, dtype=np.float64).reshape(-1)
+    if lb.size == 0 or np.any(lb == ub):
+        return _no_volume("a box with an entry of width 0 is flat")
+    value = float(np.prod(ub - lb))
+    return VolumeEstimate(mean=value, se=None, ci_low=value, ci_high=value, method='exact',
+                          n_samples=None, lower=_product(_add_dir(ub, -lb, -1.0), -1.0),
+                          upper=_product(_add_dir(ub, -lb, 1.0), 1.0))
+
+
+def star_volume(star, method: Optional[str] = None, n_samples: int = 100_000, seed: int = 0,
+                confidence: float = 0.99, *, lp_solver: Optional[str] = None) -> VolumeEstimate:
+    """The volume of a star in its own space.
+
+    The star is the stored one: its rounding radius is not counted, since it
+    lies far below the accuracy of the number.
+
+    Args:
+        star: The star.
+        method: 'exact' lists the corners of the predicate polytope and
+            measures the convex hull of their images. 'mc' draws points from
+            the box around the star and counts the members. None is 'exact'
+            for a star with at most 10 predicate variables that move its
+            points, and 'mc' for a larger one.
+        n_samples: The number of points that 'mc' draws.
+        seed: The seed of the draws.
+        confidence: The confidence of the interval of 'mc', strictly between
+            0 and 1.
+        lp_solver: The LP solver of the membership tests, of the bounds and
+            of the finite predicate box (None is the one set with
+            n2v.set_lp_solver). The LPs that place the corners run on HiGHS.
+
+    Returns:
+        The volume. A star that is proven empty, or that its basis and its
+        predicate box show to be flat in its space, has volume 0 with method
+        'exact' whatever method was asked for, and meta['notes'] says which.
+        A star that only its rows make flat is found flat by 'exact'; 'mc'
+        does not look at the rows before it draws, and gives an estimate of
+        0 with its interval.
+
+    Raises:
+        ValueError: an unknown method; n_samples below 1; a confidence that
+            is not strictly between 0 and 1; a star that is not bounded.
+        TypeError: n_samples is not an integer.
+        RuntimeError: 'exact' could not list the corners or measure their
+            hull (the message names 'mc'), or an LP gave no answer
+            (LPFailure).
+    """
+    if method not in (None, 'exact', 'mc'):
+        raise ValueError(f"method must be 'exact', 'mc' or None, got {method!r}")
+    n_samples = _count("n_samples", n_samples)
+    _check_confidence(confidence)
+    solver = resolve_lp_solver(lp_solver)
+    flat = _flat_star(star)
+    if flat is not None:
+        return flat
+    if method is None:
+        listed = _moving_basis(star).shape[1] <= _MAX_LISTED_VARIABLES
+        method = 'exact' if listed else 'mc'
+    if method == 'exact':
+        return _exact_volume(star, solver)
+    if star.is_empty(lp_solver=solver):
+        return _no_volume("the star is empty")
+    lb, ub = star.bounds(lp_solver=solver)
+    if np.any(ub < lb):
+        return _no_volume("the star is empty")
+    _refuse_unbounded(lb, ub, "the star")
+    estimate = _sampled_volume([star], [(lb, ub)], lb, ub, n_samples, n_samples, seed,
+                               confidence, solver, n_workers=1)
+    return replace(estimate, upper=min(estimate.upper, _product(_add_dir(ub, -lb, 1.0), 1.0)))
+
+
+def _count(name: str, value) -> int:
+    """`value` as an int when it is an integer of at least 1, by the rule of
+    the counts of the settings (n2v.config): a float is refused even when it
+    is whole."""
+    message = f"{name} must be an integer of at least 1, got {value!r}"
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(message)
+    if not isinstance(value, numbers.Integral) or value < 1:
+        raise ValueError(message)
+    return int(value)
+
+
+def _check_confidence(confidence: float) -> None:
+    if not 0 < confidence < 1:
+        raise ValueError(f"confidence must lie strictly between 0 and 1, got {confidence!r}")
+
+
+def _refuse_unbounded(lb: np.ndarray, ub: np.ndarray, what: str) -> None:
+    if not (np.all(np.isfinite(lb)) and np.all(np.isfinite(ub))):
+        raise ValueError(f"{what} is not bounded in every entry, so no box around it can be "
+                         f"sampled: bounds {lb.tolist()} to {ub.tolist()}")
+
+
+# --------------------------------------------------------------------------- #
+# Flat stars                                                                    #
+# --------------------------------------------------------------------------- #
+def _moving_basis(star) -> np.ndarray:
+    """The basis vectors of the predicate variables that move a point of the
+    star: the vector is not zero and the box of the variable has two
+    different ends."""
+    basis = star.V[:, 1:]
+    count = basis.shape[1]
+    lb = np.full(count, -np.inf) if star.predicate_lb is None else star.predicate_lb.reshape(-1)
+    ub = np.full(count, np.inf) if star.predicate_ub is None else star.predicate_ub.reshape(-1)
+    return basis[:, np.any(basis != 0, axis=0) & (lb < ub)]
+
+
+def _rank(matrix: np.ndarray) -> int:
+    """The rank of a matrix.
+
+    Each row and then each column is scaled to largest entry 1 first, so the
+    units of the entries of the star and of its predicate variables do not
+    decide the answer.
+    """
+    rows = np.abs(matrix).max(axis=1, initial=0.0)
+    matrix = matrix[rows > 0] / rows[rows > 0, None]
+    columns = np.abs(matrix).max(axis=0, initial=0.0)
+    matrix = matrix[:, columns > 0] / columns[columns > 0]
+    return int(np.linalg.matrix_rank(matrix)) if matrix.size else 0
+
+
+def _flat_star(star) -> Optional[VolumeEstimate]:
+    """Volume 0 for a star that its basis shows to be flat; None for any
+    other star."""
+    if star.dim == 0:
+        return _no_volume("a star of dimension 0")
+    if _rank(_moving_basis(star)) < star.dim:
+        return _no_volume("rank-deficient basis: the star is flat in its space")
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# The exact method                                                              #
+# --------------------------------------------------------------------------- #
+def _exact_volume(star, solver: str) -> VolumeEstimate:
+    """The volume of the convex hull of the mapped corners of a star that
+    its basis does not show to be flat."""
+    star, empty = star.with_finite_predicate_box(lp_solver=solver)
+    polytope = None if empty else _unit_polytope(star)
+    if polytope is None:
+        return _no_volume("the star is empty")
+    basis, A, b = polytope
+    interior = _interior_point(A, b)
+    if interior is not None:
+        # In z = t - interior the polytope is A z <= b - A interior.
+        b = b - A @ interior
+    elif basis.shape[1] <= star.dim:
+        return _no_volume("the predicate polytope has no interior: the star is empty or flat")
+    else:
+        subspace = _own_subspace(A, b)
+        if subspace is None:
+            return _no_volume("the star is empty")
+        directions, A, b = subspace
+        basis = basis @ directions
+        if _rank(basis) < star.dim:
+            return _no_volume("the rows hold the star in a flat part of its space")
+    corners = _corners(A, b)
+    # The center is left out: a shift changes no volume, and the corners
+    # keep their accuracy for a star that lies far from the origin.
+    images = corners @ basis.T
+    value = _hull_volume(images)
+    margin = _ROUNDING * float(np.prod(np.ptp(images, axis=0)))
+    return VolumeEstimate(mean=value, se=None, ci_low=value, ci_high=value, method='exact',
+                          n_samples=None, lower=max(0.0, value - margin), upper=value + margin,
+                          meta={'n_corners': int(corners.shape[0])})
+
+
+def _unit_polytope(star) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """The predicate polytope of a star with a finite predicate box, in the
+    coordinates where that box is the unit cube.
+
+    A predicate variable a_j with the box [l_j, u_j] is l_j + (u_j - l_j) t_j.
+    A variable whose box is one number stays at that number, and a variable
+    that no basis vector and no row uses is left out: neither changes the
+    set. In these coordinates the size of the box of a variable does not
+    reach the LP or the corner list, both of which work to an absolute
+    tolerance.
+
+    Returns:
+        (basis, A, b): the star is a shifted copy of the points basis t for
+        A t <= b. The rows of A have length 1, and the 2 k rows of the cube
+        0 <= t <= 1 come last. None when the star is empty: its box is
+        inverted, or a row that no variable enters cannot hold.
+    """
+    lb, ub = star.predicate_lb.reshape(-1), star.predicate_ub.reshape(-1)
+    if np.any(lb > ub):
+        return None
+    width = ub - lb
+    basis = star.V[:, 1:] * width
+    rows = star.C * width
+    offsets = star.d.reshape(-1) - star.C @ lb
+    # A variable whose box is one number has width 0, so nothing of it is left
+    # in the basis or in the rows.
+    used = np.any(basis != 0, axis=0) | np.any(rows != 0, axis=0)
+    basis, rows = basis[:, used], rows[:, used]
+    lengths = np.linalg.norm(rows, axis=1)
+    if np.any(offsets[lengths == 0] < 0):
+        return None
+    kept = lengths > 0
+    count = basis.shape[1]
+    A = np.vstack([rows[kept] / lengths[kept, None], np.eye(count), -np.eye(count)])
+    b = np.concatenate([offsets[kept] / lengths[kept], np.ones(count), np.zeros(count)])
+    return basis, A, b
+
+
+def _solution(x, status: str, info: dict) -> np.ndarray:
+    """The point of an LP that ended with an optimum."""
+    if status not in ('optimal', 'optimal_inaccurate'):
+        raise LPFailure(f"an LP of the volume computation ended {status!r}: {info.get('detail')}")
+    return np.asarray(x, dtype=np.float64).reshape(-1)
+
+
+def _interior_point(A: np.ndarray, b: np.ndarray) -> Optional[np.ndarray]:
+    """A point of {t in the unit cube : A t <= b} that every row leaves room,
+    or None when the LP finds none.
+
+    The rows have length 1, so the LP asks for the center of the largest ball
+    inside the polytope. The room is read from the point itself, not from the
+    solver's word.
+    """
+    rows, count = A.shape
+    radius = np.zeros(count + 1)
+    radius[count] = 1.0
+    x, _, status, info = solve_lp(radius, np.hstack([A, np.ones((rows, 1))]), b,
+                                  lb=np.zeros(count + 1), ub=np.ones(count + 1),
+                                  lp_solver=_CORNER_LP_SOLVER, minimize=False)
+    if status == 'infeasible':
+        return None
+    point = _solution(x, status, info)[:count]
+    return point if np.min(b - A @ point) > _ROOM else None
+
+
+def _own_subspace(A: np.ndarray, b: np.ndarray):
+    """A polytope {t in the unit cube : A t <= b} without interior, in
+    coordinates of the affine subspace that it spans.
+
+    Each row is minimized over the polytope. A row with no room even at its
+    own minimizer holds with equality on the whole polytope. Every other row
+    has room at its minimizer, so the mean of those minimizers has room in
+    each of them. With the columns of N an orthonormal basis of the
+    directions along the equality rows, the polytope is the set of points
+    mean + N z with A' z <= b'.
+
+    Returns:
+        (N, A', b'), where z = 0 has room in every row of A' and those rows
+        have length 1. None when the polytope is empty.
+    """
+    count = A.shape[1]
+    minimizers = np.empty_like(A)
+    for i, row in enumerate(A):
+        x, _, status, info = solve_lp(row, A, b, lb=np.zeros(count), ub=np.ones(count),
+                                      lp_solver=_CORNER_LP_SOLVER)
+        if status == 'infeasible':
+            return None
+        minimizers[i] = _solution(x, status, info)
+    loose = b - np.einsum('ij,ij->i', A, minimizers) > _ROOM
+    if not loose.any():
+        return np.zeros((count, 0)), np.zeros((0, 0)), np.zeros(0)
+    center = minimizers[loose].mean(axis=0)
+    directions = np.eye(count)
+    if not loose.all():
+        _, sizes, along = np.linalg.svd(A[~loose])
+        independent = int(np.sum(sizes > sizes[0] * max(A.shape) * np.finfo(np.float64).eps))
+        directions = along[independent:].T
+    rows = A[loose] @ directions
+    offsets = b[loose] - A[loose] @ center
+    lengths = np.linalg.norm(rows, axis=1)
+    # A row along the equality rows has the same room everywhere in the
+    # subspace, so it cuts nothing off.
+    kept = lengths > _ROOM
+    return directions, rows[kept] / lengths[kept, None], offsets[kept] / lengths[kept]
+
+
+def _not_measured(error: Exception) -> RuntimeError:
+    first = str(error).strip().partition("\n")[0]
+    return RuntimeError(
+        f"method='exact' could not list the corners of the star and measure their hull "
+        f"({first}); method='mc' estimates the volume by sampling")
+
+
+def _corners(A: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The corners of the bounded polytope {z : A z <= b}, which holds z = 0
+    with room in every row; one corner per row of the result."""
+    count = A.shape[1]
+    if count == 1:
+        ends = b / A[:, 0]
+        below, above = ends[A[:, 0] < 0], ends[A[:, 0] > 0]
+        if below.size == 0 or above.size == 0:
+            raise _not_measured(ValueError("the predicate polytope is not bounded"))
+        return np.array([[below.max()], [above.min()]])
+    try:
+        corners = HalfspaceIntersection(np.hstack([A, -b[:, None]]), np.zeros(count)).intersections
+    except QhullError as error:
+        raise _not_measured(error) from error
+    if not np.all(np.isfinite(corners)):
+        raise _not_measured(ValueError("a corner is not finite"))
+    return corners
+
+
+def _hull_volume(points: np.ndarray) -> float:
+    """The volume of the convex hull of points given as rows.
+
+    The hull is computed with every entry scaled to span 1, so that entries
+    in very different units do not look flat to its absolute tolerance.
+    """
+    spans = np.ptp(points, axis=0)
+    if points.shape[1] == 1 or np.any(spans == 0):
+        return float(np.prod(spans))
+    try:
+        return float(ConvexHull(points / spans).volume * np.prod(spans))
+    except QhullError as error:
+        raise _not_measured(error) from error
+
+
+# --------------------------------------------------------------------------- #
+# The sampling method                                                           #
+# --------------------------------------------------------------------------- #
+def _half_width(scale: float, n_samples: int, confidence: float) -> float:
+    """The half-width of the two-sided Hoeffding interval of a mean of
+    n_samples draws in [0, scale]: 2 exp(-2 n h^2 / scale^2) = 1 - confidence."""
     return scale * math.sqrt(math.log(2.0 / (1.0 - confidence)) / (2.0 * n_samples))
 
 
-def _predicate_bounds(star: Star) -> Tuple[np.ndarray, np.ndarray]:
-    """Return ``(plb, pub)`` from the Star, defaulting to -1/+1 arrays if unset."""
-    plb = star.predicate_lb
-    pub = star.predicate_ub
-    if plb is None:
-        plb = -np.ones(star.nVar)
-    if pub is None:
-        pub = np.ones(star.nVar)
-    plb = np.asarray(plb, dtype=np.float64).flatten()
-    pub = np.asarray(pub, dtype=np.float64).flatten()
-    return plb, pub
+def _count_members(stars: list, boxes: list, points: np.ndarray, solver: str) -> int:
+    """How many of the points lie in at least one star.
 
-
-def _predicate_box_is_feasible(plb: np.ndarray, pub: np.ndarray) -> bool:
-    """Return False if ``plb > pub`` anywhere, i.e. the box is empty."""
-    return bool(np.all(plb <= pub + 1e-12))
-
-
-def _sample_predicate_polytope_mc(
-    plb: np.ndarray, pub: np.ndarray,
-    C: Optional[np.ndarray], d: Optional[np.ndarray],
-    n_samples: int, seed: int,
-) -> Tuple[int, int]:
-    """MC count of points inside the predicate polytope.
-
-    Draws ``n_samples`` uniform points from the box ``[plb, pub]``, then
-    counts how many also satisfy ``C @ alpha <= d`` (if any C).
-
-    Returns:
-        ``(inside, n_samples)`` tuple of ints.
+    A point is tested only against the stars whose box holds it, and only
+    until one star holds it. Each star answers for all its points in one
+    call.
     """
+    inside = np.zeros(points.shape[0], dtype=bool)
+    for star, (lb, ub) in zip(stars, boxes):
+        todo = np.flatnonzero(~inside & np.all((points >= lb) & (points <= ub), axis=1))
+        if todo.size:
+            inside[todo] = star.contains(points[todo], lp_solver=solver)
+    return int(inside.sum())
+
+
+# What a worker process counts against: (stars, boxes, solver), set once per
+# process by _keep, so that the stars are sent to a worker once and not with
+# every batch of points.
+_kept = None
+
+
+def _keep(stars: list, boxes: list, solver: str) -> None:
+    global _kept
+    _kept = (stars, boxes, solver)
+
+
+def _count_kept(points: np.ndarray) -> int:
+    stars, boxes, solver = _kept
+    return _count_members(stars, boxes, points, solver)
+
+
+def _count_in_processes(stars: list, boxes: list, batches, solver: str, processes: int) -> int:
+    """_count_members over batches of points, each batch in one of several
+    worker processes.
+
+    The workers are started anew and do not copy this process: a copy would
+    carry the locks of the threads that torch and the LP solvers run. A new
+    worker starts with the settings of a fresh n2v, so the caller's solver
+    is handed to it by name.
+    """
+    spawn = multiprocessing.get_context('spawn')
+    try:
+        with ProcessPoolExecutor(max_workers=processes, mp_context=spawn, initializer=_keep,
+                                 initargs=(stars, boxes, solver)) as pool:
+            return sum(pool.map(_count_kept, batches))
+    except BrokenProcessPool as error:
+        raise RuntimeError(
+            "a worker process of the volume estimate stopped before it answered. Each worker "
+            "imports the calling script again, so a script that asks for n_workers above 1 "
+            "must make the call under `if __name__ == '__main__':`") from error
+
+
+def _sampled_volume(stars: list, boxes: list, lb: np.ndarray, ub: np.ndarray, n_samples: int,
+                    batch_size: int, seed: int, confidence: float, solver: str,
+                    n_workers: int) -> VolumeEstimate:
+    """The volume of the part of a union of stars inside the box [lb, ub],
+    from uniform draws: the share of the draws that are members times the
+    volume of the box. `boxes` holds the bounds of each star."""
+    region = float(np.prod(ub - lb))
+    if region == 0.0:
+        return _no_volume("the sampled box is flat")
     rng = np.random.default_rng(seed)
-    pts = rng.uniform(plb, pub, size=(n_samples, plb.shape[0]))
-    if C is None or C.size == 0:
-        inside = n_samples
+    sizes = [min(batch_size, n_samples - drawn) for drawn in range(0, n_samples, batch_size)]
+    batches = (rng.uniform(lb, ub, size=(size, lb.size)) for size in sizes)
+    processes = min(n_workers, len(sizes))
+    if processes == 1:
+        inside = sum(_count_members(stars, boxes, points, solver) for points in batches)
     else:
-        C_arr = np.asarray(C, dtype=np.float64)
-        d_arr = np.asarray(d, dtype=np.float64).flatten()
-        mask = ((pts @ C_arr.T) <= d_arr[None, :] + 1e-12).all(axis=1)
-        inside = int(mask.sum())
-    return inside, n_samples
-
-
-def _predicate_polytope_vertices(
-    plb: np.ndarray, pub: np.ndarray,
-    C: Optional[np.ndarray], d: Optional[np.ndarray],
-) -> Optional[np.ndarray]:
-    """Vertex enumeration for the predicate polytope
-    ``{alpha : plb <= alpha <= pub, C @ alpha <= d}``.
-
-    Uses :class:`scipy.spatial.HalfspaceIntersection` once we have located
-    an interior feasible point via LP. Returns ``None`` if the polytope
-    is empty or lower-dimensional (no 3D interior point exists).
-    """
-    from scipy.optimize import linprog
-
-    dim = plb.shape[0]
-    # Assemble halfspaces in the ``A x + b <= 0`` form that HalfspaceIntersection
-    # expects: each row is ``[a_1, ..., a_d, b]``.
-    rows = []
-    # Lower bound: -alpha_k <= -plb_k.
-    rows.append(np.concatenate([-np.eye(dim), plb.reshape(-1, 1)], axis=1))
-    # Upper bound: alpha_k <= pub_k.
-    rows.append(np.concatenate([np.eye(dim), -pub.reshape(-1, 1)], axis=1))
-    if C is not None and np.asarray(C).size > 0:
-        C_arr = np.asarray(C, dtype=np.float64)
-        d_arr = np.asarray(d, dtype=np.float64).flatten()
-        rows.append(np.concatenate([C_arr, -d_arr.reshape(-1, 1)], axis=1))
-    halfspaces = np.concatenate(rows, axis=0)
-
-    # Interior point via Chebyshev center LP: maximise r s.t. A_i x + ||a_i|| r <= -b_i.
-    norm_A = np.linalg.norm(halfspaces[:, :-1], axis=1, keepdims=True)
-    A_ub = np.concatenate([halfspaces[:, :-1], norm_A], axis=1)
-    b_ub = -halfspaces[:, -1]
-    c_obj = np.concatenate([np.zeros(dim), [-1.0]])  # maximise r -> minimise -r
-    res = linprog(c_obj, A_ub=A_ub, b_ub=b_ub, bounds=[(None, None)] * dim + [(0, None)])
-    if not res.success or res.x[-1] <= 0:
-        # No strictly-interior point -> polytope is empty or lower-dim.
-        return None
-    interior = res.x[:dim]
-
-    try:
-        from scipy.spatial import HalfspaceIntersection
-        hs = HalfspaceIntersection(halfspaces, interior)
-        return np.asarray(hs.intersections)
-    except Exception:
-        return None
-
-
-def _simplex_volume(simplex: np.ndarray) -> float:
-    """Euclidean volume of a ``d+1``-vertex simplex in R^d."""
-    d = simplex.shape[1]
-    mat = simplex[1:] - simplex[0:1]
-    return abs(np.linalg.det(mat)) / math.factorial(d)
-
-
-def star_volume(
-    star: Star,
-    method: str = 'mc',
-    n_samples: int = 100_000,
-    seed: int = 0,
-    confidence: float = 0.99,
-) -> VolumeEstimate:
-    """Volume of a single :class:`Star`.
-
-    Two methods are supported:
-
-    * ``method='mc'`` (default): Monte-Carlo over the predicate box with a
-      C/d rejection step. The MC count is multiplied by the predicate-box
-      volume and ``|det(V[:, 1:])|`` (the Jacobian of the affine map from
-      predicate to output space). Returns a Hoeffding-bounded
-      :class:`VolumeEstimate`.
-    * ``method='exact'``: vertex-enumerates the predicate polytope via
-      :class:`scipy.spatial.HalfspaceIntersection`, triangulates the
-      vertex hull with Delaunay, sums simplex volumes, then multiplies by
-      ``|det(V[:, 1:])|``. Deterministic; supports arbitrary dim but
-      scales poorly above roughly d=5.
-
-    Degenerate cases:
-
-    * If ``V[:, 1:]`` is rank-deficient, ``|det|`` = 0 — the Star's image is
-      a measure-zero submanifold and volume is returned as exactly ``0.0``
-      (with ``meta['notes']`` explaining).
-    * If the predicate box ``[plb, pub]`` is infeasible (``plb > pub`` any
-      component) or the ``C/d`` constraints make the feasible set empty,
-      volume is ``0.0``.
-
-    Args:
-        star: The Star.
-        method: ``'mc'`` or ``'exact'``.
-        n_samples: Number of MC samples. Ignored by ``'exact'``.
-        seed: RNG seed for MC. Ignored by ``'exact'``.
-        confidence: Hoeffding confidence level (default 99%). Ignored by
-            ``'exact'``.
-
-    Returns:
-        :class:`VolumeEstimate`.
-
-    Raises:
-        ValueError: If ``method`` is not one of the supported values.
-    """
-    if method not in ('mc', 'exact'):
-        raise ValueError(f"unknown method {method!r}; expected 'mc' or 'exact'")
-    if star.V is None or star.V.size == 0:
-        return VolumeEstimate(
-            mean=0.0, se=0.0, ci_low=0.0, ci_high=0.0,
-            method=method, n_samples=(None if method == 'exact' else n_samples),
-            meta={'notes': 'empty Star'},
-        )
-
-    basis = np.asarray(star.V[:, 1:], dtype=np.float64)
-    plb, pub = _predicate_bounds(star)
-
-    # Degenerate: empty predicate box.
-    if not _predicate_box_is_feasible(plb, pub):
-        return VolumeEstimate(
-            mean=0.0, se=0.0, ci_low=0.0, ci_high=0.0,
-            method=method, n_samples=(None if method == 'exact' else n_samples),
-            meta={'notes': 'infeasible predicate box'},
-        )
-
-    # Basis Jacobian. For square basis use det directly; for non-square use
-    # sqrt(det(B^T B)), which is the Lebesgue factor of the affine map onto
-    # the image subspace.
-    n_out, n_var = basis.shape
-    if n_out == n_var:
-        det_scale = abs(float(np.linalg.det(basis)))
-    elif n_out > n_var:
-        gram = basis.T @ basis
-        det_scale = math.sqrt(max(0.0, float(np.linalg.det(gram))))
-    else:
-        # Wide basis: image fills R^{n_out} but alpha has extra dims.
-        # The relevant integration measure reduces to a marginal; for the
-        # purpose of the output-space volume, use the row-space factor.
-        det_scale = math.sqrt(max(0.0, float(np.linalg.det(basis @ basis.T))))
-
-    if det_scale == 0.0:
-        return VolumeEstimate(
-            mean=0.0, se=0.0, ci_low=0.0, ci_high=0.0,
-            method=method, n_samples=(None if method == 'exact' else n_samples),
-            meta={'notes': 'rank-deficient basis (measure-zero image)'},
-        )
-
-    C = star.C if (star.C is not None and np.asarray(star.C).size > 0) else None
-    d = star.d if (star.d is not None and np.asarray(star.d).size > 0) else None
-
-    box_vol = float(np.prod(pub - plb))
-
-    if method == 'mc':
-        inside, n_total = _sample_predicate_polytope_mc(
-            plb, pub, C, d, n_samples=n_samples, seed=seed,
-        )
-        frac = inside / n_total
-        mean = frac * box_vol * det_scale
-        se = math.sqrt(frac * (1 - frac) / n_total) * box_vol * det_scale
-        half = _hoeffding_half_width(box_vol * det_scale, n_total, confidence)
-        return VolumeEstimate(
-            mean=mean, se=se,
-            ci_low=max(0.0, mean - half), ci_high=mean + half,
-            method='mc', n_samples=n_total,
-            meta={
-                'confidence': confidence,
-                'box_vol': box_vol,
-                'det_scale': det_scale,
-            },
-        )
-
-    # Exact.
-    verts = _predicate_polytope_vertices(plb, pub, C, d)
-    if verts is None or verts.shape[0] < plb.shape[0] + 1:
-        return VolumeEstimate(
-            mean=0.0, se=None, ci_low=0.0, ci_high=0.0,
-            method='exact', n_samples=None,
-            meta={'notes': 'predicate polytope empty or lower-dimensional'},
-        )
-    from scipy.spatial import Delaunay
-    try:
-        tri = Delaunay(verts)
-    except Exception as exc:  # numerically-degenerate vertex set
-        return VolumeEstimate(
-            mean=0.0, se=None, ci_low=0.0, ci_high=0.0,
-            method='exact', n_samples=None,
-            meta={'notes': f'Delaunay failure: {exc}'},
-        )
-    total = 0.0
-    for simplex_idx in tri.simplices:
-        total += _simplex_volume(verts[simplex_idx])
-    mean = total * det_scale
+        inside = _count_in_processes(stars, boxes, batches, solver, processes)
+    drawn = sum(sizes)
+    share = inside / drawn
+    mean = share * region
+    half = _half_width(region, drawn, confidence)
     return VolumeEstimate(
-        mean=mean, se=None, ci_low=mean, ci_high=mean,
-        method='exact', n_samples=None,
-        meta={'box_vol': box_vol, 'det_scale': det_scale, 'n_vertices': int(verts.shape[0])},
-    )
+        mean=mean, se=math.sqrt(share * (1 - share) / drawn) * region,
+        ci_low=max(0.0, mean - half), ci_high=mean + half, method='mc', n_samples=drawn,
+        meta={'confidence': confidence, 'bbox': (lb.tolist(), ub.tolist()),
+              'n_workers': processes})
 
 
-def star_union_volume_sound_lower(
-    stars: List[Star],
-    method: str = 'max_star',
-) -> VolumeEstimate:
-    """Sound (deterministic) lower bound on a Star union's volume.
-
-    Currently supports:
-
-    * ``method='max_star'``: the largest individual Star's exact volume.
-      Trivially sound — the union is at least as big as any member — and
-      often loose. Useful as a sanity rail below any MC estimate.
-
-    Args:
-        stars: Non-empty list of Stars.
-        method: only ``'max_star'`` is implemented for now.
-
-    Returns:
-        :class:`VolumeEstimate` with ``method='sound_lower/max_star'``.
-
-    Raises:
-        ValueError: on unknown ``method`` or empty ``stars``.
-    """
-    if not stars:
-        raise ValueError("star_union_volume_sound_lower requires a non-empty list")
-    if method != 'max_star':
-        raise ValueError(f"unknown method {method!r}; expected 'max_star'")
-
-    best_vol = 0.0
-    best_idx = -1
-    for i, star in enumerate(stars):
-        v = star_volume(star, method='exact').mean
-        if v > best_vol:
-            best_vol = v
-            best_idx = i
-    return VolumeEstimate(
-        mean=best_vol, se=None, ci_low=best_vol, ci_high=best_vol,
-        method='sound_lower/max_star', n_samples=None,
-        meta={'argmax_star': best_idx, 'n_stars': len(stars)},
-    )
+# --------------------------------------------------------------------------- #
+# A union of sets                                                               #
+# --------------------------------------------------------------------------- #
+def _as_stars(sets: Sequence) -> list:
+    """The sets of a union as stars of one dimension."""
+    members = list(sets)
+    if not members:
+        raise ValueError("a union needs at least one set")
+    for member in members:
+        if is_probabilistic(member) or not hasattr(member, 'to_star'):
+            raise TypeError(f"a union is measured over sound sets, got a {type(member).__name__}")
+    stars = [member.to_star() for member in members]
+    dims = sorted({star.dim for star in stars})
+    if len(dims) > 1:
+        raise ValueError(f"the sets of a union must have one dimension, got {dims}")
+    return stars
 
 
-def _per_star_bboxes(stars: List[Star]) -> Tuple[np.ndarray, np.ndarray]:
-    """Axis-aligned bboxes for every Star's image. Returns ``(lo, hi)`` both
-    shaped ``(K, dim)``. Used by the bbox prefilter to skip expensive LPs
-    for points that can't possibly lie in a given Star.
-    """
-    lo_list, hi_list = [], []
-    for star in stars:
-        box = star.get_box()
-        lo_list.append(np.asarray(box.lb).flatten())
-        hi_list.append(np.asarray(box.ub).flatten())
-    return np.stack(lo_list), np.stack(hi_list)
+def _around(boxes: list) -> Tuple[np.ndarray, np.ndarray]:
+    """The box around the boxes of the members."""
+    return (np.min([lb for lb, _ in boxes], axis=0), np.max([ub for _, ub in boxes], axis=0))
 
 
-def _mc_worker_chunk(args):
-    """Worker: count points inside the union for a chunk of samples.
-
-    Defined at module level so ``multiprocessing`` / ``loky`` can pickle it.
-    Takes a dict of already-serialized star components (V, plb, pub, C, d)
-    so scipy-HiGHS / pure-numpy containment can run in a fresh interpreter
-    without re-importing heavy Star machinery.
-    """
-    pts = args['pts']
-    star_blobs = args['star_blobs']
-    star_lo = args['star_lo']
-    star_hi = args['star_hi']
-    contains_method = args['contains_method']
-    lp_solver = args['lp_solver']
-
-    from n2v.sets.star import Star as _Star
-
-    # Reconstruct Stars once per worker (cheap compared to the LPs).
-    local_stars = []
-    for blob in star_blobs:
-        s = _Star(
-            V=blob['V'], C=blob['C'], d=blob['d'],
-            pred_lb=blob['plb'], pred_ub=blob['pub'],
-        )
-        local_stars.append(s)
-
-    n_this = pts.shape[0]
-    in_bbox = (
-        (pts[:, None, :] >= star_lo[None, :, :]).all(axis=2)
-        & (pts[:, None, :] <= star_hi[None, :, :]).all(axis=2)
-    )
-    inside = 0
-    n_lps = 0
-    for i in range(n_this):
-        candidates = np.nonzero(in_bbox[i])[0]
-        for k in candidates:
-            n_lps += 1
-            if local_stars[k].contains(
-                pts[i], method=contains_method, lp_solver=lp_solver,
-            ):
-                inside += 1
-                break
-    return inside, n_this, n_lps
-
-
-def star_union_volume_mc(
-    stars: List[Star],
-    bbox: Optional[Tuple[np.ndarray, np.ndarray]] = None,
-    n_samples: int = 1_000_000,
-    batch_size: int = 50_000,
-    seed: int = 0,
-    confidence: float = 0.99,
-    lp_solver: str = 'default',
-    contains_method: str = 'lp',
-    n_workers: int = 1,
-) -> VolumeEstimate:
-    """Monte-Carlo volume estimate of the union of a list of Stars.
-
-    Procedure:
-
-    1. If ``bbox`` is None, compute the union bbox via :func:`star_union_bbox`.
-    2. Precompute each Star's axis-aligned bbox for a cheap pre-filter.
-    3. Draw ``n_samples`` uniformly in ``bbox``. For each sample:
-       iterate the Stars with bbox pre-filter + short-circuit. If the sample
-       is inside any Star's bbox, run :meth:`Star.contains` on that Star;
-       on the first positive hit, mark the point inside and stop.
-    4. ``vol = (inside / n) * bbox_vol`` with Hoeffding confidence interval.
+def union_bbox(sets: Sequence, *, lp_solver: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
+    """The box around a union of sets: in every entry the smallest lower and
+    the largest upper bound of a member (the bounds() of each set as a star).
 
     Args:
-        stars: list of Stars whose union is of interest.
-        bbox: optional ``(lo, hi)`` to use; otherwise computed tightly
-            from the union of per-Star bboxes.
-        n_samples: total number of MC samples.
-        batch_size: draw this many points at a time (memory / batching).
-        seed: RNG seed.
-        confidence: Hoeffding confidence level (default 99%).
-        lp_solver: passed through to :meth:`Star.contains`.
-        contains_method: ``'lp'`` (default) or ``'algebraic'``.
-        n_workers: parallel worker count. ``1`` (default) keeps the original
-            single-process loop; ``>1`` splits samples across processes via
-            ``multiprocessing`` so LP-based containment scales out to all
-            cores. ``-1`` means ``os.cpu_count()``. Each worker reconstructs
-            Stars locally from a picklable blob, so the per-start overhead
-            is ``n_stars * dim * 8B``-ish — negligible for a few thousand
-            stars.
+        sets: The sets, at least one, all of one dimension.
+        lp_solver: The LP solver (None is the one set with
+            n2v.set_lp_solver).
 
     Returns:
-        :class:`VolumeEstimate` with ``method='mc_union'``.
+        (lb, ub): two vectors with one entry per dimension. Every point of
+        every set lies between them.
 
     Raises:
-        ValueError: If ``stars`` is empty.
+        ValueError: no set, or sets of different dimensions.
+        TypeError: a member is not a sound set.
     """
-    if not stars:
-        raise ValueError("star_union_volume_mc requires a non-empty list of Stars")
+    solver = resolve_lp_solver(lp_solver)
+    return _around([star.bounds(lp_solver=solver) for star in _as_stars(sets)])
 
+
+def union_volume(sets: Sequence, bbox: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+                 n_samples: int = 1_000_000, batch_size: int = 50_000, seed: int = 0,
+                 confidence: float = 0.99, lp_solver: Optional[str] = None,
+                 n_workers: int = 1) -> VolumeEstimate:
+    """The volume of a union of sets.
+
+    The members can overlap, so their volumes are not added up. Points are
+    drawn uniformly from a box around the union, and a point counts once
+    however many members hold it. Beside the estimate the result carries two
+    bounds that do not rest on the sample.
+
+    A member is tested for all its points in one call. A star with
+    independent generators and no rounding radius answers by algebra; any
+    other star solves one LP per point that lies in its box, and
+    `n_workers` spreads those over processes.
+
+    Args:
+        sets: The sets, at least one, all of one dimension. Each is measured
+            as a star (to_star).
+        bbox: The box (lb, ub) to draw from; None is the box around the
+            union (union_bbox). A box that does not hold the union gives the
+            volume of the part of the union inside it.
+        n_samples: The number of points drawn.
+        batch_size: How many points are drawn and tested at a time.
+        seed: The seed of the draws.
+        confidence: The confidence of the interval, strictly between 0 and 1.
+        lp_solver: The LP solver (None is the one set with
+            n2v.set_lp_solver).
+        n_workers: The number of processes that test the batches. 1 tests
+            them in this process. With more, the calling script must make
+            the call under `if __name__ == '__main__':`.
+
+    Returns:
+        The estimate with method 'mc', its standard error and its interval.
+        lower and upper bound the volume of the whole union, whatever box
+        was sampled. lower is the largest exact volume of a member, and
+        meta['largest_member'] is the index of that member (None when no
+        member has one above 0). upper is the smaller of the sum of the
+        members' exact volumes and the volume of the box around the union.
+        The exact volume is computed for the members whose corners are
+        listed with no method named (star_volume); a union with a larger
+        member has only the box as its upper bound. A union with upper bound
+        0 has volume 0 with method 'exact', and no point is drawn.
+
+    Raises:
+        ValueError: no set; sets of different dimensions; a count below 1; a
+            confidence that is not strictly between 0 and 1; a bbox that is
+            not two finite vectors with lb <= ub; a union that is not
+            bounded while no bbox is given.
+        TypeError: a member is not a sound set, or a count is not an integer.
+        RuntimeError: an LP gave no answer (LPFailure), or a worker process
+            stopped before it answered.
+    """
+    stars = _as_stars(sets)
+    n_samples = _count("n_samples", n_samples)
+    batch_size = _count("batch_size", batch_size)
+    n_workers = _count("n_workers", n_workers)
+    _check_confidence(confidence)
+    solver = resolve_lp_solver(lp_solver)
+    boxes = [star.bounds(lp_solver=solver) for star in stars]
+    around = _around(boxes)
+    lower, upper, largest = _bounds_from_members(stars, around, solver)
+    about_union = {'largest_member': largest, 'n_members': len(stars)}
+    if upper == 0.0:
+        return replace(_no_volume("no member of the union has volume"), meta=about_union)
     if bbox is None:
-        lo, hi = star_union_bbox(stars)
+        _refuse_unbounded(*around, "the union")
+        lb, ub = around
     else:
-        lo = np.asarray(bbox[0], dtype=np.float64).flatten()
-        hi = np.asarray(bbox[1], dtype=np.float64).flatten()
-
-    bbox_vol = float(np.prod(hi - lo))
-    if bbox_vol <= 0.0:
-        return VolumeEstimate(
-            mean=0.0, se=0.0, ci_low=0.0, ci_high=0.0,
-            method='mc_union', n_samples=n_samples,
-            meta={'notes': 'degenerate bbox (zero volume)'},
-        )
-
-    star_lo, star_hi = _per_star_bboxes(stars)
-    rng = np.random.default_rng(seed)
-    inside = 0
-    total = 0
-    n_lps = 0
-    dim = lo.shape[0]
-
-    # Resolve worker count.
-    import os
-    if n_workers == -1:
-        n_workers = os.cpu_count() or 1
-    n_workers = max(1, int(n_workers))
-
-    if n_workers == 1:
-        # Original single-process path — byte-identical to pre-change code.
-        for start in range(0, n_samples, batch_size):
-            n_this = min(batch_size, n_samples - start)
-            pts = rng.uniform(lo, hi, size=(n_this, dim))
-            in_bbox = (
-                (pts[:, None, :] >= star_lo[None, :, :]).all(axis=2)
-                & (pts[:, None, :] <= star_hi[None, :, :]).all(axis=2)
-            )
-            for i in range(n_this):
-                candidate_idxs = np.nonzero(in_bbox[i])[0]
-                for k in candidate_idxs:
-                    n_lps += 1
-                    if stars[k].contains(
-                        pts[i], method=contains_method, lp_solver=lp_solver,
-                    ):
-                        inside += 1
-                        break
-            total += n_this
-    else:
-        # Multiprocess path: draw all samples up-front on the master (RNG
-        # remains deterministic for a given seed), chunk into worker-sized
-        # tasks, fan out via multiprocessing.Pool. Each LP holds the GIL
-        # release inside HiGHS, so multiprocessing is the safe primitive;
-        # threading would also work for LP but falls back to serial for
-        # pure-numpy algebraic containment.
-        from multiprocessing import get_context
-        # Serialize stars once into plain numpy blobs so workers avoid
-        # pickling the full Star object (which pulls in circular imports).
-        star_blobs = []
-        for s in stars:
-            star_blobs.append({
-                'V': np.asarray(s.V, dtype=np.float64),
-                'C': (None if s.C is None or np.asarray(s.C).size == 0
-                      else np.asarray(s.C, dtype=np.float64)),
-                'd': (None if s.d is None or np.asarray(s.d).size == 0
-                      else np.asarray(s.d, dtype=np.float64).flatten()),
-                'plb': (None if s.predicate_lb is None
-                        else np.asarray(s.predicate_lb, dtype=np.float64).flatten()),
-                'pub': (None if s.predicate_ub is None
-                        else np.asarray(s.predicate_ub, dtype=np.float64).flatten()),
-            })
-
-        # Pre-generate ALL sample points here (deterministic w.r.t. seed),
-        # then split into worker chunks.
-        pts_all = rng.uniform(lo, hi, size=(n_samples, dim))
-        chunks = []
-        for start in range(0, n_samples, batch_size):
-            chunk_pts = pts_all[start:start + batch_size]
-            chunks.append({
-                'pts': chunk_pts,
-                'star_blobs': star_blobs,
-                'star_lo': star_lo,
-                'star_hi': star_hi,
-                'contains_method': contains_method,
-                'lp_solver': lp_solver,
-            })
-
-        ctx = get_context('spawn')  # safer across CUDA-loaded parents
-        with ctx.Pool(processes=min(n_workers, len(chunks))) as pool:
-            for got_inside, got_total, got_lps in pool.imap_unordered(
-                _mc_worker_chunk, chunks,
-            ):
-                inside += got_inside
-                total += got_total
-                n_lps += got_lps
-
-    frac = inside / total
-    mean = frac * bbox_vol
-    se = math.sqrt(frac * (1 - frac) / total) * bbox_vol
-    half = _hoeffding_half_width(bbox_vol, total, confidence)
-    return VolumeEstimate(
-        mean=mean, se=se,
-        ci_low=max(0.0, mean - half), ci_high=mean + half,
-        method='mc_union', n_samples=total,
-        meta={
-            'confidence': confidence,
-            'bbox': (lo.tolist(), hi.tolist()),
-            'bbox_vol': bbox_vol,
-            'n_lp_calls': n_lps,
-            'contains_method': contains_method,
-            'n_workers': n_workers,
-        },
-    )
+        lb, ub = _checked_bbox(bbox, stars[0].dim)
+    estimate = _sampled_volume(stars, boxes, lb, ub, n_samples, batch_size, seed, confidence,
+                               solver, n_workers)
+    return replace(estimate, lower=lower, upper=upper, meta={**estimate.meta, **about_union})
 
 
-def star_union_bbox(stars: List[Star]) -> Tuple[np.ndarray, np.ndarray]:
-    """Axis-aligned bounding box fully containing every Star's image.
-
-    The returned ``(lo, hi)`` arrays have shape ``(dim,)`` and satisfy
-    ``lo[k] <= y[k] <= hi[k]`` for every ``y`` in the union. The bbox is
-    computed via each Star's :meth:`Star.get_box` (tight per-Star axis ranges
-    via LP) and then merged elementwise.
-
-    Args:
-        stars: Non-empty list of Stars. All must share the same output
-            dimension.
-
-    Returns:
-        ``(lo, hi)`` tuple of 1-D numpy arrays.
-
-    Raises:
-        ValueError: If ``stars`` is empty or Stars have inconsistent
-            output dimensions.
-    """
-    if not stars:
-        raise ValueError("star_union_bbox requires a non-empty list of Stars")
-
-    dim = stars[0].dim
-    lo = np.full(dim, np.inf)
-    hi = np.full(dim, -np.inf)
-    for idx, star in enumerate(stars):
-        if star.dim != dim:
-            raise ValueError(
-                f"star {idx} has dim {star.dim}, expected {dim}"
-            )
-        box = star.get_box()
-        lo = np.minimum(lo, np.asarray(box.lb).flatten())
-        hi = np.maximum(hi, np.asarray(box.ub).flatten())
-    return lo, hi
+def _checked_bbox(bbox, dim: int) -> Tuple[np.ndarray, np.ndarray]:
+    lb, ub = (np.asarray(end, dtype=np.float64).reshape(-1) for end in bbox)
+    if not (lb.shape == ub.shape == (dim,) and np.all(np.isfinite(lb)) and np.all(np.isfinite(ub))
+            and np.all(lb <= ub)):
+        raise ValueError(f"bbox must be two finite vectors (lb, ub) of {dim} entries with "
+                         f"lb <= ub, got {bbox!r}")
+    return lb, ub
 
 
-# -----------------------------------------------------------------------------
-# Utilities promoted from experiments/hashemi_comparison/v2_adaptive_reg/
-# (previously `v2.compute_mc_bbox`, `v2.exact_volume_2d`). Used throughout
-# examples/FlowConformal/ for bounding-box construction on forward samples and
-# 2D Star-union rasterization.
-# -----------------------------------------------------------------------------
-
-
-def compute_mc_bbox(
-    network,
-    x_center_np: np.ndarray,
-    radius: float,
-    output_dim: int,
-    n_samples: int = 5000,
-    pad: float = 1.0,
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Bounding box covering the reach set, constructed from forward samples.
-
-    Draws ``n_samples`` uniform points from the L-infinity input ball around
-    ``x_center_np``, pushes them through ``network``, then returns the
-    axis-aligned bounding box of the outputs padded by ``pad`` on each side.
-    Intended as the sampling region for MC volume estimation.
-
-    Args:
-        network: A callable that maps an ``(n, input_dim)`` torch float tensor
-            to an ``(n, output_dim)`` tensor (e.g. ``torch.nn.Module``).
-        x_center_np: ``(input_dim,)`` numpy array giving the input-ball center.
-        radius: Half-width of the L-infinity input ball.
-        output_dim: Dimensionality of the network output.
-        n_samples: How many forward samples to push through the network.
-        pad: Symmetric padding added to each axis of the empirical bbox.
-
-    Returns:
-        ``(lo, hi)`` — a pair of float32 torch tensors, both of shape
-        ``(output_dim,)``.
-    """
-    import torch
-    rng = torch.Generator().manual_seed(12345)
-    x = torch.tensor(x_center_np, dtype=torch.float32) + (
-        torch.rand(n_samples, x_center_np.shape[0], generator=rng) * 2 - 1
-    ) * radius
-    with torch.no_grad():
-        y = network(x).numpy()
-    lo = y.min(axis=0) - pad
-    hi = y.max(axis=0) + pad
-    return (
-        torch.tensor(lo[:output_dim], dtype=torch.float32),
-        torch.tensor(hi[:output_dim], dtype=torch.float32),
-    )
-
-
-def _star_polygon_2d(
-    star: Star,
-    rng: np.random.Generator,
-    n_samples: int = 600,
-) -> Optional[np.ndarray]:
-    """For a 2D output star, sample the predicate polytope and return the
-    convex hull of the image points as a ``(k, 2)`` array of vertices.
-    Returns ``None`` for degenerate stars (rank-deficient basis, collinear
-    samples, etc.).
-    """
-    from scipy.spatial import ConvexHull
-
-    V = star.V
-    offset = V[:, 0]
-    basis = V[:, 1:]
-    nVar = star.nVar
-    if nVar == 0:
-        return None
-    plb = np.asarray(star.predicate_lb, dtype=np.float64).flatten()
-    pub = np.asarray(star.predicate_ub, dtype=np.float64).flatten()
-    accepted = []
-    for _ in range(40):
-        alpha = rng.uniform(plb, pub, size=(n_samples * 4, nVar))
-        if star.C is not None and np.asarray(star.C).size > 0:
-            mask = (star.C @ alpha.T <= star.d + 1e-9).all(axis=0)
-            alpha = alpha[mask]
-        if len(alpha) > 0:
-            accepted.append(alpha)
-            if sum(len(a) for a in accepted) >= n_samples:
-                break
-    if not accepted:
-        return None
-    alpha_all = np.vstack(accepted)
-    y_samples = offset[None, :] + alpha_all @ basis.T
-    if len(y_samples) < 3:
-        return None
-    if np.ptp(y_samples, axis=0).min() < 1e-6:
+def _listed_volume(star, solver: str) -> Optional[VolumeEstimate]:
+    """The exact volume of a member whose corners are listed with no method
+    named; None for a larger member, and for one that the exact method does
+    not measure."""
+    flat = _flat_star(star)
+    if flat is not None:
+        return flat
+    if _moving_basis(star).shape[1] > _MAX_LISTED_VARIABLES:
         return None
     try:
-        hull = ConvexHull(y_samples)
-    except Exception:
+        return _exact_volume(star, solver)
+    except RuntimeError as error:
+        logger.warning("union_volume: a member has no exact volume, so it adds nothing to the "
+                       "lower bound and the sum of the members is no upper bound: %s", error)
         return None
-    return y_samples[hull.vertices]
 
 
-def exact_volume_2d(
-    stars: List[Star],
-    bbox: Tuple[np.ndarray, np.ndarray],
-    resolution: int = 500,
-) -> float:
-    """2D area of a Star union via occupancy rasterization.
+def _bounds_from_members(stars: list, around: Tuple[np.ndarray, np.ndarray],
+                         solver: str) -> Tuple[float, float, Optional[int]]:
+    """The bounds on the volume of a union that its members give.
 
-    For 2D Star unions (e.g. the banana benchmark's reach set), exact volume
-    via polytope triangulation is overkill — a fine raster of the bounding
-    box combined with ``matplotlib.path.Path.contains_points`` for each
-    Star's 2D convex hull is fast and accurate enough for verification.
-
-    Steps:
-        1. Per Star, sample its predicate polytope, push through the basis,
-           and take the convex hull of the image points — gives a 2D polygon.
-        2. Rasterize the union: test every pixel of the grid for membership
-           in any polygon.
-        3. Clean up with binary closing + hole filling to handle sampling
-           artefacts on the polygon boundaries.
-        4. Return (filled-pixel count) × cell area.
-
-    Args:
-        stars: List of Stars with 2D output.
-        bbox: ``((xmin, ymin), (xmax, ymax))`` bounding box for rasterization.
-            Each element can be a numpy array / torch tensor / tuple.
-        resolution: Grid side length. Runtime scales as ``resolution^2``.
+    The union holds each member, so it is at least as large as the largest.
+    It lies in the box around it, and it is no larger than the members
+    together.
 
     Returns:
-        Approximate area of the union as a scalar float. Returns ``0.0`` if
-        no Star produced a valid polygon (all rank-deficient or collinear).
+        (lower, upper, largest): `largest` is the index of the member with
+        the largest exact volume, None when none is above 0.
     """
-    import matplotlib.path as mpath
-    from scipy.ndimage import binary_closing, binary_fill_holes
-
-    rng = np.random.default_rng(0)
-    polygons = []
-    for s in stars:
-        poly = _star_polygon_2d(s, rng)
-        if poly is not None:
-            polygons.append(poly)
-    if not polygons:
-        return 0.0
-    xmin, ymin = float(bbox[0][0]), float(bbox[0][1])
-    xmax, ymax = float(bbox[1][0]), float(bbox[1][1])
-    xs = np.linspace(xmin, xmax, resolution)
-    ys = np.linspace(ymin, ymax, resolution)
-    xx, yy = np.meshgrid(xs, ys)
-    pts = np.column_stack([xx.ravel(), yy.ravel()])
-    occ = np.zeros(pts.shape[0], dtype=bool)
-    for poly in polygons:
-        occ |= mpath.Path(poly).contains_points(pts)
-    mask = occ.reshape(resolution, resolution)
-    mask = binary_closing(mask, iterations=2)
-    mask = binary_fill_holes(mask)
-    cell_area = (xmax - xmin) * (ymax - ymin) / (resolution * resolution)
-    return float(mask.sum() * cell_area)
+    lower, together, largest = 0.0, 0.0, None
+    for index, star in enumerate(stars):
+        exact = _listed_volume(star, solver)
+        if exact is None:
+            together = math.inf
+        else:
+            together = float(_add_dir(together, exact.upper, 1.0))
+            if exact.lower > lower:
+                lower, largest = exact.lower, index
+    lb, ub = around
+    box = 0.0 if np.any(ub < lb) else _product(_add_dir(ub, -lb, 1.0), 1.0)
+    return lower, min(together, box), largest

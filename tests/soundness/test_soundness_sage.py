@@ -13,12 +13,13 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.sage_reach import (
     sage_evaluate,
-    sage_graph_star,
     sage_stack_evaluate,
-    sage_stack_reach,
+    sage_star_exact,
 )
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.utils import SAGELayerSpec, load_gnn_mat
 from tests.fixtures.gnn import checkpoint
 
@@ -44,8 +45,9 @@ class TestSingleSAGELayerSoundness:
         base = rng.normal(size=(N, F_in))
         eps = 0.05
         gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
-        out = sage_graph_star(gs, Wn, We, b, A)
-        lb, ub = out.get_ranges()
+        [out] = sage_star_exact(SAGELayerSpec(Wn, We, b), [gs],
+                                NodeInputs(constants={"adjacency": A}), RuleOptions())
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 200):
             Y = sage_evaluate(X, A, Wn, We, b)
             assert np.all(Y >= lb - 1e-9) and np.all(Y <= ub + 1e-9)
@@ -63,8 +65,8 @@ class TestSAGEStackSoundness:
         ]
         base = rng.normal(size=(N, F))
         gs = GraphStar.from_bounds(base - eps, base + eps, adjacency=A)
-        out = sage_stack_reach(gs, layers, has_relu=True, A=A)[0]
-        lb, ub = out.get_ranges()
+        out = GraphNeuralNetwork(layers, adjacency=A, has_relu=True).reach(gs)[0]
+        lb, ub = out.bounds()
         for X in _samples(rng, base, eps, 150):
             Y = sage_stack_evaluate(X, A, layers, has_relu=True)
             assert np.all(Y >= lb - 1e-7) and np.all(Y <= ub + 1e-7)
@@ -78,8 +80,9 @@ class TestSAGEIEEE24Soundness:
         model = load_gnn_mat(IEEE24_SAGE_PF)
         X = model.X_test[0]
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_adj)
-        out = sage_stack_reach(gs, model.layers, has_relu=model.has_relu, A=model.A_adj)[0]
-        lb, ub = out.get_ranges()
+        net = GraphNeuralNetwork(model.layers, adjacency=model.A_adj, has_relu=model.has_relu)
+        out = net.reach(gs)[0]
+        lb, ub = out.bounds()
         for Xi in _samples(rng, X, eps, 60):
             Y = sage_stack_evaluate(Xi, model.A_adj, model.layers, model.has_relu)
             assert np.all(Y >= lb - 1e-6) and np.all(Y <= ub + 1e-6)

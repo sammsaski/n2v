@@ -1,6 +1,15 @@
-"""VNNLIB 2.0 parser for n2v.
+"""The reader of VNN-LIB property files, versions 1.0 and 2.0.
 
-VNN-COMP 2026 migrated its specifications to the VNNLIB 2.0 format::
+A property file is a sequence of statements written as s-expressions.
+Version 1.0 declares each input and each output as a constant::
+
+    (declare-const X_0 Real)
+    (declare-const Y_0 Real)
+    (assert (<= X_0 0.68))
+    (assert (>= Y_0 Y_1))
+
+Version 2.0 declares tensors inside a network and names an entry by its
+index::
 
     (vnnlib-version <2.0>)
     (declare-network N
@@ -8,343 +17,883 @@ VNN-COMP 2026 migrated its specifications to the VNNLIB 2.0 format::
         (declare-output Y float32 [1, 5])
     )
     (assert (<= X[0,0,0,0] 0.68))
-    (assert (>= X[0,0,0,0] 0.60))
-    ...
     (assert (or (<= Y[0,0] Y[0,1]) (<= Y[0,0] Y[0,2])))
 
-Variables are *tensor-indexed* (``X[0,0,0,0]``) instead of the flat
-``(declare-const X_0 Real)`` / ``X_0`` of VNNLIB 1.0. This module parses
-the **single-network linear** fragment into the SAME dict structure the
-1.0 parser produces (``{'lb', 'ub', 'prop'}``), so everything downstream
-(:func:`n2v.utils.verify_specification.verify_specification`, the
-VNN-COMP runner) is unchanged.
+Both versions are read by the same code. The declarations give each name
+its place among the inputs or the outputs, and from there on the two
+versions do not differ.
 
-Semantics (VNN-COMP convention): the conjunction of all top-level asserts
-describes the *unsafe* region — the (input, output) pair that, if
-realizable, is a counterexample to safety. Input-only asserts define the
-input box (a disjunction of boxes when an ``or`` is present); asserts that
-mention an output variable define the output property. Each output assert
-is converted to disjunctive normal form (an OR of AND-of-linear-rows) and
-emitted as one property group; groups are ANDed together — exactly the
-shape ``verify_specification`` consumes.
+Meaning. The conjunction of all asserts describes the unsafe pairs: an
+input x with the output y of the network is a counterexample exactly when
+every assert holds. An assert is classified by the names it mentions,
+wherever it stands in the file. The result of a linear property is a list
+of pairs. Each pair is an input box with the unsafe set that belongs to
+it, as a conjunction of groups, where a group is one HalfSpace or a list
+of HalfSpaces of which one must hold.
 
-Anything outside that fragment raises :class:`VNNLibParseError` with a
-concrete reason rather than silently mis-parsing:
+Numbers. A decimal that is compared with one name is stored as the nearest
+float64. Every other stored number, a bound or a right-hand side that
+arithmetic produced, is computed in exact fractions and rounded outward,
+so the stored set holds every point the text accepts.
 
-  * multiple ``declare-network`` blocks (relational / equivalence specs,
-    e.g. monotonic_acasxu, isomorphic_acasxu),
-  * nonlinear terms (a product of two variables, e.g. the
-    ``adaptive_cruise_control_non_linear`` specs),
-  * ``!=`` in the unsafe region (non-convex),
-  * a single boolean clause that mixes input and output variables, or a
-    non-box linear input constraint.
+Three kinds of property are told apart by what the text holds, never by
+the wording of an error: a linear property of one network, a property with
+a product of names, a division by a name or `!=` on an output (kept as
+expression trees), and a property over several networks.
+
+Whatever the reader cannot state is refused with VNNLibParseError, a
+ValueError.
 """
 
-import logging
+import math
 import re
-from typing import Dict, List, Optional, Tuple
+from fractions import Fraction
+from itertools import product
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from n2v.errors import SpecError
 from n2v.sets.halfspace import HalfSpace
-
-logger = logging.getLogger(__name__)
 
 _COMPARE = {"<=", "<", ">=", ">", "==", "!="}
 _ARITH = {"+", "-", "*", "/"}
 
+# The most alternatives that a product may give: an `and` of several `or`s
+# inside one assert, or several asserts with alternatives over inputs. One
+# `or` is as long as the text states it.
+_LIMIT = 20000
 
-class VNNLibParseError(ValueError):
-    """Raised when a VNNLIB 2.0 spec falls outside the supported fragment."""
+_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z")
+_INDEXED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\[([^\]]*)\]\Z")
+_V1_NAME = re.compile(r"([XY])_(\d+)\Z")
+_SHAPE = re.compile(r"\[(\d+(?:,\d+)*)?\]\Z")
+_PAREN = re.compile(r"[()]")
+_HEAD = re.compile(r"\(\s*([^\s()]+)")
+
+
+class VNNLibParseError(SpecError):
+    """A property text that the reader cannot state."""
+
+
+class _OutsideLinear(VNNLibParseError):
+    """The text is no linear property: it multiplies two names, divides by a
+    name or states `!=` on an output. The entry reads it as expression
+    trees then."""
 
 
 # ---------------------------------------------------------------------------
-# Tokenizer / reader for s-expressions
+# Text to statements
 # ---------------------------------------------------------------------------
 
 def _strip_comments(text: str) -> str:
-    """Remove ``;`` line comments and flatten to a single whitespace string."""
-    out = []
-    for line in text.splitlines():
-        idx = line.find(";")
-        if idx >= 0:
-            line = line[:idx]
-        out.append(line)
-    return " ".join(out)
+    """The text without its `;` comments, as one line."""
+    return " ".join(line.split(";", 1)[0] for line in text.splitlines())
 
 
-def _extract_sexprs(text: str, head: str) -> List[str]:
-    """Return every balanced-paren substring starting with ``head``."""
-    res = []
-    i, n = 0, len(text)
-    while True:
-        j = text.find(head, i)
-        if j < 0:
-            break
-        depth, k = 0, j
-        while k < n:
-            if text[k] == "(":
-                depth += 1
-            elif text[k] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            k += 1
-        if depth != 0:
-            raise VNNLibParseError(f"unbalanced parentheses after position {j}")
-        res.append(text[j:k + 1])
-        i = k + 1
-    return res
+def _statements(text: str) -> List[Tuple[str, int, int]]:
+    """The top-level statements of a text without comments, each as its
+    first word and the span it covers. Text outside a statement and
+    parentheses that do not match are refused."""
+    spans = []
+    depth, start, last = 0, 0, 0
+    for match in _PAREN.finditer(text):
+        position = match.start()
+        if text[position] == "(":
+            if depth == 0:
+                if text[last:position].strip():
+                    raise VNNLibParseError(
+                        f"text outside a statement: "
+                        f"{text[last:position].strip()[:40]!r}")
+                start = position
+            depth += 1
+        else:
+            depth -= 1
+            if depth < 0:
+                raise VNNLibParseError(
+                    "a closing parenthesis without an opening one")
+            if depth == 0:
+                head = _HEAD.match(text, start)
+                spans.append((head.group(1) if head else "", start,
+                              position + 1))
+                last = position + 1
+    if depth:
+        raise VNNLibParseError(
+            f"the text ends inside a statement: {text[start:start + 40]!r}")
+    if text[last:].strip():
+        raise VNNLibParseError(
+            f"text outside a statement: {text[last:].strip()[:40]!r}")
+    return spans
 
 
 def _read(sexpr: str):
-    """Parse one balanced s-expression string into nested lists/atoms."""
+    """One balanced s-expression as nested lists of words."""
     tokens = sexpr.replace("(", " ( ").replace(")", " ) ").split()
-    pos = 0
+    position = 0
 
     def read_from():
-        nonlocal pos
-        if pos >= len(tokens):
-            raise VNNLibParseError("unexpected end of s-expression")
-        tok = tokens[pos]
-        pos += 1
-        if tok == "(":
-            lst = []
-            while tokens[pos] != ")":
-                lst.append(read_from())
-            pos += 1  # consume ')'
-            return lst
-        if tok == ")":
-            raise VNNLibParseError("unexpected ')'")
-        return tok
+        nonlocal position
+        token = tokens[position]
+        position += 1
+        if token != "(":
+            return token
+        items = []
+        while tokens[position] != ")":
+            items.append(read_from())
+        position += 1
+        return items
 
-    tree = read_from()
-    return tree
+    return read_from()
+
+
+def _formulas(text: str, spans, translate=None) -> List:
+    """The formula of every assert, in the order of the text."""
+    formulas = []
+    for head, start, end in spans:
+        if head != "assert":
+            continue
+        sexpr = text[start:end]
+        if translate:
+            for old, new in translate:
+                if old in sexpr:
+                    sexpr = re.sub(r"(?<=[\s(])" + re.escape(old)
+                                   + r"(?=[\s()])", new, sexpr)
+        tree = _read(sexpr)
+        if len(tree) != 2:
+            raise VNNLibParseError(
+                f"an assert holds one formula, this one holds "
+                f"{len(tree) - 1}: {sexpr[:60]!r}")
+        formulas.append(tree[1])
+    return formulas
 
 
 # ---------------------------------------------------------------------------
-# Network / variable declarations
+# Declarations
 # ---------------------------------------------------------------------------
-
-def _parse_shape(s: str) -> Tuple[int, ...]:
-    return tuple(int(x) for x in s.replace(",", " ").split())
-
 
 def _flat_size(shape: Tuple[int, ...]) -> int:
-    n = 1
+    size = 1
     for d in shape:
-        n *= d
-    return n
+        size *= d
+    return size
 
 
-def _ravel(idx: Tuple[int, ...], shape: Tuple[int, ...]) -> int:
-    """Row-major flat index of a multi-index, with single-index passthrough."""
-    if len(idx) == len(shape):
-        flat = 0
-        for i, ix in enumerate(idx):
-            flat = flat * shape[i] + ix
-        return flat
-    if len(idx) == 1:
-        return idx[0]
-    raise VNNLibParseError(
-        f"index {idx} rank does not match declared shape {shape}"
-    )
+class _Names:
+    """The declared names of a property: each is an input or an output with
+    its place in the flat vector of its kind.
 
+    A version 2.0 network may declare several input or output tensors. They
+    share one index space per kind, in the order of their declaration and
+    row-major inside each tensor."""
 
-class _Resolver:
-    """Maps a variable atom (``X[0,0,0,3]``, ``A[1]``, bare ``Y``) to
-    ``('in'|'out', joint_flat_index)``.
-
-    A network may declare several input (or output) tensors; they occupy
-    a single joint index space per kind, concatenated in declaration
-    order (row-major within each tensor).
-    """
-
-    def __init__(self, inputs, outputs):
-        # inputs/outputs: list of (name, shape) in declaration order.
+    def __init__(self, inputs=(), outputs=(), constants=None):
+        # inputs, outputs: (name, type, shape) in the order of declaration.
         self._tensors: Dict[str, Tuple[str, int, Tuple[int, ...]]] = {}
-        self.input_tensors = []
-        self.output_tensors = []
+        self._constants: Dict[str, Tuple[str, int]] = dict(constants or {})
+        self.input_tensors: List[Dict] = []
+        self.output_tensors: List[Dict] = []
         sizes = {"in": 0, "out": 0}
-        for kind, decls, meta in (("in", inputs, self.input_tensors),
-                                  ("out", outputs, self.output_tensors)):
-            for name, shape in decls:
+        for kind, declared, tensors in (("in", inputs, self.input_tensors),
+                                        ("out", outputs, self.output_tensors)):
+            for name, dtype, shape in declared:
+                if name in self._tensors:
+                    raise VNNLibParseError(
+                        f"the name {name!r} is declared twice")
                 size = _flat_size(shape)
                 self._tensors[name] = (kind, sizes[kind], shape)
-                meta.append({"name": name, "shape": shape,
-                             "offset": sizes[kind], "size": size})
+                tensors.append({"name": name, "shape": shape, "dtype": dtype,
+                                "offset": sizes[kind], "size": size})
                 sizes[kind] += size
+        for kind, _ in self._constants.values():
+            sizes[kind] += 1
         self.in_size = sizes["in"]
         self.out_size = sizes["out"]
-        self._var = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\[([0-9,\s]*)\]$")
 
-    def is_var(self, atom: str) -> bool:
+    def is_var(self, atom) -> bool:
+        return self.place(atom) is not None
+
+    def place(self, atom) -> Optional[Tuple[str, int]]:
+        """('in' or 'out', flat index) of a declared name, None for a word
+        that is no name. A name with an index outside its declaration is
+        refused."""
         if not isinstance(atom, str):
-            return False
-        return bool(self._var.match(atom)) or atom in self._tensors
-
-    def resolve(self, atom: str) -> Tuple[str, int]:
-        # Bare tensor reference (rank-0 / scalar declarations, e.g.
-        # ``declare-output Y float32 []`` referenced as ``Y``).
+            return None
+        if atom in self._constants:
+            return self._constants[atom]
         if atom in self._tensors:
             kind, offset, shape = self._tensors[atom]
             if _flat_size(shape) != 1:
                 raise VNNLibParseError(
-                    f"bare reference {atom!r} to non-scalar tensor "
-                    f"(shape {shape})"
-                )
-            return (kind, offset)
-        m = self._var.match(atom)
-        if not m:
-            raise VNNLibParseError(f"not a variable reference: {atom!r}")
-        name, idx_s = m.group(1), m.group(2)
+                    f"{atom!r} names a tensor of shape {list(shape)} "
+                    f"without an index")
+            return kind, offset
+        match = _INDEXED.match(atom)
+        if not match:
+            return None
+        name, index_text = match.groups()
         if name not in self._tensors:
-            raise VNNLibParseError(f"unknown variable network/name in {atom!r}")
+            raise VNNLibParseError(f"{atom!r} names no declared tensor")
         kind, offset, shape = self._tensors[name]
-        idx = tuple(int(x) for x in idx_s.replace(",", " ").split())
-        return (kind, offset + _ravel(idx, shape))
-
-
-def _parse_declarations(text: str) -> _Resolver:
-    ins = re.findall(
-        r"\(declare-input\s+(\S+)\s+\S+\s+\[([^\]]*)\]", text)
-    outs = re.findall(
-        r"\(declare-output\s+(\S+)\s+\S+\s+\[([^\]]*)\]", text)
-    if not ins or not outs:
-        raise VNNLibParseError(
-            "could not find declare-input/declare-output declarations"
-        )
-    return _Resolver(
-        [(name, _parse_shape(shape)) for name, shape in ins],
-        [(name, _parse_shape(shape)) for name, shape in outs],
-    )
-
-
-def _parse_relational_declarations(text: str):
-    """Parse N ``declare-network`` blocks into a joint resolver + per-
-    network metadata (name, relation, joint offsets/sizes). All networks'
-    tensors share one joint index space per kind, concatenated in
-    declaration order."""
-    networks = []
-    inputs, outputs = [], []
-    for block in _extract_sexprs(text, "(declare-network"):
-        m = re.match(r"\(declare-network\s+(\S+)", block)
-        name = m.group(1)
-        rel = re.search(r"\((equal-to|isomorphic-to)\s+(\S+?)\s*\)", block)
-        ins = [(n, _parse_shape(s)) for n, s in re.findall(
-            r"\(declare-input\s+(\S+)\s+\S+\s+\[([^\]]*)\]", block)]
-        outs = [(n, _parse_shape(s)) for n, s in re.findall(
-            r"\(declare-output\s+(\S+)\s+\S+\s+\[([^\]]*)\]", block)]
-        if not ins or not outs:
+        parts = index_text.split(",") if index_text.strip() else []
+        if not all(p.strip().isdigit() for p in parts):
+            raise VNNLibParseError(f"{atom!r} has an index that is no "
+                                   f"list of numbers")
+        index = tuple(int(p) for p in parts)
+        if len(index) != len(shape):
             raise VNNLibParseError(
-                f"network {name!r} lacks input/output declarations")
+                f"{atom!r} has {len(index)} indices, the declared shape "
+                f"{list(shape)} has {len(shape)}")
+        flat = 0
+        for i, d in zip(index, shape):
+            if i >= d:
+                raise VNNLibParseError(
+                    f"{atom!r} lies outside the declared shape {list(shape)}")
+            flat = flat * d + i
+        return kind, offset + flat
+
+
+def _tensor_declaration(item) -> Tuple[str, str, Tuple[int, ...]]:
+    """(name, type, shape) of one `declare-input` or `declare-output`."""
+    if len(item) < 4 or not all(isinstance(word, str) for word in item):
+        raise VNNLibParseError(
+            f"a tensor declaration holds a name, a type and a shape: {item!r}")
+    shape = _SHAPE.match("".join(item[3:]))
+    if not shape:
+        raise VNNLibParseError(
+            f"the shape of {item[1]!r} is no list of numbers: "
+            f"{' '.join(item[3:])!r}")
+    dims = tuple(int(d) for d in shape.group(1).split(",")) \
+        if shape.group(1) else ()
+    if 0 in dims:
+        raise VNNLibParseError(
+            f"the shape of {item[1]!r} has an axis of length 0")
+    return item[1], item[2], dims
+
+
+def _network_declarations(text: str, spans):
+    """The names of a version 2.0 text and its networks, each with its name,
+    its declared relation to another network and its places in the joint
+    input and output vectors."""
+    inputs, outputs, networks = [], [], []
+    for head, start, end in spans:
+        if head != "declare-network":
+            continue
+        tree = _read(text[start:end])
+        if len(tree) < 2 or not isinstance(tree[1], str):
+            raise VNNLibParseError("a network declaration without a name")
+        own_inputs, own_outputs, relation = [], [], None
+        for item in tree[2:]:
+            word = item[0] if isinstance(item, list) and item else None
+            if word == "declare-input":
+                own_inputs.append(_tensor_declaration(item))
+            elif word == "declare-output":
+                own_outputs.append(_tensor_declaration(item))
+            elif word in ("equal-to", "isomorphic-to") and len(item) == 2:
+                relation = (word, item[1])
+            else:
+                raise VNNLibParseError(
+                    f"network {tree[1]!r} holds a declaration the reader "
+                    f"does not know: {item!r}")
+        if not own_inputs or not own_outputs:
+            raise VNNLibParseError(
+                f"network {tree[1]!r} declares no input or no output")
         networks.append({
-            "name": name,
-            "relation": (rel.group(1), rel.group(2)) if rel else None,
-            "input_offset": sum(_flat_size(s) for _, s in inputs),
-            "input_size": sum(_flat_size(s) for _, s in ins),
-            "output_offset": sum(_flat_size(s) for _, s in outputs),
-            "output_size": sum(_flat_size(s) for _, s in outs),
+            "name": tree[1],
+            "relation": relation,
+            "input_offset": sum(_flat_size(s) for _, _, s in inputs),
+            "input_size": sum(_flat_size(s) for _, _, s in own_inputs),
+            "output_offset": sum(_flat_size(s) for _, _, s in outputs),
+            "output_size": sum(_flat_size(s) for _, _, s in own_outputs),
         })
-        inputs.extend(ins)
-        outputs.extend(outs)
-    return _Resolver(inputs, outputs), networks
+        inputs.extend(own_inputs)
+        outputs.extend(own_outputs)
+    if not networks:
+        raise VNNLibParseError("the text declares no network")
+    if len({n["name"] for n in networks}) != len(networks):
+        raise VNNLibParseError("two networks are declared under one name")
+    return _Names(inputs, outputs), networks
 
 
-def _coupling_rows(op, coeffs, const, in_size: int):
-    """Lower a multi-variable INPUT comparison to rows over the joint
-    input space (``row . x <= rhs``). ``==`` produces both directions."""
-    dense = np.zeros(in_size, dtype=np.float64)
-    for (kind, idx), v in coeffs.items():
-        dense[idx] = v
-    if op in ("<=", "<"):
-        return [(dense, -const)]
-    if op in (">=", ">"):
-        return [(-dense, const)]
-    if op == "==":
-        return [(dense, -const), (-dense, const)]
-    raise VNNLibParseError(f"unsupported coupling operator {op!r}")
+def _constant_declarations(text: str, spans) -> _Names:
+    """The names of a version 1.0 text: `X_i` is input i and `Y_j` is
+    output j. The declared numbers of each kind are 0 to n - 1, in any
+    order."""
+    places: Dict[str, Tuple[str, int]] = {}
+    for head, start, end in spans:
+        if head != "declare-const":
+            continue
+        tree = _read(text[start:end])
+        match = _V1_NAME.match(tree[1]) if (
+            len(tree) == 3 and isinstance(tree[1], str)) else None
+        if not match:
+            raise VNNLibParseError(
+                f"a declaration names X_i or Y_j with its type: "
+                f"{text[start:end]!r}")
+        if tree[1] in places:
+            raise VNNLibParseError(f"the name {tree[1]!r} is declared twice")
+        places[tree[1]] = ("in" if match.group(1) == "X" else "out",
+                           int(match.group(2)))
+    for kind, letter in (("in", "X"), ("out", "Y")):
+        numbers = sorted(i for k, i in places.values() if k == kind)
+        if not numbers:
+            raise VNNLibParseError(f"the text declares no {letter}_0")
+        if numbers != list(range(len(numbers))):
+            raise VNNLibParseError(
+                f"the declared {letter} names are not {letter}_0 to "
+                f"{letter}_{len(numbers) - 1}")
+    return _Names(constants=places)
 
 
-def _resolve_ast(node, resolver: _Resolver):
-    """Resolve a formula/arith tree into a faithful nested-tuple AST:
-    ``('and'|'or', subtrees...)``, ``(op, lhs, rhs)`` for comparisons
-    (infix normalized to prefix), arithmetic ``('+','-','*','/', ...)``,
-    leaves ``('var', 'in'|'out', flat_index)`` and ``('const', float)``."""
+# ---------------------------------------------------------------------------
+# Numbers
+# ---------------------------------------------------------------------------
+
+def _number(atom) -> float:
+    """The float64 nearest to a decimal of the text."""
+    if not isinstance(atom, str) or not _NUMBER.match(atom):
+        raise VNNLibParseError(
+            f"{atom!r} is neither a declared name nor a number")
+    value = float(atom)
+    if math.isinf(value):
+        raise VNNLibParseError(f"the number {atom!r} is too large")
+    return value
+
+
+def _exact(atom) -> Fraction:
+    """A decimal of the text as the fraction it states."""
+    _number(atom)
+    return Fraction(atom)
+
+
+def _up(value) -> float:
+    """The smallest float64 that is not below `value`."""
+    try:
+        nearest = float(value)
+    except OverflowError:
+        raise VNNLibParseError("a number of the text is too large") from None
+    if Fraction(nearest) < value:
+        nearest = math.nextafter(nearest, math.inf)
+    return nearest + 0.0
+
+
+def _down(value) -> float:
+    """The largest float64 that is not above `value`."""
+    return -_up(-value) + 0.0
+
+
+def _is_float(value) -> bool:
+    """Is `value` a float64 number?"""
+    try:
+        return Fraction(float(value)) == value
+    except OverflowError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Comparisons
+# ---------------------------------------------------------------------------
+
+class _Comparison(NamedTuple):
+    """`sum(coeffs[v] * v)  op  rhs` over declared names.
+
+    `literal` says that the text compares one name with one number or with
+    one other name. The numbers are then floats as the text states them
+    (the decimal as its nearest float64). Otherwise they are exact
+    fractions. `kinds` holds 'in', 'out' or both: the kinds of the names
+    with a coefficient, or of the names of the text when they cancel."""
+    op: str
+    coeffs: Dict[Tuple[str, int], object]
+    rhs: object
+    literal: bool
+    kinds: frozenset
+
+    def holds_without_names(self) -> bool:
+        """The closed comparison `0 op rhs`, for coefficients that cancel."""
+        if self.op in ("<=", "<"):
+            return 0 <= self.rhs
+        if self.op in (">=", ">"):
+            return 0 >= self.rhs
+        return (self.rhs == 0) == (self.op == "==")
+
+
+_FLIPPED = {"<=": ">=", "<": ">", ">=": "<=", ">": "<", "==": "==", "!=": "!="}
+
+
+def _affine(node, names: _Names):
+    """An arithmetic term as exact coefficients and an exact constant. A
+    product of two names and a division by a name are no linear terms."""
     if isinstance(node, str):
-        if resolver.is_var(node):
-            kind, idx = resolver.resolve(node)
-            return ("var", kind, idx)
-        try:
-            return ("const", float(node))
-        except ValueError:
-            raise VNNLibParseError(f"unrecognized atom: {node!r}")
-    if not node:
-        raise VNNLibParseError("empty expression")
-    op = node[0]
-    if isinstance(op, str) and op in ("and", "or"):
-        return (op,) + tuple(_resolve_ast(c, resolver) for c in node[1:])
-    if isinstance(op, str) and op in _COMPARE | _ARITH:
-        return (op,) + tuple(_resolve_ast(c, resolver) for c in node[1:])
-    # infix comparison: (a op b)
-    if len(node) == 3 and isinstance(node[1], str) and node[1] in _COMPARE:
-        return (node[1], _resolve_ast(node[0], resolver),
-                _resolve_ast(node[2], resolver))
-    raise VNNLibParseError(f"unsupported clause: {node!r}")
+        place = names.place(node)
+        if place is not None:
+            return {place: Fraction(1)}, Fraction(0)
+        return {}, _exact(node)
+    if not node or not isinstance(node[0], str) or node[0] not in _ARITH:
+        raise VNNLibParseError(f"no arithmetic term: {node!r}")
+    op, terms = node[0], [_affine(arg, names) for arg in node[1:]]
+    if not terms or (op == "/" and len(terms) < 2):
+        raise VNNLibParseError(f"{op!r} with too few operands: {node!r}")
+    coeffs, const = dict(terms[0][0]), terms[0][1]
+    if op == "-" and len(terms) == 1:
+        return {k: -v for k, v in coeffs.items()}, -const
+    for other, other_const in terms[1:]:
+        if op in "+-":
+            sign = 1 if op == "+" else -1
+            for k, v in other.items():
+                coeffs[k] = coeffs.get(k, 0) + sign * v
+            const += sign * other_const
+        elif op == "*":
+            if coeffs and other:
+                raise _OutsideLinear("a product of two names")
+            if other:
+                coeffs, const, other_const = other, other_const, const
+            coeffs = {k: v * other_const for k, v in coeffs.items()}
+            const *= other_const
+        else:
+            if other:
+                raise _OutsideLinear("a division by a name")
+            if other_const == 0:
+                raise VNNLibParseError(f"a division by zero: {node!r}")
+            coeffs = {k: v / other_const for k, v in coeffs.items()}
+            const /= other_const
+    return coeffs, const
 
 
-def evaluate_ast(node, x, y):
-    """Evaluate a resolved AST at concrete input/output vectors."""
+def _comparison(node, names: _Names) -> Optional[_Comparison]:
+    """The comparison a node states, None for a node that is none. Both
+    `(<= a b)` and `(a <= b)` are read."""
+    if not isinstance(node, list) or len(node) != 3:
+        return None
+    if isinstance(node[0], str) and node[0] in _COMPARE:
+        op, left, right = node
+    elif isinstance(node[1], str) and node[1] in _COMPARE:
+        left, op, right = node
+    else:
+        return None
+    if isinstance(left, str) and isinstance(right, str):
+        a, b = names.place(left), names.place(right)
+        if a is not None and b is not None:
+            coeffs = {} if a == b else {a: 1.0, b: -1.0}
+            return _Comparison(op, coeffs, 0.0, True, frozenset((a[0], b[0])))
+        if a is not None:
+            return _Comparison(op, {a: 1.0}, _number(right), True,
+                               frozenset((a[0],)))
+        if b is not None:
+            return _Comparison(_FLIPPED[op], {b: 1.0}, _number(left), True,
+                               frozenset((b[0],)))
+    left_coeffs, left_const = _affine(left, names)
+    right_coeffs, right_const = _affine(right, names)
+    coeffs = dict(left_coeffs)
+    for k, v in right_coeffs.items():
+        coeffs[k] = coeffs.get(k, 0) - v
+    coeffs = {k: v for k, v in coeffs.items() if v != 0}
+    kinds = frozenset(kind for kind, _ in (coeffs or {**left_coeffs,
+                                                      **right_coeffs}))
+    return _Comparison(op, coeffs, right_const - left_const, False, kinds)
+
+
+def _dnf(node, names: _Names) -> List[List[_Comparison]]:
+    """A formula in disjunctive normal form: a list of conjunctions of
+    comparisons, of which one must hold."""
+    comparison = _comparison(node, names)
+    if comparison is not None:
+        return [[comparison]]
+    if isinstance(node, list) and len(node) > 1 and node[0] in ("and", "or"):
+        parts = [_dnf(child, names) for child in node[1:]]
+        if node[0] == "or":
+            result = [conjunction for part in parts for conjunction in part]
+        else:
+            result = [[]]
+            for part in parts:
+                if len(result) > 1 and len(part) > 1 \
+                        and len(result) * len(part) > _LIMIT:
+                    raise VNNLibParseError(
+                        f"an 'and' of 'or's with more than {_LIMIT} "
+                        f"alternatives")
+                result = [a + b for a in result for b in part]
+        return result
+    raise VNNLibParseError(f"no formula the reader knows: {_short(node)}")
+
+
+def _short(node) -> str:
+    text = repr(node)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+# ---------------------------------------------------------------------------
+# Stored numbers: input bounds and output rows
+# ---------------------------------------------------------------------------
+
+Bound = Tuple[int, str, float]             # (input index, 'lower' | 'upper' | 'both', value)
+Row = Tuple[Dict[int, float], float, bool]  # (output index -> coefficient, right-hand side, strict)
+
+
+def _input_bounds(comparison: _Comparison) -> List[Bound]:
+    """The bounds that a comparison over one input states. A bound that
+    arithmetic produced is rounded outward."""
+    if comparison.op == "!=":
+        raise VNNLibParseError(
+            "'!=' on an input is not supported. State the two sides as two "
+            "properties, one with '<' and one with '>'")
+    if not comparison.coeffs:
+        if comparison.holds_without_names():
+            return []
+        raise VNNLibParseError("a comparison over inputs that never holds")
+    if len(comparison.coeffs) != 1:
+        raise VNNLibParseError(
+            f"a comparison over {len(comparison.coeffs)} inputs is no bound "
+            f"of one input")
+    (_, index), coefficient = next(iter(comparison.coeffs.items()))
+    op = comparison.op
+    if comparison.literal:
+        value = comparison.rhs + 0.0
+        if op == "==":
+            return [(index, "both", value)]
+        return [(index, "upper" if op in ("<=", "<") else "lower", value)]
+    value = comparison.rhs / coefficient
+    if coefficient < 0:
+        op = _FLIPPED[op]
+    if op == "==":
+        low, high = _down(value), _up(value)
+        if low == high:
+            return [(index, "both", low)]
+        return [(index, "lower", low), (index, "upper", high)]
+    if op in ("<=", "<"):
+        return [(index, "upper", _up(value))]
+    return [(index, "lower", _down(value))]
+
+
+def _apply_bounds(lb, ub, bounds):
+    """Lay bounds over a box. A bound never widens the box: of two bounds
+    on one end the tighter one stays, and an equality that contradicts an
+    earlier bound leaves the lower end above the upper one."""
+    for index, kind, value in bounds:
+        if kind != "lower":
+            ub[index] = min(ub[index], value)
+        if kind != "upper":
+            lb[index] = max(lb[index], value)
+
+
+def _scaled(coeffs: Dict, rhs):
+    """Coefficients as float64 numbers that state the same comparison, with
+    the right-hand side scaled along. Coefficients that are no float64
+    numbers are multiplied by the least common multiple of their
+    denominators."""
+    if all(_is_float(v) for v in coeffs.values()):
+        return {k: float(v) for k, v in coeffs.items()}, rhs
+    scale = math.lcm(*(Fraction(v).denominator for v in coeffs.values()))
+    scaled = {k: v * scale for k, v in coeffs.items()}
+    if not all(_is_float(v) for v in scaled.values()):
+        raise VNNLibParseError(
+            "the coefficients of a comparison cannot be stored exactly in "
+            "float64")
+    return {k: float(v) for k, v in scaled.items()}, rhs * scale
+
+
+def _rows(comparison: _Comparison) -> List[Tuple[Dict, float, bool]]:
+    """The rows `coefficients . v <= right-hand side` that a comparison
+    states, over the names it holds. A strict comparison gives the closed
+    row with its flag set. A right-hand side that arithmetic produced is
+    rounded up."""
+    op = comparison.op
+    if op == "!=":
+        raise _OutsideLinear("'!=' on an output")
+    strict = op in ("<", ">")
+    if comparison.literal:
+        coeffs, rhs = comparison.coeffs, comparison.rhs
+        negated = {k: -v for k, v in coeffs.items()}
+        upper, lower = (coeffs, rhs + 0.0, strict), (negated, -rhs + 0.0, strict)
+    else:
+        coeffs, rhs = _scaled(comparison.coeffs, comparison.rhs)
+        negated = {k: -v for k, v in coeffs.items()}
+        upper, lower = (coeffs, _up(rhs), strict), (negated, _up(-rhs), strict)
+    if op in ("<=", "<"):
+        return [upper]
+    if op in (">=", ">"):
+        return [lower]
+    return [upper, lower]
+
+
+def _halfspace(rows: List[Row], width: int) -> HalfSpace:
+    """Rows stacked into one HalfSpace of `width` columns. No row is the
+    whole space, stored as the row `0 <= 0`."""
+    count = max(len(rows), 1)
+    G = np.zeros((count, width), dtype=np.float64)
+    g = np.zeros((count, 1), dtype=np.float64)
+    strict = np.zeros(count, dtype=bool)
+    for r, (coeffs, rhs, is_strict) in enumerate(rows):
+        for index, value in coeffs.items():
+            G[r, index] = value
+        g[r, 0] = rhs
+        strict[r] = is_strict
+    return HalfSpace(G, g, strict=strict if strict.any() else None)
+
+
+def _output_rows(comparison: _Comparison) -> List[Row]:
+    return [({index: v for (_, index), v in coeffs.items()}, rhs, strict)
+            for coeffs, rhs, strict in _rows(comparison)]
+
+
+# ---------------------------------------------------------------------------
+# Expression trees: every assert as the text states it
+# ---------------------------------------------------------------------------
+
+def _resolve_term(node, names: _Names):
+    if isinstance(node, str):
+        place = names.place(node)
+        if place is not None:
+            return ("var",) + place
+        return ("const", _number(node))
+    if not node or not isinstance(node[0], str) or node[0] not in _ARITH:
+        raise VNNLibParseError(f"no arithmetic term: {_short(node)}")
+    if len(node) < (3 if node[0] == "/" else 2):
+        raise VNNLibParseError(
+            f"{node[0]!r} with too few operands: {_short(node)}")
+    return (node[0],) + tuple(_resolve_term(c, names) for c in node[1:])
+
+
+def _resolve_ast(node, names: _Names):
+    """A formula as nested tuples: `('and' | 'or', formulas...)`,
+    `(op, left, right)` for a comparison, `('+' | '-' | '*' | '/',
+    terms...)`, and the leaves `('var', 'in' | 'out', flat index)` and
+    `('const', float)`. A formula of another form is refused."""
+    if isinstance(node, list) and len(node) > 1 and node[0] in ("and", "or"):
+        return (node[0],) + tuple(_resolve_ast(c, names) for c in node[1:])
+    if isinstance(node, list) and len(node) == 3:
+        if isinstance(node[0], str) and node[0] in _COMPARE:
+            return (node[0], _resolve_term(node[1], names),
+                    _resolve_term(node[2], names))
+        if isinstance(node[1], str) and node[1] in _COMPARE:
+            return (node[1], _resolve_term(node[0], names),
+                    _resolve_term(node[2], names))
+    raise VNNLibParseError(f"no formula the reader knows: {_short(node)}")
+
+
+def evaluate_ast(node, x, y, dtype=None):
+    """The value of a resolved tree at an input vector and an output vector.
+
+    By default every name is read as a Python float, so the arithmetic and
+    the comparisons run in float64. With `dtype` (for example np.float32)
+    every name, constant and intermediate value is a numpy scalar of that
+    type, so each operation rounds in `dtype`. That is how the VNN-COMP 2026
+    checker evaluates a witness of a float32 network: `(> Y 0.1)` with
+    `Y = float32(0.1)` is False there although it is True in float64.
+
+    A sum, a difference, a product and a quotient of several operands are
+    taken from left to right."""
     op = node[0]
     if op == "var":
-        return float(x[node[2]] if node[1] == "in" else y[node[2]])
+        value = x[node[2]] if node[1] == "in" else y[node[2]]
+        return float(value) if dtype is None else dtype(value)
     if op == "const":
-        return node[1]
+        return node[1] if dtype is None else dtype(node[1])
     if op == "and":
-        return all(evaluate_ast(c, x, y) for c in node[1:])
+        return all(evaluate_ast(c, x, y, dtype) for c in node[1:])
     if op == "or":
-        return any(evaluate_ast(c, x, y) for c in node[1:])
-    args = [evaluate_ast(c, x, y) for c in node[1:]]
-    if op == "+":
-        return sum(args)
-    if op == "-":
-        return -args[0] if len(args) == 1 else args[0] - sum(args[1:])
-    if op == "*":
-        r = 1.0
-        for a in args:
-            r *= a
-        return r
-    if op == "/":
-        return args[0] / args[1]
+        return any(evaluate_ast(c, x, y, dtype) for c in node[1:])
+    args = [evaluate_ast(c, x, y, dtype) for c in node[1:]]
+    if op in _ARITH:
+        if op == "-" and len(args) == 1:
+            return -args[0]
+        value = args[0]
+        for arg in args[1:]:
+            if op == "+":
+                value = value + arg
+            elif op == "-":
+                value = value - arg
+            elif op == "*":
+                value = value * arg
+            else:
+                value = value / arg
+        return value
     return {"<=": args[0] <= args[1], "<": args[0] < args[1],
             ">=": args[0] >= args[1], ">": args[0] > args[1],
             "==": args[0] == args[1], "!=": args[0] != args[1]}[op]
 
 
-def evaluate_nonlinear(result: Dict, x, y) -> bool:
-    """Does (x, y) satisfy a ``format='nonlinear'`` spec (i.e. witness a
-    violation)? The assertion conjunction, evaluated on the faithful AST."""
-    return all(evaluate_ast(a, x, y) for a in result["assertions"])
+def evaluate_nonlinear(result: Dict, x, y, dtype=None) -> bool:
+    """Does (x, y) satisfy every kept assertion of a parsed property, and so
+    is a counterexample of the text? A property kept as expression trees
+    carries `assertions`, and so does a linear one with a strict comparison
+    or with arithmetic. `dtype` is passed to evaluate_ast."""
+    return all(evaluate_ast(a, x, y, dtype) for a in result["assertions"])
 
 
-def _load_nonlinear(text: str, resolver: _Resolver) -> Dict:
-    """Faithful loading for specs outside the linear fragment: every
-    assert as a resolved AST (the authoritative representation), plus a
-    best-effort input box from the single-variable affine atoms (a
-    convenience for samplers; NOT a complete encoding of the spec)."""
-    assertions = []
-    lb = np.full(resolver.in_size, -np.inf, dtype=np.float64)
-    ub = np.full(resolver.in_size, np.inf, dtype=np.float64)
+# One single-character operator followed by a delimiter (whitespace, a
+# parenthesis or the end of the text). With the operator as a literal prefix
+# the regex engine skips to each occurrence at C speed, which matters for
+# `-`: large properties hold millions of them as signs.
+_OPERATOR_THEN_DELIMITER = {
+    op: re.compile(re.escape(op) + r"(?=[\s()]|\Z)") for op in "<>+-*/"
+}
 
-    for sexpr in _extract_sexprs(text, "(assert"):
-        tree = _read(sexpr)
-        if not (isinstance(tree, list) and tree and tree[0] == "assert"):
+
+def _has_operator_token(text: str, ops: str) -> bool:
+    """Does the text hold one of the single-character operators `ops` as a
+    word of its own? `<=`, the `<2.0>` of the version line, the sign of
+    `-0.5` and the exponent of `1e+05` are no such words."""
+    for op in ops:
+        if op not in text:
             continue
-        formula = tree[1]
-        assertions.append(_resolve_ast(formula, resolver))
+        for match in _OPERATOR_THEN_DELIMITER[op].finditer(text):
+            i = match.start()
+            if i == 0 or text[i - 1].isspace() or text[i - 1] in "()":
+                return True
+    return False
 
-        # best-effort box: top-level conjunctions of single-input-var
-        # affine comparisons only
+
+def _has_strict_comparison(text: str) -> bool:
+    """Does the text hold a `<` or a `>`?"""
+    return _has_operator_token(text, "<>")
+
+
+def _has_arithmetic(text: str) -> bool:
+    """Does the text hold a sum, a difference, a negation, a product or a
+    quotient?"""
+    return _has_operator_token(text, "+-*/")
+
+
+def _keep_assertions_for_sat_checks(result: Dict, text: str, formulas: List,
+                                    names: _Names) -> None:
+    """Attach `result['assertions']` when the stored rows can accept a point
+    that is no counterexample of the text:
+
+    - a strict comparison is stored as the closed row;
+    - the VNN-COMP 2026 checker evaluates arithmetic in float32, from left
+      to right with a rounding after each operation, so a sum of three
+      terms or a coefficient other than 1 can hold in float64 and fail
+      there.
+
+    Without either, every comparison is between two names or a name and a
+    number. Rounding is monotone, so a point on the stored row also passes
+    the checker's float32 comparison."""
+    if _has_strict_comparison(text) or _has_arithmetic(text):
+        result["assertions"] = [_resolve_ast(f, names) for f in formulas]
+
+
+# ---------------------------------------------------------------------------
+# A linear property of one network
+# ---------------------------------------------------------------------------
+
+def _lower_linear(text: str, formulas: List, names: _Names) -> Dict:
+    """The pairs of a linear property: every input box with its unsafe set.
+
+    Each assert is put in disjunctive normal form and classified by the
+    names it mentions. Comparisons over one input are bounds of the box,
+    comparisons over outputs are rows of the unsafe set. An assert with
+    several alternatives over inputs gives one box per alternative, and
+    several such asserts give every combination."""
+    base_lb = np.full(names.in_size, -np.inf, dtype=np.float64)
+    base_ub = np.full(names.in_size, np.inf, dtype=np.float64)
+    rows: List[Row] = []            # the asserts over outputs with one alternative
+    groups: List[List[HalfSpace]] = []   # an assert over outputs with several
+    choices: List[List[Tuple[List[Bound], List[Row]]]] = []
+    any_output = False
+
+    for formula in formulas:
+        alternatives = []
+        kinds = set()
+        for conjunction in _dnf(formula, names):
+            bounds, own_rows = [], []
+            for comparison in conjunction:
+                kind = comparison.kinds
+                if kind == {"out"}:
+                    own_rows.extend(_output_rows(comparison))
+                    kinds.add("out")
+                elif kind == {"in"}:
+                    bounds.extend(_input_bounds(comparison))
+                    kinds.add("in")
+                elif not kind:
+                    raise VNNLibParseError("a comparison without a name")
+                else:
+                    raise VNNLibParseError(
+                        "a comparison over inputs and outputs is not "
+                        "supported")
+            alternatives.append((bounds, own_rows))
+        any_output = any_output or "out" in kinds
+        if len(alternatives) == 1:
+            _apply_bounds(base_lb, base_ub, alternatives[0][0])
+            rows.extend(alternatives[0][1])
+        elif kinds == {"out"}:
+            groups.append([_halfspace(own_rows, names.out_size)
+                           for _, own_rows in alternatives])
+        else:
+            choices.append(alternatives)
+
+    if not any_output:
+        raise VNNLibParseError(
+            "the unsafe set is empty because no assert names an output")
+    count = 1
+    for alternatives in choices:
+        count *= len(alternatives)
+        if len(choices) > 1 and count > _LIMIT:
+            raise VNNLibParseError(
+                f"asserts with alternatives over inputs that give more than "
+                f"{_LIMIT} input regions")
+
+    shared = not any(own_rows for alternatives in choices
+                     for _, own_rows in alternatives)
+    or_groups = [{"Hg": group} for group in groups]
+    pairs = []
+    for combination in product(*choices):
+        lb, ub = base_lb.copy(), base_ub.copy()
+        region_rows = list(rows)
+        for bounds, own_rows in combination:
+            _apply_bounds(lb, ub, bounds)
+            region_rows.extend(own_rows)
+        prop = list(or_groups)
+        if region_rows or not prop:
+            prop.insert(0, {"Hg": _halfspace(region_rows, names.out_size)})
+        pairs.append({"lb": lb, "ub": ub, "prop": prop})
+
+    result = {"pairs": pairs}
+    if len(pairs) == 1:
+        result["lb"], result["ub"] = pairs[0]["lb"], pairs[0]["ub"]
+    else:
+        result["lb"] = [pair["lb"] for pair in pairs]
+        result["ub"] = [pair["ub"] for pair in pairs]
+    if shared:
+        result["prop"] = pairs[0]["prop"]
+    if names.input_tensors:
+        result["input_tensors"] = names.input_tensors
+        result["output_tensors"] = names.output_tensors
+    _keep_assertions_for_sat_checks(result, text, formulas, names)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# A property kept as expression trees
+# ---------------------------------------------------------------------------
+
+def _outside_linear(formulas: List, names: _Names) -> bool:
+    """Does a comparison of the text multiply two names, divide by a name
+    or state `!=` with an output?"""
+    stack = list(formulas)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list) and node and node[0] in ("and", "or"):
+            stack.extend(node[1:])
+            continue
+        try:
+            comparison = _comparison(node, names)
+        except _OutsideLinear:
+            return True
+        except VNNLibParseError:
+            continue
+        if comparison is not None and comparison.op == "!=" \
+                and "out" in comparison.kinds:
+            return True
+    return False
+
+
+def _load_nonlinear(formulas: List, names: _Names) -> Dict:
+    """A property outside the linear form: every assert as a resolved tree,
+    which is what the property means, and an outer box of the inputs from
+    the bounds that stand in a top-level conjunction."""
+    lb = np.full(names.in_size, -np.inf, dtype=np.float64)
+    ub = np.full(names.in_size, np.inf, dtype=np.float64)
+    assertions = []
+    for formula in formulas:
+        assertions.append(_resolve_ast(formula, names))
         stack = [formula]
         while stack:
             node = stack.pop()
@@ -352,500 +901,175 @@ def _load_nonlinear(text: str, resolver: _Resolver) -> Dict:
                 stack.extend(node[1:])
                 continue
             try:
-                cmp = _parse_compare(node, resolver)
-                if cmp is None:
-                    continue
-                op, coeffs, const = cmp
-                in_vars = [k for k in coeffs if k[0] == "in"]
-                if len(in_vars) == 1 and len(coeffs) == 1:
-                    _apply_bounds(lb, ub,
-                                  [_atomic_input_bound(op, coeffs, const)])
+                comparison = _comparison(node, names)
             except VNNLibParseError:
-                continue  # nonlinear / mixed atom: AST is authoritative
-
+                continue
+            if comparison is not None and comparison.kinds == {"in"} \
+                    and len(comparison.coeffs) == 1 and comparison.op != "!=":
+                _apply_bounds(lb, ub, _input_bounds(comparison))
     if not assertions:
-        raise VNNLibParseError("no assertions found in nonlinear spec")
+        raise VNNLibParseError("the text holds no assert")
     return {
         "format": "nonlinear",
         "assertions": assertions,
         "lb": lb, "ub": ub,
         "prop": None,
-        "input_tensors": resolver.input_tensors,
-        "output_tensors": resolver.output_tensors,
+        "input_tensors": names.input_tensors,
+        "output_tensors": names.output_tensors,
     }
 
 
-def _load_relational(text: str, resolver: _Resolver, networks) -> Dict:
-    """Lower a multi-network spec: joint box + input-coupling HalfSpace +
-    output property over the joint output space, all as asserted."""
-    lb = np.full(resolver.in_size, -np.inf, dtype=np.float64)
-    ub = np.full(resolver.in_size, np.inf, dtype=np.float64)
-    coupling = []  # (dense row, rhs)
-    out_groups: List[Dict] = []
+# ---------------------------------------------------------------------------
+# A property over several networks
+# ---------------------------------------------------------------------------
 
-    for sexpr in _extract_sexprs(text, "(assert"):
-        tree = _read(sexpr)
-        if not (isinstance(tree, list) and tree and tree[0] == "assert"):
+def _dense(coeffs: Dict, width: int) -> np.ndarray:
+    row = np.zeros(width, dtype=np.float64)
+    for (_, index), value in coeffs.items():
+        row[index] = value
+    return row
+
+
+def _load_relational(text: str, formulas: List, names: _Names,
+                     networks) -> Dict:
+    """A property over several networks: the box of the joint input, the
+    rows that couple inputs, and the unsafe set over the joint output with
+    one group per assert.
+
+    `!=` on one input does not narrow the box. The stored region then
+    holds points the text rejects, and the kept assertions tell them
+    apart. `!=` over several inputs is refused."""
+    lb = np.full(names.in_size, -np.inf, dtype=np.float64)
+    ub = np.full(names.in_size, np.inf, dtype=np.float64)
+    coupling: List[Tuple[np.ndarray, float, bool]] = []
+    groups: List[Dict] = []
+    unequal_inputs = False
+
+    for formula in formulas:
+        alternatives = _dnf(formula, names)
+        kinds = set().union(*(c.kinds for conjunction in alternatives
+                              for c in conjunction))
+        if kinds == {"out"}:
+            polytopes = [
+                _halfspace([row for c in conjunction
+                            for row in _output_rows(c)], names.out_size)
+                for conjunction in alternatives]
+            groups.append({"Hg": polytopes[0] if len(polytopes) == 1
+                           else polytopes})
             continue
-        formula = tree[1]
-        roles: set = set()
-        _collect_roles(formula, resolver, roles)
-
-        if roles == {"out"}:
-            dnf = _to_dnf(formula, resolver)
-            halfspaces = _dnf_to_halfspaces(dnf, resolver.out_size)
-            hg = halfspaces[0] if len(halfspaces) == 1 else halfspaces
-            out_groups.append({"Hg": hg})
-            continue
-        if "out" in roles:
+        if kinds != {"in"}:
             raise VNNLibParseError(
-                "relational specs with combined input/output asserts are "
-                "not supported"
-            )
-
-        # input-only: conjunction of box bounds and/or coupling rows
-        dnf = _to_dnf_comparisons(formula, resolver)
-        if len(dnf) != 1:
+                "an assert over inputs and outputs is not supported in a "
+                "property of several networks")
+        if len(alternatives) != 1:
             raise VNNLibParseError(
-                "disjunctive input asserts are not supported in relational "
-                "specs"
-            )
-        for (op, coeffs, const) in dnf[0]:
-            in_vars = [k for k in coeffs if k[0] == "in"]
-            if len(in_vars) == 1:
-                _apply_bounds(lb, ub,
-                              [_atomic_input_bound(op, coeffs, const)])
+                "an assert with alternatives over inputs is not supported "
+                "in a property of several networks")
+        for comparison in alternatives[0]:
+            if comparison.op == "!=" and len(comparison.coeffs) > 1:
+                raise VNNLibParseError(
+                    "'!=' over several inputs is not supported")
+            if comparison.op == "!=":
+                unequal_inputs = True
+            elif len(comparison.coeffs) <= 1:
+                _apply_bounds(lb, ub, _input_bounds(comparison))
             else:
-                coupling.extend(
-                    _coupling_rows(op, coeffs, const, resolver.in_size))
+                coupling.extend((_dense(coeffs, names.in_size), rhs, strict)
+                                for coeffs, rhs, strict in _rows(comparison))
 
-    if not out_groups:
+    if not groups:
         raise VNNLibParseError(
-            "no output property parsed in relational spec")
+            "the unsafe set is empty because no assert names an output")
 
-    # Every joint input dim must be constrained: directly boxed, or
-    # appearing in some coupling row (e.g. bounded via equality with a
-    # boxed dim). Anything else is an unconstrained verification input.
-    coupled_dims = set()
-    for row, _ in coupling:
-        coupled_dims.update(np.nonzero(row)[0].tolist())
-    for i in range(resolver.in_size):
-        if not (np.isfinite(lb[i]) or np.isfinite(ub[i])) \
-                and i not in coupled_dims:
+    # Every joint input is bounded on some side or stands in a coupling row.
+    coupled = set()
+    for row, _, _ in coupling:
+        coupled.update(np.nonzero(row)[0].tolist())
+    for i in range(names.in_size):
+        if not (np.isfinite(lb[i]) or np.isfinite(ub[i])) and i not in coupled:
             raise VNNLibParseError(
-                f"joint input dim {i} is neither bounded nor coupled")
+                f"joint input {i} is neither bounded nor coupled")
+    if (lb > ub).any():
+        bad = int(np.argmax(lb > ub))
+        raise VNNLibParseError(
+            f"joint input {bad} has the lower bound {lb[bad]} above the "
+            f"upper bound {ub[bad]}")
 
-    if coupling:
-        G = np.stack([r for r, _ in coupling])
-        g = np.array([[rhs] for _, rhs in coupling], dtype=np.float64)
-        coupling_hs = HalfSpace(G, g)
-    else:
-        coupling_hs = None
-
-    return {
+    result = {
         "format": "relational",
         "networks": networks,
         "lb": lb, "ub": ub,
-        "input_coupling": coupling_hs,
-        "prop": out_groups,
-        "input_tensors": resolver.input_tensors,
-        "output_tensors": resolver.output_tensors,
+        "input_coupling": HalfSpace(
+            np.stack([row for row, _, _ in coupling]),
+            np.array([[rhs] for _, rhs, _ in coupling], dtype=np.float64),
+            strict=[strict for _, _, strict in coupling],
+        ) if coupling else None,
+        "prop": groups,
+        "input_tensors": names.input_tensors,
+        "output_tensors": names.output_tensors,
     }
-
-
-# ---------------------------------------------------------------------------
-# Affine-expression and comparison parsing
-# ---------------------------------------------------------------------------
-
-Affine = Tuple[Dict[Tuple[str, int], float], float]  # (coeffs, const)
-
-
-def _aff_add(a: Affine, b: Affine, sign: float = 1.0) -> Affine:
-    coeffs = dict(a[0])
-    for k, v in b[0].items():
-        coeffs[k] = coeffs.get(k, 0.0) + sign * v
-    return coeffs, a[1] + sign * b[1]
-
-
-def _parse_affine(node, resolver: _Resolver) -> Affine:
-    """Parse a (necessarily affine) arithmetic expression. Raise on nonlinear."""
-    if isinstance(node, list):
-        if not node:
-            raise VNNLibParseError("empty expression")
-        op = node[0]
-        args = node[1:]
-        if op == "+":
-            acc: Affine = ({}, 0.0)
-            for a in args:
-                acc = _aff_add(acc, _parse_affine(a, resolver))
-            return acc
-        if op == "-":
-            first = _parse_affine(args[0], resolver)
-            if len(args) == 1:
-                return {k: -v for k, v in first[0].items()}, -first[1]
-            acc = first
-            for a in args[1:]:
-                acc = _aff_add(acc, _parse_affine(a, resolver), sign=-1.0)
-            return acc
-        if op == "*":
-            const = 1.0
-            var_factor: Optional[Affine] = None
-            for a in args:
-                ca = _parse_affine(a, resolver)
-                if ca[0]:  # has variables
-                    if var_factor is not None:
-                        raise VNNLibParseError(
-                            "nonlinear term: product of two variable "
-                            "expressions"
-                        )
-                    var_factor = ca
-                else:
-                    const *= ca[1]
-            if var_factor is None:
-                return {}, const
-            return {k: v * const for k, v in var_factor[0].items()}, \
-                var_factor[1] * const
-        if op == "/":
-            num = _parse_affine(args[0], resolver)
-            den = _parse_affine(args[1], resolver)
-            if den[0]:
-                raise VNNLibParseError("nonlinear term: division by a variable")
-            d = den[1]
-            return {k: v / d for k, v in num[0].items()}, num[1] / d
-        raise VNNLibParseError(f"unsupported operator in expression: {op!r}")
-    # atom
-    if resolver.is_var(node):
-        return {resolver.resolve(node): 1.0}, 0.0
-    try:
-        return {}, float(node)
-    except ValueError:
-        raise VNNLibParseError(f"unrecognized atom: {node!r}")
-
-
-def _parse_compare(node, resolver: _Resolver):
-    """Return ``(op, coeffs, const)`` for ``lhs - rhs`` or ``None`` if not a
-    comparison. Accepts both prefix ``(<= a b)`` and infix ``(a < b)``."""
-    if not isinstance(node, list) or len(node) != 3:
-        return None
-    if isinstance(node[0], str) and node[0] in _COMPARE:
-        op, a, b = node[0], node[1], node[2]
-    elif isinstance(node[1], str) and node[1] in _COMPARE:
-        a, op, b = node[0], node[1], node[2]
+    if unequal_inputs:
+        result["assertions"] = [_resolve_ast(f, names) for f in formulas]
     else:
-        return None
-    ca = _parse_affine(a, resolver)
-    cb = _parse_affine(b, resolver)
-    coeffs, const = _aff_add(ca, cb, sign=-1.0)  # lhs - rhs
-    coeffs = {k: v for k, v in coeffs.items() if v != 0.0}
-    return op, coeffs, const
+        _keep_assertions_for_sat_checks(result, text, formulas, names)
+    return result
 
 
 # ---------------------------------------------------------------------------
-# Output property: comparison -> rows, formula -> DNF -> HalfSpaces
+# Entries
 # ---------------------------------------------------------------------------
 
-Row = Tuple[Dict[int, float], float]  # (out-index -> coeff, rhs) : row . y <= rhs
+_V1_WORDS = (("distinct", "!="), ("=", "=="))
 
 
-def _compare_to_rows(op, coeffs, const) -> List[Row]:
-    """Canonicalize an output comparison into rows of ``row . y <= rhs``."""
-    if any(k[0] == "in" for k in coeffs):
-        raise VNNLibParseError(
-            "constraint mixes input and output variables (combined / "
-            "relational form not supported)"
-        )
-    out = {k[1]: v for k, v in coeffs.items()}
-    if op in ("<=", "<"):
-        return [(out, -const)]
-    if op in (">=", ">"):
-        return [({i: -v for i, v in out.items()}, const)]
-    if op == "==":
-        return [(out, -const), ({i: -v for i, v in out.items()}, const)]
-    raise VNNLibParseError(
-        "'!=' in the unsafe region is non-convex and not supported"
-    )
+def read_property(text: str) -> Dict:
+    """A property text of either version as the reader's dict.
 
-
-def _to_dnf(node, resolver: _Resolver) -> List[List[Row]]:
-    """Disjunctive normal form: a list of disjuncts, each a list of rows (AND)."""
-    cmp = _parse_compare(node, resolver)
-    if cmp is not None:
-        return [_compare_to_rows(*cmp)]
-    if isinstance(node, list) and node:
-        op = node[0]
-        if op == "and":
-            acc: List[List[Row]] = [[]]
-            for child in node[1:]:
-                child_dnf = _to_dnf(child, resolver)
-                acc = [d + cd for d in acc for cd in child_dnf]
-            return acc
-        if op == "or":
-            res: List[List[Row]] = []
-            for child in node[1:]:
-                res.extend(_to_dnf(child, resolver))
-            return res
-    raise VNNLibParseError(f"unsupported output clause: {node!r}")
-
-
-def _dnf_to_halfspaces(dnf: List[List[Row]], out_size: int) -> List[HalfSpace]:
-    halfspaces = []
-    for disjunct in dnf:
-        G = np.zeros((len(disjunct), out_size), dtype=np.float64)
-        g = np.zeros((len(disjunct), 1), dtype=np.float64)
-        for r, (coeffs, rhs) in enumerate(disjunct):
-            for idx, v in coeffs.items():
-                G[r, idx] = v
-            g[r, 0] = rhs
-        halfspaces.append(HalfSpace(G, g))
-    return halfspaces
-
-
-# ---------------------------------------------------------------------------
-# Input box: comparison -> single-variable bound
-# ---------------------------------------------------------------------------
-
-def _atomic_input_bound(op, coeffs, const) -> Tuple[int, str, float]:
-    """Reduce a single-variable input comparison to ``(idx, kind, value)``."""
-    if any(k[0] == "out" for k in coeffs):
-        raise VNNLibParseError(
-            "constraint mixes input and output variables (combined form "
-            "not supported)"
-        )
-    in_keys = [k for k in coeffs if k[0] == "in"]
-    if len(in_keys) != 1:
-        raise VNNLibParseError(
-            "input constraint is not a single-variable box bound "
-            f"(references {len(in_keys)} input variables)"
-        )
-    key = in_keys[0]
-    c = coeffs[key]
-    val = -const / c
-    if op == "==":
-        kind = "both"
-    elif op in ("<=", "<"):
-        kind = "upper" if c > 0 else "lower"
-    else:  # >=, >
-        kind = "lower" if c > 0 else "upper"
-    return key[1], kind, val
-
-
-def _conj_bounds(node, resolver: _Resolver) -> List[Tuple[int, str, float]]:
-    """Collect single-variable bounds from a conjunction (and / atoms)."""
-    bounds: List[Tuple[int, str, float]] = []
-
-    def rec(n):
-        if isinstance(n, list) and n and n[0] == "and":
-            for c in n[1:]:
-                rec(c)
-            return
-        cmp = _parse_compare(n, resolver)
-        if cmp is None:
-            raise VNNLibParseError(f"unsupported input clause: {n!r}")
-        bounds.append(_atomic_input_bound(*cmp))
-
-    rec(node)
-    return bounds
-
-
-def _apply_bounds(lb, ub, bounds):
-    for idx, kind, val in bounds:
-        if kind == "upper":
-            ub[idx] = min(ub[idx], val)
-        elif kind == "lower":
-            lb[idx] = max(lb[idx], val)
-        else:  # both (equality)
-            lb[idx] = val
-            ub[idx] = val
-
-
-# ---------------------------------------------------------------------------
-# Top-level driver
-# ---------------------------------------------------------------------------
-
-def _collect_roles(node, resolver: _Resolver, roles: set):
-    if isinstance(node, list):
-        for c in node:
-            _collect_roles(c, resolver, roles)
-    elif isinstance(node, str) and resolver.is_var(node):
-        roles.add(resolver.resolve(node)[0])
-
-
-def _to_dnf_comparisons(node, resolver: _Resolver):
-    """DNF over raw comparisons: list of disjuncts, each a list of
-    ``(op, coeffs, const)`` tuples. Unlike :func:`_to_dnf`, atoms are not
-    yet lowered to output rows — combined input/output asserts need to
-    route each atom to either the region bounds or the output polytope."""
-    cmp = _parse_compare(node, resolver)
-    if cmp is not None:
-        return [[cmp]]
-    if isinstance(node, list) and node:
-        op = node[0]
-        if op == "and":
-            acc = [[]]
-            for child in node[1:]:
-                child_dnf = _to_dnf_comparisons(child, resolver)
-                acc = [d + cd for d in acc for cd in child_dnf]
-            return acc
-        if op == "or":
-            res = []
-            for child in node[1:]:
-                res.extend(_to_dnf_comparisons(child, resolver))
-            return res
-    raise VNNLibParseError(f"unsupported clause in combined assert: {node!r}")
-
-
-def _rows_to_halfspace(rows, out_size: int) -> HalfSpace:
-    """Stack ``(coeffs, rhs)`` output rows into one AND-of-rows HalfSpace.
-    No rows -> trivially-true ``0 . y <= 0`` (input-only disjunct)."""
-    if not rows:
-        return HalfSpace(np.zeros((1, out_size), dtype=np.float64),
-                         np.zeros((1, 1), dtype=np.float64))
-    G = np.zeros((len(rows), out_size), dtype=np.float64)
-    g = np.zeros((len(rows), 1), dtype=np.float64)
-    for r, (coeffs, rhs) in enumerate(rows):
-        for idx, v in coeffs.items():
-            G[r, idx] = v
-        g[r, 0] = rhs
-    return HalfSpace(G, g)
-
-
-def _lower_combined(formula, resolver: _Resolver, base_lb, base_ub,
-                    out_groups: List[Dict]) -> Dict:
-    """Lower one combined input/output assert into per-disjunct
-    (region, prop) pairs, conjoined with any global output asserts."""
-    lb_list, ub_list, prop_list, pairs = [], [], [], []
-    for disjunct in _to_dnf_comparisons(formula, resolver):
-        lb_r = base_lb.copy()
-        ub_r = base_ub.copy()
-        rows = []
-        for (op, coeffs, const) in disjunct:
-            kinds = {k[0] for k in coeffs}
-            if kinds == {"in"}:
-                _apply_bounds(lb_r, ub_r,
-                              [_atomic_input_bound(op, coeffs, const)])
-            elif kinds == {"out"}:
-                rows.extend(_compare_to_rows(op, coeffs, const))
-            elif not kinds:
-                raise VNNLibParseError(
-                    f"constant comparison in combined assert: {disjunct!r}")
-            else:
-                raise VNNLibParseError(
-                    "a single constraint mixes input and output variables"
-                )
-        group = {"Hg": _rows_to_halfspace(rows, resolver.out_size)}
-        pairs.append({"lb": lb_r, "ub": ub_r, "prop": [group] + out_groups})
-        lb_list.append(lb_r)
-        ub_list.append(ub_r)
-        prop_list.append(group)
-    return {"lb": lb_list, "ub": ub_list, "prop": prop_list,
-            "paired": True, "pairs": pairs}
-
-
-def load_vnnlib_v2(property_file: str, text: Optional[str] = None) -> Dict:
-    """Parse a VNNLIB 2.0 property file into ``{'lb', 'ub', 'prop'}``.
-
-    Produces the same structure as the 1.0 parser:
-      - ``lb`` / ``ub``: ``np.ndarray`` (single input region) or a list of
-        arrays (disjunctive input regions).
-      - ``prop``: list of ``{'Hg': HalfSpace | list[HalfSpace]}`` groups.
-
-    Raises :class:`VNNLibParseError` for specs outside the supported
-    single-network linear fragment.
-    """
-    if text is None:
-        with open(property_file, "r") as f:
-            text = f.read()
+    Version 2.0 is told by a `vnnlib-version` or a `declare-network`
+    statement, comments left out. A statement the version does not have is
+    refused."""
     text = _strip_comments(text)
-
-    if len(re.findall(r"\(declare-network\b", text)) > 1:
-        resolver, networks = _parse_relational_declarations(text)
-        return _load_relational(text, resolver, networks)
-
-    resolver = _parse_declarations(text)
+    spans = _statements(text)
+    if not spans:
+        raise VNNLibParseError("the property text is empty")
+    heads = {head for head, _, _ in spans}
+    if heads & {"vnnlib-version", "declare-network"}:
+        unknown = heads - {"vnnlib-version", "declare-network", "assert"}
+        if unknown:
+            raise VNNLibParseError(
+                f"a statement the reader does not know: {sorted(unknown)[0]!r}")
+        names, networks = _network_declarations(text, spans)
+        formulas = _formulas(text, spans)
+        if len(networks) > 1:
+            try:
+                return _load_relational(text, formulas, names, networks)
+            except _OutsideLinear as error:
+                raise VNNLibParseError(
+                    f"{error} is not supported in a property of several "
+                    f"networks") from None
+    else:
+        unknown = heads - {"declare-const", "assert"}
+        if unknown:
+            raise VNNLibParseError(
+                f"a statement the reader does not know: {sorted(unknown)[0]!r}")
+        names = _constant_declarations(text, spans)
+        formulas = _formulas(text, spans, translate=_V1_WORDS)
     try:
-        return _lower_linear(text, resolver)
-    except VNNLibParseError as e:
-        # Outside the linear fragment (nonlinear terms / non-convex !=):
-        # load faithfully as resolved ASTs instead of rejecting. Other
-        # parse errors (unknown atoms, malformed clauses) stay loud.
-        if "nonlinear" in str(e) or "non-convex" in str(e):
-            return _load_nonlinear(text, resolver)
+        return _lower_linear(text, formulas, names)
+    except _OutsideLinear:
+        return _load_nonlinear(formulas, names)
+    except VNNLibParseError:
+        # The linear form refuses the text. It is refused as a whole only
+        # if no other assert puts it outside the linear form.
+        if _outside_linear(formulas, names):
+            return _load_nonlinear(formulas, names)
         raise
 
 
-def _lower_linear(text: str, resolver: _Resolver) -> Dict:
-    """The single-network linear lowering (box/pairs/halfspaces)."""
-    base_lb = np.full(resolver.in_size, -np.inf, dtype=np.float64)
-    base_ub = np.full(resolver.in_size, np.inf, dtype=np.float64)
-    or_regions: Optional[List[List[Tuple[int, str, float]]]] = None
-    out_groups: List[Dict] = []
-    combined: List = []
-
-    for sexpr in _extract_sexprs(text, "(assert"):
-        tree = _read(sexpr)
-        if not (isinstance(tree, list) and tree and tree[0] == "assert"):
-            continue
-        if len(tree) < 2:
-            raise VNNLibParseError(f"empty assert: {sexpr!r}")
-        formula = tree[1]
-
-        roles: set = set()
-        _collect_roles(formula, resolver, roles)
-
-        if "out" in roles and "in" in roles:
-            combined.append(formula)
-        elif "out" in roles:
-            dnf = _to_dnf(formula, resolver)
-            halfspaces = _dnf_to_halfspaces(dnf, resolver.out_size)
-            hg = halfspaces[0] if len(halfspaces) == 1 else halfspaces
-            out_groups.append({"Hg": hg})
-        else:
-            if isinstance(formula, list) and formula and formula[0] == "or":
-                if or_regions is not None:
-                    raise VNNLibParseError(
-                        "more than one disjunctive (or) input assert is not "
-                        "supported"
-                    )
-                or_regions = [_conj_bounds(c, resolver) for c in formula[1:]]
-            else:
-                _apply_bounds(base_lb, base_ub, _conj_bounds(formula, resolver))
-
-    if combined:
-        # Combined input/output assert(s): each DNF disjunct pairs an
-        # input region with its own output constraint.
-        if len(combined) > 1:
-            raise VNNLibParseError(
-                "multiple combined input/output asserts are not supported"
-            )
-        if or_regions is not None:
-            raise VNNLibParseError(
-                "a combined input/output assert together with a separate "
-                "disjunctive input assert is not supported"
-            )
-        result = _lower_combined(combined[0], resolver, base_lb, base_ub,
-                                 out_groups)
-        result["input_tensors"] = resolver.input_tensors
-        result["output_tensors"] = resolver.output_tensors
-        return result
-
-    if not out_groups:
-        raise VNNLibParseError(
-            "no output property parsed (no assert references an output "
-            "variable)"
-        )
-
-    if or_regions is not None:
-        lb_list, ub_list = [], []
-        for region in or_regions:
-            lb_r = base_lb.copy()
-            ub_r = base_ub.copy()
-            _apply_bounds(lb_r, ub_r, region)
-            lb_list.append(lb_r)
-            ub_list.append(ub_r)
-        lb_out, ub_out = lb_list, ub_list
-    else:
-        lb_out, ub_out = base_lb, base_ub
-
-    return {"lb": lb_out, "ub": ub_out, "prop": out_groups,
-            "input_tensors": resolver.input_tensors,
-            "output_tensors": resolver.output_tensors}
+def load_vnnlib_v2(property_file: str, text: Optional[str] = None) -> Dict:
+    """Read a VNN-LIB property file as the reader's dict, without the checks
+    that `n2v.utils.load_vnnlib.load_vnnlib` lays over it."""
+    if text is None:
+        with open(property_file, "r") as f:
+            text = f.read()
+    return read_property(text)

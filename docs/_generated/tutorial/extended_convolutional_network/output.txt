@@ -1,0 +1,66 @@
+
+== The neural network ==
+NeuralNetwork: 8 layers, weights float32, input (1, 28, 28)
+  ref          layer      output shape     reads
+  Conv2d_1     Conv2d     (1, 8, 28, 28)   input
+  ReLU_2       ReLU       (1, 8, 28, 28)   Conv2d_1
+  AvgPool2d_3  AvgPool2d  (1, 8, 14, 14)   ReLU_2
+  Conv2d_4     Conv2d     (1, 16, 14, 14)  AvgPool2d_3
+  ReLU_5       ReLU       (1, 16, 14, 14)  Conv2d_4
+  AvgPool2d_6  AvgPool2d  (1, 16, 7, 7)    ReLU_5
+  Flatten_7    Flatten    (1, 784)         AvgPool2d_6
+  Linear_8     Linear     (1, 10)          Flatten_7
+The test image shows a 3, and the model predicts 3.
+
+== The specification ==
+number of inputs: 784
+pixel values between 0 and 1, each within 0.01 of the image
+
+== Verifying the specification ==
+UNSAT: approx: every region proved (1) (2.38 s)
+  falsify  UNKNOWN         1.04 s  no counterexample in 1 of 1 regions
+  approx   UNSAT           1.33 s  every region proved (1)
+
+== A larger radius ==
+SAT: falsify: a counterexample in region 0 (0.21 s)
+  falsify  SAT             0.21 s  a counterexample in region 0
+The counterexample is classified as 8.
+
+== The input set of the reach stage ==
+ImageStar(height=28, width=28, channels=1, num_generators=784)
+
+== The reach set ==
+reach: method 'approx'; input ImageStar, 784 dimensions; run precision float64; weights float32
+  ref          rule                  sets in  sets out  seconds
+  Conv2d_1     conv2d_star_exact           1         1    0.067
+  ReLU_2       relu_star_approx            1         1    0.178
+  AvgPool2d_3  avgpool2d_star_exact        1         1    0.113
+  Conv2d_4     conv2d_star_exact           1         1    0.146
+  ReLU_5       relu_star_approx            1         1    0.166
+  AvgPool2d_6  avgpool2d_star_exact        1         1    0.072
+  Flatten_7    flatten_star_exact          1         1    0.006
+  Linear_8     linear_star_exact           1         1    0.010
+result: 1 Star, over-approximation at 2 of 8 layers
+ReachResult(1 Star, method='approx', exact=False, seconds=0.761)
+
+== The property on the reach set ==
+class 0: score in [-11.346,  -9.414]
+class 1: score in [-16.007, -13.600]
+class 2: score in [ -4.569,  -2.595]
+class 3: score in [  0.535,   2.518]  <- true class
+class 4: score in [-12.342, -10.388]
+class 5: score in [ -6.278,  -4.436]
+class 6: score in [-11.270,  -8.630]
+class 7: score in [-14.807, -12.643]
+class 8: score in [ -1.463,   0.757]
+class 9: score in [ -6.322,  -3.902]
+lower bound of y[3] - y[0]:  10.424
+lower bound of y[3] - y[1]:  14.994
+lower bound of y[3] - y[2]:   3.970
+lower bound of y[3] - y[4]:  11.279
+lower bound of y[3] - y[5]:   5.486
+lower bound of y[3] - y[6]:   9.568
+lower bound of y[3] - y[7]:  13.888
+lower bound of y[3] - y[8]:   0.142
+lower bound of y[3] - y[9]:   5.030
+every bound above 0: True

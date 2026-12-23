@@ -5,14 +5,13 @@ import pytest
 import torch
 import torch.nn as nn
 
-from n2v import Box, HalfSpace
+from n2v import Box, HalfSpace, UnsupportedError
 from n2v.probabilistic import (
     certify_violations,
     clopper_pearson_reach,
     clopper_pearson_verify,
     max_violations,
 )
-from n2v.sets import ProbabilisticBox
 
 BOX = Box(np.zeros(2), np.ones(2))
 UNSAFE = HalfSpace(np.array([[1.0]]), np.array([[-1.0]]))      # y <= -1
@@ -76,18 +75,23 @@ class TestSeeds:
         assert np.all(failures <= 20)
 
 
-class TestTrainMode:
-    def test_the_network_is_evaluated_in_eval_mode_and_left_unchanged(self):
+class TestModules:
+    def test_a_network_in_training_mode_is_refused(self):
+        """Dropout and batch normalisation in training mode are no function of one input."""
         torch.manual_seed(0)
         net = nn.Sequential(nn.Linear(2, 4), nn.BatchNorm1d(4), nn.Dropout(0.5), nn.Linear(4, 1))
-        net[2].eval()
-        before = {k: v.clone() for k, v in net.state_dict().items()}
         spec = lambda y: y[:, 0] > 0.1                                       # noqa: E731
-        cert = clopper_pearson_verify(net, BOX, spec, seed=0)
-        clopper_pearson_reach(net, BOX, seed=0)
-        assert net.training and net[1].training and not net[2].training
-        assert all(torch.equal(v, before[k]) for k, v in net.state_dict().items())
-        assert cert.n_violations == clopper_pearson_verify(net.eval(), BOX, spec, seed=0).n_violations
+        for run in (lambda: clopper_pearson_verify(net, BOX, spec), lambda: clopper_pearson_reach(net, BOX)):
+            with pytest.raises(UnsupportedError, match='eval'):
+                run()
+        net.eval()
+        assert clopper_pearson_verify(net, BOX, spec, seed=0).n_samples == 1000
+
+    def test_a_network_runs_in_its_own_number_type(self):
+        """A float64 network gets float64 inputs, and the box holds its float64 outputs."""
+        net = nn.Linear(2, 3).double()
+        box = clopper_pearson_reach(net, BOX, n_samples=500, seed=0)
+        assert box.dim == 3 and box.coverage > 0.9
 
 
 class TestReporting:
@@ -97,12 +101,6 @@ class TestReporting:
         text = cert.get_guarantee_string()
         printed = float(text.split('at most ')[1].split('%')[0]) / 100
         assert cert.violation_bound <= printed <= 1.1 * cert.violation_bound
-
-    def test_the_printed_coverage_is_not_above_the_coverage(self):
-        box = ProbabilisticBox([0.0], [1.0], m=10 ** 6, ell=10 ** 6 - 1, epsilon=1.4e-5)
-        confidence, coverage = [float(t.split()[-1]) / 100
-                                for t in box.get_guarantee_string().split('%')[:2]]
-        assert 0.9999 < coverage <= box.coverage and confidence <= box.confidence
 
     def test_tau_is_a_probability(self):
         with pytest.raises(ValueError, match='tau'):

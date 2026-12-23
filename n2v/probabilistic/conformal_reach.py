@@ -244,7 +244,7 @@ def conformal_reach(
         :meth:`n2v.nn.NeuralNetwork.reach` — the OO entry point that
         wraps this function. Use it when you already have a
         ``NeuralNetwork`` instance and want to share the dispatch
-        surface with sound reach methods:
+        surface with sound reach methods::
 
             net = NeuralNetwork(model)
             pbox = net.reach(box, method='conformal',

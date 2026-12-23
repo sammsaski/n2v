@@ -2,7 +2,7 @@
 
 Python toolbox for neural network verification.
 
-This toolbox verifies properties of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference. It supports PyTorch models and ONNX networks.
+This toolbox verifies specifications of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference and exact binomial bounds. It supports PyTorch models and ONNX networks.
 
 ## Related Tools and Software
 
@@ -12,32 +12,35 @@ This toolbox is a translation of the MATLAB [NNV](https://github.com/verivital/n
 
 ## Installation
 
-### Step 1: Clone with Submodules
+### Step 1: Clone the repository
 
 ```bash
-git clone --recurse-submodules <repository-url>
-
-# If already cloned without submodules:
-git submodule update --init --recursive
+git clone --recurse-submodules https://github.com/sammsaski/n2v.git
+cd n2v
 ```
 
-### Step 2: Install
+The `--recurse-submodules` option also fetches onnx2torch into `third_party/onnx2torch`.
+
+### Step 2: Install n2v and its dependencies
 
 ```bash
-cd n2v
-pip install -r requirements.txt
-pip install -e third_party/onnx2torch
-pip install -e .
+pip install -e third_party/onnx2torch -e .
 ```
 
 ### Dependencies
 
-- Python >= 3.8
+- Python 3.11 or later
 - PyTorch >= 2.0.0
 - NumPy >= 1.20.0
 - SciPy >= 1.7.0
 - CVXPY >= 1.2.0
-- onnx2torch (from submodule)
+- NetworkX >= 2.6
+- torchdiffeq >= 0.2.3
+- ONNX 1.21.0 and ONNX Runtime 1.26.0
+- onnxsim
+- onnx2torch (from `third_party/onnx2torch`), which installs torchvision
+
+`highspy` is optional (`pip install -e ".[highs]"`). It is the direct interface to HiGHS, with which the emptiness of a set on a proof path is backed by a machine-checked certificate. More in [docs/getting-started/installation.md](docs/getting-started/installation.md).
 
 ---
 
@@ -46,43 +49,55 @@ pip install -e .
 ### Quick Start
 
 ```python
+import torch
 import torch.nn as nn
-import numpy as np
-import n2v
-from n2v.sets import Star
 
-# Define a PyTorch model
-model = nn.Sequential(
-    nn.Linear(3, 10),
-    nn.ReLU(),
-    nn.Linear(10, 2)
-)
+import n2v
+
+# A network with 2 inputs, 3 hidden ReLU neurons and 2 outputs, fixed weights
+model = nn.Sequential(nn.Linear(2, 3), nn.ReLU(), nn.Linear(3, 2))
+with torch.no_grad():
+    model[0].weight.copy_(torch.tensor([[1.0, 0.5], [-0.5, 1.0], [1.0, -1.0]]))
+    model[0].bias.zero_()
+    model[2].weight.copy_(torch.tensor([[1.0, -1.0, 1.0], [1.0, 1.0, -1.0]]))
+    model[2].bias.zero_()
 model.eval()
 
-# Create input set (L-inf ball)
-center = np.array([0.5, 0.5, 0.5])
-epsilon = 0.1
-input_star = Star.from_bounds(center - epsilon, center + epsilon)
-
-# Compute reachable output set
+# Load it and print its layers with n2v's references (Linear_1, ReLU_2, Linear_3)
 net = n2v.NeuralNetwork(model)
-output_stars = net.reach(input_star, method='exact')
+print(net)
 
-# Extract bounds
-for star in output_stars:
-    lb, ub = star.get_ranges()
-    print(f"Output bounds: [{lb.flatten()}, {ub.flatten()}]")
+# Read the specification from a VNN-LIB file. It states the input box [-1, 1] x [-1, 1]
+# and the unsafe outputs, those whose first entry is 3.5 or more.
+spec = n2v.Spec.from_vnnlib(n2v.load_vnnlib("examples/tutorial/data/tiny_network/property_1.vnnlib"))
+region = spec.regions[0]
+
+# Reachable set of the input box, as sets whose union holds every output
+result = n2v.reach(net, n2v.Star.from_bounds(region.lb, region.ub), "exact")
+print(result.record)                 # the rule that ran for each layer
+lower, upper = result.bounds()
+print(f"Output bounds: {lower} to {upper}")   # about [-1.5, -1.5] to [2.5, 2.0]
+
+# Verify the specification
+answer = n2v.verify(net, spec)
+print(answer.verdict)                # 'UNSAT': no input of the box has an unsafe output
 ```
+
+`n2v.verify` answers `SAT` with a counterexample, `UNSAT` when it proved that there is none, or `UNKNOWN`. It also takes the path of an ONNX file and the path of a VNN-LIB file, as in `n2v.verify("model.onnx", "specification.vnnlib")`. The snippet runs from the root of the repository. [examples/quickstart.py](examples/quickstart.py) runs the same network with a second specification that fails, and the tutorial in [docs/getting-started/tutorial/](docs/getting-started/tutorial/) continues from there.
 
 ### Documentation
 
+The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r docs/requirements.txt`, then `sphinx-build docs docs/_build/html`).
+
 | Document | Description |
 |----------|-------------|
-| [docs/theory/theoretical-foundations.md](docs/theory/theoretical-foundations.md) | Mathematical details for all set types, layers, and relaxations |
-| [docs/development_status.md](docs/development_status.md) | Feature inventory, layer support tables, and roadmap |
-| [docs/probabilistic_verification.md](docs/probabilistic_verification.md) | Conformal inference theory and API |
-| [docs/lp_solvers.md](docs/lp_solvers.md) | LP solver selection and comparison |
-| [examples/](examples/) | Examples guide with tutorials and benchmarks |
+| [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and four extended tutorials |
+| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, what a result means |
+| [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability and performance |
+| [docs/reference/](docs/reference/) | Layer support, ONNX and VNN-LIB support, settings, glossary, troubleshooting |
+| [docs/api/](docs/api/) | The API reference |
+| [docs/project/](docs/project/) | The benchmark suite and the competition entry, how to contribute, and how to cite n2v |
+| [examples/](examples/) | The example scripts, which are the quickstart, the tutorial steps, the extended tutorials and scripts on one topic each |
 
 ---
 
@@ -90,43 +105,41 @@ for star in output_stars:
 
 ### Set Representations
 
-- **Star**: Exact polytopic constraints `x = c + V*alpha, C*alpha <= d`
-- **Zonotope**: Efficient over-approximations `x = c + V*alpha, alpha in [-1,1]`
-- **Box**: Fast interval bounds `lb <= x <= ub`
-- **ImageStar / ImageZono**: Image-aware variants for CNNs
-- **Hexatope / Octatope**: DCS/UTVPI-constrained zonotopes with strongly polynomial optimization
-- **ProbabilisticBox**: Box with conformal inference coverage guarantees
-- **GraphStar**: Star over a graph's node-feature matrix, for GNN verification
+- **Star**: `x = c + V*alpha` with linear constraints `C*alpha <= d` on the predicate variables. With ImageStar, the set type of the exact method
+- **Zonotope**: `x = c + V*alpha, alpha in [-1,1]`
+- **Box**: Interval bounds `lb <= x <= ub`
+- **ImageStar / ImageZono**: Stars and zonotopes whose points are images (height, width, channels), for convolutional networks
+- **Hexatope / Octatope**: Affine images of sets cut out by difference constraints (hexatope) or by constraints with unit coefficients on at most two variables (octatope). Their bounds come from linear programs, and a minimum-cost flow solver is included as an experimental option that is not certified
+- **ProbabilisticBox**: A box of outputs with a conformal coverage statement. It is not a sound set
+- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks
 
-### Layer Support (20+ types)
+### Layer Support
 
-- **Linear**: Linear, Conv1D, Conv2D, BatchNorm, AvgPool2D, GlobalAvgPool, Flatten, Pad, Upsample, Transpose, Reshape, Reduce, Concat, Slice, Split
-- **Nonlinear**: ReLU (exact/approx), LeakyReLU (exact/approx), Sigmoid (approx), Tanh (approx), Sign (exact/approx), MaxPool2D (exact/approx)
-- **ONNX**: Add, Sub, Mul, Div, MatMul, Neg, Cast, and more via graph execution
-- **Graph (GNN)**: GCNConv and SAGEConv (exact/approx), GINEConv (approx), sum/mean graph pooling; PyTorch Geometric models via `GraphNeuralNetwork.from_pyg` (see [examples/GNN](examples/GNN/))
+- **Affine and shape layers** (exact rules on a star): Linear, Conv1d, Conv2d, ConvTranspose2d, BatchNorm, AvgPool2d, GlobalAvgPool, Flatten, Pad, Upsample, Reshape, Transpose, Squeeze, Unsqueeze, Slice, Gather, Split, Neg, Cast, Identity, Dropout, ReduceSum, ReduceMean, and ReduceMax, ReduceMin, ReduceProd and ReduceLogSumExp over axes of size 1
+- **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
+- **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
+- **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
+- **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 
-See [docs/development_status.md](docs/development_status.md) for the full layer support matrix.
+[docs/reference/layer-support.md](docs/reference/layer-support.md) has the full table of layer types against set types and methods, generated from `n2v.check_support`.
 
 ### Verification Methods
 
 | Method | Guarantee | Description |
 |--------|-----------|-------------|
-| `exact` | Sound and complete | Star splitting at nonlinear layers |
-| `approx` | Sound (over-approximate) | Triangle/S-curve relaxation, no splitting |
-| `conformal` | Probabilistic coverage with confidence | Surrogate-based conformal inference; model-agnostic |
-| `clopper_pearson` | Probabilistic coverage with confidence | Exact binomial bound on a candidate box; model-agnostic |
-| `flow_matching` | Probabilistic coverage with confidence | Flow-matching + conformal calibration; model-agnostic |
-| `probabilistic` | Legacy alias | Calls `conformal` internally via the `_reach_probabilistic` branch |
-| `hybrid` | Mixed | Exact until threshold, then probabilistic fallback |
+| `exact` | Exact in real arithmetic | Splits a star where a ReLU or another piecewise-linear layer changes its linear piece, for Star and ImageStar only |
+| `approx` | Sound (over-approximate) | Relaxations that contain the outputs, such as the triangle of ReLU and bounds of the S-shaped Sigmoid and Tanh, for every set type |
+| `conformal` | Probabilistic coverage with confidence, not sound | Surrogate-based conformal inference, model-agnostic |
+| `clopper_pearson` | Probabilistic coverage with confidence, not sound | Exact binomial bound on a box, or on any yes or no property (`n2v.clopper_pearson_verify`), model-agnostic |
+| `flow_matching` | Probabilistic coverage with confidence, not sound | Flow-matching + conformal calibration, model-agnostic |
 
-The three probabilistic methods are also exposed as model-agnostic free
-functions (`n2v.conformal_reach`, `n2v.flow_reach`,
-`n2v.clopper_pearson_reach`) for callers with
-non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
+`exact` refuses a network with a layer that has no exact rule and names the layer. `ReachConfig(layer_methods={...})` sets the method of single layers, and the result then says that it is an over-approximation. `n2v.check_support(model)` lists the rule of every layer without a run.
+
+The three probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.clopper_pearson_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
 
 ### Falsification
 
-Counterexample search via random sampling and Projected Gradient Descent (PGD) to quickly identify property violations before running expensive reachability analysis.
+Counterexample search by random sampling, the gradient attacks PGD and APGD, and the Square attack, alone or in the chains that `FalsifyConfig` accepts, such as `'random+pgd'`, the default. `n2v.verify` runs it by default before the reach methods, to find property violations cheaply, and `n2v.falsify` runs it alone.
 
 ---
 
@@ -172,17 +185,29 @@ The methods implemented in n2v are based upon or used in the following papers:
 
 ### Cite
 
-<!-- ```bibtex
-@inproceedings{nnv2_cav2023,
-    author = {Lopez, Diego Manzanas and Choi, Sung Woo
-              and Tran, Hoang-Dung and Johnson, Taylor T.},
-    title = {{NNV} 2.0: The Neural Network Verification Tool},
-    booktitle = {Computer Aided Verification (CAV)},
-    year = {2023},
-    publisher = {Springer},
-    doi = {10.1007/978-3-031-37703-7_19},
+To cite n2v, use the competition contribution paper below. It will be replaced by the tool paper of n2v once that paper is published.
+
+Samuel Sasaki, Ben Wooding, Hanchen David Wang, Anne M. Tumlin, Meiyi Ma, Taylor T. Johnson, "n2v: Neural Network Verification in Python (Competition Contribution)". In: Avni, G., Schilling, C. (eds) AI Verification. Springer, Cham, 2026, pp. 394-400. [https://doi.org/10.1007/978-3-032-32357-6_21]
+
+```bibtex
+@InProceedings{10.1007/978-3-032-32357-6_21,
+author="Sasaki, Samuel
+and Wooding, Ben
+and Wang, Hanchen David
+and Tumlin, Anne M.
+and Ma, Meiyi
+and Johnson, Taylor T.",
+editor="Avni, Guy
+and Schilling, Christian",
+title="n2v: Neural Network Verification in Python (Competition Contribution)",
+booktitle="AI Verification",
+year="2026",
+publisher="Springer",
+address="Cham",
+pages="394--400",
+isbn="978-3-032-32357-6"
 }
-``` -->
+```
 
 ## Acknowledgements
 

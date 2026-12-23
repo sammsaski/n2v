@@ -1,6 +1,0 @@
-benchmark,score,spec_type,seed,verdict,wall_s,train_s,verify_s,coverage,q,epsilon_total,delta_total,amls_bounded_eps_2_upper,amls_levels_used,volume_estimate,volume_exact,volume_ratio,cex_x,cex_y,error,timestamp
-synth_3d,flow,unsat,0,UNSAT,42.7,31.2,11.5,,3.8731,0.0010,0.9960,3.1125e-30,30,1.838964e-03,3.866171e-05,47.5655,,,,2026-05-06T17:36:20.302860+00:00
-synth_3d,flow,unsat,1,UNSAT,35.3,24.2,11.1,,3.4466,0.0010,0.9960,3.1125e-30,30,6.731031e-03,2.925540e-03,2.3008,,,,2026-05-06T17:36:56.827291+00:00
-synth_3d,flow,unsat,2,UNSAT,39.6,28.5,11.1,,3.5952,0.0010,0.9960,3.1125e-30,30,1.027460e-02,6.898846e-03,1.4893,,,,2026-05-06T17:37:37.459398+00:00
-synth_3d,flow,unsat,3,UNSAT,41.2,30.2,11.1,,3.7740,0.0010,0.9960,3.1125e-30,30,1.151954e-02,2.038760e-03,5.6503,,,,2026-05-06T17:38:19.774217+00:00
-synth_3d,flow,unsat,4,UNSAT,35.2,24.1,11.0,,3.9181,0.0010,0.9960,3.1125e-30,30,1.062503e-02,5.150508e-03,2.0629,,,,2026-05-06T17:38:55.960129+00:00
