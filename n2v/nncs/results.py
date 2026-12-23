@@ -114,10 +114,12 @@ class NNCSReachResult:
 
 
 def _mapped(star: Star, W) -> Star:
+    """The star, or its image under W."""
     return star if W is None else star.affine_map(np.atleast_2d(np.asarray(W, dtype=np.float64)))
 
 
 def _hulls(pairs_per_time, width: int) -> Tuple[np.ndarray, np.ndarray]:
+    """The smallest box around the bounds (lb, ub) of each time, one row per time. NaN for a time without any."""
     lows, highs = [], []
     for pairs in pairs_per_time:
         if not pairs:

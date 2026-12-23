@@ -22,6 +22,7 @@ from n2v.utils.verify_specification import verify_specification
 
 
 def _count(n: int, what: str) -> str:
+    """The number with its noun, in the plural where needed, for messages."""
     return f"{n} {what}{'' if n == 1 else 's'}"
 
 
@@ -128,6 +129,7 @@ class NNCS:
         outputs, states, controls, path = [], [x], [], [x[:, None, :]]
         for k in range(steps):
             outputs.append(x @ self.plant.C.T)
+            # An output from before the start is 0, as for the sets.
             seen = [outputs[k - d] if k >= d else np.zeros_like(outputs[0]) for d in self.delays]
             given = np.hstack([references[:, k]] + seen)
             # One row at a time: a batch can round differently from a single input.
@@ -146,6 +148,7 @@ class NNCS:
                           path_times=period * (np.arange(steps * parts + 1) / parts), path_states=run[2])
 
     def _answer(self, given: np.ndarray, dtype: torch.dtype) -> np.ndarray:
+        """The control for one input vector of the network, given in the network's own number type."""
         try:
             out = self.controller.forward(torch.as_tensor(given[None, :], dtype=dtype))
         except RuntimeError as error:
@@ -156,10 +159,12 @@ class NNCS:
         return u
 
     def _input_words(self, size: int) -> str:
+        """How the entries of the network's input are made up, for messages."""
         outputs = self.plant.num_outputs * len(self.delays)
         return f"{size - outputs} of the reference and {outputs} of the plant's output"
 
     def _check_controls(self, size: int) -> None:
+        """Raise if the network does not give one entry per input of the plant."""
         if size != self.plant.num_inputs:
             raise ValueError(f"The controller has {_count(size, 'output')} and the plant takes "
                              f"{_count(self.plant.num_inputs, 'input')}")
@@ -203,6 +208,7 @@ class NNCS:
         return run.result(time.perf_counter() - started)
 
     def _prepare(self, initial_set, steps, reference, method, config, max_variables, max_sets) -> '_ReachRun':
+        """Check the arguments that `reach` and `verify` share, and set up the run."""
         n = self.plant.num_states
         if isinstance(initial_set, type) or not isinstance(initial_set, ReachableSet):
             raise TypeError(f"initial_set must be a set such as n2v.Box or n2v.Star, got "
@@ -304,6 +310,7 @@ class NNCS:
             if len(drawn) == 0:
                 return None
             order = np.random.default_rng(seed).integers(len(drawn), size=(len(points), run.steps))
+            # Every trajectory takes another value of the reference at every step, as the sets allow.
             references = drawn[order]
         else:
             references = np.broadcast_to(run.reference, (len(points), run.steps, run.reference.size))
@@ -330,6 +337,7 @@ def _points(star: Star, count: int, seed: int) -> np.ndarray:
         lb, ub = star._raw_lb, star._raw_ub
         wide = np.flatnonzero(ub > lb)
         corners = np.tile(lb, (min(count // 2, 2 ** min(wide.size, 30)), 1))
+        # All corners if there are few enough, otherwise random ones.
         if 2 ** min(wide.size, 30) <= count // 2:
             bits = (np.arange(len(corners))[:, None] >> np.arange(wide.size)) & 1
         else:
@@ -357,6 +365,8 @@ class _ReachRun:
 
         # Rows that read parts of the vector (x, history).
         size = n + p * depth
+        # `_read_state` gives x[k], `_read_outputs` the outputs that the network reads, and `_read_history`
+        # the outputs (y[k], ..., y[k-D+1]) that the next step still needs.
         self._read_state = np.eye(n, size)
         outputs = [np.hstack([self.plant.C, np.zeros((p, p * depth))])]
         outputs += [np.eye(p, size, n + p * i) for i in range(depth)]
@@ -379,12 +389,15 @@ class _ReachRun:
             for joint in self._with_control(star):
                 size = joint.dim
                 controls.append(joint.affine_map(np.eye(size - n, size, n)))
+                # `joint` is over (x, history, u). The plant needs (x, u).
                 pair = joint.affine_map(np.vstack([
                     np.hstack([self._read_state, np.zeros((self.plant.num_states, size - n))]),
                     np.eye(size - n, size, n)]))
                 end, inside = self.plant.reach_step(pair, len(self.controls))
                 segments += inside
                 if len(self._read_history):
+                    # Append the outputs that later steps read. They are put on top, so that they stay linked
+                    # with the variables of `joint`, and rolled below the state.
                     end, _ = stacked(joint.affine_map(np.hstack(
                         [self._read_history, np.zeros((len(self._read_history), size - n))])), end)
                     h = len(self._read_history)
@@ -401,6 +414,7 @@ class _ReachRun:
         """The vector of the star with the control below it."""
         W = self._read_outputs
         if isinstance(self.reference, Star):
+            # The reference may change at every step, so each step gets variables of its own for it.
             pair = marked(product(star, self.reference))
             r = self.reference.dim
             reads = np.vstack([np.eye(r, pair.dim, star.dim), np.hstack([W, np.zeros((len(W), r))])])
@@ -421,6 +435,7 @@ class _ReachRun:
         return joints
 
     def _network(self, given: Star):
+        """The output stars of the network, with a clear message if its input has another size."""
         try:
             return reach(self.system.controller, given, self.config.method, config=self.config)
         except (RuntimeError, ValueError) as error:
@@ -429,6 +444,9 @@ class _ReachRun:
             raise error
 
     def _reduced(self, stars: List[Star]) -> List[Star]:
+        """The stars within the limits `max_sets` and `max_variables`. A star that is replaced makes the result
+        inexact.
+        """
         if self.max_sets is not None and len(stars) > self.max_sets:
             hull = enclosing_star(stars)
             self.exact = False
@@ -447,6 +465,7 @@ class _ReachRun:
         return out
 
     def result(self, seconds: float) -> NNCSReachResult:
+        """What has been computed so far, as `verify` may stop early."""
         done = len(self.states)
         return NNCSReachResult(self.times[:done], tuple(self.states), tuple(self.controls),
                                tuple(self.segments), self.config.method, self.exact, seconds)

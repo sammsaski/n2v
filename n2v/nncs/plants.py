@@ -21,6 +21,7 @@ from n2v.utils.ns_certificate import _add_dir, _mul_dir
 
 
 def _matrix(name: str, value) -> np.ndarray:
+    """The value as a float64 array, with an error that names it if an entry is not finite."""
     M = np.array(value, dtype=np.float64)
     if not np.all(np.isfinite(M)):
         raise ValueError(f"{name} holds NaN or an infinite entry")
@@ -163,6 +164,7 @@ class _LinearPlant(Plant):
         return self.trajectory(np.atleast_2d(x), np.atleast_2d(u))[:, -1].reshape(x.shape)
 
     def _sizes(self) -> str:
+        """The sizes of the plant, for its text."""
         def count(n: int, what: str) -> str:
             return f"{n} {what}{'' if n == 1 else 's'}"
         return ", ".join([count(self.num_states, "state"), count(self.num_inputs, "input"),
