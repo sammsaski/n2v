@@ -98,6 +98,7 @@ def with_owners_of(C, source) -> np.ndarray:
 
 
 def _owners(C, n_rows: int) -> np.ndarray:
+    """The owner of each row, ``SHARED`` for all if the matrix does not know them."""
     owner = getattr(C, 'owner', None)
     return np.full(n_rows, SHARED) if owner is None else owner
 
@@ -124,6 +125,7 @@ def append_rows(new_C, old, local: bool = True) -> ConstraintMatrix:
     """
     new_C = np.asarray(new_C, dtype=np.float64)
     old_C, n = (old.C, old.num_generators) if hasattr(old, 'num_generators') else (old, np.shape(old)[1])
+    # n predicates and m rows are old. The rest of new_C is new.
     m = np.shape(old_C)[0] if np.size(old_C) else 0
     owner = np.full(new_C.shape[0], SHARED)
     owner[:m] = _owners(old_C, m)
@@ -183,6 +185,7 @@ class _Cones:
         sparse = csr_matrix(self.C)
         sparse.eliminate_zeros()
         self._indptr, self._columns = sparse.indptr, sparse.indices
+        # Rows with a single entry become part of the predicate box, see `box`.
         entries = np.diff(sparse.indptr)
         single = np.flatnonzero((entries == 1) & (C.owner != SHARED))
         self._bound_row = single
@@ -194,6 +197,7 @@ class _Cones:
         owner = np.where(entries == 0, SHARED, C.owner)
         order = np.argsort(owner, kind='stable')
         order = order[(entries[order] > 1) | (owner[order] == SHARED)]
+        # SHARED is -1, so the shared rows come first.
         first = np.searchsorted(owner[order], 0)
         self.shared_rows, self._rows = order[:first], order[first:]
         self._row_ptr = np.searchsorted(owner[self._rows], np.arange(self.n + 1))
@@ -203,6 +207,7 @@ class _Cones:
 
     def cone(self, support: np.ndarray) -> np.ndarray:
         """The variables that an LP depends on whose objective has this support."""
+        # Breadth first: from variables to the rows they own, and on to the variables of those rows.
         seen = self._in_shared.copy()
         front = np.unique(support)
         front = front[~seen[front]]
@@ -276,6 +281,7 @@ def _jobs(objectives, A, b, lb, ub) -> List[_Job]:
     cones, d, low, high = parts
     groups, whole, jobs = {}, [], []
     for i, f in enumerate(objectives):
+        # Objectives with the same support have the same cone.
         groups.setdefault(np.packbits(f != 0).tobytes(), []).append(i)
     for members in groups.values():
         columns = cones.cone(np.flatnonzero(objectives[members[0]]))
