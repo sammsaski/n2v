@@ -104,6 +104,7 @@ def clopper_pearson_lower(k, n: int, beta: float):
 
 
 def _max_violations(bound, n, beta, tau):
+    """Largest ``k`` with ``bound(k, n, beta) <= tau`` by bisection, as the bound grows with ``k``."""
     _check_tau(tau)
     if bound(0, n, beta) > tau:
         return None
@@ -115,6 +116,7 @@ def _max_violations(bound, n, beta, tau):
 
 
 def _min_samples(bound, tau, beta, k):
+    """Smallest ``n`` with ``bound(k, n, beta) <= tau``: double ``n`` until it holds, then bisect."""
     _check_tau(tau)
     lo, hi = k, k + 1                              # lo fails, hi is the candidate
     while bound(k, hi, beta) > tau:
