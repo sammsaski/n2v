@@ -166,4 +166,5 @@ def proven_empty(star: Star) -> bool:
 
 
 def _half_widths(star: Star) -> np.ndarray:
+    """Half the width of each predicate variable's range."""
     return ((star.predicate_ub - star.predicate_lb) / 2.0).reshape(-1)
