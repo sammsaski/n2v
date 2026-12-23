@@ -8,17 +8,15 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.gine_reach import (
     gine_evaluate,
-    gine_graph_star,
     gine_stack_evaluate,
-    gine_stack_reach,
+    gine_star_approx,
 )
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.utils import load_gnn_mat, GINELayerSpec
 from tests.fixtures.gnn import checkpoint
-
-
-pytestmark = pytest.mark.unit
 
 
 IEEE24_GINE_PF = checkpoint("gine_pretrain")
@@ -35,6 +33,13 @@ def _make_layer(rng, F_in, hidden, F_out, E_in, eps=0.0):
         W_edge=rng.normal(size=(E_in, F_in)), b_edge=rng.normal(size=(F_in,)),
         eps=eps,
     )
+
+
+def _gine_node(edges, edge_index, variant):
+    """The node of a GINE layer: the edge features (a constant, or a list
+    with one graph star per set), the edge list and the variant."""
+    return NodeInputs(operands=(edges,), constants={"edge_index": edge_index},
+                      arguments={"variant": variant})
 
 
 def _random_graph(rng, N, m, with_self_loops=True):
@@ -110,10 +115,10 @@ def test_gine_reach_contains_forward_center(variant):
     L = _make_layer(rng, F_in, hidden, F_out, E_in, eps=0.1 if variant == "pyg" else 0.0)
     base = rng.normal(size=(N, F_in))
     gs = GraphStar.from_bounds(base - 0.01, base + 0.01)
-    out = gine_graph_star(gs, E, edge_index, L, variant=variant)
-    Yc = gine_evaluate(gs.center(), E, edge_index, L, variant=variant)
+    [out] = gine_star_approx(L, [gs], _gine_node(E, edge_index, variant), RuleOptions())
+    Yc = gine_evaluate(gs.center, E, edge_index, L, variant=variant)
     assert out.contains(Yc)
-    assert out.F == F_out and out.N == N
+    assert out.num_features == F_out and out.num_nodes == N
 
 
 @pytest.mark.parametrize("variant", ["hugine", "pyg"])
@@ -129,10 +134,11 @@ def test_gine_edge_perturbation_combines_predicate_spaces(variant):
     Eb = rng.normal(size=(m, E_in))
     node_gs = GraphStar.from_bounds(Xb - 0.01, Xb + 0.01)
     edge_gs = GraphStar.from_bounds(Eb - 0.02, Eb + 0.02)   # uncertain edges
-    out = gine_graph_star(node_gs, edge_gs, edge_index, layer, variant=variant)
-    assert out.N == N and out.F == F_out
+    [out] = gine_star_approx(layer, [node_gs], _gine_node([edge_gs], edge_index, variant),
+                             RuleOptions())
+    assert out.num_nodes == N and out.num_features == F_out
     # node + edge predicates both feed the output (before any ReLU growth)
-    assert out.nVar >= node_gs.nVar + edge_gs.nVar
+    assert out.num_generators >= node_gs.num_generators + edge_gs.num_generators
 
 
 @pytest.mark.parametrize("variant", ["hugine", "pyg"])
@@ -148,8 +154,9 @@ def test_gine_edge_perturbation_is_sound(variant):
     en, ee = 0.01, 0.02
     node_gs = GraphStar.from_bounds(Xb - en, Xb + en)
     edge_gs = GraphStar.from_bounds(Eb - ee, Eb + ee)
-    out = gine_graph_star(node_gs, edge_gs, edge_index, layer, variant=variant)
-    olb, oub = out.get_ranges()
+    [out] = gine_star_approx(layer, [node_gs], _gine_node([edge_gs], edge_index, variant),
+                             RuleOptions())
+    olb, oub = out.bounds()
     for _ in range(150):
         Xi = Xb + rng.uniform(-en, en, size=Xb.shape)
         Ei = Eb + rng.uniform(-ee, ee, size=Eb.shape)   # edges perturbed too
@@ -158,7 +165,7 @@ def test_gine_edge_perturbation_is_sound(variant):
 
 
 @pytest.mark.parametrize("variant", ["hugine", "pyg"])
-def test_gine_stack_reach_contains_sampled_forward(variant):
+def test_gine_network_reach_contains_sampled_forward(variant):
     rng = np.random.default_rng(4)
     N, F, hidden, E_in = 5, 3, 4, 2
     edge_index = _random_graph(rng, N, 8)
@@ -171,8 +178,8 @@ def test_gine_stack_reach_contains_sampled_forward(variant):
     base = rng.normal(size=(N, F))
     eps = 0.01
     gs = GraphStar.from_bounds(base - eps, base + eps)
-    out = gine_stack_reach(gs, E, edge_index, layers, variant=variant)[0]
-    olb, oub = out.get_ranges()
+    out = GraphNeuralNetwork(layers, edge_index=edge_index, E=E, gine_variant=variant).reach(gs)[0]
+    olb, oub = out.bounds()
     for _ in range(80):
         Xi = base + rng.uniform(-eps, eps, size=base.shape)
         Yi = gine_stack_evaluate(Xi, E, edge_index, layers, variant=variant)

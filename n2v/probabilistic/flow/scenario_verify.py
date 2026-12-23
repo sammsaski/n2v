@@ -153,7 +153,8 @@ class GroupDisjointResult:
             HalfSpace in the group, in the same order as the input.
         epsilon_2: Bonferroni bound over the group members —
             |group| * log(1/beta_2) / n_samples.
-        n_samples_used: echo of n_samples.
+        n_samples_used: the sample count of the largest test of the
+            group (the escalated count where a test escalated).
     """
     disjoint: bool
     per_hs_results: list
@@ -186,7 +187,8 @@ class SpecDisjointResult:
             across all groups — sum over groups of |group| times
             log(1/beta_2)/n_samples. Conservative: uses the full planned
             count, not the count actually executed.
-        n_samples_used: echo of n_samples.
+        n_samples_used: the sample count of the largest test that ran
+            (the escalated count where a test escalated).
     """
     unsat_certified: bool
     certifying_group_idx: 'int | None'
@@ -1219,7 +1221,7 @@ def certify_group_disjoint(
         # Bonferroni still holds because each HS test is an independent
         # hypothesis test and the bound is the sum of per-test epsilons.
         epsilon_2=sum(r.epsilon_2 for r in per_hs_results),
-        n_samples_used=n_samples,
+        n_samples_used=max((r.n_samples_used for r in per_hs_results), default=n_samples),
     )
 
 
@@ -1303,7 +1305,7 @@ def certify_spec_disjoint(
         per_group_results=per_group_results,
         # Sum per-group epsilon_2 to respect adaptive escalation per-HS.
         epsilon_2=sum(g.epsilon_2 for g in per_group_results),
-        n_samples_used=n_samples,
+        n_samples_used=max((g.n_samples_used for g in per_group_results), default=n_samples),
     )
 
 

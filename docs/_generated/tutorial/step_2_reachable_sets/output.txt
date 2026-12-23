@@ -1,0 +1,40 @@
+
+== The specification ==
+lower bounds of the inputs: [-1. -1.]
+upper bounds of the inputs: [1. 1.]
+the bounds written in code are the same: True
+
+== The input set ==
+Star(dim=2, num_generators=2, nConstraints=4)
+center c: [0. 0.]
+basis V: [[1.0, 0.0], [0.0, 1.0]]
+predicate bounds: [-1. -1.] to [1. 1.]
+
+== The reach set and the record of the run ==
+reach: method 'exact'; input Star, 2 dimensions, bounds [-1, -1] to [1, 1]; run precision float64; weights float32
+  ref       rule               sets in  sets out  seconds
+  Linear_1  linear_star_exact        1         1    0.001
+  ReLU_2    relu_star_exact          1         6    0.017
+  Linear_3  linear_star_exact        6         6    0.001
+result: 6 Stars, exact
+
+== The output sets ==
+number of stars: 6
+exact: True
+star 0  dimension 1 in [ 0.000,  0.000]   dimension 2 in [ 0.000,  0.000]
+star 1  dimension 1 in [ 0.000,  1.500]   dimension 2 in [-1.500,  0.000]
+star 2  dimension 1 in [-1.500,  0.000]   dimension 2 in [ 0.000,  1.500]
+star 3  dimension 1 in [ 0.000,  2.500]   dimension 2 in [-1.500,  0.750]
+star 4  dimension 1 in [-1.250,  1.000]   dimension 2 in [ 0.000,  2.000]
+star 5  dimension 1 in [ 0.000,  1.750]   dimension 2 in [ 0.000,  2.000]
+
+== Bounds of the result ==
+bounds()           dimension 1 in [-1.500,  2.500]   dimension 2 in [-1.500,  2.000]
+estimate_bounds()  dimension 1 in [-4.000,  4.000]   dimension 2 in [-3.000,  3.000]
+
+== A check with sampled inputs ==
+500 of 500 sampled outputs lie in one of the 6 stars
+largest value of output dimension 1 among the samples: 2.453
+output at the corner (1, -1): [ 2.5 -1.5]
+
+figures: step_2_input_box.svg step_2_output_sets.svg step_2_samples.svg

@@ -10,13 +10,13 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("torch_geometric")
 import torch.nn as tnn  # noqa: E402
+from torch_geometric.data import Data  # noqa: E402
 from torch_geometric.nn import GCNConv, SAGEConv, GINEConv  # noqa: E402
 
+from n2v.errors import ModelError  # noqa: E402
 from n2v.nn import GraphNeuralNetwork  # noqa: E402
 from n2v.sets import GraphStar  # noqa: E402
 
-
-pytestmark = pytest.mark.unit
 
 N, F, H = 6, 3, 4
 # directed edges (src -> dst); node 5 has no incoming edges (isolated for aggregation)
@@ -124,7 +124,7 @@ def test_reach_contains_pyg_outputs(case):
     rng = np.random.default_rng(3)
     base, eps = rng.normal(size=(N, F)), 0.1
     out = net.reach(GraphStar.from_bounds(base - eps, base + eps))
-    lb, ub = out[0].get_ranges()
+    lb, ub = out[0].bounds()
     samples = [base + rng.uniform(-eps, eps, size=base.shape) for _ in range(150)]
     samples += [base + eps * rng.choice([-1.0, 1.0], size=base.shape) for _ in range(150)]
     for X in samples:
@@ -138,7 +138,7 @@ def test_exact_reach_contains_pyg_outputs(case):
     net = _n2v_net(case, model, edge)
     rng = np.random.default_rng(4)
     base, eps = rng.normal(size=(N, F)), 0.05
-    boxes = [s.get_ranges() for s in net.reach(GraphStar.from_bounds(base - eps, base + eps),
+    boxes = [s.bounds() for s in net.reach(GraphStar.from_bounds(base - eps, base + eps),
                                                method="exact")]
     for _ in range(200):
         Y = _pyg_forward(model, base + eps * rng.choice([-1.0, 1.0], size=base.shape), edge)
@@ -172,3 +172,93 @@ def test_rejects_unsupported_configurations():
             edge_attr=np.zeros((EDGES.shape[1], EDGE_DIM)))
     with pytest.raises(ValueError):
         GraphNeuralNetwork.from_pyg(tnn.Linear(F, 2), EDGES, N)
+    weights = np.ones(EDGES.shape[1])
+    with pytest.raises(ValueError, match="edge_weight=None"):
+        GraphNeuralNetwork.from_pyg([SAGEConv(F, 2)], EDGES, N, edge_weight=weights)
+    with pytest.raises(ValueError, match="edge_weight=None"):
+        GraphNeuralNetwork.from_pyg(
+            [GINEConv(_mlp(F, 2), edge_dim=EDGE_DIM)], EDGES, N,
+            edge_attr=np.zeros((EDGES.shape[1], EDGE_DIM)), edge_weight=weights)
+    for conv in (GCNConv(F, 2), SAGEConv(F, 2)):
+        with pytest.raises(ValueError, match="edge_attr=None"):
+            GraphNeuralNetwork.from_pyg([conv], EDGES, N,
+                                        edge_attr=np.zeros((EDGES.shape[1], EDGE_DIM)))
+
+
+class TanhSkipNet(tnn.Module):
+    """Two GCNConv layers with a tanh between them and a skip connection around them."""
+
+    def __init__(self):
+        super().__init__()
+        self.conv1, self.conv2 = GCNConv(F, H), GCNConv(H, F)
+
+    def forward(self, x, edge_index):
+        return self.conv2(torch.tanh(self.conv1(x, edge_index)), edge_index) + x
+
+
+def test_refuses_a_model_whose_forward_is_not_its_conv_layers_and_relus():
+    """Soundness test: the converted network of a model whose forward applies
+    a tanh and a skip connection around its conv layers computes another
+    function than the model, and from_pyg refuses the model."""
+    torch.manual_seed(0)
+    with pytest.raises(ModelError, match="differs from the model"):
+        GraphNeuralNetwork.from_pyg(TanhSkipNet().eval(), torch.as_tensor(EDGES), N)
+
+
+class DataNet(tnn.Module):
+    """A GCN whose forward reads a Data object."""
+
+    def __init__(self):
+        super().__init__()
+        self.conv1, self.conv2 = GCNConv(F, H), GCNConv(H, 2)
+
+    def forward(self, data):
+        return self.conv2(torch.relu(self.conv1(data.x, data.edge_index)), data.edge_index)
+
+
+def test_forward_argument_runs_a_model_whose_forward_takes_other_arguments():
+    """API unit test: from_pyg(..., forward=...) runs the given callable as
+    the model. The default call of a model whose forward takes other
+    arguments is refused with the argument named, the given forward is
+    checked against the converted network, and a counterexample replays on
+    it."""
+    torch.manual_seed(0)
+    model = DataNet().double().eval()
+    ei = torch.as_tensor(EDGES)
+    with pytest.raises(ModelError, match=r"pass forward=lambda x: model\(x, \.\.\.\) to from_pyg"):
+        GraphNeuralNetwork.from_pyg(model, ei, N)
+    with pytest.raises(ModelError, match="differs from the model"):
+        GraphNeuralNetwork.from_pyg(model, ei, N, forward=lambda x: 2 * model(Data(x=x, edge_index=ei)))
+
+    net = GraphNeuralNetwork.from_pyg(model, ei, N, forward=lambda x: model(Data(x=x, edge_index=ei)))
+    base = np.random.default_rng(6).normal(size=(N, F))
+    with torch.no_grad():
+        Y = model(Data(x=torch.as_tensor(base), edge_index=ei)).numpy()
+    np.testing.assert_allclose(net.evaluate(base), Y, atol=1e-10)
+    result = net.verify(base - 0.05, base + 0.05, Y + 0.05, Y + 100.0)
+    assert result.verdict == "SAT"
+    x = torch.as_tensor(result.counterexample.x.reshape(N, F))
+    with torch.no_grad():
+        replay = model(Data(x=x, edge_index=ei)).numpy()
+    np.testing.assert_array_equal(replay.ravel(), result.counterexample.y)
+
+
+def test_counterexample_of_a_float32_model_replays_on_the_model():
+    """API unit test: the counterexample of a SAT of a network built from a
+    float32 model lies in the input box as written, is a float32 point, and
+    gives the stored output when the model itself is fed it in float32."""
+    torch.manual_seed(0)
+    model = PygNet([GCNConv(F, F), GCNConv(F, 2)]).eval()
+    ei = torch.as_tensor(EDGES)
+    net = GraphNeuralNetwork.from_pyg(model, ei, N)
+    base = np.random.default_rng(7).normal(size=(N, F))
+    Y = net.evaluate(base)
+    lb, ub = base - 0.05, base + 0.05
+    result = net.verify(lb, ub, Y + 0.05, Y + 100.0)
+    assert result.verdict == "SAT"
+    x, y = result.counterexample.x, result.counterexample.y
+    assert np.all(x >= lb.ravel()) and np.all(x <= ub.ravel())
+    assert np.array_equal(x.astype(np.float32).astype(np.float64), x)
+    with torch.no_grad():
+        replay = model(torch.as_tensor(x.reshape(N, F), dtype=torch.float32), ei).numpy()
+    np.testing.assert_array_equal(replay.astype(np.float64).ravel(), y)

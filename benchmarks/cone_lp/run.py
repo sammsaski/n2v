@@ -2,9 +2,9 @@
 
     python benchmarks/cone_lp/run.py [--large]
 
-Runs approximate star reachability and the final range query twice, with cone LPs
-switched off and on, and compares every bound. Cone LPs are on by default; nothing
-in the calls below asks for them.
+Runs approximate star reachability and `bounds()` twice, over whole LPs and with
+cone LPs, and compares every bound. n2v uses cone LPs on its own: nothing in the
+calls below asks for them.
 """
 import argparse
 import time
@@ -14,11 +14,11 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-import n2v
 from n2v.nn import NeuralNetwork
 from n2v.nn.graph_neural_network import GraphNeuralNetwork
 from n2v.sets import GraphStar, ImageStar, Star
 from n2v.utils import GCNLayerSpec, SAGELayerSpec, load_gnn_mat
+from n2v.utils.predicate_cone import whole_lps
 
 
 def grid_adjacency(side):
@@ -69,7 +69,7 @@ def cnn(size, activation=nn.ReLU, eps=.05, pool=False):
     layers += ([] if pool else [activation()]) + [convs[2], activation()]
     x = weights(size, size, 1, k=0)
     return (NeuralNetwork(nn.Sequential(*layers).eval()),
-            ImageStar.from_bounds(x - eps, x + eps, size, size, 1))
+            ImageStar.from_bounds(x - eps, x + eps))
 
 
 def dense(width, eps=.05):
@@ -84,13 +84,11 @@ def dense(width, eps=.05):
             Star.from_bounds(-eps * np.ones(20), eps * np.ones(20)))
 
 
-def timed(net, x, cone_lp):
-    n2v.config.cone_lp = cone_lp
-    t = time.perf_counter()
-    out = net.reach(x, method='approx')
-    out = out[0] if isinstance(out, list) else out
-    lb, ub = out.get_ranges()
-    return time.perf_counter() - t, np.array([lb, ub]).ravel(), out
+def timed(net, x):
+    start = time.perf_counter()
+    out = net.reach(x, method='approx')[0]
+    lb, ub = out.bounds()
+    return time.perf_counter() - start, np.array([lb, ub]).ravel(), out
 
 
 def main():
@@ -109,15 +107,16 @@ def main():
         ("CNN, sigmoid", *cnn(14 if big else 8, nn.Sigmoid)),
         ("Dense, ReLU", *dense(100 if big else 60)),
     ]
-    print(f"{'network':<26}{'outputs':>8}{'predicates':>11}{'full LP (s)':>12}"
+    print(f"{'network':<26}{'outputs':>8}{'predicates':>11}{'whole LP (s)':>12}"
           f"{'cone LP (s)':>12}{'speed-up':>10}{'max. difference':>17}")
     same = True
     for name, net, x in cases:
-        slow, a, _ = timed(net, x, False)
-        fast, b, out = timed(net, x, True)
+        with whole_lps():
+            slow, a, _ = timed(net, x)
+        fast, b, out = timed(net, x)
         gap = np.abs(a - b).max()
         same &= gap < 1e-5
-        print(f"{name:<26}{a.size // 2:>8}{out.nVar:>11}{slow:>12.2f}{fast:>12.2f}"
+        print(f"{name:<26}{a.size // 2:>8}{out.num_generators:>11}{slow:>12.2f}{fast:>12.2f}"
               f"{slow / fast:>9.1f}x{gap:>17.1e}", flush=True)
     print("\nAll bounds agree." if same else "\nBOUNDS DIFFER.")
     raise SystemExit(not same)

@@ -1,292 +1,425 @@
 """
-BatchNorm layer reachability operations.
+The rules of BatchNorm1d and BatchNorm2d in evaluation mode, one per set type.
 
-Handles standalone BatchNorm layers (nn.BatchNorm1d, nn.BatchNorm2d) that survive
-fusion (no preceding Conv/Linear). Implements direct reachability as a channel-wise
-affine transformation.
+In evaluation mode the layer maps each entry x of channel c to s x + t, with
+the scale s = gamma / sqrt(var + eps) and the shift t = beta - s mean of that
+channel, read from the layer's running statistics (which it must have) and
+its weight and bias. The rules map by the float64 scale and shift of each
+channel and account for two roundings: that of the map itself, and the
+distance of the float64 scale and shift from the real-number s and t, which
+_fold_with_bounds bounds per channel.
 
-For a BatchNorm layer in eval mode:
-    y = gamma / sqrt(sigma2 + eps) * x + (beta - gamma / sqrt(sigma2 + eps) * mu)
-      = scale * x + shift   (per-channel)
+Users: the table of rules (n2v/reachability/registry.py), with one rule for
+each of the seven set types.
 """
 
 import torch.nn as nn
 import numpy as np
 from typing import List, Tuple, Union
 
-from n2v.sets import Star, Zono, Box
+from n2v.errors import ModelError
+from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
+from n2v.reachability.layers._parameters import float64_params
+from n2v.reachability.layers._scale_shift import scaled_box, scaled_star, scaled_zono
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
-def _get_bn_params(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d]) -> Tuple[np.ndarray, np.ndarray]:
+def _parameters(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d]) -> Tuple[np.ndarray, ...]:
     """
-    Extract the affine transform parameters from a BatchNorm layer.
+    The running mean and variance, the weight and the bias of the layer,
+    per channel, as float64 arrays, and eps as a float. A layer without
+    affine parameters has the weight 1 and the bias 0.
 
-    Computes:
-        scale = gamma / sqrt(sigma2 + eps)
-        shift = beta - scale * mu
+    Widening float32 parameters to float64 is exact, so the values are those
+    of the layer.
 
-    Args:
-        layer: PyTorch BatchNorm layer (must be in eval mode)
-
-    Returns:
-        Tuple of (scale, shift) as 1D numpy arrays of shape (num_features,)
+    Raises:
+        NotImplementedError: The layer has no running statistics
+            (track_running_stats=False): it normalizes each batch by its own
+            statistics even in evaluation mode, so it is no affine map.
+        ModelError: A running mean, weight, bias or eps is not finite, or
+            the running variance plus eps is not positive in a channel (NaN
+            included): the layer has no real-number value there.
     """
-    gamma = layer.weight.detach().cpu().numpy()         # (num_features,)
-    beta = layer.bias.detach().cpu().numpy()             # (num_features,)
-    mu = layer.running_mean.detach().cpu().numpy()       # (num_features,)
-    sigma2 = layer.running_var.detach().cpu().numpy()    # (num_features,)
-    eps = layer.eps
+    if layer.running_mean is None or layer.running_var is None:
+        raise NotImplementedError(
+            f"{type(layer).__name__} without running statistics "
+            f"(track_running_stats=False) normalizes by batch statistics; "
+            f"it is not supported")
+    mean = layer.running_mean.detach().cpu().double().numpy()
+    var = layer.running_var.detach().cpu().double().numpy()
+    if layer.weight is not None:
+        weight, bias = float64_params(layer)
+        gamma = weight.numpy()
+        beta = bias.numpy() if bias is not None else np.zeros_like(mean)
+    else:
+        gamma, beta = np.ones_like(mean), np.zeros_like(mean)
+    eps = float(layer.eps)
+    name = type(layer).__name__
+    for label, values in (("running mean", mean), ("weight", gamma), ("bias", beta)):
+        bad = np.flatnonzero(~np.isfinite(values))
+        if bad.size:
+            raise ModelError(
+                f"{name}: the {label} of channel {bad[0]} is {values[bad[0]]}; "
+                f"n2v needs finite parameters")
+    if not np.isfinite(eps):
+        raise ModelError(f"{name}: eps is {eps}; n2v needs finite parameters")
+    # The sign of the rounded sum is the sign of the exact sum, so this test
+    # is exact. A variance of +inf passes: torch answers it (the channel is
+    # the constant bias), and so does n2v.
+    with np.errstate(over='ignore', invalid='ignore'):
+        bad = np.flatnonzero(~(var + eps > 0.0))
+    if bad.size:
+        raise ModelError(
+            f"{name}: the running variance of channel {bad[0]} plus eps is "
+            f"{var[bad[0]]} + {eps}, not a positive number; the layer divides "
+            f"by its square root")
+    return mean, var, gamma, beta, eps
 
-    scale = gamma / np.sqrt(sigma2 + eps)
-    shift = beta - scale * mu
 
+def _fold(mean: np.ndarray, var: np.ndarray, gamma: np.ndarray, beta: np.ndarray,
+          eps: float) -> Tuple[np.ndarray, np.ndarray]:
+    """The scale gamma / sqrt(var + eps) and the shift beta - scale * mean
+    per channel, computed in float64 (round to nearest). A scale or a shift
+    that overflows is infinite, or NaN where an infinite scale meets a mean
+    of 0."""
+    with np.errstate(over='ignore', invalid='ignore'):
+        scale = gamma / np.sqrt(var + eps)
+        shift = beta - scale * mean
     return scale, shift
 
 
-def batchnorm_star(
-    layer: Union[nn.BatchNorm1d, nn.BatchNorm2d],
-    input_stars: List[Star]
-) -> List[Star]:
+def _fold_with_bounds(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d]) -> Tuple[np.ndarray, ...]:
     """
-    Exact reachability for BatchNorm using Star/ImageStar sets.
+    The float64 scale and shift of every channel (_fold) and two bounds,
+    es >= |scale - s| and et >= |shift - t|, on their distance from the
+    real-number scale s and shift t of the layer.
 
-    For ImageStar (V shape H, W, C, nVar+1): channel-wise scaling of V and shift of center.
-    For plain Star: construct diag(scale) matrix and use star.affine_map(W, b).
-
-    Args:
-        layer: PyTorch BatchNorm layer (eval mode)
-        input_stars: List of input Star or ImageStar sets
+    s and t are enclosed by interval arithmetic in which every operation is
+    rounded outward; the square root, which float64 rounds to nearest, is
+    moved one ulp outward. Each bound is the larger distance from the
+    float64 value to an end of its enclosure, rounded upward. The bounds
+    cover an underflow of the scale or of the product scale * mean (an
+    operation rounded outward moves past 0 to the smallest subnormal), and
+    they are 0 where both ends are exact: gamma 0 gives s = 0, and beta 0
+    with a mean of 0 gives t = 0. A bound is never NaN; it is infinite where
+    the scale or the shift overflows.
 
     Returns:
-        List of output Star or ImageStar sets
+        (scale, shift, es, et): four float64 arrays, one entry per channel.
+
+    Raises:
+        The refusals of _parameters.
     """
-    scale, shift = _get_bn_params(layer)
+    mean, var, gamma, beta, eps = _parameters(layer)
+    scale, shift = _fold(mean, var, gamma, beta, eps)
+    # var + eps > 0, so both ends of its enclosure are positive, and so is
+    # the lower end of the root (sqrt of at least 2^-1074, one ulp lower).
+    total_lo, total_hi = _add_dir(var, eps, -1.0), _add_dir(var, eps, 1.0)
+    root_lo = np.where(np.isinf(total_lo), np.inf, np.nextafter(np.sqrt(total_lo), 0.0))
+    root_hi = np.nextafter(np.sqrt(total_hi), np.inf)
+    # gamma / root falls as the root grows for gamma >= 0, and rises for gamma < 0.
+    up = gamma >= 0.0
+    s_lo = np.where(up, _div_dir(gamma, root_hi, -1.0), _div_dir(gamma, root_lo, -1.0))
+    s_hi = np.where(up, _div_dir(gamma, root_lo, 1.0), _div_dir(gamma, root_hi, 1.0))
+    # s * mean over [s_lo, s_hi], then t = beta - s * mean.
+    up = mean >= 0.0
+    p_lo = np.where(up, _mul_dir(s_lo, mean, -1.0), _mul_dir(s_hi, mean, -1.0))
+    p_hi = np.where(up, _mul_dir(s_hi, mean, 1.0), _mul_dir(s_lo, mean, 1.0))
+    t_lo, t_hi = _add_dir(beta, -p_hi, -1.0), _add_dir(beta, -p_lo, 1.0)
+    es = np.maximum(_add_dir(s_hi, -scale, 1.0), _add_dir(scale, -s_lo, 1.0))
+    et = np.maximum(_add_dir(t_hi, -shift, 1.0), _add_dir(shift, -t_lo, 1.0))
+    return scale, shift, es, et
 
+
+def _channels(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d], s, node: NodeInputs,
+              features: int) -> np.ndarray:
+    """
+    The channel of every entry of the set s, in the order the set stores its
+    entries.
+
+    An image set stores (height, width, channel), so entry k is in channel
+    k mod C. A flat set is read through the tracked shape of the node's
+    tensor when that shape is (N, C, ...) with as many entries as the set
+    (row-major order, the channel axis second). Without such a shape a flat
+    set of exactly C entries has one entry per channel, a Box under a layer
+    of one feature has every entry in that feature, and a flat set of 0
+    entries stands for a tensor with no entries, such as (0, C) under
+    BatchNorm1d or (0, C, H, W) under BatchNorm2d, which torch answers.
+
+    Raises:
+        ModelError: An image set under BatchNorm1d, an image set whose
+            channel count is not the layer's feature count, or a flat set
+            that none of these readings fits.
+    """
+    name = f"{type(layer).__name__}({features})"
+    if isinstance(s, (ImageStar, ImageZono)):
+        if isinstance(layer, nn.BatchNorm1d):
+            # An image set stands for a tensor (1, C, H, W), which torch's
+            # BatchNorm1d refuses.
+            raise ModelError(
+                f"{name} on an image set of {s.num_channels} channels "
+                f"(height {s.height}, width {s.width}): BatchNorm1d takes a "
+                f"tensor of rank 2 or 3, and an image is a tensor of rank 4")
+        if s.num_channels != features:
+            raise ModelError(
+                f"{name} on an image set of {s.num_channels} channels "
+                f"(height {s.height}, width {s.width}): the layer has one "
+                f"parameter per channel")
+        return np.tile(np.arange(features), s.height * s.width)
+    shape = tuple(int(size) for size in node.shapes[0]) if node.shapes else None
+    if (shape is not None and len(shape) >= 2 and shape[1] == features
+            and int(np.prod(shape)) == s.dim):
+        per_channel = int(np.prod(shape[2:]))
+        return (np.arange(s.dim) // per_channel) % features
+    if s.dim == features:
+        return np.arange(features)
+    if features == 1 and isinstance(s, Box):
+        return np.zeros(s.dim, dtype=np.intp)
+    if s.dim == 0:
+        return np.zeros(0, dtype=np.intp)
+    raise ModelError(
+        f"{name} on a flat set of {s.dim} entries"
+        + (f" with the tensor shape {shape}" if shape is not None else
+           " without a tensor shape")
+        + f": no reading puts the entries in {features} channels")
+
+
+def _per_entry(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d], s, node: NodeInputs,
+               fold: Tuple[np.ndarray, ...]) -> Tuple[np.ndarray, ...]:
+    """The scale, shift, es and et of _fold_with_bounds at the channel of
+    every entry of s, in the order s stores its entries (_channels)."""
+    channel = _channels(layer, s, node, len(fold[0]))
+    return tuple(values[channel] for values in fold)
+
+
+def _with_fold_error(mapped: Union[Hexatope, Octatope], source: Union[Hexatope, Octatope],
+                     es: np.ndarray, et: np.ndarray) -> Union[Hexatope, Octatope]:
+    """
+    `mapped`, the image of `source` under the float64 map, with
+    es max(|lb|, |ub|) + et added to its rounding radius, rounded upward,
+    where [lb, ub] is the estimate of the bounds of `source`, which holds
+    its radius. The result is built over the arrays, the rows and the box
+    of the variables of `mapped`.
+    """
+    lb, ub = source.estimate_bounds()
+    fold = _add_dir(_mul_dir(es, np.maximum(np.abs(lb), np.abs(ub)), 1.0), et, 1.0)
+    if not np.any(fold):
+        return mapped
+    radius = _add_dir(mapped.rounding_radius, fold, 1.0)
+    rows = mapped.dcs if isinstance(mapped, Hexatope) else mapped.utvpi
+    return type(mapped)._trusted(mapped.center, mapped.generators, rows, rounding_radius=radius,
+                                 variable_box=mapped._variable_box)
+
+
+def batchnorm_star_exact(
+    layer: Union[nn.BatchNorm1d, nn.BatchNorm2d],
+    sets: List[Star],
+    node: NodeInputs,
+    options: RuleOptions,
+) -> List[Star]:
+    """
+    The image of each Star or ImageStar under the layer in evaluation mode,
+    y = s x + t per channel: exact in real arithmetic, over the same
+    predicate system.
+
+    Each entry is scaled by the float64 scale of its channel and the shift
+    added to the center. The result is sound in floating point because its
+    rounding radius holds the input's radius times the scale, the rounding
+    of the map, and the distance of the float64 scale and shift from the
+    real ones (es (T + r) + et, with T the input's term magnitude).
+
+    Args:
+        layer: The BatchNorm layer in evaluation mode. Its running mean and
+            variance, weight, bias and eps give s and t.
+        sets: The input Star or ImageStar sets
+        node: The tracked tensor shape (node.shapes[0]) is read for a flat
+            star: an (N, C, ...) shape with as many entries as the star
+            gives each entry its channel.
+        options: Not read: the rule solves no LP and reports nothing.
+
+    Returns:
+        One set of the input's type per input set.
+
+    Raises:
+        NotImplementedError: The layer has no running statistics.
+        ModelError: Degenerate statistics (_parameters), an image set whose
+            channel count is not the feature count, or a flat star of
+            another length than the feature count, and not of 0 entries,
+            without a fitting shape.
+        ValueError: The float64 scale or shift, or an entry of the result,
+            overflows.
+        TypeError: A set that is neither a Star nor an ImageStar.
+    """
+    fold = _fold_with_bounds(layer)
     output_stars = []
-    for star in input_stars:
+    for star in sets:
         if isinstance(star, ImageStar):
-            output_star = _batchnorm_imagestar(star, scale, shift)
+            flat = scaled_star(star.to_star(), *_per_entry(layer, star, node, fold))
+            output_stars.append(ImageStar._from_star(flat, star.height, star.width, star.num_channels))
         elif isinstance(star, Star):
-            output_star = _batchnorm_plain_star(star, scale, shift)
+            output_stars.append(scaled_star(star, *_per_entry(layer, star, node, fold)))
         else:
-            raise TypeError(f"batchnorm_star expects Star or ImageStar, got {type(star)}")
-        output_stars.append(output_star)
-
+            raise TypeError(f"batchnorm_star_exact expects Star or ImageStar, got {type(star)}")
     return output_stars
 
 
-def _batchnorm_imagestar(
-    star: ImageStar,
-    scale: np.ndarray,
-    shift: np.ndarray
-) -> ImageStar:
-    """
-    Apply BatchNorm to an ImageStar via channel-wise affine transform.
-
-    V is (H, W, C, nVar+1). For each channel c:
-      V[:, :, c, :] *= scale[c]       (scale all columns including center)
-      V[:, :, c, 0] += shift[c]       (shift center column only)
-
-    Args:
-        star: Input ImageStar
-        scale: Per-channel scale factors (C,)
-        shift: Per-channel shift values (C,)
-
-    Returns:
-        Output ImageStar
-    """
-    V = star.V.copy()  # (H, W, C, nVar+1)
-    num_channels = V.shape[2]
-
-    for c in range(num_channels):
-        V[:, :, c, :] *= scale[c]
-        V[:, :, c, 0] += shift[c]
-
-    return ImageStar(
-        V,
-        star.C,
-        star.d,
-        star.predicate_lb,
-        star.predicate_ub,
-        star.height,
-        star.width,
-        star.num_channels,
-    )
-
-
-def _batchnorm_plain_star(
-    star: Star,
-    scale: np.ndarray,
-    shift: np.ndarray
-) -> Star:
-    """
-    Apply BatchNorm to a plain Star via diagonal affine map.
-
-    Constructs W = diag(scale) and b = shift, then uses star.affine_map(W, b).
-
-    Args:
-        star: Input Star
-        scale: Per-feature scale factors (dim,)
-        shift: Per-feature shift values (dim,)
-
-    Returns:
-        Output Star
-    """
-    W = np.diag(scale)
-    b = shift.reshape(-1, 1)
-    return star.affine_map(W, b)
-
-
-def batchnorm_zono(
+def batchnorm_zono_exact(
     layer: Union[nn.BatchNorm1d, nn.BatchNorm2d],
-    input_zonos: List[Zono]
+    sets: List[Zono],
+    node: NodeInputs,
+    options: RuleOptions,
 ) -> List[Zono]:
     """
-    Exact reachability for BatchNorm using Zonotope/ImageZono sets.
+    The image of each Zono or ImageZono under the layer in evaluation mode,
+    y = s x + t per channel: exact in real arithmetic.
 
-    For ImageZono: reshape c/V to (H, W, C, ...), apply channel-wise scale/shift, reshape back.
-    For plain Zono: use zono.affine_map(diag(scale), shift).
+    The center and the generators of each entry are scaled by the float64
+    scale of its channel and the shift added to the center. The result is
+    sound in floating point because its rounding radius holds the input's
+    radius times the scale, the rounding of the map, and the distance of the
+    float64 scale and shift from the real ones (es (T + r) + et, with T the
+    input's term magnitude).
 
     Args:
-        layer: PyTorch BatchNorm layer (eval mode)
-        input_zonos: List of input Zono or ImageZono sets
+        layer: The BatchNorm layer in evaluation mode. Its running mean and
+            variance, weight, bias and eps give s and t.
+        sets: The input Zono or ImageZono sets
+        node: The tracked tensor shape (node.shapes[0]) is read for a flat
+            zonotope, as for batchnorm_star_exact.
+        options: Not read: the rule solves no LP and reports nothing.
 
     Returns:
-        List of output Zono or ImageZono sets
+        One set of the input's type per input set.
+
+    Raises:
+        NotImplementedError: The layer has no running statistics.
+        ModelError: As batchnorm_star_exact.
+        ValueError: The float64 scale or shift, or an entry of the result,
+            overflows.
+        TypeError: A set that is neither a Zono nor an ImageZono.
     """
-    scale, shift = _get_bn_params(layer)
-
+    fold = _fold_with_bounds(layer)
     output_zonos = []
-    for zono in input_zonos:
+    for zono in sets:
         if isinstance(zono, ImageZono):
-            output_zono = _batchnorm_imagezono(zono, scale, shift)
+            flat = scaled_zono(zono.to_zono(), *_per_entry(layer, zono, node, fold))
+            output_zonos.append(ImageZono._from_zono(flat, zono.height, zono.width, zono.num_channels))
         elif isinstance(zono, Zono):
-            output_zono = _batchnorm_plain_zono(zono, scale, shift)
+            output_zonos.append(scaled_zono(zono, *_per_entry(layer, zono, node, fold)))
         else:
-            raise TypeError(f"batchnorm_zono expects Zono or ImageZono, got {type(zono)}")
-        output_zonos.append(output_zono)
-
+            raise TypeError(f"batchnorm_zono_exact expects Zono or ImageZono, got {type(zono)}")
     return output_zonos
 
 
-def _batchnorm_imagezono(
-    zono: ImageZono,
-    scale: np.ndarray,
-    shift: np.ndarray
-) -> ImageZono:
-    """
-    Apply BatchNorm to an ImageZono via channel-wise affine transform.
-
-    Reshapes c and V to image format (H, W, C, ...), applies scale/shift per channel,
-    then flattens back.
-
-    Args:
-        zono: Input ImageZono
-        scale: Per-channel scale factors (C,)
-        shift: Per-channel shift values (C,)
-
-    Returns:
-        Output ImageZono
-    """
-    h, w, c_ch = zono.height, zono.width, zono.num_channels
-    n_gen = zono.V.shape[1]
-
-    # Reshape to image format
-    c_img = zono.c.reshape(h, w, c_ch).copy()         # (H, W, C)
-    V_img = zono.V.reshape(h, w, c_ch, n_gen).copy()   # (H, W, C, n_gen)
-
-    # Apply channel-wise scale and shift
-    for ch in range(c_ch):
-        c_img[:, :, ch] = c_img[:, :, ch] * scale[ch] + shift[ch]
-        V_img[:, :, ch, :] *= scale[ch]
-
-    # Flatten back
-    c_flat = c_img.reshape(-1, 1)
-    V_flat = V_img.reshape(-1, n_gen)
-
-    return ImageZono(c_flat, V_flat, h, w, c_ch)
-
-
-def _batchnorm_plain_zono(
-    zono: Zono,
-    scale: np.ndarray,
-    shift: np.ndarray
-) -> Zono:
-    """
-    Apply BatchNorm to a plain Zono via diagonal affine map.
-
-    Args:
-        zono: Input Zono
-        scale: Per-feature scale factors (dim,)
-        shift: Per-feature shift values (dim,)
-
-    Returns:
-        Output Zono
-    """
-    W = np.diag(scale)
-    b = shift.reshape(-1, 1)
-    return zono.affine_map(W, b)
-
-
-def batchnorm_box(
+def batchnorm_box_exact(
     layer: Union[nn.BatchNorm1d, nn.BatchNorm2d],
-    input_boxes: List[Box]
+    sets: List[Box],
+    node: NodeInputs,
+    options: RuleOptions,
 ) -> List[Box]:
     """
-    Exact reachability for BatchNorm using Box sets.
+    The image of each Box under the layer in evaluation mode, y = s x + t
+    per channel: exact in real arithmetic (the image of a box under a map
+    of each entry is a box).
 
-    Applies y = scale * x + shift element-wise. If scale[i] < 0, swaps lb/ub.
-
-    Args:
-        layer: PyTorch BatchNorm layer (eval mode)
-        input_boxes: List of input Box sets
-
-    Returns:
-        List of output Box sets
-    """
-    scale, shift = _get_bn_params(layer)
-
-    output_boxes = []
-    for box in input_boxes:
-        output_box = _batchnorm_single_box(box, scale, shift)
-        output_boxes.append(output_box)
-
-    return output_boxes
-
-
-def _batchnorm_single_box(
-    box: Box,
-    scale: np.ndarray,
-    shift: np.ndarray
-) -> Box:
-    """
-    Apply BatchNorm to a single Box.
-
-    For each dimension i:
-        new_lb[i] = scale[i] * box.lb[i] + shift[i]  if scale[i] >= 0
-                   = scale[i] * box.ub[i] + shift[i]  if scale[i] < 0
-        new_ub[i] = scale[i] * box.ub[i] + shift[i]  if scale[i] >= 0
-                   = scale[i] * box.lb[i] + shift[i]  if scale[i] < 0
+    Each end is the float64 image of the input end that gives it (the upper
+    one where the scale is negative). The result is sound in floating point
+    because each end is moved outward by a bound on the rounding of its
+    product and sum and by `es |x| + et` for the distance of the float64 scale
+    and shift from the real ones; an end with only exact zero terms stays
+    exact, and 0 times an infinite input end is 0.
 
     Args:
-        box: Input Box
-        scale: Per-feature scale factors (dim,)
-        shift: Per-feature shift values (dim,)
+        layer: The BatchNorm layer in evaluation mode. Its running mean and
+            variance, weight, bias and eps give s and t.
+        sets: The input Boxes
+        node: The tracked tensor shape (node.shapes[0]) is read as for
+            batchnorm_star_exact; without it a layer of one feature applies
+            to every entry.
+        options: Not read: the rule solves no LP and reports nothing.
 
     Returns:
-        Output Box
+        One Box per input Box.
+
+    Raises:
+        NotImplementedError: The layer has no running statistics.
+        ModelError: As batchnorm_star_exact.
     """
-    scale_col = scale.reshape(-1, 1)  # (dim, 1)
-    shift_col = shift.reshape(-1, 1)  # (dim, 1)
+    fold = _fold_with_bounds(layer)
+    return [scaled_box(box, *_per_entry(layer, box, node, fold)) for box in sets]
 
-    # Compute both products
-    prod_lb = scale_col * box.lb  # (dim, 1)
-    prod_ub = scale_col * box.ub  # (dim, 1)
 
-    # Element-wise min/max to handle negative scales
-    new_lb = np.minimum(prod_lb, prod_ub) + shift_col
-    new_ub = np.maximum(prod_lb, prod_ub) + shift_col
+def batchnorm_hexatope_exact(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d], sets: List[Hexatope],
+                             node: NodeInputs, options: RuleOptions) -> List[Hexatope]:
+    """
+    The image of each Hexatope under the layer in evaluation mode,
+    y = s x + t per entry: exact in real arithmetic, over the same rows.
 
-    return Box(new_lb, new_ub)
+    Each set is mapped by its affine_map with the float64 scales of the
+    entries' channels on the diagonal and their shifts. The result is sound
+    in floating point because the map's radius holds the input's radius and
+    the rounding of the map, and es M + et is added to it for the distance
+    of the float64 scale and shift from the real ones (M the larger size of
+    the ends of the input's bound estimate).
+
+    Args:
+        layer: The BatchNorm layer in evaluation mode
+        sets: The input Hexatopes
+        node: The tracked tensor shape (node.shapes[0]) is read as for
+            batchnorm_star_exact.
+        options: Not read.
+
+    Returns:
+        One Hexatope per input set.
+
+    Raises:
+        NotImplementedError: The layer has no running statistics.
+        ModelError: As batchnorm_star_exact.
+        ValueError: The float64 scale or shift, or an entry of the result,
+            overflows.
+    """
+    fold = _fold_with_bounds(layer)
+    output_sets = []
+    for s in sets:
+        factor, offset, es, et = _per_entry(layer, s, node, fold)
+        mapped = s.affine_map(np.diag(factor), offset.reshape(-1, 1))
+        output_sets.append(_with_fold_error(mapped, s, es, et))
+    return output_sets
+
+
+def batchnorm_octatope_exact(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d], sets: List[Octatope],
+                             node: NodeInputs, options: RuleOptions) -> List[Octatope]:
+    """
+    The image of each Octatope under the layer in evaluation mode,
+    y = s x + t per entry: exact in real arithmetic, over the same rows.
+
+    Each set is mapped as in batchnorm_hexatope_exact, and the result is
+    sound in floating point for the same reason.
+
+    Args:
+        layer: The BatchNorm layer in evaluation mode
+        sets: The input Octatopes
+        node: The tracked tensor shape (node.shapes[0]) is read as for
+            batchnorm_star_exact.
+        options: Not read.
+
+    Returns:
+        One Octatope per input set.
+
+    Raises:
+        NotImplementedError: The layer has no running statistics.
+        ModelError: As batchnorm_star_exact.
+        ValueError: The float64 scale or shift, or an entry of the result,
+            overflows.
+    """
+    fold = _fold_with_bounds(layer)
+    output_sets = []
+    for s in sets:
+        factor, offset, es, et = _per_entry(layer, s, node, fold)
+        mapped = s.affine_map(np.diag(factor), offset.reshape(-1, 1))
+        output_sets.append(_with_fold_error(mapped, s, es, et))
+    return output_sets

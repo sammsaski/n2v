@@ -16,20 +16,17 @@ import numpy as np
 import pytest
 
 from n2v.sets import GraphStar
+from n2v.nn import GraphNeuralNetwork
 from n2v.nn.layer_ops.gcn_reach import (
     gcn_evaluate,
-    gcn_graph_star,
     gcn_stack_evaluate,
-    gcn_stack_reach,
-    relu_graph_star,
+    gcn_star_exact,
 )
-from n2v.nn.layer_ops.graph_pool_reach import (
-    mean_pool_evaluate,
-    mean_pool_graph_star,
-    sum_pool_evaluate,
-    sum_pool_graph_star,
-)
-from n2v.utils import GCNLayerSpec, load_gnn_mat
+from n2v.nn.layer_ops.global_add_pool_reach import global_add_pool_star_exact, sum_pool_evaluate
+from n2v.nn.layer_ops.global_mean_pool_reach import global_mean_pool_star_exact, mean_pool_evaluate
+from n2v.nn.layer_ops.relu_reach import relu_star_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.utils import GCNLayerSpec, GlobalAddPoolSpec, GlobalMeanPoolSpec, load_gnn_mat
 from tests.fixtures.gnn import checkpoint
 
 
@@ -38,6 +35,12 @@ NEEDS_IEEE24_GCN_PF = pytest.mark.skipif(
     not IEEE24_GCN_PF.exists(),
     reason=f"requires {IEEE24_GCN_PF}",
 )
+
+
+def _gcn(gs, W, b):
+    """One GCN layer on one graph star, by its rule (the adjacency of the set)."""
+    [out] = gcn_star_exact(GCNLayerSpec(W, b), [gs], NodeInputs(), RuleOptions())
+    return out
 
 
 def _sample_perturbations(rng, X, eps, k):
@@ -62,8 +65,8 @@ class TestSingleGCNLayerSoundness:
         eps = 0.1
 
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-        out = gcn_graph_star(gs, W, b)
-        lb, ub = out.get_ranges()
+        out = _gcn(gs, W, b)
+        lb, ub = out.bounds()
 
         for sample in _sample_perturbations(rng, X, eps, 200):
             Y = gcn_evaluate(sample, A, W, b)
@@ -81,8 +84,8 @@ class TestSingleGCNLayerSoundness:
         eps = 0.05
 
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-        out = gcn_graph_star(gs, W, b)
-        lb, ub = out.get_ranges()
+        out = _gcn(gs, W, b)
+        lb, ub = out.bounds()
 
         # With identity adjacency, each output row is independent.  For each row,
         # the per-feature bound is sum_j |W[j, k]| * eps, centered at X[i] @ W + b.
@@ -108,10 +111,10 @@ class TestReluOnGCNSoundness:
         b = rng.normal(size=(F_out,))
 
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-        post_gcn = gcn_graph_star(gs, W, b)
-        post_relu = relu_graph_star(post_gcn, method="approx")
+        post_gcn = _gcn(gs, W, b)
+        post_relu = relu_star_approx(None, [post_gcn], NodeInputs(), RuleOptions())
         assert len(post_relu) == 1
-        lb, ub = post_relu[0].get_ranges()
+        lb, ub = post_relu[0].bounds()
 
         for sample in _sample_perturbations(rng, X, eps, 100):
             Y = np.maximum(gcn_evaluate(sample, A, W, b), 0.0)
@@ -135,8 +138,9 @@ class TestPoolSoundness:
         eps = 0.05
 
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-        out = sum_pool_graph_star(gcn_graph_star(gs, W, b))
-        lb, ub = out.get_ranges()
+        [out] = global_add_pool_star_exact(GlobalAddPoolSpec(), [_gcn(gs, W, b)], NodeInputs(),
+                                           RuleOptions())
+        lb, ub = out.bounds()
 
         for sample in _sample_perturbations(rng, X, eps, 100):
             Y = sum_pool_evaluate(gcn_evaluate(sample, A, W, b))
@@ -153,8 +157,9 @@ class TestPoolSoundness:
         eps = 0.05
 
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-        out = mean_pool_graph_star(gcn_graph_star(gs, W, b))
-        lb, ub = out.get_ranges()
+        [out] = global_mean_pool_star_exact(GlobalMeanPoolSpec(), [_gcn(gs, W, b)], NodeInputs(),
+                                            RuleOptions())
+        lb, ub = out.bounds()
 
         for sample in _sample_perturbations(rng, X, eps, 100):
             Y = mean_pool_evaluate(gcn_evaluate(sample, A, W, b))
@@ -182,9 +187,9 @@ class TestStackSoundness:
         ]
 
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=A)
-        outs = gcn_stack_reach(gs, layers, has_relu=True)
+        outs = GraphNeuralNetwork(layers, adjacency=A, has_relu=True).reach(gs)
         assert len(outs) == 1
-        lb, ub = outs[0].get_ranges()
+        lb, ub = outs[0].bounds()
 
         for sample in _sample_perturbations(rng, X, eps, 50):
             Y = gcn_stack_evaluate(sample, A, layers, has_relu=True)
@@ -204,9 +209,10 @@ class TestIEEE24Soundness:
         model = load_gnn_mat(IEEE24_GCN_PF)
         X = model.X_test[0]
         gs = GraphStar.from_bounds(X - eps, X + eps, adjacency=model.A_norm)
-        outs = gcn_stack_reach(gs, model.gcn_layers, has_relu=model.has_relu)
+        net = GraphNeuralNetwork(model.gcn_layers, adjacency=model.A_norm, has_relu=model.has_relu)
+        outs = net.reach(gs)
         assert len(outs) == 1
-        lb, ub = outs[0].get_ranges()
+        lb, ub = outs[0].bounds()
 
         rng = np.random.default_rng(eps_to_seed(eps))
         for sample in _sample_perturbations(rng, X, eps, 32):

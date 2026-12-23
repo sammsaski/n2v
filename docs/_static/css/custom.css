@@ -104,3 +104,99 @@ hr {
 table.docutils {
     font-size: 0.9em;
 }
+
+/* Section headings: a rule under each second-level heading separates the sections of a page */
+article h2 {
+    margin-top: 2.6rem;
+    padding-bottom: 0.3rem;
+    border-bottom: 1px solid var(--color-background-border);
+}
+
+/* Figures: a framed panel with the caption in a band below the picture */
+article figure {
+    margin: 1.75rem auto;
+    padding: 1rem 1rem 0 1rem;
+    border: 1px solid var(--color-background-border);
+    border-radius: 0.5rem;
+    background: var(--color-background-secondary);
+    text-align: center;
+}
+
+article figure img {
+    background: #ffffff;
+    border-radius: 0.25rem;
+    padding: 0.5rem;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+article figure figcaption {
+    margin: 1rem -1rem 0 -1rem;
+    padding: 0.7rem 1rem;
+    border-top: 1px solid var(--color-background-border);
+    border-radius: 0 0 0.5rem 0.5rem;
+    background: var(--color-background-primary);
+    font-size: 0.88em;
+    line-height: 1.5;
+    text-align: left;
+    color: var(--color-foreground-secondary);
+}
+
+article figure figcaption p {
+    margin: 0;
+}
+
+/* Output blocks: what a piece of code prints, set apart from the code by a label and a colored edge */
+div.output.highlight-text,
+div.output > div.highlight-text {
+    position: relative;
+    border-left: 4px solid var(--n2v-blue);
+}
+
+div.output.highlight-text pre,
+div.output > div.highlight-text pre {
+    padding-top: 1.9rem;
+    background: var(--n2v-blue-light);
+}
+
+div.output.highlight-text::before,
+div.output > div.highlight-text::before {
+    content: "Output";
+    position: absolute;
+    top: 0.45rem;
+    left: 0.9rem;
+    font-size: 0.72em;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--n2v-blue);
+    z-index: 1;
+}
+
+/* Tables: a tinted header row and lines between the rows */
+table.docutils thead th {
+    background: var(--n2v-blue-light);
+    border-bottom: 2px solid var(--n2v-blue);
+}
+
+table.docutils td,
+table.docutils th {
+    padding: 0.45rem 0.7rem;
+}
+
+/* Tabs: the chosen lane stands out, and its content sits in a framed panel */
+.sd-tab-set > label {
+    font-weight: 600;
+}
+
+.sd-tab-set > input:checked + label {
+    color: var(--n2v-blue);
+    border-color: var(--n2v-blue);
+}
+
+.sd-tab-set .sd-tab-content {
+    border: 1px solid var(--color-background-border);
+    border-top: none;
+    border-radius: 0 0 0.5rem 0.5rem;
+    padding: 0.5rem 1rem 1rem 1rem;
+}

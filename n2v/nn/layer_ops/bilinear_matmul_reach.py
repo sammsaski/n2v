@@ -1,40 +1,47 @@
-"""Bilinear (set @ set) matmul reachability for transformer attention.
+"""MatMul: the matrix product of two operands.
 
-n2v's ``_handle_onnx_matmul`` handles ``set @ constant`` exactly (an affine
-map). This module handles the harder ``set @ set`` case, where *both* operands
-carry uncertainty -- the two bilinear products inside self-attention:
+The product with a constant matrix (x @ W or W @ x) is an affine map of the
+set, the exact image for a Star, a Zono, a Hexatope and an Octatope. The
+constant is `node.operands[0]`, and `node.position` is 1 where it is the
+first operand of the node. A flat set stands for its tensor in row-major
+order: with the tracked shape `node.shapes[0]`, W is applied to every matrix
+of the leading axes.
 
-* scores ``S = scale * (Q @ K^T)``  (Q, K both depend on the input), and
-* output ``O = A @ V``              (A, V both depend on the input).
+The product of two sets, `scale * (left @ right)` where both operands depend
+on the input, as the products Q @ K^T and A @ V of an attention block, is
+not an affine map, so no rule returns its exact image. Each approx rule reads the interval of every entry of both operands,
+multiplies the two boxes with an interval matrix product in midpoint and
+radius form, and returns the result as a box. The result holds
+`scale * (x @ y)` for every member x of the left operand and every member y
+of the right one, taken as independent: whatever ties the two operands
+together is dropped, so the result can be much wider than the image, but it
+misses no point of it.
 
-Both are bilinear, hence not affine, so the result is a *sound
-over-approximation*, never the exact image.
+The operands come as two lists of sets of one class, paired index by index,
+with the shape of each operand's tensor; the entries of a flat set are its
+tensor in row-major order. The product follows `numpy.matmul`: the last two
+axes are the matrix axes and the leading axes broadcast.
 
-Mode ``"concretize"`` (default) takes per-dimension interval bounds of each
-operand and applies a sound interval matmul (Rump midpoint--radius form), then
-re-encodes the result as a fresh box-set. This matches the CROWN strategy of
-concretising the bilinear term into an interval: it is sound for operands of
-arbitrary sign and drops only the operand cross-correlation (an
-over-approximation, never an under-approximation). See
-``docs/theory/sound-vit-reach.md`` SS3.2/SS3.4/SS5.
-
-Mode ``"mccormick"`` (symbolic, predicate-preserving) is the precision lever
-tracked as Slice 2 in the design doc and is not implemented yet; it raises
-rather than silently falling back, to avoid any ambiguity about what was
-computed.
-
-Conventions: operands are passed as lists of sets (n2v carries a list to
-support branching) together with their *tensor* shapes (the flat set dimension
-reshaped row-major). Standard batched-matmul semantics apply: the last two axes
-are the matrix dims and any leading axes broadcast, exactly like ``np.matmul``.
+Floating point. The arithmetic is float64 with round to nearest and gradual
+underflow (the assumptions of `n2v.utils.ns_certificate`). The midpoint and
+the radius of each operand interval are rounded so that the interval is held
+exactly, each end of the product moves outward by a bound on the rounding of
+its sums (`rounded_sum_error`), and the scale is applied with outward
+rounding. The operand intervals hold each operand's rounding radius, so the
+result holds the product of the exact sets, and a resulting Star or Zono has
+the radius 0.
 """
 
 from typing import List, Sequence, Tuple
 
 import numpy as np
 
-from n2v.sets import Star, Zono, Box
-from n2v.utils.predicate_cone import append_rows
+from n2v.errors import UnsupportedError
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import Box, Star, Zono
+from n2v.sets._rounding import widened
+from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
+from n2v.utils.ns_certificate import _add_dir, _mul_dir, rounded_sum_error
 
 
 def _as_flat(lb: np.ndarray, ub: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -44,16 +51,23 @@ def _as_flat(lb: np.ndarray, ub: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def _star_bounds(star, bounds: str, lp_solver: str):
-    """Per-dim bounds of a Star. ``bounds='lp'`` is exact (``get_ranges``);
-    ``bounds='estimate'`` uses the predicate-box estimate -- pure numpy, a sound
-    over-approximation in general and *exact* when the star has no constraint
-    rows (the usual case in the concretise pipeline before any relaxation).
-    Both are sound (the estimate is a superset)."""
+    """The interval of every entry of a star, as two flat arrays that hold
+    the exact set the star was computed for. 'estimate' is the interval
+    estimate over the predicate box, rounded outward; a star without a
+    predicate box gives the padded LP bounds that it computes after making
+    its box finite, infinite where it cannot. 'lp' is one pair of LPs per
+    entry over the whole predicate system, solved on HiGHS and padded
+    outward. Any other word raises ValueError."""
     if bounds == "lp":
-        return _as_flat(*star.get_ranges(lp_solver=lp_solver))
-    if bounds == "estimate":
-        return _as_flat(*star.estimate_ranges())
-    raise ValueError(f"unknown bounds mode {bounds!r}")
+        lo, hi = star._stored_ranges(lp_solver=_bound_lp_solver(lp_solver))
+        lo, hi = _outward_lp_ranges(lo, hi, star.V)
+    elif bounds == "estimate":
+        lo, hi = star._stored_estimate()
+    else:
+        raise ValueError(f"unknown bounds mode {bounds!r}")
+    # Both queries bound the stored star; the radius makes them bounds of
+    # the exact set that the star was computed for.
+    return widened(lo, hi, star.rounding_radius)
 
 
 def _interval_matmul(
@@ -72,22 +86,38 @@ def _interval_matmul(
     ``|Am|*Br + Ar*|Bm| + Ar*Br``; summing over the contraction index gives
     ``Cr``. The enclosure therefore contains every ``A@B`` with ``A in [al,au]``,
     ``B in [bl,bu]``. Shapes follow ``np.matmul`` broadcasting.
+
+    The computation is round-to-nearest float64, made rigorous against exact
+    arithmetic: the radii are rounded up so that ``[Am - Ar, Am + Ar]``
+    contains ``[al, au]`` exactly, and the result moves outward by a bound on
+    the rounding of the matmuls: `rounded_sum_error` of the magnitude
+    |Am| @ |Bm| + Cr, with k products and k + 2 terms for a contraction of
+    length k.
+    Infinite or overflowing entries make the affected bounds infinite.
     """
-    am = 0.5 * (al + au)
-    ar = 0.5 * (au - al)
-    bm = 0.5 * (bl + bu)
-    br = 0.5 * (bu - bl)
-    cm = am @ bm
-    cr = np.abs(am) @ br + ar @ np.abs(bm) + ar @ br
-    return cm - cr, cm + cr
+    al, au, bl, bu = (np.asarray(x, dtype=np.float64) for x in (al, au, bl, bu))
+    k = al.shape[-1]
+    with np.errstate(over='ignore', invalid='ignore'):
+        am = 0.5 * (al + au)
+        ar = np.maximum(_add_dir(au, -am, 1.0), _add_dir(am, -al, 1.0))
+        bm = 0.5 * (bl + bu)
+        br = np.maximum(_add_dir(bu, -bm, 1.0), _add_dir(bm, -bl, 1.0))
+        cm = am @ bm
+        cr = np.abs(am) @ br + ar @ np.abs(bm) + ar @ br
+        cr = cr + rounded_sum_error(np.abs(am) @ np.abs(bm) + cr, k, k + 2)
+        lo, hi = cm - cr, cm + cr
+    # A NaN (an infinite midpoint or radius) leaves only the infinite bound.
+    return (np.where(np.isnan(lo), -np.inf, lo),
+            np.where(np.isnan(hi), np.inf, hi))
 
 
 def _scaled_bounds(
     cl: np.ndarray, cu: np.ndarray, scale: float,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Multiply an interval by a (possibly negative) scalar, sign-safe."""
-    p, q = scale * cl, scale * cu
-    return np.minimum(p, q), np.maximum(p, q)
+    """Multiply an interval by a (possibly negative) scalar, sign-safe and
+    rounded outward."""
+    return (np.minimum(_mul_dir(scale, cl, -1.0), _mul_dir(scale, cu, -1.0)),
+            np.maximum(_mul_dir(scale, cl, 1.0), _mul_dir(scale, cu, 1.0)))
 
 
 def _check_shapes(dim: int, shape: Sequence[int], which: str) -> Tuple[int, ...]:
@@ -118,26 +148,249 @@ def _concretize_bounds(
 def _reject_unimplemented_mode(mode: str) -> None:
     if mode == "mccormick":
         raise NotImplementedError(
-            "bilinear_matmul mode='mccormick' (symbolic, predicate-preserving) "
-            "is not implemented yet -- see docs/theory/sound-vit-reach.md Slice 2. "
-            "Use mode='concretize' (the sound default).")
+            "bilinear_matmul mode='mccormick' (a product that keeps the "
+            "variables of the operands) has no rule yet; use mode='concretize'")
     if mode != "concretize":
         raise ValueError(f"unknown bilinear_matmul mode {mode!r}")
 
 
-def bilinear_matmul_box(
-    left_boxes: List[Box], right_boxes: List[Box],
-    left_shape: Sequence[int], right_shape: Sequence[int],
-    scale: float = 1.0, mode: str = "concretize",
+def _operand_shapes(node: NodeInputs) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
+    """The tensor shapes of the left and the right operand of a product of
+    two sets.
+
+    Raises:
+        NotImplementedError: The shapes are not tracked.
+    """
+    if len(node.shapes) < 2:
+        raise NotImplementedError(
+            "MatMul of two computed sets: the tensor shapes of its operands are not tracked; "
+            "give input_shape")
+    return node.shapes[0], node.shapes[1]
+
+
+def _matmul_by_constant(sets: List, node: NodeInputs) -> List:
+    """The sets times the constant matrix of the node, each by its own
+    affine map, which bounds its rounding.
+
+    Raises:
+        NotImplementedError: A constant of more than two axes; W @ x on a
+            set that is not one column of W's size, without a tracked shape.
+        ValueError: The tracked shape does not have the set's number of
+            entries, or does not fit the matrix.
+    """
+    weight = np.asarray(node.operands[0]).astype(np.float64)
+    constant_first = node.position == 1
+    in_shape = node.shapes[0] if node.shapes else None
+
+    # A 1-D operand contracts that axis (vector dot). It is promoted to 2-D,
+    # (K,) -> (K, 1) on the right and (K,) -> (1, K) on the left; squeezing
+    # the contracted axis does not reorder the remaining entries.
+    while weight.ndim > 2 and weight.shape[0] == 1:
+        weight = weight[0]
+    if weight.ndim > 2:
+        raise NotImplementedError(
+            f"ONNX MatMul with {weight.ndim}-D weight of shape {weight.shape} not supported")
+    if weight.ndim == 1:
+        weight = weight.reshape(1, -1) if constant_first else weight.reshape(-1, 1)
+
+    size = sets[0].dim
+    if constant_first:
+        # y = W (M, K) @ x (..., K, N): on the flat set, one copy of
+        # kron(W, I_N) for every index of the leading axes. Written through
+        # the x @ W' path below, with W' the transpose of that matrix.
+        K = weight.shape[1]
+        if size == K:
+            eff = weight        # x is one column of K entries
+        else:
+            if in_shape is None:
+                raise NotImplementedError(
+                    f"MatMul(W, x) with W of shape {weight.shape} on a set of {size} entries: "
+                    f"the tensor shape of x is not tracked, so the columns and the leading axes "
+                    f"of x cannot be told apart; give input_shape")
+            in_shape = tuple(int(v) for v in in_shape)
+            if int(np.prod(in_shape)) != size:
+                raise ValueError(
+                    f"the tracked shape {in_shape} of the MatMul input does not have the "
+                    f"{size} entries of the set")
+            if len(in_shape) < 2 or in_shape[-2] != K:
+                raise ValueError(
+                    f"MatMul(W, x) shape mismatch: weight {weight.shape} vs data {in_shape}")
+            copies = int(np.prod(in_shape[:-2]))
+            eff = np.kron(np.eye(copies), np.kron(weight, np.eye(in_shape[-1])))
+        weight = eff.T
+        in_shape = None  # the expansion below is for a constant on the right
+
+    # Batched MatMul: data (1, R, K) @ W (K, M) applies W per row. On the
+    # flat set (dim R*K) this is the block-diagonal affine map kron(I_R, W^T).
+    if in_shape is not None:
+        entries = int(np.prod(in_shape))
+        if entries != size:
+            raise ValueError(
+                f"the tracked shape {tuple(in_shape)} of the MatMul input does not have the "
+                f"{size} entries of the set")
+        rows = entries // int(weight.shape[0])
+        if rows * weight.shape[0] != entries:
+            raise ValueError(
+                f"MatMul shape mismatch: input {in_shape} vs weight {weight.shape}")
+        if rows > 1:
+            weight = np.kron(np.eye(rows), weight.T).T
+
+    # y = x @ W is y = W^T x on the column of entries.
+    transposed = np.ascontiguousarray(weight.T)
+    if all(type(s) is Star for s in sets):
+        return Star._affine_map_each(sets, transposed, None)
+    return [s.affine_map(transposed) for s in sets]
+
+
+def _other_operand(node: NodeInputs):
+    """The second operand of the node: a constant matrix or a list of sets.
+
+    Raises:
+        NotImplementedError: The node gives no second operand.
+    """
+    if not node.operands:
+        raise NotImplementedError("MatMul: the node gives no second operand")
+    return node.operands[0]
+
+
+def _refuse_two_sets(node: NodeInputs) -> None:
+    if isinstance(_other_operand(node), list):
+        raise UnsupportedError(
+            "The exact method has no rule for the matrix product of two computed sets. "
+            "Pass layer_methods={'MatMul': 'approx'}")
+
+
+def matmul_star_exact(layer, sets: List[Star], node: NodeInputs, options: RuleOptions) -> List[Star]:
+    """MatMul of stars and a constant matrix: the exact image.
+
+    Args:
+        layer: Not read.
+        sets: The input stars.
+        node: operands[0] is the constant matrix. position is 1 where it is
+            the first operand of the node (W @ x). shapes[0] is the tracked
+            shape of the tensor of sets, where it is known.
+        options: Not read.
+
+    Returns:
+        One star per input star.
+
+    Raises:
+        UnsupportedError: The other operand is a list of sets.
+        NotImplementedError: The node gives no second operand.
+        NotImplementedError, ValueError: As _matmul_by_constant.
+    """
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
+def matmul_zono_exact(layer, sets: List[Zono], node: NodeInputs, options: RuleOptions) -> List[Zono]:
+    """MatMul of zonotopes and a constant matrix: the exact image. Arguments
+    and refusals as in matmul_star_exact."""
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
+def matmul_hexatope_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) -> List:
+    """MatMul of hexatopes and a constant matrix: the exact image. Arguments
+    and refusals as in matmul_star_exact."""
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
+def matmul_octatope_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) -> List:
+    """MatMul of octatopes and a constant matrix: the exact image. Arguments
+    and refusals as in matmul_star_exact."""
+    _refuse_two_sets(node)
+    return _matmul_by_constant(sets, node)
+
+
+def _refuse_other_classes(rule: str, cls: type, left: Sequence, right: Sequence) -> None:
+    """Raise UnsupportedError unless every set of both operand lists is of
+    the class `cls` itself. A set of another family, a subclass, an image
+    set (whose entries are stored in height, width, channel order, not in
+    the tensor's order) or a probabilistic set has no rule here."""
+    for side, sets in (("left", left), ("right", right)):
+        for position, s in enumerate(sets):
+            if type(s) is not cls:
+                raise UnsupportedError(
+                    f"{rule}: the {side} operand at position {position} is of class "
+                    f"{type(s).__name__}; this rule takes {cls.__name__} operands only")
+
+
+def _require_finite_product(rule: str, pair: int, left: Tuple[np.ndarray, np.ndarray],
+                            right: Tuple[np.ndarray, np.ndarray], cl: np.ndarray,
+                            cu: np.ndarray, remedy: str) -> None:
+    """Raise ValueError where an entry of the product of one pair is not
+    finite, which no set over new variables can hold. The message names the
+    entry of an operand that has no finite range, with the remedy, or else
+    the entry of the product that overflows."""
+    if np.isfinite(cl).all() and np.isfinite(cu).all():
+        return
+    for side, (lo, hi) in (("left", left), ("right", right)):
+        unbounded = np.flatnonzero(~(np.isfinite(lo) & np.isfinite(hi)))
+        if unbounded.size:
+            raise ValueError(
+                f"{rule}: entry {unbounded[0]} of the {side} operand of pair {pair} "
+                f"has no finite range, which the interval product needs{remedy}")
+    overflow = np.flatnonzero(~(np.isfinite(cl) & np.isfinite(cu)))
+    raise ValueError(f"{rule}: entry {overflow[0]} of the product of pair {pair} overflows")
+
+
+def matmul_box_approx(
+    layer, sets: List[Box], node: NodeInputs, options: RuleOptions,
 ) -> List[Box]:
-    """Sound ``scale * (left @ right)`` for Box operands (interval matmul)."""
+    """The product `scale * (left @ right)` of Box operands, by interval
+    arithmetic.
+
+    Returns, for each pair, a Box that holds `scale * (x @ y)` for every x
+    in the left Box and every y in the right one: an enclosure, wider than
+    the image wherever an entry of the product sums several terms. An
+    infinite operand bound, or an overflow, gives an infinite bound where
+    the product needs it. The ends are rounded outward (module docstring),
+    so the Box holds the product in exact arithmetic; a Box carries no
+    rounding radius.
+
+    A constant matrix in `operands[0]` gives the interval image of each Box
+    under that matrix instead (_matmul_by_constant), which holds the image.
+
+    Args:
+        layer: Not read; the product of two sets has no parameters.
+        sets: The left operands, a list of Boxes.
+        node: Reads `operands[0]`, the list of right operands, paired with
+            `sets` index by index; `shapes[0]` and `shapes[1]`, the tensor
+            shapes of the left and the right operand; `constants['scale']`,
+            the factor on the product, 1.0 when absent; and
+            `arguments['mode']`, 'concretize' when absent, the one mode with
+            a rule. Ignores the other entries.
+        options: Not read.
+
+    Returns:
+        One Box per pair of operands.
+
+    Raises:
+        UnsupportedError: a set of either list is not of the class Box
+            itself (another family, an image set, a subclass, a
+            probabilistic set).
+        NotImplementedError: mode 'mccormick', a product that keeps the
+            variables of the operands, which has no rule yet.
+        ValueError: any other mode; operand lists of different lengths; a
+            shape whose entries are not the set's or that has fewer than two
+            axes.
+    """
+    if not isinstance(_other_operand(node), list):
+        return _matmul_by_constant(sets, node)
+    mode = node.arguments.get("mode", "concretize")
     _reject_unimplemented_mode(mode)
-    if len(left_boxes) != len(right_boxes):
+    right_boxes = node.operands[0]
+    _refuse_other_classes("matmul_box_approx", Box, sets, right_boxes)
+    left_shape, right_shape = _operand_shapes(node)
+    scale = node.constants.get("scale", 1.0)
+    if len(sets) != len(right_boxes):
         raise ValueError(
-            f"operand list lengths differ: {len(left_boxes)} vs "
+            f"operand list lengths differ: {len(sets)} vs "
             f"{len(right_boxes)}")
     out: List[Box] = []
-    for lb_box, rb_box in zip(left_boxes, right_boxes):
+    for lb_box, rb_box in zip(sets, right_boxes):
         ls = _check_shapes(lb_box.dim, left_shape, "left")
         rs = _check_shapes(rb_box.dim, right_shape, "right")
         ll, lu = _as_flat(lb_box.lb, lb_box.ub)
@@ -147,136 +400,145 @@ def bilinear_matmul_box(
     return out
 
 
-def bilinear_matmul_zono(
-    left_zonos: List[Zono], right_zonos: List[Zono],
-    left_shape: Sequence[int], right_shape: Sequence[int],
-    scale: float = 1.0, mode: str = "concretize",
+def matmul_zono_approx(
+    layer, sets: List[Zono], node: NodeInputs, options: RuleOptions,
 ) -> List[Zono]:
-    """Sound ``scale * (left @ right)`` for Zono operands.
+    """The product `scale * (left @ right)` of Zono operands, by interval
+    arithmetic on their bounds.
 
-    Zonotopes cannot represent the bilinear coupling, so we concretise each
-    operand to its interval bounds (exact for a Zono), apply the sound interval
-    matmul, and re-encode the result as a box-zonotope.
+    Each zonotope is reduced to the interval of every entry, `bounds()`,
+    which holds its rounding radius. Returns, for each pair, the box of the
+    interval product as a Zono (`Zono.from_bounds`): an enclosure of
+    `scale * (x @ y)` over every member x and y, which drops the generators
+    the two operands share. The ends are rounded outward (module
+    docstring), so the result holds the product of the exact sets, and its
+    rounding radius is 0.
+
+    Args:
+        layer: Not read; the product of two sets has no parameters.
+        sets: The left operands, a list of Zonos.
+        node: Reads `operands[0]`, the list of right operands, paired with
+            `sets` index by index; `shapes[0]` and `shapes[1]`, the tensor
+            shapes of the left and the right operand; `constants['scale']`,
+            the factor on the product, 1.0 when absent; and
+            `arguments['mode']`, 'concretize' when absent, the one mode with
+            a rule. Ignores the other entries.
+        options: Not read.
+
+    Returns:
+        One Zono per pair of operands.
+
+    Raises:
+        UnsupportedError: a set of either list is not of the class Zono
+            itself (another family, an ImageZono, a subclass, a
+            probabilistic set).
+        NotImplementedError: mode 'mccormick', a product that keeps the
+            variables of the operands, which has no rule yet.
+        ValueError: any other mode; operand lists of different lengths; a
+            shape whose entries are not the set's or that has fewer than two
+            axes; an entry of an operand without a finite range, or an entry
+            of the product that overflows (no zonotope holds an infinite
+            interval).
     """
+    if not isinstance(_other_operand(node), list):
+        return _matmul_by_constant(sets, node)
+    mode = node.arguments.get("mode", "concretize")
     _reject_unimplemented_mode(mode)
-    if len(left_zonos) != len(right_zonos):
+    right_zonos = node.operands[0]
+    _refuse_other_classes("matmul_zono_approx", Zono, sets, right_zonos)
+    left_shape, right_shape = _operand_shapes(node)
+    scale = node.constants.get("scale", 1.0)
+    if len(sets) != len(right_zonos):
         raise ValueError(
-            f"operand list lengths differ: {len(left_zonos)} vs "
+            f"operand list lengths differ: {len(sets)} vs "
             f"{len(right_zonos)}")
     out: List[Zono] = []
-    for lz, rz in zip(left_zonos, right_zonos):
+    for pair, (lz, rz) in enumerate(zip(sets, right_zonos)):
         ls = _check_shapes(lz.dim, left_shape, "left")
         rs = _check_shapes(rz.dim, right_shape, "right")
-        ll, lu = _as_flat(*lz.get_bounds())
-        rl, ru = _as_flat(*rz.get_bounds())
+        ll, lu = _as_flat(*lz.bounds())
+        rl, ru = _as_flat(*rz.bounds())
         cl, cu = _concretize_bounds(ll, lu, rl, ru, ls, rs, scale)
+        _require_finite_product("matmul_zono_approx", pair, (ll, lu), (rl, ru), cl, cu, "")
         out.append(Zono.from_bounds(cl, cu))
     return out
 
 
-def av_envelope_star(
-    a_lb: np.ndarray, a_ub: np.ndarray, v_star: Star,
-    H: int, M: int, K: int, D: int,
-) -> Star:
-    """Sound symbolic ``O = A @ V`` keeping V's predicates (value-path correlation).
-
-    ``A`` is a concretized interval ``[a_lb, a_ub]`` of attention weights, shape
-    ``(H, M, K)`` with ``a_lb >= 0`` (softmax invariant); ``v_star`` is a symbolic
-    Star of dim ``H*K*D`` (row-major ``(H, K, D)``). Returns a Star of dim
-    ``H*M*D`` (row-major ``(H, M, D)``) where each output is a fresh predicate
-    constrained by the sign-aware A·V envelope (affine in V's predicates), so the
-    output stays correlated with V (hence the network input). See
-    ``docs/theory/sound-vit-reach.md`` SS3.4/SS6bis.
-    """
-    a_lb = np.asarray(a_lb, dtype=np.float64).reshape(H, M, K)
-    a_ub = np.asarray(a_ub, dtype=np.float64).reshape(H, M, K)
-    if np.any(a_lb < -1e-12):
-        raise ValueError("av_envelope_star requires a_lb >= 0 (softmax invariant)")
-    vlo, vhi = (b.reshape(H, K, D) for b in v_star.estimate_ranges())
-    n_old = v_star.nVar
-    cV = v_star.V[:, 0].reshape(H, K, D)
-    GV = v_star.V[:, 1:].reshape(H, K, D, n_old)
-
-    alb = a_lb[:, :, :, None]      # (H,M,K,1)
-    aub = a_ub[:, :, :, None]
-    vl = vlo[:, None, :, :]        # (H,1,K,D)
-    vh = vhi[:, None, :, :]
-    pos = vl >= 0
-    neg = vh <= 0
-    mixed = ~(pos | neg)
-    width = np.where(mixed, vh - vl, 1.0)
-    up_slope_mixed = (aub * vh - alb * vl) / width
-    low_slope_mixed = (alb * vh - aub * vl) / width
-    up_slope = np.where(pos, aub, np.where(neg, alb, up_slope_mixed))
-    low_slope = np.where(pos, alb, np.where(neg, aub, low_slope_mixed))
-    up_bias = np.where(mixed, alb * vl - up_slope_mixed * vl, 0.0)
-    low_bias = np.where(mixed, aub * vl - low_slope_mixed * vl, 0.0)
-    up_slope = np.maximum(up_slope, 0.0)      # FP guard (no-op when a_lb>=0)
-    low_slope = np.maximum(low_slope, 0.0)
-
-    n_out = H * M * D
-    coef_up = np.einsum("hmkd,hkdn->hmdn", up_slope, GV).reshape(n_out, n_old)
-    coef_low = np.einsum("hmkd,hkdn->hmdn", low_slope, GV).reshape(n_out, n_old)
-    const_up = (np.einsum("hmkd,hkd->hmd", up_slope, cV)
-                + up_bias.sum(axis=2)).reshape(-1)
-    const_low = (np.einsum("hmkd,hkd->hmd", low_slope, cV)
-                 + low_bias.sum(axis=2)).reshape(-1)
-    o_lb = (np.einsum("hmkd,hkd->hmd", low_slope, vlo)
-            + low_bias.sum(axis=2)).reshape(-1)
-    o_ub = (np.einsum("hmkd,hkd->hmd", up_slope, vhi)
-            + up_bias.sum(axis=2)).reshape(-1)
-
-    V_out = np.zeros((n_out, 1 + n_old + n_out))
-    V_out[:, 1 + n_old:] = np.eye(n_out)      # O_k = alpha_new_k
-
-    old_C = np.asarray(v_star.C, dtype=np.float64).reshape(-1, n_old) \
-        if np.asarray(v_star.C).size else np.zeros((0, n_old))
-    old_d = np.asarray(v_star.d, dtype=np.float64).reshape(-1, 1) \
-        if np.asarray(v_star.d).size else np.zeros((0, 1))
-    nc = old_C.shape[0]
-    I = np.eye(n_out)
-    C = np.zeros((nc + 2 * n_out, n_old + n_out))
-    C[:nc, :n_old] = old_C
-    C[nc:nc + n_out, :n_old] = -coef_up        # O <= up facet
-    C[nc:nc + n_out, n_old:] = I
-    C[nc + n_out:, :n_old] = coef_low          # O >= low facet
-    C[nc + n_out:, n_old:] = -I
-    d = np.vstack([old_d, const_up.reshape(-1, 1), (-const_low).reshape(-1, 1)])
-
-    def _pb(p, fill):
-        return (np.asarray(p, dtype=np.float64).reshape(-1, 1) if p is not None
-                else np.full((n_old, 1), fill))
-    plb = np.vstack([_pb(v_star.predicate_lb, -np.inf), o_lb.reshape(-1, 1)])
-    pub = np.vstack([_pb(v_star.predicate_ub, np.inf), o_ub.reshape(-1, 1)])
-    return Star(V_out, append_rows(C, v_star), d, plb, pub)
-
-
-def bilinear_matmul_star(
-    left_stars: List[Star], right_stars: List[Star],
-    left_shape: Sequence[int], right_shape: Sequence[int],
-    scale: float = 1.0, mode: str = "concretize",
-    lp_solver: str = "default", bounds: str = "estimate",
+def matmul_star_approx(
+    layer, sets: List[Star], node: NodeInputs, options: RuleOptions,
 ) -> List[Star]:
-    """Sound ``scale * (left @ right)`` for Star operands.
+    """The product `scale * (left @ right)` of Star operands, by interval
+    arithmetic on their ranges.
 
-    In ``concretize`` mode the operands are reduced to LP-exact per-dimension
-    interval bounds (``get_ranges``), combined with the sound interval matmul,
-    and the result re-encoded as a box-star via ``Star.from_bounds``. This is
-    the CROWN-style concretisation of the bilinear term: sound, and it drops
-    only the operand cross-correlation. Downstream softmax keeps its own
-    relaxation symbolic, so this is not a full per-block box-lift.
+    Each star is reduced to the interval of every entry, as `options.ranges`
+    says, widened by its rounding radius. Returns, for each pair, the box of
+    the interval product as a Star over new predicate variables
+    (`Star.fresh_from_bounds`): an enclosure of
+    `scale * (x @ y)` over every member x and y, which keeps no variable of
+    the operands. The ends are rounded outward (module docstring), so the
+    result holds the product of the exact sets, and its rounding radius is
+    0.
+
+    A star without a predicate box is answered where the padded LP bounds
+    it computes are finite. Under 'estimate', a star whose predicate box
+    holds an infinite bound is refused wherever an entry depends on that
+    variable, even when its rows bound the variable; 'lp' reads the rows.
+    An empty star over a finite predicate box is answered like any other.
+
+    Args:
+        layer: Not read; the product of two sets has no parameters.
+        sets: The left operands, a list of Stars.
+        node: Reads `operands[0]`, the list of right operands, paired with
+            `sets` index by index; `shapes[0]` and `shapes[1]`, the tensor
+            shapes of the left and the right operand; `constants['scale']`,
+            the factor on the product, 1.0 when absent; and
+            `arguments['mode']`, 'concretize' when absent, the one mode with
+            a rule. Ignores the other entries.
+        options: Reads `ranges`, how the range of each entry of an operand
+            is read: 'estimate', the interval estimate over the bounds of the
+            star's variables, or 'lp', one pair of LPs per entry, padded
+            outward. Reads `lp_solver` for those LPs as it is given (None for
+            the solver of the settings); a solver that is not a HiGHS variant
+            is replaced by HiGHS. Ignores the other fields.
+
+    Returns:
+        One Star over new predicate variables per pair of operands.
+
+    Raises:
+        UnsupportedError: a set of either list is not of the class Star
+            itself (another family, an ImageStar, a subclass, a
+            probabilistic set).
+        NotImplementedError: mode 'mccormick', a product that keeps the
+            variables of the operands, which has no rule yet.
+        ValueError: any other mode, or any other word in `ranges`; operand
+            lists of different lengths; a shape whose entries are not the
+            set's or that has fewer than two axes; an entry of an operand
+            without a finite range (a variable without a bound, or an empty
+            star known by its rows alone), with the remedy
+            `Star.with_finite_predicate_box`; an entry of the product that
+            overflows.
     """
+    if not isinstance(_other_operand(node), list):
+        return _matmul_by_constant(sets, node)
+    mode = node.arguments.get("mode", "concretize")
     _reject_unimplemented_mode(mode)
-    if len(left_stars) != len(right_stars):
+    right_stars = node.operands[0]
+    _refuse_other_classes("matmul_star_approx", Star, sets, right_stars)
+    left_shape, right_shape = _operand_shapes(node)
+    scale = node.constants.get("scale", 1.0)
+    if len(sets) != len(right_stars):
         raise ValueError(
-            f"operand list lengths differ: {len(left_stars)} vs "
+            f"operand list lengths differ: {len(sets)} vs "
             f"{len(right_stars)}")
     out: List[Star] = []
-    for ls_star, rs_star in zip(left_stars, right_stars):
+    for pair, (ls_star, rs_star) in enumerate(zip(sets, right_stars)):
         ls = _check_shapes(ls_star.dim, left_shape, "left")
         rs = _check_shapes(rs_star.dim, right_shape, "right")
-        ll, lu = _star_bounds(ls_star, bounds, lp_solver)
-        rl, ru = _star_bounds(rs_star, bounds, lp_solver)
+        ll, lu = _star_bounds(ls_star, options.ranges, options.lp_solver)
+        rl, ru = _star_bounds(rs_star, options.ranges, options.lp_solver)
         cl, cu = _concretize_bounds(ll, lu, rl, ru, ls, rs, scale)
-        out.append(Star.from_bounds(cl, cu))
+        _require_finite_product(
+            "matmul_star_approx", pair, (ll, lu), (rl, ru), cl, cu,
+            "; give the star a finite predicate box first (Star.with_finite_predicate_box)")
+        out.append(Star.fresh_from_bounds(cl, cu))
     return out

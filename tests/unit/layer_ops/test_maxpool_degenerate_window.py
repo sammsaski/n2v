@@ -19,6 +19,7 @@ import torch.nn as nn
 
 from n2v.sets import ImageStar
 from n2v.nn.layer_ops import maxpool2d_reach
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 
 def _sparse_image_star(H, W, C, base_value, perturbed, eps):
@@ -29,7 +30,7 @@ def _sparse_image_star(H, W, C, base_value, perturbed, eps):
     for (h, w, c, v) in perturbed:
         lb[h, w, c] = v - eps
         ub[h, w, c] = v + eps
-    return ImageStar.from_bounds(lb, ub, height=H, width=W, num_channels=C)
+    return ImageStar.from_bounds(lb, ub, shape=(H, W, C))
 
 
 def test_all_equal_window_adds_no_predicate():
@@ -37,14 +38,14 @@ def test_all_equal_window_adds_no_predicate():
     H = W = 4
     C = 2
     istar = _sparse_image_star(H, W, C, base_value=0.0, perturbed=[], eps=0.0)
-    assert istar.nVar == 0
+    assert istar.num_generators == 0
 
     layer = nn.MaxPool2d(2, 2)
-    out = maxpool2d_reach.maxpool2d_star(layer, [istar], method="approx")
+    out = maxpool2d_reach.maxpool2d_star_approx(layer, [istar], NodeInputs(), RuleOptions())
 
     assert len(out) == 1
     # Constant input -> constant output -> still zero predicates (no blowup).
-    assert out[0].nVar == 0
+    assert out[0].num_generators == 0
 
 
 def test_sparse_perturbation_adds_few_predicates():
@@ -54,14 +55,14 @@ def test_sparse_perturbation_adds_few_predicates():
     # One perturbed pixel; its 2x2 window is the only uncertain one.
     istar = _sparse_image_star(
         H, W, C, base_value=0.5, perturbed=[(3, 5, 1, 0.9)], eps=0.3)
-    assert istar.nVar == 1
+    assert istar.num_generators == 1
 
     layer = nn.MaxPool2d(2, 2)
-    out = maxpool2d_reach.maxpool2d_star(layer, [istar], method="approx")
+    out = maxpool2d_reach.maxpool2d_star_approx(layer, [istar], NodeInputs(), RuleOptions())
 
     # nVar must stay tiny: 1 input predicate + at most a handful of windows
     # that genuinely straddle the max (here: a single window over one channel).
-    assert out[0].nVar <= 3
+    assert out[0].num_generators <= 3
 
 
 def test_maxpool_approx_is_sound_over_samples():
@@ -74,8 +75,8 @@ def test_maxpool_approx_is_sound_over_samples():
                                eps=0.4)
 
     layer = nn.MaxPool2d(2, 2)
-    out = maxpool2d_reach.maxpool2d_star(layer, [istar], method="approx")[0]
-    rl, ru = out.estimate_ranges()
+    out = maxpool2d_reach.maxpool2d_star_approx(layer, [istar], NodeInputs(), RuleOptions())[0]
+    rl, ru = out.estimate_bounds()
     rl = np.asarray(rl).flatten()
     ru = np.asarray(ru).flatten()
 

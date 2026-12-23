@@ -67,7 +67,7 @@ def test_weight_first_matmul_point_matches_onnxruntime(tmp_path):
         out = reach_pytorch_model(
             tmodel, Star.from_bounds([x], [x]),
             method="approx", input_shape=(1,))
-        lo, hi = out[0].estimate_ranges()
+        lo, hi = out[0].estimate_bounds()
         got = ((np.asarray(lo) + np.asarray(hi)) / 2).flatten()
         ref = sess.run(None, {"X": np.array([x], np.float32)})[0].flatten()
         assert np.allclose(got, ref, atol=1e-6), (x, got, ref)
@@ -78,7 +78,7 @@ def test_weight_first_matmul_box_is_sound(tmp_path):
     out = reach_pytorch_model(
         tmodel, Star.from_bounds([-1.0], [1.0]),
         method="approx", input_shape=(1,))
-    lo, hi = out[0].estimate_ranges()
+    lo, hi = out[0].estimate_bounds()
     lo, hi = float(np.asarray(lo).flatten()[0]), float(np.asarray(hi).flatten()[0])
     xs = np.linspace(-1.0, 1.0, 401, dtype=np.float32)
     ys = np.array([sess.run(None, {"X": np.array([x], np.float32)})[0].flatten()[0]

@@ -10,7 +10,10 @@ import torch.nn as nn
 
 import n2v
 from n2v.nn import NeuralNetwork
-from n2v.sets import Box, GraphStar, ImageStar, Star
+from n2v.nn.layer_ops.relu_reach import relu_star_approx
+from n2v.reachability.rule import NodeInputs, RuleOptions
+from n2v.sets import GraphStar, ImageStar, Star
+from n2v.utils import lpsolver
 from n2v.utils import predicate_cone as pc
 from n2v.utils.lpsolver import solve_lp_batch
 from n2v.utils.predicate_cone import ConstraintMatrix, append_rows, stack_blocks
@@ -30,7 +33,7 @@ def full_ranges(star):
 
 def assert_same_ranges(star):
     assert isinstance(star.C, ConstraintMatrix) and star.C.owner is not None, "owners were lost"
-    lb, ub = star.get_ranges()
+    lb, ub = star.bounds()
     fl, fu = full_ranges(star)
     scale = 1 + np.abs(fl).max() + np.abs(fu).max()
     np.testing.assert_allclose(lb.ravel(), fl, atol=TOL * scale)
@@ -38,8 +41,12 @@ def assert_same_ranges(star):
 
 
 def reach(model, x, method='approx', **kw):
-    out = NeuralNetwork(model.eval()).reach(x, method=method, **kw)
-    return out
+    return NeuralNetwork(model.eval()).reach(x, method=method, **kw)
+
+
+def relax(rule, layer, star, **node):
+    """The approximate rule of a layer, applied to one star."""
+    return rule(layer, [star], NodeInputs(**node), RuleOptions())[0]
 
 
 class TestConstraintMatrix:
@@ -88,25 +95,25 @@ class TestExactness:
     def test_convolutional(self, act):
         torch.manual_seed(1)
         m = nn.Sequential(nn.Conv2d(1, 2, 3, padding=1), act, nn.Conv2d(2, 2, 3, padding=1), act)
-        x = ImageStar.from_bounds(-np.ones((7, 7, 1)), np.ones((7, 7, 1)), 7, 7, 1)
+        x = ImageStar.from_bounds(-np.ones((7, 7, 1)), np.ones((7, 7, 1)))
         assert_same_ranges(reach(m, x)[0])
 
     def test_max_pool(self):
         torch.manual_seed(2)
         m = nn.Sequential(nn.Conv2d(1, 2, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
                           nn.Conv2d(2, 1, 3, padding=1), nn.ReLU())
-        x = ImageStar.from_bounds(-np.ones((8, 8, 1)), np.ones((8, 8, 1)), 8, 8, 1)
+        x = ImageStar.from_bounds(-np.ones((8, 8, 1)), np.ones((8, 8, 1)))
         assert_same_ranges(reach(m, x)[0])
 
     @pytest.mark.parametrize("relax", ["range", "area", "bound"])
-    @pytest.mark.parametrize("precompute", [False, True])
-    def test_relax_methods(self, relax, precompute):
+    @pytest.mark.parametrize("prepass", ["none", "interval"])
+    def test_relax_methods(self, relax, prepass):
         torch.manual_seed(3)
         m = nn.Sequential(nn.Conv2d(1, 2, 3, padding=1), nn.ReLU(),
                           nn.Conv2d(2, 2, 3, padding=1), nn.ReLU())
-        x = ImageStar.from_bounds(-np.ones((6, 6, 1)), np.ones((6, 6, 1)), 6, 6, 1)
+        x = ImageStar.from_bounds(-np.ones((6, 6, 1)), np.ones((6, 6, 1)))
         assert_same_ranges(reach(m, x, relax_factor=.5, relax_method=relax,
-                                 precompute_bounds=precompute)[0])
+                                 bounds_prepass=prepass)[0])
 
     def test_half_space_constraints_are_kept(self):
         torch.manual_seed(4)
@@ -120,7 +127,7 @@ class TestExactness:
         assert_same_ranges(out)
         cut = out.intersect_half_space(-np.eye(20)[5:6], np.array([-1.5]))
         assert_same_ranges(cut)
-        assert cut.get_ranges()[0][5] >= 1.5 - TOL
+        assert cut.bounds()[0][5] >= 1.5 - TOL
 
     def test_exact_splitting(self):
         torch.manual_seed(5)
@@ -137,17 +144,16 @@ class TestExactness:
 
     def test_box_outside_the_unit_cube(self):
         s = Star.from_bounds(np.arange(20.), np.arange(20.) + 2)
-        lb, ub = s.get_ranges()
+        lb, ub = s.bounds()
         np.testing.assert_allclose(lb.ravel(), np.arange(20))
         np.testing.assert_allclose(ub.ravel(), np.arange(20) + 2)
 
 
 def banded_star(seed, shift=0., n=40):
     """A relaxed star whose dimensions each depend on two inputs."""
-    from n2v.nn.layer_ops.relu_reach import relu_star_approx
     rng = np.random.default_rng(seed)
     W = np.diag(rng.normal(size=n)) + np.roll(np.eye(n), 1, 1) * rng.normal(size=(n, n))
-    s = relu_star_approx([Star.from_bounds(-np.ones(n), np.ones(n)).affine_map(W)])[0]
+    s = relax(relu_star_approx, nn.ReLU(), Star.from_bounds(-np.ones(n), np.ones(n)).affine_map(W))
     return s.affine_map(np.eye(n), np.full((n, 1), shift))
 
 
@@ -159,27 +165,31 @@ class TestOtherRelaxations:
         W = np.eye(s.dim) + np.roll(np.eye(s.dim), 1, 1)
         s = layer(s.affine_map(W, np.full((s.dim, 1), -.1)))
         assert_same_ranges(s)
-        index = pc.cone_index(s.C)
-        assert index.cone(np.flatnonzero(s.V[5, 1:])).size < s.nVar / 4
+        index = pc.cones_of(s.C)
+        assert index.cone(np.flatnonzero(s.V[5, 1:])).size < s.num_generators / 4
 
     def test_sign(self):
-        from n2v.nn.layer_ops.sign_reach import sign_star
-        self.check(lambda s: sign_star(nn.Module(), [s], method='approx')[0])
+        from n2v.nn.layer_ops.sign_reach import sign_star_approx
+        self.check(lambda s: relax(sign_star_approx, None, s))
 
-    @pytest.mark.parametrize("kind", ["sin", "cos"])
-    def test_trigonometric(self, kind):
-        from n2v.nn.layer_ops.trig_reach import trig_star
-        self.check(lambda s: trig_star([s], kind)[0])
+    @pytest.mark.parametrize("name", ["sin", "cos"])
+    def test_trigonometric(self, name):
+        from n2v.reachability.layers import _trig
+        self.check(lambda s: _trig.reach_stars(getattr(_trig, name.upper()), [s], None)[0])
 
     @pytest.mark.parametrize("p", [2, 3])
     def test_power(self, p):
-        from n2v.nn.layer_ops.pow_reach import pow_star
-        self.check(lambda s: pow_star([s], p)[0])
+        from n2v.nn.layer_ops.pow_reach import pow_star_approx
+        self.check(lambda s: relax(pow_star_approx, None, s, constants={'exponent': p}))
+
+    def test_rounding(self):
+        from n2v.reachability.layers._round_to_integer import star_relaxation
+        self.check(lambda s: star_relaxation([s], np.floor, (-1.0, 0.0), None)[0])
 
     def test_product_with_itself_and_with_another_star(self):
-        from n2v.nn.reach import _mul_sets
-        self.check(lambda s: _mul_sets([s], [s])[0])
-        assert_same_ranges(_mul_sets([banded_star(1)], [banded_star(2)])[0])
+        from n2v.reachability.layers._mccormick import mccormick_product
+        self.check(lambda s: mccormick_product(s, s))
+        assert_same_ranges(mccormick_product(banded_star(1), banded_star(2)))
 
 
 class TestEmptiness:
@@ -189,26 +199,25 @@ class TestEmptiness:
         return reach(m, Star.from_bounds(-np.ones(20), np.ones(20)))[0]
 
     def test_relaxed_star_is_not_empty(self):
-        assert not self.relu_star().is_empty_set()
+        assert not self.relu_star().is_empty()
 
     @pytest.mark.parametrize("shift,empty", [(-.01, False), (.01, True)])
     def test_cut_just_inside_and_outside(self, shift, empty):
         s = self.relu_star()
         _, ub = full_ranges(s)
         cut = s.intersect_half_space(-np.eye(5)[2:3], np.array([-(ub[2] + shift)]))
-        assert cut.is_empty_set() == empty
+        assert cut.is_empty() == empty
 
     def test_contradicting_cuts(self):
         s = self.relu_star()
         c = s.V[0, 0]
         s = s.intersect_half_space(np.eye(5)[:1], np.array([c]))
-        assert not s.is_empty_set()
-        assert s.intersect_half_space(-np.eye(5)[:1], np.array([-c - .1])).is_empty_set()
+        assert not s.is_empty()
+        assert s.intersect_half_space(-np.eye(5)[:1], np.array([-c - .1])).is_empty()
 
 
 class TestGraph:
     def test_gcn_ranges_and_cone_size(self):
-        from n2v.nn.layer_ops.relu_reach import relu_star_approx
         rng = np.random.default_rng(0)
         N, F = 40, 3
         A = np.eye(N) + np.eye(N, k=1) + np.eye(N, k=-1)      # a path graph
@@ -217,117 +226,101 @@ class TestGraph:
         g = GraphStar.from_bounds(X - .2, X + .2)
         for _ in range(2):
             g = g.affine_map_left(A).affine_map_right(rng.normal(size=(F, F)))
-            g = GraphStar.from_star(relu_star_approx([g.to_star()])[0], N, F)
+            g = GraphStar._from_star(relax(relu_star_approx, nn.ReLU(), g.to_star()), N, F)
         assert_same_ranges(g.to_star())
         s = g.to_star()
-        idx = pc.cone_index(s.C)
+        idx = pc.cones_of(s.C)
         mid = idx.cone(np.flatnonzero(s.V[20 * F, 1:]))
-        assert mid.size <= 6 * F * 2 < s.nVar / 3, "two hops must not reach the whole graph"
+        assert mid.size <= 6 * F * 2 < s.num_generators / 3, "two hops must not reach the whole graph"
 
 
 class TestSolverUse:
     def test_no_lp_for_a_box(self, monkeypatch):
-        monkeypatch.setattr(pc, 'solve_lp_batch', lambda *a, **k: pytest.fail("LP was solved"))
-        Star.from_bounds(-np.ones(30), np.ones(30)).affine_map(np.ones((4, 30))).get_ranges()
+        monkeypatch.setattr(lpsolver, 'lp_bounds', lambda *a, **k: pytest.fail("LP was solved"))
+        Star.from_bounds(-np.ones(30), np.ones(30)).affine_map(np.ones((4, 30))).bounds()
 
     def test_dense_queries_share_one_model(self, monkeypatch):
         calls = []
-        real = pc.solve_lp_batch
-        monkeypatch.setattr(pc, 'solve_lp_batch', lambda f, **k: calls.append(len(f)) or real(f, **k))
+        real = lpsolver.lp_bounds
+        monkeypatch.setattr(lpsolver, 'lp_bounds', lambda f, *a: calls.append(len(f)) or real(f, *a))
         torch.manual_seed(0)
         m = nn.Sequential(nn.Linear(20, 30), nn.ReLU(), nn.Linear(30, 10))
-        reach(m, Star.from_bounds(-np.ones(20), np.ones(20)))[0].get_ranges(parallel=False)
-        assert calls[-1] == 20
+        with n2v.config_context(auto_parallel=False):
+            reach(m, Star.from_bounds(-np.ones(20), np.ones(20)))[0].bounds()
+        assert calls == [20]
 
-    def test_threads_give_the_same_ranges(self):
+    def test_threads_give_the_same_bounds(self):
         torch.manual_seed(2)
         m = nn.Sequential(nn.Conv2d(1, 2, 3), nn.ReLU(), nn.Conv2d(2, 1, 3), nn.ReLU())
-        x = ImageStar.from_bounds(-np.ones((8, 8, 1)), np.ones((8, 8, 1)), 8, 8, 1)
+        x = ImageStar.from_bounds(-np.ones((8, 8, 1)), np.ones((8, 8, 1)))
         s = reach(m, x)[0]
-        np.testing.assert_allclose(s.get_ranges(parallel=True, n_workers=3),
-                                   s.get_ranges(parallel=False), atol=TOL)
+        with n2v.config_context(parallel_lp=True, n_workers=3):
+            threads = s.bounds()
+        with n2v.config_context(parallel_lp=False, auto_parallel=False):
+            np.testing.assert_allclose(threads, s.bounds(), atol=TOL)
 
-    @pytest.mark.parametrize("solver", ["linprog", "CLARABEL"])
-    def test_other_solvers(self, solver):
+    @pytest.mark.parametrize("name", ["highs-ds", "CLARABEL"])
+    def test_other_solvers(self, name):
         torch.manual_seed(1)
         m = nn.Sequential(nn.Conv2d(1, 1, 3), nn.ReLU(), nn.Conv2d(1, 1, 3))
-        x = ImageStar.from_bounds(-np.ones((7, 7, 1)), np.ones((7, 7, 1)), 7, 7, 1)
+        x = ImageStar.from_bounds(-np.ones((7, 7, 1)), np.ones((7, 7, 1)))
         s = reach(m, x)[0]
         fl, fu = full_ranges(s)
-        lb, ub = s.get_ranges(lp_solver=solver)
+        lb, ub = s.bounds(lp_solver=name)
         np.testing.assert_allclose(lb.ravel(), fl, atol=1e-5)
         np.testing.assert_allclose(ub.ravel(), fu, atol=1e-5)
 
-    def test_infeasible_star_reports_no_range(self):
-        s = Star.from_bounds(-np.ones(20), np.ones(20))
-        s = s.intersect_half_space(np.eye(20)[:1], np.array([-2.]))
-        assert s.is_empty_set() and s._solve_lp(np.eye(20)[3]) is None
+    def test_whole_lps(self):
+        s = banded_star(3)
+        cone = s.bounds()
+        with pc.whole_lps():
+            assert pc._usable(s.C, s.d, s.predicate_lb, s.predicate_ub) is None
+            np.testing.assert_allclose(cone, s.bounds(), atol=TOL)
+        assert pc._usable(s.C, s.d, s.predicate_lb, s.predicate_ub) is not None
 
 
-class TestBatchedQueries:
-    def star(self):
-        torch.manual_seed(8)
-        m = nn.Sequential(nn.Linear(20, 20), nn.ReLU(), nn.Linear(20, 6))
-        return reach(m, Star.from_bounds(-np.ones(20), np.ones(20)))[0]
+class TestSoundness:
+    """What a cone LP answers holds for the star, whatever the owners say."""
 
-    def test_match_single_queries(self):
-        s = self.star()
-        np.testing.assert_allclose(s.get_mins([4, 1]), [s.get_min(4), s.get_min(1)], atol=TOL)
-        np.testing.assert_allclose(s.get_maxs([4, 1]), [s.get_max(4), s.get_max(1)], atol=TOL)
-        lb, ub = s.get_exact_ranges()
-        np.testing.assert_allclose(s.get_ranges(), [lb[:, None], ub[:, None]], atol=TOL)
+    def test_wrong_owners_only_widen(self):
+        rng = np.random.default_rng(0)
+        for seed in range(10):
+            s = banded_star(seed)
+            lb, ub = full_ranges(s)
+            s.C = ConstraintMatrix(np.asarray(s.C), rng.integers(0, s.num_generators, s.C.shape[0]))
+            wide_lb, wide_ub = s.bounds()
+            assert (wide_lb <= lb + 1e-9).all() and (wide_ub >= ub - 1e-9).all()
 
-    def test_infeasible(self):
-        s = self.star().intersect_half_space(np.eye(6)[:1], np.array([-1e3]))
-        assert np.isnan(s.get_mins([0, 1])).all()
-        with pytest.raises(ValueError, match="dimension 0 of my star"):
-            s.get_exact_ranges(name="my star")
+    def test_every_attained_value_is_inside(self):
+        rng = np.random.default_rng(1)
+        for seed in range(10):
+            n = 40
+            W = rng.normal(size=(n, n)) * (np.eye(n) + np.roll(np.eye(n), 1, 1))
+            s = relax(relu_star_approx, nn.ReLU(), Star.from_bounds(-np.ones(n), np.ones(n)).affine_map(W))
+            lb, ub = s.affine_map(W).bounds()
+            x = rng.choice([-1.0, 1.0], size=(500, n))
+            y = np.maximum(x @ W.T, 0) @ W.T
+            assert (y >= lb).all() and (y <= ub).all()
 
-    def test_empty_index_list(self):
-        assert self.star().get_mins([]).shape == (0,)
+    def test_a_bound_from_an_owned_row_is_rounded_outward(self):
+        """0.1 a <= 0.3 has the largest solution 2.999..., above the quotient
+        that float64 gives."""
+        from fractions import Fraction
+        rng = np.random.default_rng(2)
+        k, r = rng.uniform(.01, 1, 400), rng.uniform(.01, 1, 400)
+        C = ConstraintMatrix(np.vstack([np.diag(k), -np.diag(k)]), np.tile(np.arange(400), 2))
+        low, high = pc.cones_of(C).box(np.concatenate([r, r]), np.full(400, -1e3), np.full(400, 1e3))
+        for a, b, l, u in zip(k, r, low, high):
+            exact = Fraction(b) / Fraction(a)
+            assert Fraction(u) >= exact and Fraction(l) <= -exact
 
-    def test_relu_survives_a_failing_solver(self, monkeypatch):
-        """A failed LP must widen the bound, not mark the neuron as inactive."""
-        from n2v.nn.layer_ops.relu_reach import relu_star_approx
-        s = self.star()
-        lb, ub = s.get_exact_ranges()
-        assert (ub > 0).all()
-        with monkeypatch.context() as m:
-            m.setattr(Star, '_solve_lp_batch', lambda self, f, *a, **k: [None] * len(f))
-            out = relu_star_approx([s])[0]
-        assert (out.get_exact_ranges()[1] >= ub - TOL).all()
-
-
-class TestSpecification:
-    def test_interval_bound_decides_without_an_lp(self, monkeypatch):
-        from n2v.sets import HalfSpace
-        from n2v.utils.verify_specification import verify_specification
-        monkeypatch.setattr(Star, 'is_empty_set', lambda *a, **k: pytest.fail("LP was solved"))
-        s = Star.from_bounds(np.zeros(20), np.ones(20))
-        assert verify_specification([s], HalfSpace(-np.eye(20)[:1], np.array([-1.5]))).verdict == 'UNSAT'
-
-    def test_joint_rows_still_use_the_lp(self):
-        from n2v.sets import HalfSpace
-        from n2v.utils.verify_specification import verify_specification
-        # x0 <= .2 and -x0 <= -.8: each is possible, both are not
-        s = Star.from_bounds(np.zeros(20), np.ones(20))
-        G = np.vstack([np.eye(20)[:1], -np.eye(20)[:1]])
-        assert verify_specification([s], HalfSpace(G, np.array([.2, -.8]))).verdict == 'UNSAT'
-        assert verify_specification([s], HalfSpace(G, np.array([.8, -.2]))).verdict == 'UNKNOWN'
-
-
-def test_can_be_switched_off():
-    n2v.config.cone_lp = False
-    try:
-        torch.manual_seed(0)
-        m = nn.Sequential(nn.Conv2d(1, 1, 3), nn.ReLU(), nn.Conv2d(1, 1, 3))
-        x = ImageStar.from_bounds(-np.ones((7, 7, 1)), np.ones((7, 7, 1)), 7, 7, 1)
-        off = reach(m, x)[0].get_ranges()
-        n2v.config.cone_lp = True
-        on = reach(m, x)[0].get_ranges()
-        np.testing.assert_allclose(off, on, atol=TOL)
-    finally:
-        n2v.config.cone_lp = True
+    def test_an_empty_star_is_never_claimed_wrongly(self):
+        for seed in range(10):
+            s = banded_star(seed)
+            _, ub = full_ranges(s)
+            i = int(np.argmax(ub))
+            cut = s.intersect_half_space(-np.eye(s.dim)[i:i + 1], np.array([-ub[i] + 1e-9]))
+            assert not cut.is_empty()
 
 
 class TestCutsOnOnePredicate:
@@ -336,12 +329,9 @@ class TestCutsOnOnePredicate:
 
     @staticmethod
     def both(query):
-        from n2v.config import config
-        out = []
-        for config.cone_lp in (True, False):
-            out.append(query())
-        config.cone_lp = True
-        return out
+        cone = query()
+        with pc.whole_lps():
+            return cone, query()
 
     def test_rounding_noise_does_not_cut_the_star(self):
         """The first output is exactly 0 for every input, but its computed row is
@@ -354,7 +344,7 @@ class TestCutsOnOnePredicate:
             for M in (W, np.diag([b, c, 1.0]), np.array([[c, -a, 0], [0, 0, 1.0]])):
                 star = star.affine_map(M)
             unsafe = star.intersect_half_space(np.array([[1.0, 0], [0, -1]]), np.array([0, -0.5]))
-            assert not unsafe.is_empty_set()
+            assert not unsafe.is_empty()
 
     def test_a_reachable_corner_of_a_narrow_box_is_not_lost(self):
         rng = np.random.default_rng(0)
@@ -366,27 +356,25 @@ class TestCutsOnOnePredicate:
             star = Star.from_bounds(lo, hi).affine_map(W, np.array([b, 0]))
             top = w * (hi[0] if w > 0 else lo[0]) + b
             cone, full = self.both(lambda: star.intersect_half_space(
-                np.array([[-1.0, 0]]), np.array([-top])).is_empty_set())
+                np.array([[-1.0, 0]]), np.array([-top])).is_empty())
             assert cone == full
-
-    def test_ranges_after_a_cut_made_of_noise(self):
-        H = np.zeros((1, 20))
-        star = Star.from_bounds(-np.ones(20), np.ones(20))
-        star = star.affine_map(np.vstack([np.eye(20), 0.1 * np.eye(20)[0] + 0.2 * np.eye(20)[0]
-                                          - 0.3 * np.eye(20)[0]]))
-        H = np.zeros((1, 21))
-        H[0, -1] = 1
-        lb, ub = star.intersect_half_space(H, np.zeros(1)).get_range(0)
-        assert lb == pytest.approx(-1) and ub == pytest.approx(1)
 
     def test_half_space_as_a_vector(self):
         star = Star.from_bounds(-np.ones(3), np.ones(3)).intersect_half_space(
             np.ones(3), np.array([-1.0]))
-        assert star.nVar == 3 and star.C.shape[0] == star.d.shape[0]
+        assert star.num_generators == 3 and star.C.shape[0] == star.d.shape[0]
 
     def test_an_edited_constraint_matrix_is_read_again(self):
         star = Star.from_bounds(-np.ones(20), np.ones(20)).intersect_half_space(
             np.eye(20)[:1] + np.eye(20)[1:2], np.array([-1.5]))
-        assert star.get_range(0)[1] == pytest.approx(-0.5)
+        assert star.bounds()[1][0] == pytest.approx(-0.5)
         star.C[-1] = np.eye(20)[2] + np.eye(20)[3]
-        assert star.get_range(0)[1] == pytest.approx(1)
+        assert star.bounds()[1][0] == pytest.approx(1)
+
+    def test_an_edit_through_a_view_is_refused(self):
+        star = Star.from_bounds(-np.ones(20), np.ones(20))
+        with pytest.raises(ValueError, match="read-only"):
+            star.C[0][3] = 1.0
+        with pytest.raises(ValueError, match="read-only"):
+            np.asarray(star.C)[0, 3] = 1.0
+        star.C.copy()[0, 3] = 1.0

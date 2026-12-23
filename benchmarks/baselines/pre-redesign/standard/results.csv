@@ -1,0 +1,103 @@
+benchmark,onnx,vnnlib,timeout,result,seconds,decided_by,reason,witness_ok,witness_note,config,n2v_commit,dirty
+acasxu_2023,onnx/ACASXU_run2a_1_6_batch_2000.onnx,vnnlib/prop_1.vnnlib,116,timeout,236.210,,,,,50a74d501c32,ebd5361523f4,no
+acasxu_2023,onnx/ACASXU_run2a_3_1_batch_2000.onnx,vnnlib/prop_1.vnnlib,116,timeout,199.094,,,,,50a74d501c32,ebd5361523f4,no
+acasxu_2023,onnx/ACASXU_run2a_2_7_batch_2000.onnx,vnnlib/prop_2.vnnlib,116,sat,4.574,,,yes,,50a74d501c32,ebd5361523f4,no
+adaptive_cruise_control_non_linear_2026,onnx/acc-2000000-64-64-64-64-retrain-100000-200000-0.9.onnx,vnnlib/instance_13.vnnlib,100,unsat,5.955,,,,,f0f474448248,ebd5361523f4,no
+adaptive_cruise_control_non_linear_2026,onnx/acc-2000000-64-64-64-64-retrain-100000-200000-0.9.onnx,vnnlib/instance_22.vnnlib,100,sat,4.644,,,yes,,f0f474448248,ebd5361523f4,no
+adaptive_cruise_control_non_linear_2026,onnx/acc-2000000-64-64-64-64-retrain-100000-200000-0.9.onnx,vnnlib/instance_24.vnnlib,100,unsat,5.883,,,,,f0f474448248,ebd5361523f4,no
+cctsdb_yolo_2023,onnx/patch-1.onnx,vnnlib/spec_onnx_patch-1_idx_12559_0.vnnlib,120,sat,6.050,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",f0f474448248,ebd5361523f4,no
+cctsdb_yolo_2023,onnx/patch-3.onnx,vnnlib/spec_onnx_patch-3_idx_03292_0.vnnlib,120,unknown,12.623,,,,,f0f474448248,ebd5361523f4,no
+cctsdb_yolo_2023,onnx/patch-1.onnx,vnnlib/spec_onnx_patch-1_idx_16845_1.vnnlib,120,unknown,14.556,,,,,f0f474448248,ebd5361523f4,no
+cersyve,onnx/lane_keep_finetune_con.onnx,vnnlib/prop_lane_keep.vnnlib,100,unknown,23.680,,,,,c7b9db16e080,ebd5361523f4,no
+cersyve,onnx/lane_keep_finetune_inv.onnx,vnnlib/prop_lane_keep.vnnlib,100,timeout,109.425,,,,,c7b9db16e080,ebd5361523f4,no
+cersyve,onnx/point_mass_finetune_con.onnx,vnnlib/prop_point_mass.vnnlib,100,timeout,110.142,,,,,c7b9db16e080,ebd5361523f4,no
+cgan2026,onnx/cGAN_imgSz32_nCh_1.onnx,vnnlib/cGAN_imgSz32_nCh_1_prop_3_input_eps_0.010_output_eps_0.015.vnnlib,120,unsat,10.616,,,,,d1541285c22c,ebd5361523f4,no
+cgan2026,onnx/cGAN_imgSz32_nCh_3.onnx,vnnlib/cGAN_imgSz32_nCh_3_prop_1_input_eps_0.015_output_eps_0.020.vnnlib,120,unsat,9.338,,,,,d1541285c22c,ebd5361523f4,no
+cgan2026,onnx/cGAN_imgSz32_nCh_1_transposedConvPadding_1.onnx,vnnlib/cGAN_imgSz32_nCh_1_transposedConvPadding_1_prop_0_input_eps_0.015_output_eps_0.020.vnnlib,120,sat,5.359,,,yes,,d1541285c22c,ebd5361523f4,no
+cgan_2023,onnx/cGAN_imgSz32_nCh_1.onnx,vnnlib/cGAN_imgSz32_nCh_1_prop_0_input_eps_0.010_output_eps_0.015.vnnlib,120,sat,5.372,,,yes,,f663168717a7,ebd5361523f4,no
+cgan_2023,onnx/cGAN_imgSz32_nCh_1.onnx,vnnlib/cGAN_imgSz32_nCh_1_prop_1_input_eps_0.010_output_eps_0.015.vnnlib,120,unsat,19.706,,,,,f663168717a7,ebd5361523f4,no
+cgan_2023,onnx/cGAN_imgSz32_nCh_3_small_transformer.onnx,vnnlib/cGAN_imgSz32_nCh_3_small_transformer_prop_0_input_eps_0.005_output_eps_0.010.vnnlib,120,sat,21.651,,,yes,,f663168717a7,ebd5361523f4,no
+challenging_certified_training_2026,onnx/cifar10_eps2_cnn7.onnx,vnnlib/cifar10_eps2_cnn7/cifar10_eps2_cnn7_idx2576_sample0.vnnlib,30,timeout,34.857,,,,,986fb5033720,ebd5361523f4,no
+challenging_certified_training_2026,onnx/cifar10_eps8_wide_cnn7.onnx,vnnlib/cifar10_eps8_wide_cnn7/cifar10_eps8_wide_cnn7_idx8895_sample2.vnnlib,120,timeout,125.127,,,,,986fb5033720,ebd5361523f4,no
+challenging_certified_training_2026,onnx/tinyimagenet_eps1_cnn7.onnx,vnnlib/tinyimagenet_eps1_cnn7/tinyimagenet_eps1_cnn7_idx2949_sample9.vnnlib,120,timeout,149.421,,,,,986fb5033720,ebd5361523f4,no
+cifar100_2024,onnx/CIFAR100_resnet_medium.onnx,vnnlib/CIFAR100_resnet_medium_prop_idx_4964_sidx_5266_eps_0.0039.vnnlib,100,unknown,6.182,,,,,69ecd78cb4a3,ebd5361523f4,no
+cifar100_2024,onnx/CIFAR100_resnet_large.onnx,vnnlib/CIFAR100_resnet_large_prop_idx_4385_sidx_9116_eps_0.0039.vnnlib,100,unknown,7.738,,,,,69ecd78cb4a3,ebd5361523f4,no
+cifar100_2024,onnx/CIFAR100_resnet_large.onnx,vnnlib/CIFAR100_resnet_large_prop_idx_3703_sidx_3842_eps_0.0039.vnnlib,100,unknown,8.074,,,,,69ecd78cb4a3,ebd5361523f4,no
+collins_aerospace_benchmark,onnx/yolov5nano_LRelu_640.onnx,vnnlib/img_14386_perturbed_bbox_7_delta_0.01.vnnlib,120,sat,90.122,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",0d77d1ca8892,ebd5361523f4,no
+collins_aerospace_benchmark,onnx/yolov5nano_LRelu_640.onnx,vnnlib/img_8758_perturbed_bbox_3_delta_0.02.vnnlib,120,sat,89.384,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",0d77d1ca8892,ebd5361523f4,no
+collins_aerospace_benchmark,onnx/yolov5nano_LRelu_640.onnx,vnnlib/img_12761_perturbed_bbox_0_delta_0.1.vnnlib,120,sat,92.214,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",0d77d1ca8892,ebd5361523f4,no
+collins_rul_cnn_2022,onnx/NN_rul_full_window_20.onnx,vnnlib/if_then_9levels_w20.vnnlib,120,sat,5.210,,,yes,,7f050e3d862c,ebd5361523f4,no
+collins_rul_cnn_2022,onnx/NN_rul_full_window_40.onnx,vnnlib/robustness_4perturbations_delta40_epsilon10_w40.vnnlib,120,sat,4.779,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",7f050e3d862c,ebd5361523f4,no
+collins_rul_cnn_2022,onnx/NN_rul_full_window_40.onnx,vnnlib/robustness_8perturbations_delta10_epsilon10_w40.vnnlib,120,unsat,6.061,,,,,7f050e3d862c,ebd5361523f4,no
+cora_2024,./onnx/mnist-set.onnx,vnnlib/mnist-img20.vnnlib,30,unsat,25.250,,,,,611aeb5a1c7c,ebd5361523f4,no
+cora_2024,./onnx/svhn-set.onnx,vnnlib/svhn-img137.vnnlib,30,sat,4.815,,,yes,,611aeb5a1c7c,ebd5361523f4,no
+cora_2024,./onnx/cifar10-point.onnx,vnnlib/cifar10-img440.vnnlib,30,sat,4.943,,,yes,,611aeb5a1c7c,ebd5361523f4,no
+dist_shift_2023,./onnx/mnist_concat.onnx,./vnnlib/index6323_delta0.13.vnnlib,120,unsat,66.810,,,,,6285a867d781,ebd5361523f4,no
+dist_shift_2023,./onnx/mnist_concat.onnx,./vnnlib/index1285_delta0.13.vnnlib,120,sat,4.550,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",6285a867d781,ebd5361523f4,no
+dist_shift_2023,./onnx/mnist_concat.onnx,./vnnlib/index4312_delta0.13.vnnlib,120,sat,4.641,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",6285a867d781,ebd5361523f4,no
+isomorphic_acasxu_2026,"[('f', 'onnx/original/ACASXU_run2a_4_3_batch_2000.onnx'), ('g', 'onnx/perturbed/ACASXU_run2a_4_3_batch_2000_perturbed_27.onnx')]",./vnnlib/instance_27.vnnlib,100,unknown,4.682,,,,,f0f474448248,ebd5361523f4,no
+isomorphic_acasxu_2026,"[('f', 'onnx/original/ACASXU_run2a_3_2_batch_2000.onnx'), ('g', 'onnx/perturbed/ACASXU_run2a_3_2_batch_2000_perturbed_35.onnx')]",./vnnlib/instance_35.vnnlib,100,unknown,4.675,,,,,f0f474448248,ebd5361523f4,no
+isomorphic_acasxu_2026,"[('f', 'onnx/original/ACASXU_run2a_4_2_batch_2000.onnx'), ('g', 'onnx/perturbed/ACASXU_run2a_4_2_batch_2000_perturbed_40.onnx')]",./vnnlib/instance_40.vnnlib,100,unknown,4.665,,,,,f0f474448248,ebd5361523f4,no
+linearizenn_2024,onnx/AllInOne_10_10.onnx,vnnlib/prop_10_10_3.vnnlib,120,unknown,6.828,,,,,6285a867d781,ebd5361523f4,no
+linearizenn_2024,onnx/AllInOne_50_50.onnx,vnnlib/prop_50_50_0.vnnlib,120,unsat,23.944,,,,,6285a867d781,ebd5361523f4,no
+linearizenn_2024,onnx/AllInOne_50_120.onnx,vnnlib/prop_50_120_1.vnnlib,120,unsat,58.023,,,,,6285a867d781,ebd5361523f4,no
+lsnc_relu,onnx/relu_quadrotor2d_state.onnx,vnnlib/quadrotor2d_state_11.vnnlib,25,timeout,31.301,,,,,f0f474448248,ebd5361523f4,no
+lsnc_relu,onnx/relu_quadrotor2d_state.onnx,vnnlib/quadrotor2d_state_64.vnnlib,25,timeout,31.514,,,,,f0f474448248,ebd5361523f4,no
+lsnc_relu,onnx/relu_quadrotor2d_state.onnx,vnnlib/quadrotor2d_state_75.vnnlib,25,timeout,32.648,,,,,f0f474448248,ebd5361523f4,no
+malbeware,onnx/malware_malimg_family_scaled_linear-25.onnx,vnnlib/malbeware_family-Autorun.K_label-5_eps-1_idx-27.vnnlib,100,unsat,5.839,,,,,6285a867d781,ebd5361523f4,no
+malbeware,onnx/malware_malimg_family_scaled_4-25.onnx,vnnlib/malbeware_family-Rbotigen_label-18_eps-2_idx-93.vnnlib,100,timeout,105.128,,,,,6285a867d781,ebd5361523f4,no
+malbeware,onnx/malware_malimg_family_scaled_16-25.onnx,vnnlib/malbeware_family-Allaple.L_label-3_eps-1_idx-18.vnnlib,100,timeout,105.582,,,,,6285a867d781,ebd5361523f4,no
+metaroom_2023,./onnx/6cnn_ry_49_8_no_custom_OP.onnx,./vnnlib/spec_idx_124_eps_0.00000436.vnnlib,120,unsat,63.794,,,,,7f050e3d862c,ebd5361523f4,no
+metaroom_2023,./onnx/6cnn_ry_81_13_no_custom_OP.onnx,./vnnlib/spec_idx_144_eps_0.00000436.vnnlib,120,sat,15.565,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",7f050e3d862c,ebd5361523f4,no
+metaroom_2023,./onnx/6cnn_ry_28_4_no_custom_OP.onnx,./vnnlib/spec_idx_113_eps_0.00000436.vnnlib,120,unsat,65.063,,,,,7f050e3d862c,ebd5361523f4,no
+ml4acopf_2024,./onnx/14_ieee_ml4acopf-linear-residual.onnx,./vnnlib/14_ieee_prop4.vnnlib,120,timeout,154.372,,,,,19c6a371ab7b,ebd5361523f4,no
+ml4acopf_2024,./onnx/118_ieee_ml4acopf.onnx,./vnnlib/118_ieee_prop4.vnnlib,120,timeout,127.170,,,,,19c6a371ab7b,ebd5361523f4,no
+ml4acopf_2024,./onnx/14_ieee_ml4acopf-linear-nonresidual.onnx,./vnnlib/14_ieee_prop12.vnnlib,120,unsat,9.598,,,,,19c6a371ab7b,ebd5361523f4,no
+monotonic_acasxu_2026,"[('f', 'onnx/ACASXU_run2a_2_2_batch_2000.onnx'), ('g', 'onnx/ACASXU_run2a_2_2_batch_2000.onnx')]",./vnnlib/instance_0.vnnlib,100,unknown,5.298,,,,,f0f474448248,ebd5361523f4,no
+monotonic_acasxu_2026,"[('f', 'onnx/ACASXU_run2a_5_6_batch_2000.onnx'), ('g', 'onnx/ACASXU_run2a_5_6_batch_2000.onnx')]",./vnnlib/instance_24.vnnlib,100,unknown,5.111,,,,,f0f474448248,ebd5361523f4,no
+monotonic_acasxu_2026,"[('f', 'onnx/ACASXU_run2a_3_7_batch_2000.onnx'), ('g', 'onnx/ACASXU_run2a_3_7_batch_2000.onnx')]",./vnnlib/instance_33.vnnlib,100,unknown,4.918,,,,,f0f474448248,ebd5361523f4,no
+nn4sys,onnx/pensieve_big_parallel.onnx,vnnlib/pensieve_parallel_60.vnnlib,60,unknown,10.244,,,,,7f050e3d862c,ebd5361523f4,no
+nn4sys,onnx/pensieve_big_parallel.onnx,vnnlib/pensieve_parallel_66.vnnlib,60,unknown,12.526,,,,,7f050e3d862c,ebd5361523f4,no
+nn4sys,onnx/lindex.onnx,vnnlib/lindex_1.vnnlib,30,unsat,6.594,,,,,7f050e3d862c,ebd5361523f4,no
+relusplitter,onnx/mnist_fc_vnncomp2022_mnist-net_256x4.onnx,vnnlib/mnist_fc_vnncomp2022_prop_11_0.03.vnnlib,30,unknown,5.718,,,,,35917a758cba,ebd5361523f4,no
+relusplitter,onnx/oval21-benchmark_cifar_base_kw_RSPLITTER_oval21-benchmark_cifar_base_kw-img6098-eps0.006666666666666666.onnx,vnnlib/oval21-benchmark_cifar_base_kw-img6098-eps0.006666666666666666.vnnlib,120,unknown,10.872,,,,,35917a758cba,ebd5361523f4,no
+relusplitter,onnx/oval21-benchmark_cifar_base_kw.onnx,vnnlib/oval21-benchmark_cifar_base_kw-img1204-eps0.024967320261437907.vnnlib,60,unknown,25.123,,,,,35917a758cba,ebd5361523f4,no
+relusplitter_2026,onnx/model_2_2~d2_eps_0.05_sample_6_label_6~pct0.6~cnt76~seed850851855.onnx,vnnlib/d2_eps_0.05_sample_6_label_6.vnnlib,120,unknown,16.917,,,,,35917a758cba,ebd5361523f4,no
+relusplitter_2026,onnx/model_0_0~d0_eps_0.01_sample_18_label_1~pct0.2~cnt25~seed850851855.onnx,vnnlib/d0_eps_0.01_sample_18_label_1.vnnlib,120,unknown,9.612,,,,,35917a758cba,ebd5361523f4,no
+relusplitter_2026,onnx/model_2_2~d2_eps_0.04_sample_18_label_5~pct0.2~cnt25~seed850851855.onnx,vnnlib/d2_eps_0.04_sample_18_label_5.vnnlib,120,unknown,7.727,,,,,35917a758cba,ebd5361523f4,no
+safenlp_2024,onnx/medical/perturbations_0.onnx,vnnlib/medical/hyperrectangle_135.vnnlib,20,unsat,5.136,,,,,3eb437b00039,ebd5361523f4,no
+safenlp_2024,onnx/ruarobot/perturbations_0.onnx,vnnlib/ruarobot/hyperrectangle_3961.vnnlib,20,timeout,26.024,,,,,3eb437b00039,ebd5361523f4,no
+safenlp_2024,onnx/ruarobot/perturbations_0.onnx,vnnlib/ruarobot/hyperrectangle_2399.vnnlib,20,sat,4.574,,,yes,,3eb437b00039,ebd5361523f4,no
+sat_relu,onnx/unsat_v69_c389_k35.onnx,vnnlib/unsat_v69_c389_k35.vnnlib,100,timeout,105.064,,,,,8e06921c44a2,ebd5361523f4,no
+sat_relu,onnx/unsat_v88_c343_k59.onnx,vnnlib/unsat_v88_c343_k59.vnnlib,100,timeout,104.824,,,,,8e06921c44a2,ebd5361523f4,no
+sat_relu,onnx/sat_v19_c102_k92.onnx,vnnlib/sat_v19_c102_k92.vnnlib,100,sat,4.996,,,yes,,8e06921c44a2,ebd5361523f4,no
+smart_turn_multimodal_2026,onnx/smart-turn-multimodal-cpu.onnx,vnnlib/instance_4.vnnlib,100,unknown,81.291,,,,,f0f474448248,ebd5361523f4,no
+smart_turn_multimodal_2026,onnx/smart-turn-multimodal-cpu.onnx,vnnlib/instance_40.vnnlib,100,unknown,79.909,,,,,f0f474448248,ebd5361523f4,no
+smart_turn_multimodal_2026,onnx/smart-turn-multimodal-cpu.onnx,vnnlib/instance_41.vnnlib,100,unknown,79.655,,,,,f0f474448248,ebd5361523f4,no
+soundnessbench,onnx/model.onnx,vnnlib/model_3.vnnlib,120,sat,101.155,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",12edfd662980,ebd5361523f4,no
+soundnessbench,onnx/model.onnx,vnnlib/model_14.vnnlib,120,sat,41.216,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",12edfd662980,ebd5361523f4,no
+soundnessbench,onnx/model.onnx,vnnlib/model_28.vnnlib,120,sat,65.811,,,yes,"holds only at the model's number type, as the VNN-COMP grader compares; fails on the file's numbers as written",12edfd662980,ebd5361523f4,no
+soundnessbench_2026,onnx/model_residual.onnx,vnnlib/properties/property_014.vnnlib,120,timeout,124.677,,,,,12edfd662980,ebd5361523f4,no
+soundnessbench_2026,onnx/model_residual.onnx,vnnlib/properties/property_017.vnnlib,120,timeout,125.061,,,,,12edfd662980,ebd5361523f4,no
+soundnessbench_2026,onnx/model.onnx,vnnlib/properties/property_027.vnnlib,120,timeout,133.790,,,,,12edfd662980,ebd5361523f4,no
+test,onnx/test_nano.onnx,vnnlib/test_nano.vnnlib,60,unsat,4.577,,,,,f0f474448248,ebd5361523f4,no
+test,onnx/test_tiny.onnx,vnnlib/test_tiny.vnnlib,60,unsat,5.041,,,,,f0f474448248,ebd5361523f4,no
+test,onnx/test_unsat.onnx,vnnlib/test_prop.vnnlib,60,unsat,8.259,,,,,f0f474448248,ebd5361523f4,no
+tinyimagenet_2024,onnx/TinyImageNet_resnet_medium.onnx,vnnlib/TinyImageNet_resnet_medium_prop_idx_683_sidx_2348_eps_0.0039.vnnlib,100,sat,10.340,,,yes,,44e010712d5f,ebd5361523f4,no
+tinyimagenet_2024,onnx/TinyImageNet_resnet_medium.onnx,vnnlib/TinyImageNet_resnet_medium_prop_idx_3110_sidx_1017_eps_0.0039.vnnlib,100,unknown,11.502,,,,,44e010712d5f,ebd5361523f4,no
+tinyimagenet_2024,onnx/TinyImageNet_resnet_medium.onnx,vnnlib/TinyImageNet_resnet_medium_prop_idx_5676_sidx_9851_eps_0.0039.vnnlib,100,unknown,11.542,,,,,44e010712d5f,ebd5361523f4,no
+tllverifybench_2023,onnx/tllBench_n=2_N=M=8_m=1_instance_0_0.onnx,vnnlib/property_N=8_0.vnnlib,120,unknown,5.088,,,,,7961a79de96a,ebd5361523f4,no
+tllverifybench_2023,onnx/tllBench_n=2_N=M=32_m=1_instance_3_2.onnx,vnnlib/property_N=32_2.vnnlib,120,timeout,124.555,,,,,7961a79de96a,ebd5361523f4,no
+tllverifybench_2023,onnx/tllBench_n=2_N=M=64_m=1_instance_7_2.onnx,vnnlib/property_N=64_2.vnnlib,120,sat,10.500,,,yes,,7961a79de96a,ebd5361523f4,no
+traffic_signs_recognition_2023,onnx/3_30_30_QConv_16_3_QConv_32_2_Dense_43_ep_30.onnx,vnnlib/model_30_idx_7573_eps_10.00000.vnnlib,120,timeout,124.758,,,,,b84353ea79e2,ebd5361523f4,no
+traffic_signs_recognition_2023,onnx/3_30_30_QConv_16_3_QConv_32_2_Dense_43_ep_30.onnx,vnnlib/model_30_idx_11379_eps_1.00000.vnnlib,120,timeout,124.527,,,,,b84353ea79e2,ebd5361523f4,no
+traffic_signs_recognition_2023,onnx/3_48_48_QConv_32_5_MP_2_BN_QConv_64_5_MP_2_BN_QConv_64_3_BN_Dense_256_BN_Dense_43_ep_30.onnx,vnnlib/model_48_idx_9022_eps_15.00000.vnnlib,120,sat,17.263,,,yes,,b84353ea79e2,ebd5361523f4,no
+vggnet16_2022,onnx/vgg16-7.onnx,vnnlib/spec7_basketball.vnnlib,120,timeout,124.788,,,,,0d77d1ca8892,ebd5361523f4,no
+vggnet16_2022,onnx/vgg16-7.onnx,vnnlib/spec13_pillow.vnnlib,120,timeout,125.478,,,,,0d77d1ca8892,ebd5361523f4,no
+vggnet16_2022,onnx/vgg16-7.onnx,vnnlib/spec16_breastplate.vnnlib,120,timeout,125.665,,,,,0d77d1ca8892,ebd5361523f4,no
+vit_2023,onnx/ibp_3_3_8.onnx,vnnlib/ibp_3_3_8_7011.vnnlib,100,timeout,104.948,,,,,fe2717646d0f,ebd5361523f4,no
+vit_2023,onnx/ibp_3_3_8.onnx,vnnlib/ibp_3_3_8_5600.vnnlib,100,timeout,104.663,,,,,fe2717646d0f,ebd5361523f4,no
+vit_2023,onnx/ibp_3_3_8.onnx,vnnlib/ibp_3_3_8_7624.vnnlib,100,timeout,104.609,,,,,fe2717646d0f,ebd5361523f4,no
+yolo_2023,onnx/TinyYOLO.onnx,vnnlib/TinyYOLO_prop_000290_eps_1_255.vnnlib,120,timeout,135.558,,,,,986fb5033720,ebd5361523f4,no
+yolo_2023,onnx/TinyYOLO.onnx,vnnlib/TinyYOLO_prop_000034_eps_1_255.vnnlib,120,timeout,133.109,,,,,986fb5033720,ebd5361523f4,no
+yolo_2023,onnx/TinyYOLO.onnx,vnnlib/TinyYOLO_prop_000306_eps_1_255.vnnlib,120,timeout,125.255,,,,,986fb5033720,ebd5361523f4,no

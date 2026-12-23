@@ -13,34 +13,29 @@ Key design decisions:
 Translated from MATLAB NNV ImageStar.m
 """
 
-from typing import List, Optional, Tuple, Union, TYPE_CHECKING
+import copy
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 
-# TYPE_CHECKING imports to avoid circular imports at runtime
-if TYPE_CHECKING:
-    from n2v.sets.star import Star
+from n2v.sets._membership import images_as_rows
+from n2v.sets._rounding import radius_after_scaling
+from n2v.sets.base import ReachableSet, float64_copy, image_bounds
+from n2v.sets.star import Star
 
-# Import LP solver utilities
-from n2v.utils.lp_solver_enum import LPSolver, resolve as _resolve_lp
-from n2v.utils.predicate_cone import (
-    as_constraint_array,
-    box_rows,
-    solve_star_lps,
-    star_is_feasible,
-)
-
-from n2v.config import config as global_config
+from n2v.utils.ns_certificate import outward_center_radius
+from n2v.utils.predicate_cone import box_rows, with_owners_of
 
 
-class ImageStar:
+class ImageStar(ReachableSet):
     """
     ImageStar class with native 4D V representation.
 
     A 4D Star set designed for image data, where V is stored as (H, W, C, nVar+1).
     This enables efficient spatial operations (convolution, pooling) without reshaping.
 
-    Representation:
+    Representation::
+
         x(h, w, c) = V[h, w, c, 0] + sum_{i=1}^{nVar} alpha_i * V[h, w, c, i]
         subject to: C * alpha <= d
                     predicate_lb <= alpha <= predicate_ub
@@ -53,11 +48,16 @@ class ImageStar:
         width: Image width (W)
         num_channels: Number of channels (C)
         dim: Total dimension (H * W * C)
-        nVar: Number of predicate variables
+        num_generators: Number of predicate variables
         predicate_lb: Lower bounds of predicate variables (nVar, 1)
         predicate_ub: Upper bounds of predicate variables (nVar, 1)
         state_lb: Lower bounds of state variables (dim, 1) - cached
         state_ub: Upper bounds of state variables (dim, 1) - cached
+        center: The center image, (H, W, C) (a view of V)
+        generators: The generator images, (H, W, C, nVar) (a view of V)
+        rounding_radius: One number per pixel, (H, W, C): how far rounding in
+            the operations behind this set may have moved a point (0 for a
+            set built by the public constructor)
     """
 
     def __init__(
@@ -65,143 +65,161 @@ class ImageStar:
         V: np.ndarray,
         C: np.ndarray,
         d: np.ndarray,
-        pred_lb: Optional[np.ndarray] = None,
-        pred_ub: Optional[np.ndarray] = None,
-        height: int = 0,
-        width: int = 0,
-        num_channels: int = 0,
+        predicate_lb: Optional[np.ndarray] = None,
+        predicate_ub: Optional[np.ndarray] = None,
     ) -> None:
         """
-        Initialize an ImageStar.
+        Build an image star from the caller's arrays.
+
+        The arrays are checked and stored as float64 copies in C order, so
+        the set does not change when the caller changes an array afterwards
+        and its flat view never copies. The set gets a rounding radius of
+        zero.
 
         Args:
-            V: Basis matrix/tensor. Can be:
-               - 2D (H*W*C, nVar+1): Will be reshaped to 4D
-               - 4D (H, W, C, nVar+1): Used directly
+            V: Basis tensor (H, W, C, nVar+1)
             C: Constraint matrix (nConstr, nVar)
             d: Constraint vector (nConstr, 1) or (nConstr,)
-            pred_lb: Predicate lower bounds (nVar, 1) or (nVar,)
-            pred_ub: Predicate upper bounds (nVar, 1) or (nVar,)
-            height: Image height (required if V is 2D)
-            width: Image width (required if V is 2D)
-            num_channels: Number of channels (required if V is 2D)
-        """
-        # Convert inputs to numpy arrays
-        V = np.asarray(V, dtype=np.float64)
-        C = as_constraint_array(C) if C is not None else np.array([]).reshape(0, 0)
-        d = np.asarray(d, dtype=np.float64) if d is not None else np.array([]).reshape(0, 1)
+            predicate_lb: Predicate lower bounds (nVar, 1) or (nVar,)
+            predicate_ub: Predicate upper bounds (nVar, 1) or (nVar,)
 
-        # Ensure d is column vector
-        if d.ndim == 1:
+        Raises:
+            TypeError: an array cannot be read as numbers.
+            ValueError: an array holds NaN, V or C holds an infinite entry,
+                or the shapes do not fit each other.
+        """
+        V = float64_copy("V", V, finite=True)
+        if V.ndim != 4:
+            raise ValueError(
+                "V must have the shape (height, width, num_channels, 1 + num_generators), "
+                f"got {V.shape}")
+        n = V.shape[3] - 1
+        given_C = C
+        C = np.zeros((0, n)) if C is None else float64_copy("C", C, finite=True)
+        d = np.zeros((0, 1)) if d is None else float64_copy("d", d)
+
+        # No constraint rows (C omitted or empty): store a (0, n) matrix so
+        # rows can be stacked onto it, and d as a column (same rules as Star).
+        if C.size == 0 and (C.ndim != 2 or C.shape[0] == 0):
+            C = np.zeros((0, n))
+        if d.size == 0:
+            d = np.zeros((0, 1))
+        elif d.ndim == 1:
             d = d.reshape(-1, 1)
 
-        # Handle V dimensionality
-        if V.ndim == 2:
-            # 2D input - need image dimensions to reshape
-            if height <= 0 or width <= 0 or num_channels <= 0:
-                raise ValueError(
-                    "When V is 2D, height, width, and num_channels must be provided"
-                )
-            expected_dim = height * width * num_channels
-            if V.shape[0] != expected_dim:
-                raise ValueError(
-                    f"V has {V.shape[0]} rows but image dimensions "
-                    f"{height}x{width}x{num_channels} = {expected_dim}"
-                )
-            # Reshape to 4D (H, W, C, nVar+1)
-            self.V = V.reshape(height, width, num_channels, -1)
-            self.height = height
-            self.width = width
-            self.num_channels = num_channels
-
-        elif V.ndim == 4:
-            # Already 4D
-            self.V = V
-            self.height = V.shape[0]
-            self.width = V.shape[1]
-            self.num_channels = V.shape[2]
-            # If dimensions provided, validate them
-            if height > 0 and height != self.height:
-                raise ValueError(f"height={height} doesn't match V shape {V.shape}")
-            if width > 0 and width != self.width:
-                raise ValueError(f"width={width} doesn't match V shape {V.shape}")
-            if num_channels > 0 and num_channels != self.num_channels:
-                raise ValueError(f"num_channels={num_channels} doesn't match V shape {V.shape}")
-        else:
-            raise ValueError(f"V must be 2D or 4D, got {V.ndim}D")
-
-        # Compute derived properties
-        self.dim = self.height * self.width * self.num_channels
-        self.nVar = self.V.shape[3] - 1  # Last dimension is nVar+1
-
-        # Validate constraint dimensions
-        nC = C.shape[0] if C.size > 0 else 0
-        mC = C.shape[1] if C.size > 0 else self.nVar
-        nd = d.shape[0] if d.size > 0 else 0
-
-        if C.size > 0 and mC != self.nVar:
+        if C.ndim != 2:
+            raise ValueError(f"C must be a matrix of {n} columns, got shape {C.shape}")
+        if C.shape[1] != n:
             raise ValueError(
-                f"C has {mC} columns but V implies {self.nVar} predicate variables"
+                f"C has {C.shape[1]} columns but V implies {n} predicate variables"
             )
-        if C.size > 0 and nC != nd:
+        if d.ndim != 2 or d.shape[1] != 1:
+            raise ValueError(f"d must have one column, got shape {d.shape}")
+        # A right-hand side needs its row, also where C has no row at all.
+        if C.shape[0] != d.shape[0]:
             raise ValueError(
-                f"C has {nC} rows but d has {nd} rows"
+                f"C has {C.shape[0]} rows but d has {d.shape[0]} rows"
             )
-
-        # Store constraints
-        self.C = C
-        self.d = d
 
         # Handle predicate bounds
-        if pred_lb is not None:
-            pred_lb = np.asarray(pred_lb, dtype=np.float64).reshape(-1, 1)
-            if pred_lb.shape[0] != self.nVar:
-                raise ValueError(f"pred_lb size {pred_lb.shape[0]} != nVar {self.nVar}")
-        if pred_ub is not None:
-            pred_ub = np.asarray(pred_ub, dtype=np.float64).reshape(-1, 1)
-            if pred_ub.shape[0] != self.nVar:
-                raise ValueError(f"pred_ub size {pred_ub.shape[0]} != nVar {self.nVar}")
+        if predicate_lb is not None:
+            predicate_lb = float64_copy("predicate_lb", predicate_lb).reshape(-1, 1)
+            if predicate_lb.shape[0] != n:
+                raise ValueError(f"predicate_lb has {predicate_lb.shape[0]} entries and the star has {n} generators")
+        if predicate_ub is not None:
+            predicate_ub = float64_copy("predicate_ub", predicate_ub).reshape(-1, 1)
+            if predicate_ub.shape[0] != n:
+                raise ValueError(f"predicate_ub has {predicate_ub.shape[0]} entries and the star has {n} generators")
 
-        self.predicate_lb = pred_lb
-        self.predicate_ub = pred_ub
+        C = with_owners_of(C, given_C)
+        self._store(V, C, d, predicate_lb, predicate_ub,
+                    rounding_radius=np.zeros(V.shape[:3]))
 
+    @classmethod
+    def _trusted(cls, V: np.ndarray, C: np.ndarray, d: np.ndarray,
+                 predicate_lb: Optional[np.ndarray], predicate_ub: Optional[np.ndarray], *,
+                 rounding_radius: np.ndarray) -> 'ImageStar':
+        """An image star over these very arrays: no check and no copy.
+
+        For library code whose arrays are its own, float64 and consistent:
+        V (H, W, C, n + 1) in C order, C (rows, n), d (rows, 1), each
+        predicate bound (n, 1) or None. The rounding radius, (H, W, C), is
+        required, so that no caller drops it.
+        """
+        star = object.__new__(cls)
+        star._store(V, C, d, predicate_lb, predicate_ub,
+                    rounding_radius=rounding_radius)
+        return star
+
+    @classmethod
+    def _from_star(cls, star: Star, height: int, width: int, num_channels: int) -> 'ImageStar':
+        """The same set as an image star: the entries of the flat star are read
+        in the order (height, width, channel). The arrays are shared, and the
+        rounding radius is kept.
+
+        Raises:
+            ValueError: the sizes do not give the dimension of the star.
+        """
+        if height * width * num_channels != star.dim:
+            raise ValueError(
+                f"Image dimensions {height}x{width}x{num_channels} = "
+                f"{height * width * num_channels} don't match Star dim {star.dim}"
+            )
+        shape = (height, width, num_channels)
+        return cls._trusted(
+            star.V.reshape(shape + (star.num_generators + 1,)), star.C, star.d,
+            star.predicate_lb, star.predicate_ub,
+            rounding_radius=star.rounding_radius.reshape(shape))
+
+    def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius) -> None:
+        """Set every attribute of an image star. Both constructors end here."""
+        self.V = V
+        self.height, self.width, self.num_channels = V.shape[:3]
+        self.dim = self.height * self.width * self.num_channels
+        self.C = C
+        self.d = d
+        self.predicate_lb = predicate_lb
+        self.predicate_ub = predicate_ub
+        self.rounding_radius = rounding_radius
         # State bounds (computed lazily)
         self.state_lb = None
         self.state_ub = None
+
+    @property
+    def center(self) -> np.ndarray:
+        """The center image, (H, W, C) (a view of V)."""
+        return self.V[..., 0]
+
+    @property
+    def generators(self) -> np.ndarray:
+        """The generator images, (H, W, C, nVar) (a view of V)."""
+        return self.V[..., 1:]
 
     def __repr__(self) -> str:
         """Return string representation of the ImageStar."""
         return (
             f"ImageStar(height={self.height}, width={self.width}, "
-            f"channels={self.num_channels}, nVar={self.nVar})"
+            f"channels={self.num_channels}, num_generators={self.num_generators})"
         )
 
     # ======================== Conversion Methods ========================
 
     def to_star(self) -> 'Star':
         """
-        Convert ImageStar to regular Star (flattens V in HWC order).
+        The flat star over the same arrays, entries in the stored order
+        (height, width, channel). Nothing is copied.
 
-        The flattening uses row-major (C-order) through H, W, C dimensions.
-        This is compatible with Star.to_image_star() for round-trip conversion.
+        It is the same set, so it keeps the rounding radius.
+        ImageStar._from_star goes back the same way.
 
         Returns:
             Star object with 2D V matrix (H*W*C, nVar+1)
         """
-        from n2v.sets.star import Star
-
-        # Flatten V from (H, W, C, nVar+1) to (H*W*C, nVar+1)
-        V_2d = self.V.reshape(-1, self.V.shape[3])
-
-        return Star(
-            V_2d,
-            self.C,
-            self.d,
-            self.predicate_lb,
-            self.predicate_ub,
-            state_lb=self.state_lb,
-            state_ub=self.state_ub
-        )
+        return Star._trusted(
+            self.V.reshape(-1, self.V.shape[3]), self.C, self.d,
+            self.predicate_lb, self.predicate_ub,
+            rounding_radius=self.rounding_radius.reshape(-1),
+            state_lb=self.state_lb, state_ub=self.state_ub)
 
     def flatten_to_star(self) -> 'Star':
         """
@@ -211,27 +229,22 @@ class ImageStar:
         Use this when transitioning from convolutional to fully-connected layers.
 
         Note: This is different from to_star() which uses HWC ordering.
+        The rounding radius is reordered with the entries. The kept state
+        bounds are not passed on:
+        they are in the stored order.
 
         Returns:
             Star object with CHW-ordered flattening
         """
-        from n2v.sets.star import Star
-
         # Transpose from (H, W, C, nVar+1) to (C, H, W, nVar+1)
         V_chw = np.transpose(self.V, (2, 0, 1, 3))
 
         # Flatten to (C*H*W, nVar+1)
         V_flat = V_chw.reshape(-1, self.V.shape[3])
 
-        return Star(
-            V_flat,
-            self.C,
-            self.d,
-            self.predicate_lb,
-            self.predicate_ub,
-            state_lb=self.state_lb,
-            state_ub=self.state_ub
-        )
+        return Star._trusted(
+            V_flat, self.C, self.d, self.predicate_lb, self.predicate_ub,
+            rounding_radius=self.rounding_radius.transpose(2, 0, 1).reshape(-1))
 
     def get_image_shape(self) -> tuple:
         """Get image shape (height, width, channels)."""
@@ -240,49 +253,38 @@ class ImageStar:
     # ======================== Factory Methods ========================
 
     @classmethod
-    def from_bounds(
-        cls,
-        lb: np.ndarray,
-        ub: np.ndarray,
-        height: int,
-        width: int,
-        num_channels: int
-    ) -> 'ImageStar':
+    def from_bounds(cls, lb: np.ndarray, ub: np.ndarray, *,
+                    shape: Optional[Tuple[int, int, int]] = None) -> 'ImageStar':
         """
-        Create ImageStar from image bounds.
-
-        Each pixel becomes an independent predicate variable.
+        The image star of a box of images: one predicate variable for each
+        pixel whose two bounds differ.
 
         Args:
-            lb: Lower bound image (H, W, C) or flattened (H*W*C,)
-            ub: Upper bound image (H, W, C) or flattened (H*W*C,)
-            height: Image height
-            width: Image width
-            num_channels: Number of channels
+            lb: Lower bound image (height, width, channels), or its entries
+                flat in that order together with `shape`
+            ub: Upper bound image, in the same form
+            shape: The image shape (height, width, channels), required with
+                flat bounds
 
         Returns:
             ImageStar object
+
+        Raises:
+            ValueError: flat bounds come without a shape, or a bound has
+                neither the image shape nor its entries flat, for example a
+                channels-first image.
         """
-        lb = np.asarray(lb, dtype=np.float64)
-        ub = np.asarray(ub, dtype=np.float64)
-
-        # Flatten if needed
-        lb_flat = lb.reshape(-1)
-        ub_flat = ub.reshape(-1)
-
+        lb_flat, ub_flat, (height, width, num_channels) = image_bounds(lb, ub, shape)
+        lb_flat = np.asarray(lb_flat, dtype=np.float64)
+        ub_flat = np.asarray(ub_flat, dtype=np.float64)
         dim = height * width * num_channels
-        if lb_flat.shape[0] != dim:
-            raise ValueError(
-                f"lb has {lb_flat.shape[0]} elements but expected {dim} "
-                f"for image {height}x{width}x{num_channels}"
-            )
-        if ub_flat.shape[0] != dim:
-            raise ValueError(f"ub has {ub_flat.shape[0]} elements but expected {dim}")
 
-        # Center and generators (only for dimensions with nonzero range)
-        center = 0.5 * (lb_flat + ub_flat)
-        ranges = ub_flat - lb_flat
-        nonzero_mask = ranges != 0
+        # Center and generators (only for dimensions with nonzero range). The
+        # half-widths are rounded outward so ``center +- radius`` contains the
+        # box exactly; a point dimension keeps its value as the center.
+        nonzero_mask = ub_flat != lb_flat
+        center, radius = outward_center_radius(lb_flat, ub_flat)
+        center = np.where(nonzero_mask, center, lb_flat)
         nVar = int(nonzero_mask.sum())
 
         if nVar == 0:
@@ -297,7 +299,7 @@ class ImageStar:
             generators = np.zeros((dim, nVar))
             nonzero_idx = np.where(nonzero_mask)[0]
             for j, idx in enumerate(nonzero_idx):
-                generators[idx, j] = 0.5 * ranges[idx]
+                generators[idx, j] = radius[idx]
 
             V_2d = np.hstack([center.reshape(-1, 1), generators])
 
@@ -307,259 +309,71 @@ class ImageStar:
             pred_lb = -np.ones((nVar, 1))
             pred_ub = np.ones((nVar, 1))
 
-        return cls(V_2d, C, d, pred_lb, pred_ub, height, width, num_channels)
+        return cls(V_2d.reshape(height, width, num_channels, nVar + 1), C, d, pred_lb, pred_ub)
 
-    # ======================== Range Estimation ========================
+    # ======================== Bounds ========================
 
-    def estimate_ranges(self) -> Tuple[np.ndarray, np.ndarray]:
+    def bounds(self, *, lp_solver: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Fast over-approximate range estimation using interval arithmetic.
+        The lower and the upper bound of every pixel, by LP.
 
-        Uses vectorized 4D operations with einsum for efficiency.
-        This is an over-approximation; for exact bounds use get_ranges().
-
-        Returns:
-            Tuple of (lb, ub) arrays, each shape (dim, 1)
-        """
-        if self.predicate_lb is None or self.predicate_ub is None:
-            # Fall back to LP-based computation
-            return self.get_ranges()
-
-        # Extract center and generators from 4D V
-        center = self.V[:, :, :, 0]        # (H, W, C)
-        generators = self.V[:, :, :, 1:]   # (H, W, C, nVar)
-
-        # Separate positive and negative parts
-        pos_gens = np.maximum(generators, 0)
-        neg_gens = np.minimum(generators, 0)
-
-        pred_lb_flat = self.predicate_lb.flatten()
-        pred_ub_flat = self.predicate_ub.flatten()
-
-        # Vectorized computation using einsum
-        # lb = center + pos_gens @ pred_lb + neg_gens @ pred_ub
-        # ub = center + pos_gens @ pred_ub + neg_gens @ pred_lb
-        lb_3d = center + np.einsum('hwcn,n->hwc', pos_gens, pred_lb_flat) + \
-                         np.einsum('hwcn,n->hwc', neg_gens, pred_ub_flat)
-        ub_3d = center + np.einsum('hwcn,n->hwc', pos_gens, pred_ub_flat) + \
-                         np.einsum('hwcn,n->hwc', neg_gens, pred_lb_flat)
-
-        # Flatten to (dim, 1)
-        self.state_lb = lb_3d.reshape(-1, 1)
-        self.state_ub = ub_3d.reshape(-1, 1)
-
-        return self.state_lb, self.state_ub
-
-    def estimate_range(self, index: int) -> Tuple[float, float]:
-        """
-        Fast range estimation for a single dimension using interval arithmetic.
+        Answered by the flat star (Star.bounds, which says what the bounds
+        rest on).
 
         Args:
-            index: Flattened dimension index (0 to dim-1)
+            lp_solver: The solver of the caller's choice; None is the one set
+                with n2v.set_lp_solver.
 
         Returns:
-            Tuple of (min_estimate, max_estimate)
+            (lb, ub): two new arrays in image shape, (H, W, C).
         """
-        if self.predicate_lb is None or self.predicate_ub is None:
-            return self.get_range_flat(index)
+        lb, ub = self.to_star().bounds(lp_solver=lp_solver)
+        shape = self.get_image_shape()
+        return lb.reshape(shape), ub.reshape(shape)
 
-        # Convert flat index to (h, w, c) coordinates
-        h = index // (self.width * self.num_channels)
-        remainder = index % (self.width * self.num_channels)
-        w = remainder // self.num_channels
-        c = remainder % self.num_channels
-
-        # Get center and generators for this pixel
-        center_val = self.V[h, w, c, 0]
-        generators = self.V[h, w, c, 1:]  # (nVar,)
-
-        pred_lb_flat = self.predicate_lb.flatten()
-        pred_ub_flat = self.predicate_ub.flatten()
-
-        # Interval arithmetic
-        lb_contrib = 0.0
-        ub_contrib = 0.0
-        for i, g in enumerate(generators):
-            if g >= 0:
-                lb_contrib += g * pred_lb_flat[i]
-                ub_contrib += g * pred_ub_flat[i]
-            else:
-                lb_contrib += g * pred_ub_flat[i]
-                ub_contrib += g * pred_lb_flat[i]
-
-        return center_val + lb_contrib, center_val + ub_contrib
-
-    def get_ranges(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
-                   parallel: bool = None,
-                   n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
+    def estimate_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Compute exact ranges for all pixels using LP.
-
-        Args:
-            lp_solver: LP solver to use
-            parallel: If True, use parallel LP solving (None = use global config)
-            n_workers: Number of workers (None = use global config)
+        The lower and the upper bound of every pixel by interval arithmetic
+        over the predicate box, with no LP (Star.estimate_bounds).
 
         Returns:
-            Tuple of (lb, ub) arrays, each shape (dim, 1)
+            (lb, ub): two new arrays in image shape, (H, W, C).
         """
-        solver = _resolve_lp(lp_solver)
-        # Determine parallelism settings
-        if parallel is None:
-            use_parallel = global_config.should_use_parallel(self.dim)
-        else:
-            use_parallel = parallel and self.dim > 1
-        if n_workers is None:
-            n_workers = global_config.get_n_workers(self.dim)
+        lb, ub = self.to_star().estimate_bounds()
+        shape = self.get_image_shape()
+        return lb.reshape(shape), ub.reshape(shape)
 
-        if use_parallel:
-            return self._get_ranges_batch(solver, n_workers)
+    def _stored_estimate(self, rows=None) -> Tuple[np.ndarray, np.ndarray]:
+        """The interval bounds of the stored arrays, for the layer rules, as
+        two vectors with the pixels in the stored order (height, width,
+        channel): Star._stored_estimate on the flat star."""
+        return self.to_star()._stored_estimate(rows)
 
-        # Batch path
-        return self._get_ranges_batch(solver)
-
-    def _get_ranges_batch(
-        self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
-        n_workers: int = 1,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Compute ranges for all pixels using a single batched LP call.
-
-        Args:
-            lp_solver: LP solver to use
-
-        Returns:
-            Tuple of (lb, ub) arrays, each shape (dim, 1)
-        """
-        if self.nVar == 0:
-            flat_center = self.V[:, :, :, 0].reshape(-1, 1)
-            return flat_center.copy(), flat_center.copy()
-
-        # Flatten generators: (H, W, C, nVar) -> (dim, nVar)
-        generators_flat = self.V[:, :, :, 1:].reshape(-1, self.nVar)
-        centers_flat = self.V[:, :, :, 0].flatten()
-
-        # Build all objectives: min and max for each pixel
-        objectives = []
-        minimize_flags = []
-        for i in range(self.dim):
-            f = generators_flat[i, :]
-            objectives.extend([f, f])
-            minimize_flags.extend([True, False])
-
-        results = self._solve_lp_batch(
-            objectives, minimize_flags, lp_solver, n_workers,
-        )
-
-        lb = np.zeros((self.dim, 1))
-        ub = np.zeros((self.dim, 1))
-
-        for i in range(self.dim):
-            xmin_val = results[2 * i]
-            xmax_val = results[2 * i + 1]
-            if xmin_val is None or xmax_val is None:
-                lb[i, 0], ub[i, 0] = self.estimate_range(i)
-            else:
-                lb[i, 0] = xmin_val + centers_flat[i]
-                ub[i, 0] = xmax_val + centers_flat[i]
-
-        self.state_lb = lb
-        self.state_ub = ub
-        return lb, ub
-
-    def get_range(self, h: int, w: int, c: int,
-                  lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> Tuple[float, float]:
-        """
-        Get exact bounds for a single pixel using LP.
-
-        Args:
-            h: Height index
-            w: Width index
-            c: Channel index
-            lp_solver: LP solver to use
-
-        Returns:
-            Tuple of (min, max) values
-        """
-        if h < 0 or h >= self.height:
-            raise ValueError(f"h={h} out of range [0, {self.height})")
-        if w < 0 or w >= self.width:
-            raise ValueError(f"w={w} out of range [0, {self.width})")
-        if c < 0 or c >= self.num_channels:
-            raise ValueError(f"c={c} out of range [0, {self.num_channels})")
-
-        solver = _resolve_lp(lp_solver)
-        center = self.V[h, w, c, 0]
-        f = self.V[h, w, c, 1:].flatten()
-
-        results = self._solve_lp_batch(
-            [f, f], [True, False], solver,
-        )
-
-        xmin_val, xmax_val = results[0], results[1]
-        if xmin_val is None or xmax_val is None:
-            return None, None
-
-        return center + xmin_val, center + xmax_val
-
-    def get_range_flat(self, index: int,
-                       lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> Tuple[float, float]:
-        """
-        Get exact bounds for a pixel by flat index.
-
-        Args:
-            index: Flattened index (0 to dim-1)
-            lp_solver: LP solver to use
-
-        Returns:
-            Tuple of (min, max) values
-        """
-        solver = _resolve_lp(lp_solver)
-        # Convert flat index to (h, w, c)
-        h = index // (self.width * self.num_channels)
-        remainder = index % (self.width * self.num_channels)
-        w = remainder // self.num_channels
-        c = remainder % self.num_channels
-        return self.get_range(h, w, c, solver)
+    def _stored_ranges(self, lp_solver: Optional[str] = None, parallel: bool = None,
+                       n_workers: int = None) -> Tuple[np.ndarray, np.ndarray]:
+        """The LP range of every pixel of the stored arrays, for the layer
+        rules, as two vectors in the stored order (height, width, channel):
+        Star._stored_ranges on the flat star."""
+        return self.to_star()._stored_ranges(lp_solver=lp_solver, parallel=parallel,
+                                             n_workers=n_workers)
 
     def _solve_lp_batch(
         self,
         objectives: List[np.ndarray],
         minimize_flags: List[bool],
-        lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
-        n_workers: int = 1,
+        lp_solver: Optional[str] = None,
     ) -> List[Optional[float]]:
-        """
-        Batch solve LPs sharing this ImageStar's constraints.
-
-        Args:
-            objectives: List of objective vectors
-            minimize_flags: List of booleans (True=minimize)
-            lp_solver: Solver to use
-            n_workers: Threads to spread the LPs over
-
-        Returns:
-            List of optimal objective values (None if infeasible)
-        """
-        if self.nVar == 0:
-            return [0.0] * len(objectives)
-
-        return solve_star_lps(
-            self.C, self.d, self.predicate_lb, self.predicate_ub,
-            objectives, minimize_flags, lp_solver, n_workers,
-        )
+        """The optima of several objectives over the predicate system
+        (Star._solve_lp_batch on the flat star)."""
+        return self.to_star()._solve_lp_batch(objectives, minimize_flags, lp_solver)
 
     def _solve_lp(
         self, f: np.ndarray, minimize: bool = True,
-        lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT,
+        lp_solver: Optional[str] = None,
     ) -> Optional[float]:
-        """
-        Solve LP: min/max f^T * alpha subject to C * alpha <= d and bounds.
-        """
-        if self.nVar == 0:
-            return 0.0
-
-        return self._solve_lp_batch([f], [minimize], lp_solver)[0]
+        """The optimum of one objective over the predicate system
+        (Star._solve_lp on the flat star)."""
+        return self.to_star()._solve_lp(f, minimize, lp_solver)
 
     # ======================== Evaluation Methods ========================
 
@@ -577,9 +391,9 @@ class ImageStar:
             ValueError: If pred_val has wrong dimension
         """
         pred_val = np.asarray(pred_val, dtype=np.float64).flatten()
-        if pred_val.shape[0] != self.nVar:
+        if pred_val.shape[0] != self.num_generators:
             raise ValueError(
-                f"Predicate vector has {pred_val.shape[0]} elements, expected {self.nVar}"
+                f"Predicate vector has {pred_val.shape[0]} elements, expected {self.num_generators}"
             )
 
         # Vectorized evaluation using einsum
@@ -589,190 +403,154 @@ class ImageStar:
         image = center + np.einsum('hwcn,n->hwc', generators, pred_val)
         return image
 
-    def contains(self, image: np.ndarray,
-                 lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> bool:
+    def contains(self, points: np.ndarray, *, tol: float = 0.0,
+                 lp_solver: Optional[str] = None) -> Union[bool, np.ndarray]:
         """
-        Check if an image is contained in the ImageStar set.
+        Whether images lie in the set (Star.contains on the flat star).
+
+        An image of the set is never rejected: False is answered only with a
+        proof that the image is outside. An image with a NaN or an infinite
+        entry is not a member.
 
         Args:
-            image: Image to check, shape (H, W, C) or flattened (H*W*C,)
-            lp_solver: LP solver to use
+            points: One image, (height, width, channels), or several,
+                (N, height, width, channels)
+            tol: How far outside an image may lie in an entry and still be
+                accepted; 0 by default
+            lp_solver: The LP solver (None is the one set with
+                n2v.set_lp_solver)
 
         Returns:
-            True if the image is in the set
+            A bool for one image; an array of N bools for N images.
 
         Raises:
-            ValueError: If image dimensions don't match
+            ValueError: the images do not have the shape of the set, or tol
+                is negative, infinite or NaN.
+            LPFailure: no solve decided an image.
         """
-        import cvxpy as cp
-
-        solver = _resolve_lp(lp_solver)
-        image = np.asarray(image, dtype=np.float64)
-
-        # Handle both image-shaped and flattened inputs
-        if image.shape == (self.height, self.width, self.num_channels):
-            y = image.reshape(-1, 1)
-        elif image.size == self.dim:
-            y = image.reshape(-1, 1)
-        else:
-            raise ValueError(
-                f"Image shape {image.shape} doesn't match ImageStar dimensions "
-                f"({self.height}, {self.width}, {self.num_channels})"
-            )
-
-        # Flatten V for the feasibility check
-        V_2d = self.V.reshape(-1, self.V.shape[3])
-
-        # Solve: find alpha such that V[:, 0] + V[:, 1:] * alpha = y and C * alpha <= d
-        alpha = cp.Variable(self.nVar)
-
-        constraints = [V_2d[:, 1:] @ alpha == (y - V_2d[:, 0:1]).flatten()]
-
-        if self.C.size > 0:
-            constraints.append(self.C @ alpha <= self.d.flatten())
-        if self.predicate_lb is not None:
-            constraints.append(alpha >= self.predicate_lb.flatten())
-        if self.predicate_ub is not None:
-            constraints.append(alpha <= self.predicate_ub.flatten())
-
-        prob = cp.Problem(cp.Minimize(0), constraints)
-        try:
-            if solver is LPSolver.DEFAULT:
-                prob.solve()
-            else:
-                prob.solve(solver=solver.cvxpy_name or solver.value)
-            return prob.status in ['optimal', 'optimal_inaccurate']
-        except Exception:
-            return False
+        rows, one_image = images_as_rows(points, self.shape)
+        inside = self.to_star().contains(rows, tol=tol, lp_solver=lp_solver)
+        return bool(inside[0]) if one_image else inside
 
     # ======================== Sampling Methods ========================
 
-    def sample(self, N: int) -> List[np.ndarray]:
+    def sample(self, n: int, *, seed: Optional[int] = None) -> np.ndarray:
         """
-        Generate random sample images from the ImageStar set.
+        Draw up to n images of the set (Star.sample on the flat star).
 
         Args:
-            N: Number of images to sample
+            n: Number of images at most
+            seed: Seed of the draw; the same seed gives the same images
 
         Returns:
-            List of N images, each of shape (height, width, num_channels)
+            The images, (k, height, width, channels) with k <= n.
+
+        Raises:
+            ValueError: n is negative, or the set has no finite predicate box
+                and none can be proven.
         """
-        if self.nVar == 0:
-            # No predicate variables - only one image possible
-            center = self.V[:, :, :, 0]
-            return [center.copy() for _ in range(N)]
-
-        # Sample predicate values within constraints
-        pred_samples = self._sample_predicates(N)
-
-        images = []
-        for i in range(pred_samples.shape[1]):
-            image = self.evaluate(pred_samples[:, i])
-            images.append(image)
-
-        return images
-
-    def _sample_predicates(self, N: int) -> np.ndarray:
-        """
-        Sample N valid predicate vectors satisfying constraints.
-
-        Uses rejection sampling within predicate bounds.
-
-        Returns:
-            Array of shape (nVar, N) with sampled predicate values
-        """
-        samples = []
-        max_attempts = N * 100
-        attempts = 0
-
-        while len(samples) < N and attempts < max_attempts:
-            # Sample uniformly within predicate bounds
-            alpha = (
-                self.predicate_lb.flatten()
-                + (self.predicate_ub.flatten() - self.predicate_lb.flatten())
-                * np.random.rand(self.nVar)
-            )
-
-            # Check if it satisfies constraints C * alpha <= d
-            if np.all(self.C @ alpha.reshape(-1, 1) <= self.d + 1e-10):
-                samples.append(alpha)
-
-            attempts += 1
-
-        if len(samples) < N:
-            # Duplicate samples if we couldn't find enough
-            while len(samples) < N:
-                samples.append(samples[np.random.randint(len(samples))])
-
-        return np.column_stack(samples)
+        return self.to_star().sample(n, seed=seed).reshape((-1,) + self.shape)
 
     # ======================== Set Operations ========================
 
-    def is_empty_set(self, lp_solver: Union[LPSolver, str, None] = LPSolver.DEFAULT) -> bool:
+    def is_empty(self, *, lp_solver: Optional[str] = None) -> bool:
         """
-        Check if ImageStar is empty (constraints are infeasible).
+        Whether the set has no point (Star.is_empty on the flat star: True
+        only with a proof).
+
+        Args:
+            lp_solver: The solver of the caller's choice; None is the one set
+                with n2v.set_lp_solver.
+        """
+        return self.to_star().is_empty(lp_solver=lp_solver)
+
+    def with_finite_predicate_box(self, *, lp_solver: Optional[str] = None) -> Tuple['ImageStar', bool]:
+        """This set over a finite predicate box, or the proof that it is empty
+        (Star.with_finite_predicate_box on the flat star).
+
+        An image star whose predicate box is finite is returned as it is, with
+        no LP. Otherwise the new image star is the same set: it shares the
+        arrays of this one and keeps all its attributes but the box.
+
+        Args:
+            lp_solver: The solver of the second solve of each side (None is
+                the one set with n2v.set_lp_solver).
 
         Returns:
-            True if empty, False otherwise
+            `(image_star, empty)`. `empty` is True only with a proof that the
+            set has no point, and the image star is then this one.
+
+        Raises:
+            ValueError: no proven finite box exists, or the box or the rows
+                hold NaN.
         """
-        solver = _resolve_lp(lp_solver)
-        return not star_is_feasible(
-            self.C, self.d, self.predicate_lb, self.predicate_ub, solver)
+        flat = self.to_star()
+        star, empty = flat.with_finite_predicate_box(lp_solver=lp_solver)
+        if star is flat:
+            return self, empty
+        image = copy.copy(self)
+        image.predicate_lb = star.predicate_lb
+        image.predicate_ub = star.predicate_ub
+        return image, False
 
     def affine_map(self, W: np.ndarray, b: Optional[np.ndarray] = None) -> 'ImageStar':
         """
-        Apply element-wise affine transformation: W * x + b.
+        The image of the set under a map that keeps the image shape.
 
-        For spatial affine maps (convolution), use conv2d layer operations instead.
-        This method applies a per-pixel affine transformation.
+        A one-dimensional W holds one factor per entry, in the stored order
+        (height, width, channel): x -> W * x + b, entry by entry. A square
+        matrix W is applied to the flat view in that order: x -> W x + b.
+        A spatial map (a convolution) is a layer operation, not this method.
+
+        The new arrays are computed in float64; their rounding is bounded
+        and added to the rounding radius (n2v.sets._rounding). The predicate
+        system is unchanged.
 
         Args:
-            W: Weight matrix (dim, dim) for full transformation or (dim,) for diagonal
-            b: Bias vector (dim,) or (H, W, C), optional
+            W: dim factors, or a matrix (dim, dim)
+            b: The bias as an image (H, W, C), or flat (a vector or a column
+                of dim entries) in the stored order; optional
 
         Returns:
-            New ImageStar after transformation
+            New ImageStar of the same shape
+
+        Raises:
+            ValueError: W is neither dim factors nor a (dim, dim) matrix (a
+                matrix that is not square would change the image shape), b
+                is neither an image of this shape nor flat with dim entries,
+                W or b holds NaN or an infinite entry, or an entry of the
+                result overflows.
         """
         W = np.asarray(W, dtype=np.float64)
-
-        # Handle diagonal case
-        if W.ndim == 1:
-            if W.shape[0] != self.dim:
-                raise ValueError(f"W has {W.shape[0]} elements but dim={self.dim}")
-            # Apply diagonal scaling to 4D V
-            W_4d = W.reshape(self.height, self.width, self.num_channels)
-            new_V = self.V * W_4d[:, :, :, np.newaxis]
-        elif W.ndim == 2:
-            if W.shape[1] != self.dim:
-                raise ValueError(f"W has {W.shape[1]} columns but dim={self.dim}")
-            # Full matrix multiplication - convert to Star, transform, convert back
-            star = self.to_star()
-            new_star = star.affine_map(W, b.flatten() if b is not None else None)
-            # Note: Output may have different dimensions
-            if W.shape[0] == self.dim:
-                return ImageStar(
-                    new_star.V, new_star.C, new_star.d,
-                    new_star.predicate_lb, new_star.predicate_ub,
-                    self.height, self.width, self.num_channels
-                )
-            else:
-                raise ValueError("Non-square affine map changes dimensions")
-        else:
-            raise ValueError(f"W must be 1D or 2D, got {W.ndim}D")
-
-        # Add bias if provided
+        shape = self.get_image_shape()
+        if W.shape not in ((self.dim,), (self.dim, self.dim)):
+            raise ValueError(
+                f"W must hold {self.dim} factors or be a ({self.dim}, {self.dim}) matrix, "
+                f"got an array of shape {W.shape}")
         if b is not None:
             b = np.asarray(b, dtype=np.float64)
-            if b.size != self.dim:
-                raise ValueError(f"b has {b.size} elements but dim={self.dim}")
-            b_4d = b.reshape(self.height, self.width, self.num_channels)
-            new_V[:, :, :, 0] = new_V[:, :, :, 0] + b_4d
+            if b.shape not in (shape, (self.dim,), (self.dim, 1)):
+                raise ValueError(
+                    f"b must be an image of shape {shape} or flat with {self.dim} entries, "
+                    f"got an array of shape {b.shape}")
+            b = b.reshape(-1)
+        flat = self.to_star()
+        if W.ndim == 2:
+            return ImageStar._from_star(flat.affine_map(W, b), *shape)
 
-        return ImageStar(
-            new_V, self.C, self.d,
-            self.predicate_lb, self.predicate_ub,
-            self.height, self.width, self.num_channels
-        )
+        if not np.all(np.isfinite(W)) or (b is not None and not np.all(np.isfinite(b))):
+            raise ValueError("W and b must not hold NaN or an infinite entry")
+        with np.errstate(over='ignore', invalid='ignore'):
+            new_V = flat.V * W[:, np.newaxis]
+            if b is not None:
+                new_V[:, 0] += b
+        if not np.all(np.isfinite(new_V)):
+            raise ValueError("The image of the set under this map has an entry that overflows")
+        magnitude, weight = flat._term_magnitude()
+        radius = radius_after_scaling(W, b, magnitude, weight, flat.rounding_radius)
+        return ImageStar._trusted(new_V.reshape(self.V.shape), self.C, self.d,
+                                  self.predicate_lb, self.predicate_ub,
+                                  rounding_radius=radius.reshape(shape))
 
     def minkowski_sum(self, other: 'ImageStar') -> 'ImageStar':
         """
@@ -799,11 +577,7 @@ class ImageStar:
         result = s1.minkowski_sum(s2)
 
         # Convert back to ImageStar
-        return ImageStar(
-            result.V, result.C, result.d,
-            result.predicate_lb, result.predicate_ub,
-            self.height, self.width, self.num_channels
-        )
+        return ImageStar._from_star(result, self.height, self.width, self.num_channels)
 
     def convex_hull(self, other: 'ImageStar') -> 'ImageStar':
         """
@@ -828,11 +602,7 @@ class ImageStar:
         s2 = other.to_star()
         result = s1.convex_hull(s2)
 
-        return ImageStar(
-            result.V, result.C, result.d,
-            result.predicate_lb, result.predicate_ub,
-            self.height, self.width, self.num_channels
-        )
+        return ImageStar._from_star(result, self.height, self.width, self.num_channels)
 
     def intersect_half_space(self, H: np.ndarray, g: np.ndarray) -> 'ImageStar':
         """
@@ -850,8 +620,4 @@ class ImageStar:
         star = self.to_star()
         result = star.intersect_half_space(H, g)
 
-        return ImageStar(
-            result.V, result.C, result.d,
-            result.predicate_lb, result.predicate_ub,
-            self.height, self.width, self.num_channels
-        )
+        return ImageStar._from_star(result, self.height, self.width, self.num_channels)

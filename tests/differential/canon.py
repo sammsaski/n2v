@@ -63,8 +63,17 @@ def _close(a, b):
     return abs(a - b) <= ATOL + RTOL * max(abs(a), abs(b))
 
 
+def _pairing_key(poly):
+    """The text of a disjunct with a negative zero written as zero. The
+    canonical order sorts the text as it is, which tells -0.0 from 0.0, and
+    the comparison does not tell them apart."""
+    return json.dumps({"rows": [[[c, v + 0.0] for c, v in row] for row in poly["rows"]],
+                       "rhs": [h + 0.0 for h in poly["rhs"]]}, sort_keys=True)
+
+
 def compare_canonical(ca, cb):
-    """Return (agree: bool, reason: str)."""
+    """Return (agree: bool, reason: str). The disjuncts of a case are
+    paired in the order of `_pairing_key`."""
     if len(ca) != len(cb):
         return False, f"n_cases {len(ca)} vs {len(cb)}"
     for case_a, case_b in zip(ca, cb):
@@ -74,7 +83,8 @@ def compare_canonical(ca, cb):
             if not all(_close(x, y)
                        for x, y in zip(case_a[fa], case_b[fb])):
                 return False, f"{fa} mismatch"
-        da, db = case_a["disjuncts"], case_b["disjuncts"]
+        da = sorted(case_a["disjuncts"], key=_pairing_key)
+        db = sorted(case_b["disjuncts"], key=_pairing_key)
         if len(da) != len(db):
             return False, f"n_disjuncts {len(da)} vs {len(db)}"
         for pa, pb in zip(da, db):

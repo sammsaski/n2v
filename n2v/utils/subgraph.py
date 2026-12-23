@@ -20,7 +20,7 @@ import numpy as np
 
 
 def _bfs_khop(target_node: int, k: int, neighbors: List[np.ndarray], N: int) -> np.ndarray:
-    """Return sorted 0-indexed node set within k hops of ``target_node``."""
+    """Return sorted 0-indexed node set within k hops of `target_node`."""
     visited = np.zeros(N, dtype=bool)
     visited[target_node] = True
     frontier = [target_node]
@@ -44,7 +44,7 @@ def khop_subgraph_matrix(
 ) -> Tuple[np.ndarray, np.ndarray, int]:
     """k-hop neighborhood for matrix-based GNNs (GCN / SAGE).
 
-    The submatrix of ``A`` preserves full-graph degree normalization, so the
+    The submatrix of `A` preserves full-graph degree normalization, so the
     target node's result is exact.
 
     Args:
@@ -88,7 +88,7 @@ def khop_subgraph_edges(
         edge_index: (2, m) edge list [src; dst], 0-indexed.
         E: optional (m, E_in) edge features.
         edge_weights: optional (m,) aggregation weights.
-        num_nodes: number of nodes N; defaults to ``edge_index.max() + 1``,
+        num_nodes: number of nodes N; defaults to `edge_index.max() + 1`,
             which misses trailing nodes that have no edges.
 
     Returns:
@@ -100,7 +100,7 @@ def khop_subgraph_edges(
     """
     edge_index = np.asarray(edge_index)
     if edge_index.shape[0] != 2:
-        raise ValueError(f"edge_index must be (2, m); got {edge_index.shape}")
+        raise ValueError(f"edge_index must be (2, m), got {edge_index.shape}")
     src, dst = edge_index[0], edge_index[1]
     N_edges = int(edge_index.max()) + 1 if edge_index.size else 0
     N = N_edges if num_nodes is None else int(num_nodes)

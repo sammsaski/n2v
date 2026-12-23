@@ -1,6 +1,0 @@
-benchmark,score,spec_type,seed,verdict,wall_s,train_s,verify_s,coverage,q,epsilon_total,delta_total,amls_bounded_eps_2_upper,amls_levels_used,volume_estimate,volume_exact,volume_ratio,cex_x,cex_y,error,timestamp
-synth_5d,gmm,sat,0,UNKNOWN,0.1,0.0,0.1,,0.0877,,,,,7.224970e-02,1.209621e-02,5.9729,,,,2026-05-04T05:36:45.046116+00:00
-synth_5d,gmm,sat,1,UNKNOWN,0.1,0.0,0.1,,1.2178,,,,,2.015804e-01,3.035058e-02,6.6417,,,,2026-05-04T05:36:49.524157+00:00
-synth_5d,gmm,sat,2,UNKNOWN,0.1,0.0,0.1,,-2.3656,,,,,9.402837e-03,5.510451e-04,17.0636,,,,2026-05-04T05:36:54.033183+00:00
-synth_5d,gmm,sat,3,UNKNOWN,0.1,0.0,0.1,,-1.6763,,,,,1.343044e-02,2.273258e-03,5.9080,,,,2026-05-04T05:36:58.533512+00:00
-synth_5d,gmm,sat,4,UNKNOWN,0.1,0.0,0.1,,-2.5805,,,,,6.087504e-03,1.095677e-03,5.5559,,,,2026-05-04T05:37:03.048348+00:00

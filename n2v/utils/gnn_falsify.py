@@ -1,72 +1,86 @@
 """
-Counterexample search (falsification) for GNN output-box specifications.
+The counterexample search of an output box property of a graph network.
 
-Sound reachability returns "verified" or "unknown".  Falsification attacks the
-"unknown" gap from the other side: it searches the input set for a concrete
-node-feature matrix whose forward output escapes the spec box.  A hit upgrades
-"unknown" to "falsified" with a witness; a miss leaves "unknown" (search is
-not exhaustive).
+The search looks for an input of an input box whose output leaves an output
+box on the selected nodes. It draws random inputs of the box, then climbs
+from the best of them and from random corners of the box by coordinate
+ascent, which moves one input entry at a time to an end of its interval.
+The forward of a network of affine layers and ReLUs is piecewise linear, so
+the largest violation over the box lies at a corner, which the ascent
+reaches. No gradient is needed.
 
-The GNN forward map is piecewise-linear (affine layers + ReLU), so the
-violation margin is piecewise-linear over the input box and its maximum sits at
-a vertex.  The search therefore combines uniform random multi-start with
-coordinate ascent that pushes each input coordinate to a box extreme — far more
-effective at reaching vertices than random sampling alone.  No autograd needed.
+The search only proposes inputs. An input whose output leaves the box
+becomes a counterexample only when check_witness accepts it.
 """
 
-from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
 import numpy as np
 
-
-@dataclass
-class FalsifyResult:
-    """Outcome of a counterexample search."""
-    found: bool
-    counterexample: Optional[np.ndarray] = None   # (N, F_in) input
-    output: Optional[np.ndarray] = None           # (N, F_out) violating output
-    margin: float = 0.0                            # max box-escape (>0 => violation)
+from n2v.results import Counterexample
+from n2v.utils.gnn_verify import box_violation_halfspaces
+from n2v.utils.onnx_validate import check_witness
 
 
-def _violation_margin(Y, spec_lb, spec_ub, node_mask):
-    """Max amount any selected output entry escapes [spec_lb, spec_ub] (>0 = violation)."""
-    v = np.maximum(Y - spec_ub, spec_lb - Y)       # (N, F)
+def _violation_margin(Y, output_lb, output_ub, node_mask):
+    """Max amount any selected output entry escapes [output_lb, output_ub] (>0 = violation)."""
+    v = np.maximum(Y - output_ub, output_lb - Y)       # (N, F)
     if node_mask is not None:
         v = v[node_mask]
     return float(v.max()) if v.size else float("-inf")
 
 
 def falsify_node_bounds(
-    evaluate: Callable[[np.ndarray], np.ndarray],
+    forward: Callable[[np.ndarray], np.ndarray],
     input_lb: np.ndarray,
     input_ub: np.ndarray,
-    spec_lb: np.ndarray,
-    spec_ub: np.ndarray,
+    output_lb: np.ndarray,
+    output_ub: np.ndarray,
+    *,
     target_nodes: Optional[Sequence[int]] = None,
+    input_type: type = np.float64,
     n_random: int = 2000,
     n_restarts: int = 8,
-    tol: float = 1e-9,
     seed: int = 0,
-) -> FalsifyResult:
-    """Search the input box for a point whose output leaves the spec box.
+) -> Optional[Counterexample]:
+    """
+    Search an input of the box [input_lb, input_ub] whose output leaves the
+    box [output_lb, output_ub] on the selected nodes.
+
+    An input whose output, as `forward` computes it, leaves the box goes to
+    check_witness, with the input box as written and the unsafe set of
+    box_violation_halfspaces as one group. It is accepted when the point that
+    was fed lies in the input box and its output, replayed once by
+    `forward`, lies in the unsafe set at tolerance 0.
 
     Args:
-        evaluate: forward map X (N, F_in) -> Y (N, F_out) (e.g. net.evaluate).
-        input_lb, input_ub: (N, F_in) input perturbation box.
-        spec_lb, spec_ub: (N, F_out) output box the property claims to hold.
-        target_nodes: restrict the spec to these node indices (default: all).
-        n_random: uniform random samples in the first phase.
-        n_restarts: coordinate-ascent restarts (from best random + random corners).
-        tol: a margin above this counts as a genuine counterexample.
+        forward: The forward of the network as it was given: maps one node
+            feature matrix (num_nodes, F_in) in the input type to the output
+            (num_nodes, F_out).
+        input_lb: The lower bounds of the inputs, (num_nodes, F_in), as
+            written.
+        input_ub: The upper bounds, of the same shape.
+        output_lb: The lower bounds of the outputs, (num_nodes, F_out);
+            -inf where an output has no lower bound.
+        output_ub: The upper bounds, of the same shape; inf where an output
+            has no upper bound.
+        target_nodes: The selected nodes; None selects every node.
+        input_type: The numpy type of the network's input.
+        n_random: The number of random inputs drawn first.
+        n_restarts: The number of starts of the coordinate ascent: the best
+            input drawn so far and n_restarts - 1 random corners of the box.
+        seed: The seed of the draws.
 
     Returns:
-        FalsifyResult; ``found`` is True iff a counterexample was located.
+        The Counterexample that check_witness accepted: the flat input and
+        the flat output as `forward` computed it. None where the search found
+        none, which proves nothing.
+
+    Raises:
+        ValueError: output_lb or output_ub is not of the shape of the output.
     """
     input_lb = np.asarray(input_lb, dtype=np.float64)
     input_ub = np.asarray(input_ub, dtype=np.float64)
-    spec_lb = np.asarray(spec_lb, dtype=np.float64)
-    spec_ub = np.asarray(spec_ub, dtype=np.float64)
     rng = np.random.default_rng(seed)
     N, F_in = input_lb.shape
 
@@ -75,22 +89,43 @@ def falsify_node_bounds(
         node_mask = np.zeros(N, dtype=bool)
         node_mask[list(target_nodes)] = True
 
-    best_X, best_margin, best_Y = None, float("-inf"), None
+    def run(X):
+        return np.asarray(forward(X.astype(input_type)), dtype=np.float64)
 
-    def consider(X):
-        nonlocal best_X, best_margin, best_Y
-        Y = evaluate(X)
-        m = _violation_margin(Y, spec_lb, spec_ub, node_mask)
-        if m > best_margin:
-            best_X, best_margin, best_Y = X.copy(), m, Y
-        return m
+    def replay(fed):
+        return forward(fed.reshape(N, F_in))
 
-    # ---- phase 1: uniform random multi-start ------------------------------
-    consider(0.5 * (input_lb + input_ub))                      # center first
+    center = 0.5 * (input_lb + input_ub)
+    Y = run(center)
+    output_lb = np.asarray(output_lb, dtype=np.float64)
+    output_ub = np.asarray(output_ub, dtype=np.float64)
+    halfspaces = box_violation_halfspaces(Y.shape[0], Y.shape[1], output_lb, output_ub, target_nodes)
+    if not halfspaces:
+        return None       # an output box with no finite side cannot be left
+
+    def accepted(X) -> Optional[Counterexample]:
+        found = check_witness(replay, X, input_lb, input_ub, [halfspaces],
+                              input_type=input_type, box='as_written')
+        return None if found is None else Counterexample(*found)
+
+    def margin(X):
+        return _violation_margin(run(X), output_lb, output_ub, node_mask)
+
+    # ---- phase 1: the center, then uniform random inputs ------------------
+    best_X, best_margin = center, _violation_margin(Y, output_lb, output_ub, node_mask)
+    if best_margin > 0:
+        found = accepted(center)
+        if found is not None:
+            return found
     for _ in range(n_random):
         X = input_lb + rng.uniform(size=(N, F_in)) * (input_ub - input_lb)
-        if consider(X) > tol:
-            return FalsifyResult(True, best_X, best_Y, best_margin)
+        m = margin(X)
+        if m > best_margin:
+            best_X, best_margin = X, m
+        if m > 0:
+            found = accepted(X)
+            if found is not None:
+                return found
 
     # ---- phase 2: coordinate ascent to box vertices -----------------------
     starts = [best_X.copy()]
@@ -106,20 +141,20 @@ def falsify_node_bounds(
             improved = False
             for i in range(N):
                 for j in range(F_in):
-                    cur = _violation_margin(evaluate(X), spec_lb, spec_ub, node_mask)
+                    cur = margin(X)
                     for val in (input_lb[i, j], input_ub[i, j]):
                         if val == X[i, j]:
                             continue
                         old = X[i, j]
                         X[i, j] = val
-                        m = _violation_margin(evaluate(X), spec_lb, spec_ub, node_mask)
+                        m = margin(X)
                         if m > cur + 1e-12:
                             cur, improved = m, True
-                            if m > best_margin:
-                                best_X, best_margin, best_Y = X.copy(), m, evaluate(X)
-                            if m > tol:
-                                return FalsifyResult(True, best_X, best_Y, best_margin)
+                            if m > 0:
+                                found = accepted(X)
+                                if found is not None:
+                                    return found
                         else:
                             X[i, j] = old
 
-    return FalsifyResult(False, None, None, best_margin)
+    return None

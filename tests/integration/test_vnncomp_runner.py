@@ -1,42 +1,29 @@
 """
-Integration tests for the generic VNN-COMP runner.
+End-to-end tests of the competition runner (`vnncomp/vnncomp_runner.py`): an
+ONNX file and a VNN-LIB file in, the verdict out.
 
-Tests the full pipeline: ONNX model -> VNNLIB spec -> verification result.
-Uses synthetic models saved as ONNX and hand-written VNNLIB specs.
-
-------------------------------------------------------------------------
-INFRASTRUCTURE NOTE (cross-tree import dependency):
-------------------------------------------------------------------------
-This module reaches into the sibling ``examples/VNN-COMP/`` tree to
-import ``run_instance`` via the ``sys.path.insert`` call below. This is
-a known smell -- ``examples/`` is not a Python package, and adding it
-to ``sys.path`` at import time is a fragile way to share code with the
-test suite. If the ``examples/VNN-COMP/`` directory is renamed, moved,
-or restructured (e.g. the runner is split into a subpackage), every
-test in this file will fail at import time with ``ModuleNotFoundError:
-No module named 'run_instance'``.
-
-Unlike ``tests/unit/experiments/test_metaroom_batched_wrapper.py``,
-this test does NOT depend on the external VNN-COMP benchmark repo:
-every ONNX model and VNNLIB spec is synthesized into ``tmp_path``
-during the test. So as long as the cross-tree import resolves, these
-tests run anywhere with no external data.
+Every model and property is written into `tmp_path` by the test, so no
+benchmark files are needed. `vnncomp/` is not a package: the runner is
+imported from its folder.
 """
 
-import sys
 import os
-import numpy as np
-import pytest
+import sys
+
 import torch
 import torch.nn as nn
 
-# NOTE: cross-tree import -- see top-of-file comment. If
-# ``examples/VNN-COMP/`` is moved or renamed, the import below breaks.
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'examples', 'VNN-COMP'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'vnncomp'))
+
+import vnncomp_runner  # noqa: E402
+from vnncomp_runner import verify_instance  # noqa: E402
+
+# A category without settings of its own: the default settings apply.
+CATEGORY = "synthetic"
 
 
 class TestVNNCOMPRunnerEndToEnd:
-    """End-to-end tests for the generic VNN-COMP runner."""
+    """The runner on small synthetic instances."""
 
     def _export_onnx(self, model, input_shape, path):
         dummy = torch.randn(1, *input_shape)
@@ -63,8 +50,6 @@ class TestVNNCOMPRunnerEndToEnd:
 
     def test_fc_sat(self, tmp_path):
         """FC model with trivially SAT property (falsification should catch it)."""
-        from run_instance import verify_instance
-
         # Model: output = x0 + x1 + x2, range [0, 3] for inputs in [0, 1]
         model = nn.Sequential(nn.Linear(3, 1, bias=False))
         model.eval()
@@ -80,13 +65,12 @@ class TestVNNCOMPRunnerEndToEnd:
         vnnlib_path = str(tmp_path / "prop.vnnlib")
         self._write_vnnlib(vnnlib_path, 3, 1, lb, ub, ["(assert (<= Y_0 100.0))"])
 
-        result = verify_instance(onnx_path, vnnlib_path)
+        result = verify_instance(onnx_path, vnnlib_path, CATEGORY)
         assert result['result'] == 'sat'
+        assert result['counterexample']
 
     def test_fc_unsat(self, tmp_path):
         """FC model with trivially UNSAT property (approx should prove it)."""
-        from run_instance import verify_instance
-
         # Model: output = x0 + x1 + x2, range [0, 3]
         model = nn.Sequential(nn.Linear(3, 1, bias=False))
         model.eval()
@@ -102,13 +86,11 @@ class TestVNNCOMPRunnerEndToEnd:
         vnnlib_path = str(tmp_path / "prop.vnnlib")
         self._write_vnnlib(vnnlib_path, 3, 1, lb, ub, ["(assert (<= Y_0 -100.0))"])
 
-        result = verify_instance(onnx_path, vnnlib_path)
+        result = verify_instance(onnx_path, vnnlib_path, CATEGORY)
         assert result['result'] == 'unsat'
 
     def test_fc_with_relu(self, tmp_path):
         """FC model with ReLU -- approx should handle this."""
-        from run_instance import verify_instance
-
         torch.manual_seed(42)
         model = nn.Sequential(nn.Linear(2, 4), nn.ReLU(), nn.Linear(4, 1))
         model.eval()
@@ -129,13 +111,11 @@ class TestVNNCOMPRunnerEndToEnd:
         self._write_vnnlib(vnnlib_path, 2, 1, lb, ub,
                            [f"(assert (<= Y_0 {out_max - 1000}))"])
 
-        result = verify_instance(onnx_path, vnnlib_path)
+        result = verify_instance(onnx_path, vnnlib_path, CATEGORY)
         assert result['result'] == 'unsat'
 
     def test_cnn_model(self, tmp_path):
-        """CNN model should use ImageStar auto-detection."""
-        from run_instance import verify_instance
-
+        """A convolutional model on an image input."""
         torch.manual_seed(42)
         model = nn.Sequential(
             nn.Conv2d(1, 2, 3, padding=1),
@@ -155,16 +135,15 @@ class TestVNNCOMPRunnerEndToEnd:
         vnnlib_path = str(tmp_path / "prop.vnnlib")
         self._write_vnnlib(vnnlib_path, n, 1, lb, ub, ["(assert (<= Y_0 -1e6))"])
 
-        result = verify_instance(onnx_path, vnnlib_path)
+        result = verify_instance(onnx_path, vnnlib_path, CATEGORY)
         assert result['result'] == 'unsat'
 
-    def test_error_handling(self, tmp_path):
-        """Bad ONNX path should return error, not crash."""
-        from run_instance import verify_instance
-
-        result = verify_instance(
-            str(tmp_path / "nonexistent.onnx"),
-            str(tmp_path / "nonexistent.vnnlib"),
-        )
-        assert result['result'] == 'error'
-        assert result['time'] >= 0.0
+    def test_error_handling(self, tmp_path, monkeypatch):
+        """Files that do not exist: the runner writes `unknown` and exits
+        with 0, it does not crash."""
+        results = tmp_path / "out.txt"
+        monkeypatch.setattr(sys, "argv", [
+            "vnncomp_runner.py", CATEGORY, str(tmp_path / "nonexistent.onnx"),
+            str(tmp_path / "nonexistent.vnnlib"), str(results), "30"])
+        assert vnncomp_runner.main() == 0
+        assert results.read_text() == "unknown"

@@ -20,6 +20,9 @@ found) is produced only by the falsifier lane
 (:func:`n2v.utils.falsify.falsify`), never by ``verify_specification``.
 """
 
+import itertools
+import logging
+import math
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Union
 
@@ -27,7 +30,24 @@ import numpy as np
 from scipy.optimize import linprog
 
 from n2v.probabilistic.flow.sets import ProbabilisticSet
-from n2v.sets import Star, Box, HalfSpace
+from n2v.results import ProvenEmpty, ReachResult
+from n2v.sets import Star, Box, HalfSpace, ImageZono, ProbabilisticBox
+from n2v.sets._rounding import abs_times
+from n2v.specs.types import unsafe_groups
+from n2v.utils.lpsolver import LPFailure, confirm_infeasible
+from n2v.utils.ns_certificate import (
+    _ETA, _SAFETY, _add_dir, _gamma_rows, outward_interval_bounds, outward_spec_rows,
+)
+
+logger = logging.getLogger(__name__)
+
+# Matrix elements per row block of the Box fast check (64 KB of float64):
+# temporaries this small are reused by the allocator instead of being
+# page-faulted in on every call.
+_BOX_CHECK_BLOCK_ELEMS = 1 << 13
+
+# The most polytopes that the groups of a property are distributed into.
+_UNION_LIMIT = 20000
 
 SpecLike = Union[HalfSpace, list, dict]
 
@@ -59,8 +79,9 @@ class VerificationResult:
             ``epsilon_total = 1 - (1 - epsilon_1)(1 - epsilon_2)``.
         delta_total: Probabilistic dispatch only. Joint confidence:
             ``delta_total = delta_1 * delta_2``.
-        n_samples_used: Probabilistic dispatch only. Scenario-verify
-            sample count actually drawn (after adaptive escalation).
+        n_samples_used: Probabilistic dispatch only. The sample count of
+            the largest scenario test that ran (the escalated count where
+            a test escalated).
         coverage_empirical: Probabilistic dispatch only. Held-out
             empirical coverage; diagnostic, not the guarantee.
         q: Probabilistic dispatch only. Calibrated conformal threshold
@@ -106,14 +127,6 @@ class VerificationResult:
     total_time_s: Optional[float] = None
     flow_train_time_s: Optional[float] = None
     verification_time_s: Optional[float] = None
-
-
-# Internal-to-Literal mapping for VerificationResult.verdict.
-_INT_TO_VERDICT: dict[int, Literal['SAT', 'UNSAT', 'UNKNOWN']] = {
-    0: 'SAT',      # property failed — intersection found (counterexample present)
-    1: 'UNSAT',    # property satisfied — no intersection (provably safe)
-    2: 'UNKNOWN',  # cannot decide
-}
 
 
 # All probabilistic verification methods currently exposed via
@@ -174,8 +187,9 @@ class ProbVerifyConfig:
             adaptive re-sampling escalation. ``None`` disables.
         adaptive_n_samples: ``'scenario'``-only. Post-escalation sample
             count. ``None`` disables.
-        sampling_strategy: ``'scenario'``-only. ``'uniform'`` (default)
-            samples on the truncated ball; ``'qmc'`` uses Sobol quasi-MC.
+        sampling_strategy: ``'scenario'``-only. 'uniform', the only
+            value: independent draws from the set's own law, which the
+            stated bound needs.
 
         amls_quantile: AMLS / AMLS-bounded quantile. Default ``0.1``.
         amls_max_levels: AMLS / AMLS-bounded max levels. Default ``30``.
@@ -190,7 +204,11 @@ class ProbVerifyConfig:
             *Not* the same as :attr:`FlowReachConfig.epsilon` (a.k.a. α,
             the *conformal-layer* miscoverage of the
             :class:`ProbabilisticSet`). The joint guarantee is
-            ``epsilon_total = 1 - (1 - epsilon)(1 - eps_2_target)``;
+            ``epsilon_total = 1 - (1 - epsilon)(1 - eps_2_target)``
+            (for 'amls_bounded' with a group of several half-spaces the
+            sum of the members' bounds takes the place of the target
+            where it is larger, and the confidence falls by beta for each
+            further member);
             ``FlowReachConfig.epsilon`` controls only the conformal layer
             (the calibrated reach set), and this field controls only the
             verification layer (the spec-disjointness test).
@@ -255,10 +273,10 @@ class ProbVerifyConfig:
                 f"ProbVerifyConfig.n_ode_steps must be >= 1, "
                 f"got {self.n_ode_steps}"
             )
-        if self.sampling_strategy not in ('uniform', 'qmc'):
+        if self.sampling_strategy != 'uniform':
             raise ValueError(
-                f"ProbVerifyConfig.sampling_strategy must be 'uniform' or "
-                f"'qmc', got {self.sampling_strategy!r}"
+                f"ProbVerifyConfig.sampling_strategy must be 'uniform', "
+                f"got {self.sampling_strategy!r}"
             )
         if not 0.0 < self.amls_quantile < 1.0:
             raise ValueError(
@@ -300,10 +318,14 @@ def verify_specification(
         disjointness, returns a deterministic verdict.
 
     Args:
-        reach_set: Either a single :class:`ProbabilisticSet` or a list
-            of sound reach sets (``Star``/``Box``).
-        spec: Property specification, in any of the shapes
-            :func:`_parse_property_groups` accepts (single ``HalfSpace``,
+        reach_set: Either a single :class:`ProbabilisticSet`, or the sound
+            reach sets: what a reach function returned, or a list of
+            sets (``Star``/``Box``). An empty result of a reach function
+            states that the input set has no point, which the walk proved,
+            and is answered UNSAT. A bare empty list carries no such proof
+            and is refused.
+        spec: Property specification, in any of the shapes of
+            :mod:`n2v.specs.types` (single ``HalfSpace``,
             ``list[HalfSpace]``, ``dict {'Hg': ...}``, or ``list[dict]``).
         config: Required for probabilistic dispatch; ignored (and
             rejected) for sound dispatch. Defaults to ``ProbVerifyConfig()``
@@ -326,7 +348,12 @@ def verify_specification(
         and method-specific fields (see :class:`VerificationResult`).
 
     Raises:
-        TypeError: If ``config`` is given but ``reach_set`` is sound.
+        TypeError: If ``config`` is given but ``reach_set`` is sound, if
+            ``reach_set`` is one set and no list, or if the property is of
+            another type than the four shapes.
+        ValueError: If ``reach_set`` is a bare empty list, if the property
+            names no unsafe set, or if it is over another number of
+            outputs than a reach set.
 
     Notes:
         - Multiple property groups (``list[dict]``): AND across groups.
@@ -335,6 +362,13 @@ def verify_specification(
         - Within a single group with multiple HalfSpaces: OR. If ANY
           halfspace intersects ANY reach set → that group intersects.
         - Single HalfSpace: ALL reach sets must NOT intersect.
+        - Where no single group is disjoint, the groups are distributed
+          into one union of polytopes (up to 20,000) and the answer is
+          UNSAT when every polytope is disjoint from every reach set.
+          Groups that each meet a set can still have no common point in
+          it.
+        - UNSAT is only answered on a proof. A solver that does not
+          decide leaves the answer at UNKNOWN.
     """
     # ---- Probabilistic dispatch ----
     if isinstance(reach_set, ProbabilisticSet):
@@ -352,21 +386,65 @@ def verify_specification(
             "verification is parameter-free."
         )
 
-    # Parse spec into canonical AND-of-OR groups.
-    groups = _parse_property_groups(spec)
-
-    # For AND-across-groups: if ANY group is fully disjoint → UNSAT (safe).
-    int_verdict = 2  # default UNKNOWN
-    for group in groups:
-        if _group_disjoint_from_reach_set(group, reach_set):
-            int_verdict = 1  # UNSAT
-            break
-
-    verdict = _INT_TO_VERDICT[int_verdict]
+    sets = _reach_sets(reach_set)
+    groups = unsafe_groups(spec)
+    verdict = 'UNSAT' if _unsafe_set_is_missed(groups, sets) else 'UNKNOWN'
     if verbose:
         print(f"spec:    {spec_summary(spec)}")
         print(f"verdict: {verdict}")
     return VerificationResult(verdict=verdict)
+
+
+def _reach_sets(reach_set) -> list:
+    """The sound reach sets as a list, read once."""
+    if isinstance(reach_set, ReachResult):
+        return list(reach_set.sets)
+    if isinstance(reach_set, ProvenEmpty):
+        return []
+    try:
+        sets = list(reach_set)
+    except TypeError:
+        raise TypeError(
+            f"reach_set must be a ReachResult or a list of sets, got one "
+            f"{type(reach_set).__name__}. Pass it as [reach_set]"
+        ) from None
+    if not sets:
+        raise ValueError(
+            "reach_set is an empty list, which holds no proof that the input "
+            "set is empty. Pass what the reach function returned"
+        )
+    return sets
+
+
+def _unsafe_set_is_missed(groups: List[List[HalfSpace]], sets: list) -> bool:
+    """Whether it is proved that no reach set meets the unsafe set.
+
+    The unsafe set is the intersection of the groups, so one group that
+    every set misses is a proof. Where there is none, the groups are
+    distributed into one union of polytopes, and the proof is that every
+    set misses every polytope. A solver failure inside a test is no proof:
+    that test stays undecided and the others go on.
+    """
+    for k, group in enumerate(groups):
+        try:
+            if _group_disjoint_from_reach_set(group, sets):
+                return True
+        except LPFailure as e:
+            logger.warning("verify_specification: LP did not decide for "
+                           "property group %d of %d (%s); group left "
+                           "undecided", k + 1, len(groups), e)
+    polytopes = 1
+    for group in groups:
+        polytopes *= len(group)
+    if len(groups) > 1 and polytopes <= _UNION_LIMIT:
+        try:
+            return _group_disjoint_from_reach_set(
+                distribute_and_of_or_of_and(groups)[0], sets)
+        except LPFailure as e:
+            logger.warning("verify_specification: LP did not decide for the "
+                           "union of the property groups (%s); left "
+                           "undecided", e)
+    return False
 
 
 def _verify_specification_probabilistic(
@@ -410,7 +488,7 @@ def _verify_specification_probabilistic(
     # Whiten the spec into the set's frame (when affine_transform set).
     # The set's score function operates on whitened coordinates; the spec
     # was provided in raw output coordinates.
-    raw_groups = _parse_property_groups(spec)
+    raw_groups = unsafe_groups(spec)
     if prob_set.affine_transform is not None:
         spec_groups = [
             [prob_set.affine_transform.transform_halfspace(hs)
@@ -435,6 +513,7 @@ def _verify_specification_probabilistic(
 
     method = config.method
     q = prob_set.threshold
+    tests = 1     # the tests whose bounds must hold together for an UNSAT
 
     if method == 'scenario':
         result = certify_spec_disjoint(
@@ -496,6 +575,13 @@ def _verify_specification_probabilistic(
         )
         unsat = result.unsat_certified
         eps_2 = config.amls_bounded_eps_2_target
+        if unsat:
+            # The union of a group certified member by member is bounded by
+            # the sum of its members' bounds, and all of them hold together
+            # with the confidence lowered by the count of members.
+            members = result.per_hs_results[result.certifying_group_idx]
+            eps_2 = max(eps_2, math.fsum(r.pi_upper for r in members))
+            tests = len(members)
         n_used = config.n_samples * config.amls_max_levels
         amls_levels = config.amls_max_levels
         # Best-effort: extract bounded diagnostics (struct shape varies
@@ -552,7 +638,7 @@ def _verify_specification_probabilistic(
     # verification layer contributes (eps_2, delta_2=1-beta) when its
     # certify method produces a finite-sample eps_2.
     eps_1 = prob_set.epsilon
-    delta_2 = 1.0 - config.beta
+    delta_2 = max(0.0, 1.0 - tests * config.beta)
     if eps_2 is None:
         epsilon_total = None
     else:
@@ -583,48 +669,10 @@ def _verify_specification_probabilistic(
     )
 
 
-def _parse_property_groups(property: Union[dict, List, HalfSpace]) -> List[List[HalfSpace]]:
-    """
-    Normalize property input into a list of groups (AND of OR).
-
-    Each group is a list of HalfSpace objects (OR within group).
-    Multiple groups are ANDed together.
-    """
-    # List of dicts: each dict is a property group (AND across groups)
-    if isinstance(property, list) and len(property) > 0 and isinstance(property[0], dict):
-        groups = []
-        for p in property:
-            hg = p['Hg']
-            if isinstance(hg, HalfSpace):
-                groups.append([hg])
-            elif isinstance(hg, list):
-                groups.append(hg)
-            else:
-                raise TypeError(f"Property group 'Hg' must be HalfSpace or list, got {type(hg)}")
-        return groups
-    elif isinstance(property, dict):
-        hg = property['Hg']
-        if isinstance(hg, HalfSpace):
-            return [[hg]]
-        elif isinstance(hg, list):
-            return [hg]
-        else:
-            raise TypeError(f"Property 'Hg' must be HalfSpace or list, got {type(hg)}")
-
-    # Single HalfSpace → one group with one halfspace
-    if isinstance(property, HalfSpace):
-        return [[property]]
-    # List of HalfSpaces → one group with OR logic
-    elif isinstance(property, list):
-        return [property]
-    else:
-        raise TypeError(f"Property must be HalfSpace, list of HalfSpace, or dict with 'Hg' field, got {type(property)}")
-
-
 def spec_summary(spec: SpecLike) -> str:
     """One-line human-readable description of a VNN-LIB spec.
 
-    Accepts the same shapes :func:`_parse_property_groups` does:
+    Accepts the shapes of :mod:`n2v.specs.types`:
       - Single ``HalfSpace`` (may have multiple rows = AND-of-halfspaces).
       - ``list[HalfSpace]`` (= OR-of-ANDs).
       - ``dict`` with an ``'Hg'`` field (single group from ``load_vnnlib``).
@@ -665,7 +713,7 @@ def distribute_and_of_or_of_and(
     """Distribute AND-of-OR-of-AND-of-rows into a single OR-of-AND-of-rows.
 
     Input is the canonical n2v ``List[List[HalfSpace]]`` shape returned
-    by :func:`_parse_property_groups`:
+    by :func:`n2v.specs.types.unsafe_groups`:
 
     * Outer list: ``AND`` across groups (a point is unsafe iff every
       group contains it).
@@ -689,7 +737,7 @@ def distribute_and_of_or_of_and(
     malbeware 25×1) this is bounded and tractable.
 
     Args:
-        groups: AND-of-OR shape from :func:`_parse_property_groups`.
+        groups: AND-of-OR shape from :func:`n2v.specs.types.unsafe_groups`.
 
     Returns:
         Single-group ``List[List[HalfSpace]]`` (outer length 1) in
@@ -697,13 +745,13 @@ def distribute_and_of_or_of_and(
         already a single-group OR (the common single-spec case), it is
         returned unchanged for parity. If any group is empty, returns
         ``[[]]`` representing a vacuously-empty unsafe region.
+
+    Raises:
+        ValueError: there is no group, or the groups give more than
+            20,000 polytopes.
     """
     if len(groups) == 0:
-        # Empty AND of nothing is trivially True everywhere → unsafe
-        # region is the whole output space. We return a single-group
-        # empty disjunction; caller should treat that as "trivially
-        # unsafe" or raise.
-        return [[]]
+        raise ValueError("No group to distribute: the property names no unsafe set")
     if any(len(g) == 0 for g in groups):
         # Empty OR within some group → that group is never satisfied
         # → AND with it is always False → unsafe region empty. Return
@@ -714,7 +762,13 @@ def distribute_and_of_or_of_and(
         # Already a single OR-of-AND group; no distribution to do.
         return [list(groups[0])]
 
-    import itertools
+    polytopes = 1
+    for group in groups:
+        polytopes *= len(group)
+    if polytopes > _UNION_LIMIT:
+        raise ValueError(
+            f"The groups of the property give {polytopes} polytopes, more "
+            f"than the limit of {_UNION_LIMIT}")
 
     compound_disjuncts: List[HalfSpace] = []
     for combo in itertools.product(*groups):
@@ -724,12 +778,10 @@ def distribute_and_of_or_of_and(
         # row-concatenation. Sound-by-construction: a point satisfies
         # the AND iff it satisfies every row, iff it satisfies every
         # member HalfSpace.
-        Gs = [np.asarray(hs.G, dtype=np.float64) for hs in combo]
-        gs = [np.asarray(hs.g, dtype=np.float64).reshape(-1, 1)
-              for hs in combo]
-        G_combined = np.concatenate(Gs, axis=0)
-        g_combined = np.concatenate(gs, axis=0)
-        compound_disjuncts.append(HalfSpace(G_combined, g_combined))
+        compound_disjuncts.append(HalfSpace(
+            np.concatenate([hs.G for hs in combo], axis=0),
+            np.concatenate([hs.g for hs in combo], axis=0),
+            strict=np.concatenate([hs.strict for hs in combo])))
 
     return [compound_disjuncts]
 
@@ -753,7 +805,18 @@ def _group_disjoint_from_reach_set(group: List[HalfSpace], reach_set: list) -> b
 
 def _is_disjoint(S: Union[Star, Box], halfspace: HalfSpace) -> bool:
     """Check if set S is disjoint from halfspace. Dispatches by set type."""
-    if isinstance(S, Box):
+    if hasattr(S, 'flatten_to_star'):
+        # ImageStar: its ``to_star()`` rows are HWC-ordered while specs index
+        # outputs in CHW, so a spec column lands on the wrong pixel/channel
+        # (measured: false UNSAT on multi-channel spatial outputs).
+        # ``flatten_to_star()`` produces the CHW ordering the spec expects.
+        return _verify_specification_star(S.flatten_to_star(), halfspace)
+    if isinstance(S, ImageZono):
+        # ImageZono rows are HWC-ordered as well, while specs index outputs
+        # in CHW. Reorder to CHW exactly as the Flatten layer does.
+        return _verify_specification_star(S.flatten_to_zono().to_star(),
+                                          halfspace)
+    if isinstance(S, (Box, ProbabilisticBox)):
         return _verify_specification_box(S, halfspace)
     elif isinstance(S, Star):
         return _verify_specification_star(S, halfspace)
@@ -771,7 +834,8 @@ def _verify_specification_box(box: Box, halfspace: HalfSpace) -> bool:
     there is no x in [lb, ub] satisfying all rows of Gx <= g.
 
     For each row i: min_{x in box} G_i·x = Σ_j min(G_ij*lb_j, G_ij*ub_j).
-    If min > g_i for any row → that constraint is infeasible → disjoint.
+    If min > g_i for any row, by more than the rounding error of computing
+    min → that constraint is infeasible → disjoint.
 
     If all rows are individually feasible, we solve a box-bounded LP to check
     simultaneous feasibility (needed for multi-row halfspaces).
@@ -783,16 +847,54 @@ def _verify_specification_box(box: Box, halfspace: HalfSpace) -> bool:
     g = halfspace.g.astype(np.float64).flatten()
     lb = box.lb.flatten()
     ub = box.ub.flatten()
+    if halfspace.dim != lb.size:
+        raise ValueError(
+            f"The property is over {halfspace.dim} outputs, the reach set "
+            f"has {lb.size}")
 
     n_rows = G.shape[0]
 
     # Fast check: for each row, compute min(G_i · x) over the box.
-    # min(G_i · x) = Σ_j min(G_ij * lb_j, G_ij * ub_j)
-    for i in range(n_rows):
-        row = G[i]
-        min_val = np.sum(np.minimum(row * lb, row * ub))
-        if min_val > g[i]:
-            return True  # constraint i infeasible → disjoint
+    # min(G_i · x) = Σ_j min(G_ij * lb_j, G_ij * ub_j) = G_i · x_min, where
+    # x_min is the minimizing corner. Rows are processed in blocks, so the
+    # (rows, n) temporaries stay bounded.
+    step = max(1, _BOX_CHECK_BLOCK_ELEMS // max(lb.size, 1))
+    # Overflow and inf - inf only reach min_val / slack as inf or NaN, which
+    # fail the comparison below (not disjoint).
+    with np.errstate(invalid='ignore', over='ignore'):
+        for start in range(0, n_rows, step):
+            Gb = G[start:start + step]
+            # Rounding is monotone, so this is the rounded product at x_min.
+            terms = Gb * lb
+            np.minimum(terms, Gb * ub, out=terms)
+            min_val = terms.sum(axis=1)
+            if np.isnan(min_val).any():
+                # A zero coefficient contributes exactly 0, also on an
+                # unbounded coordinate (where the product is 0 * inf = NaN).
+                terms[Gb == 0.0] = 0.0
+                min_val = terms.sum(axis=1)
+            # SOUNDNESS: min_val is a round-to-nearest sum of rounded products
+            # and can land a few ulps ABOVE the exact minimum, so a box whose
+            # corner touches the halfspace would be declared disjoint -- a
+            # false UNSAT (measured: 2117 of 20000 random touching boxes). A
+            # row certifies disjointness only when its margin clears a
+            # rigorous bound on the rounding of G_i · x_min. It is
+            # ns_certificate.outward_interval_slack's bound, built from that
+            # module's constants so the two stay in sync, but charged at the
+            # minimizing corner: for k nonzero terms, _SAFETY * (gamma_{k+1}
+            # * Σ|terms| + k * _ETA), where _SAFETY also covers taking |terms|
+            # after rounding and the rounding of the slack itself. Charging
+            # the corner rather than the whole box keeps the slack finite on
+            # a half-unbounded box whose minimizing corner is finite. (Calling
+            # outward_interval_slack itself, with each row split by sign
+            # against lb and ub, gives the same slack at 3-5x the cost of
+            # this whole check.)
+            k = (Gb != 0.0).sum(axis=1)
+            slack = _SAFETY * (_gamma_rows(k)
+                               * np.abs(terms, out=terms).sum(axis=1)
+                               + k * _ETA)
+            if (min_val - slack > g[start:start + step]).any():
+                return True  # some constraint infeasible → disjoint
 
     # If only one row and it's feasible, intersection exists
     if n_rows == 1:
@@ -807,29 +909,37 @@ def _verify_specification_box(box: Box, halfspace: HalfSpace) -> bool:
 
     result = linprog(c, A_ub=G, b_ub=g, bounds=bounds, method='highs')
 
-    # If infeasible → disjoint
-    return not result.success
-
-
-def _interval_disjoint(star: Star, G: np.ndarray, g: np.ndarray) -> bool:
-    """
-    Check from the predicate bounds alone that some row of ``G x <= g`` cannot hold.
-
-    Cheap, and enough for most specifications with a margin. The LP decides the rest.
-    """
-    if star.predicate_lb is None or star.predicate_ub is None or star.nVar == 0:
-        return False
-    used = np.flatnonzero(G.any(axis=0))
-    GV = G[:, used] @ star.V[used]
-    low = (GV[:, 0] + np.maximum(GV[:, 1:], 0) @ star.predicate_lb.reshape(-1)
-           + np.minimum(GV[:, 1:], 0) @ star.predicate_ub.reshape(-1))
-    slack = 1e-7 * (1 + np.abs(GV[:, 0]) + np.abs(g.reshape(-1)))
-    return bool(np.any(low > g.reshape(-1) + slack))
+    # SOUNDNESS: "disjoint" is verdict-bearing (it prunes the branch as safe),
+    # so only a certified INFEASIBLE result may return True. ``not
+    # result.success`` also covers iteration limits, numerical failure and
+    # unboundedness, each of which would prune a branch the solver never
+    # decided -- a false UNSAT. scipy status codes: 0 optimal, 2 infeasible.
+    if result.status == 0:
+        return False  # feasible intersection
+    if result.status == 2:
+        # SOUNDNESS: scipy's presolve also mislabels tiny-scale feasible
+        # systems; only an infeasibility with a machine-checked certificate
+        # is disjointness. A box with an infinite bound has none.
+        return confirm_infeasible(G, g, lb, ub, proof_only=True)
+    raise LPFailure(
+        f"specification-box feasibility LP did not decide: scipy status "
+        f"{result.status} ({result.message!r}); not evidence of disjointness"
+    )
 
 
 def _verify_specification_star(star: Star, halfspace: HalfSpace) -> bool:
     """
     Check if a Star is disjoint from a halfspace using LP-based intersection.
+
+    The rows of the property are written over the predicate variables and
+    rounded outward by a term that grows with the variables' magnitude, so
+    the star needs a finite predicate box. A star without one gets it from
+    its own rows by proven LPs. Where the rows bound no box, nothing is
+    proved and the answer is False.
+
+    An output of the real-valued network lies within the star's rounding
+    radius of a point of the star. The unsafe set is therefore widened by
+    `|G| rounding_radius` before the star is tested against it.
 
     Returns:
         True if disjoint (empty intersection), False if intersection may exist.
@@ -837,11 +947,33 @@ def _verify_specification_star(star: Star, halfspace: HalfSpace) -> bool:
     G = halfspace.G.astype(np.float64)
     g = halfspace.g.astype(np.float64)
 
-    if _interval_disjoint(star, G, g):
+    plb, pub = star.predicate_lb, star.predicate_ub
+    if (plb is None or pub is None
+            or not (np.all(np.isfinite(plb)) and np.all(np.isfinite(pub)))):
+        try:
+            star, empty = star.with_finite_predicate_box()
+        except ValueError:
+            return False
+        if empty:
+            return True
+        plb, pub = star.predicate_lb, star.predicate_ub
+
+    # Interval pre-check, no LP: a row whose pulled-back halfspace misses the
+    # predicate box already rules the unsafe region (all rows at once) out.
+    # ``outward_spec_rows`` moves the right-hand side out by the rounding of
+    # the pull-back and ``outward_interval_bounds`` gives a rigorous lower
+    # bound over the box, so ``lo > rhs`` proves the row infeasible. This
+    # also decides stars whose LP emptiness check a solver leaves at
+    # 'optimal' on the slackened system although the interval bound clears
+    # the threshold.
+    widened = g
+    if np.any(star.rounding_radius):
+        widened = _add_dir(g, abs_times(G, star.rounding_radius).reshape(-1, 1), 1.0)
+    H_alpha, rhs = outward_spec_rows(G, widened, star.V, plb, pub)
+    lo, _ = outward_interval_bounds(np.zeros(H_alpha.shape[0]), H_alpha,
+                                    np.ravel(plb), np.ravel(pub))
+    if np.any(lo > rhs):
         return True
 
-    S = star.intersect_half_space(G, g)
-
-    if S is None or (isinstance(S, list) and len(S) == 0) or (isinstance(S, Star) and S.is_empty_set()):
-        return True  # empty intersection → disjoint
-    return False
+    # intersect_half_space widens the rows by the rounding radius itself.
+    return star.intersect_half_space(G, g).is_empty()

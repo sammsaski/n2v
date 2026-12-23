@@ -9,6 +9,7 @@ from n2v.nn.layer_ops import (
     linear_reach, relu_reach, conv2d_reach,
     maxpool2d_reach, avgpool2d_reach, flatten_reach
 )
+from n2v.reachability.rule import NodeInputs, RuleOptions
 
 class TestLayerCombinations:
     """Test combinations of layers."""
@@ -19,7 +20,7 @@ class TestLayerCombinations:
     #     conv.eval()
 
     #     # Conv2D
-    #     after_conv = conv2d_reach.conv2d_star(conv, [simple_image_star])
+    #     after_conv = conv2d_reach.conv2d_star_exact(conv, [simple_image_star])
     #     assert len(after_conv) == 1
 
     #     # ReLU (may split)
@@ -35,13 +36,13 @@ class TestLayerCombinations:
         conv.eval()
 
         # Conv2D
-        after_conv = conv2d_reach.conv2d_star(conv, [simple_image_star])
+        after_conv = conv2d_reach.conv2d_star_exact(conv, [simple_image_star], NodeInputs(), RuleOptions())
 
         # AvgPool
-        after_pool = avgpool2d_reach.avgpool2d_star(avgpool, after_conv)
+        after_pool = avgpool2d_reach.avgpool2d_star_exact(avgpool, after_conv, NodeInputs(), RuleOptions())
         assert len(after_pool) == len(after_conv)  # No splitting!
 
         # Flatten
-        after_flatten = flatten_reach.flatten_star(flatten, after_pool)
+        after_flatten = flatten_reach.flatten_star_exact(flatten, after_pool, NodeInputs(), RuleOptions())
         assert isinstance(after_flatten[0], Star)
 
