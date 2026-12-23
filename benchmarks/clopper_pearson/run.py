@@ -26,6 +26,7 @@ from n2v.sets import Box, HalfSpace
 
 
 def numpy_fn(net):
+    """The network as a function on NumPy batches."""
     def fn(x):
         with torch.no_grad():
             return net(torch.as_tensor(x, dtype=torch.float32)).numpy()
@@ -33,6 +34,7 @@ def numpy_fn(net):
 
 
 def design():
+    """What a number of draws can certify, before any model is run."""
     print("1. Sample design at beta = 1e-6\n")
     print(f"{'N':>7} {'floor (k = 0)':>14} {'k allowed, tau = 5%':>20} {'k allowed, tau = 1%':>20}")
     for n in (300, 1000, 5000, 20000):
@@ -43,6 +45,7 @@ def design():
 
 
 def validity(n_nets=40, repeats=25, beta=0.05):
+    """Compare certificates with the true violation rate, estimated from 400,000 outputs per network."""
     print(f"2. Validity: {n_nets} random networks, {repeats} certificates each, beta = {beta}\n")
     box, misses, slack = Box(-np.ones(4), np.ones(4)), 0, []
     rng = np.random.default_rng(0)
@@ -58,6 +61,7 @@ def validity(n_nets=40, repeats=25, beta=0.05):
             misses += c.violation_bound < truth
             slack.append(c.violation_bound - truth)
     total = n_nets * repeats
+    # Each bound may fail with probability beta. Three standard deviations allow for chance.
     limit = total * beta + 3 * np.sqrt(total * beta * (1 - beta))
     print(f"bounds below the true rate: {misses} of {total} (expected at most {total * beta:.0f}); "
           f"mean slack {np.mean(slack):.3%}\n")
@@ -65,6 +69,9 @@ def validity(n_nets=40, repeats=25, beta=0.05):
 
 
 def reach_sets():
+    """Coverage, width and time next to conformal prediction, and the coverage measured on fresh
+    outputs.
+    """
     print("3. Reach sets of a 10-100-100-5 ReLU network, 8,000 certification draws\n")
     torch.manual_seed(0)
     net = nn.Sequential(nn.Linear(10, 100), nn.ReLU(), nn.Linear(100, 100), nn.ReLU(),
@@ -113,6 +120,7 @@ def train_digits_cnn():
 
 
 def black_box():
+    """Certify a trained classifier under noise, as a function that can only be called."""
     print("4. Digit CNN under Gaussian input noise, one test image, N = 1000\n")
     net, x_test, _ = train_digits_cnn()
     fn, x0 = numpy_fn(net), x_test[8]

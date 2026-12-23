@@ -375,6 +375,7 @@ def _unsafe_indicator(spec) -> Callable[[np.ndarray], np.ndarray]:
 
 
 def _as_flags(violates, y):
+    """One violation flag per draw, from what the specification returned for the outputs ``y``."""
     g = np.asarray(violates(y))
     if g.shape != (y.shape[0],):
         raise ValueError(f"the specification must return one value per draw, "
@@ -386,6 +387,12 @@ def _as_flags(violates, y):
 
 
 def _count(model_fn, violates, x, config):
+    """Violation flags of the draws ``x``.
+
+    The bounds need draws whose outcomes are independent. A model that mixes the entries of a batch,
+    such as one with batch normalization in training mode, breaks this. The first draws are
+    therefore evaluated again one by one, and a different flag is an error.
+    """
     g = _as_flags(violates, _batched_inference(model_fn, x, config.batch_size))
     if config.check_oracle:
         head = x[:_ORACLE_CHECK_DRAWS]
@@ -396,6 +403,9 @@ def _count(model_fn, violates, x, config):
 
 
 def _verify(model, inputs, spec, config, bound) -> ViolationCertificate:
+    """Draw, count and apply ``bound(k, n, beta)``. Shared by the Clopper-Pearson and the scenario
+    method.
+    """
     sampler = _uniform(inputs, model, config.dtype) if isinstance(inputs, Box) else inputs
     x = np.asarray(sampler(config.n_samples, _stream(config.seed, _VERIFY_STREAM)))
     if isinstance(model, nn.Module):
@@ -479,10 +489,13 @@ def clopper_pearson_reach(
         lb, ub = config.candidate.lb.reshape(-1), config.candidate.ub.reshape(-1)
     else:
         x = sampler(config.training_samples, _stream(config.seed, _TRAINING_STREAM))
+        # The training draws only shape the box. They play no part in the guarantee.
         y = _batched_inference(model_fn, x, config.batch_size)
         lb, ub = y.min(axis=0).astype(np.float64), y.max(axis=0).astype(np.float64)
         pad = config.margin * (ub - lb)
         lb, ub = lb - pad, ub + pad
+    # These draws have a random stream of their own. The bound holds only for a box that was fixed
+    # before they were drawn.
     outside = _count(model_fn, lambda y: ~np.all((y >= lb) & (y <= ub), axis=1),
                      sampler(n, _stream(config.seed, _CERTIFICATION_STREAM)), config)
     k = int(outside.sum())
