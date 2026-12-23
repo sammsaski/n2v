@@ -32,6 +32,7 @@ import torch
 import torch.nn as nn
 
 from n2v.probabilistic.flow.calibrate import calibrate
+from n2v.probabilistic.flow.forward import forward_in_equal_batches
 from n2v.probabilistic.flow.sampling import sample_box
 from n2v.probabilistic.flow.scores import FlowScore
 from n2v.probabilistic.flow.sets import AffineTransform, ProbabilisticSet
@@ -155,36 +156,6 @@ class FlowReachConfig:
             )
 
 
-def _forward_for_pipeline(
-    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
-    x: torch.Tensor,
-) -> torch.Tensor:
-    """Forward ``x`` through ``model`` and return a torch tensor.
-
-    For ``nn.Module``: device-aware (matches the model's device) so GPU
-    acceleration on the forward pass is preserved.
-
-    For arbitrary callables: numpy round-trip (``x`` is converted to
-    numpy, the callable's output is converted back to a float32 tensor
-    on CPU). No device acceleration; users that want GPU should provide
-    an ``nn.Module``.
-    """
-    if isinstance(model, nn.Module):
-        with torch.no_grad():
-            try:
-                target_device = next(model.parameters()).device
-            except StopIteration:
-                try:
-                    target_device = next(model.buffers()).device
-                except StopIteration:
-                    target_device = torch.device('cpu')
-            return model(x.to(target_device))
-    # Arbitrary callable: numpy round-trip.
-    x_np = x.detach().cpu().numpy()
-    y_np = model(x_np)
-    return torch.as_tensor(y_np, dtype=torch.float32)
-
-
 def flow_reach(
     model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
     input_box: Box,
@@ -226,6 +197,15 @@ def flow_reach(
         - ``affine_transform``: per-dim whitening
           (``y_white = (y_raw - y_mean) / y_std``).
         - ``m``, ``ell``, ``epsilon``, ``dim``: calibration parameters.
+
+    Raises:
+        ValueError: The input box is a single point in float32.
+
+    Note:
+        The model gets the samples in batches of a fixed size, see
+        :mod:`n2v.probabilistic.flow.forward`. On a very small box, compute the
+        outputs you test against the set in batches of that size too, or use
+        :meth:`ProbabilisticSet.estimate_coverage`, which does so.
 
     Reproducibility:
         Identical seeds + identical config produce bit-identical reach
@@ -271,6 +251,12 @@ def flow_reach(
         )
     if config is None:
         config = FlowReachConfig(**kwargs)
+    if np.array_equal(np.float32(input_box.lb), np.float32(input_box.ub)):
+        raise ValueError(
+            "the input box is a single point in float32, so all samples have the same "
+            "output and there is nothing to calibrate. Evaluate the model at that "
+            "point instead"
+        )
 
     flow_seed = (config.flow_seed
                  if config.flow_seed is not None else config.seed)
@@ -290,9 +276,9 @@ def flow_reach(
     x_te = sample_box(lb_t, ub_t, n_samples=2_000,
                       seed=cal_seed + 2_000_000)
 
-    y_tr = _forward_for_pipeline(model, x_tr)
-    y_ca = _forward_for_pipeline(model, x_ca)
-    y_te = _forward_for_pipeline(model, x_te)
+    y_tr = forward_in_equal_batches(model, x_tr)
+    y_ca = forward_in_equal_batches(model, x_ca)
+    y_te = forward_in_equal_batches(model, x_te)
 
     # Per-dim whitening from training outputs (matches legacy).
     y_mean = y_tr.mean(dim=0)

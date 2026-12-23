@@ -342,7 +342,7 @@ class ProbabilisticSet:
             Fraction (in ``[0, 1]``) of test samples whose output lies
             in the probabilistic set.
         """
-        import torch.nn as nn
+        from n2v.probabilistic.flow.forward import forward_in_equal_batches
         from n2v.probabilistic.flow.sampling import sample_box
 
         # Sample uniformly from input_box. ``Box`` stores lb/ub as
@@ -355,20 +355,9 @@ class ProbabilisticSet:
                           seed=0 if seed is None else seed)
 
         # Forward through model (device-aware for nn.Module, numpy
-        # round-trip for arbitrary callable).
-        if isinstance(model, nn.Module):
-            with torch.no_grad():
-                try:
-                    target_device = next(model.parameters()).device
-                except StopIteration:
-                    try:
-                        target_device = next(model.buffers()).device
-                    except StopIteration:
-                        target_device = torch.device('cpu')
-                y_te = model(x_te.to(target_device))
-        else:
-            y_np = model(x_te.detach().cpu().numpy())
-            y_te = torch.as_tensor(y_np, dtype=torch.float32)
+        # round-trip for arbitrary callable), in batches of the size that
+        # the calibration outputs were computed in.
+        y_te = forward_in_equal_batches(model, x_te)
 
         # Bring into the set's coordinate frame.
         if self.affine_transform is not None:
