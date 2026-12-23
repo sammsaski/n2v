@@ -111,7 +111,8 @@ class TestRoundingIsNotHidden:
             return np.asarray(x)[:, :2]
 
         if method == 'conformal':
-            conformal_reach(model, box, m=20_000, training_samples=100, seed=0, batch_size=20_000)
+            conformal_reach(model, box, m=20_000, training_samples=100, surrogate='naive', seed=0,
+                            batch_size=20_000)
         else:
             flow_reach(model, box, FlowReachConfig(
                 epsilon=0.1, n_train=64, m=20_000, flow_epochs=1, flow_config='base', flow_coupling='none',
