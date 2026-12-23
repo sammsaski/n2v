@@ -79,9 +79,9 @@ The safe set is `{x : h(x) >= 0}`.
 - **Controller in the loop, or best input.** With `controller=` (a network or a NumPy function) the closed loop is verified. Without it, the derivative condition asks whether *some* admissible input works at every state.
 - **Barrier certificates.** `alpha=None` requires `dh/dt >= 0` near `{h = 0}` only.
 - **Other sign convention.** `safe_when='nonpositive'` for barriers that are negative on the safe set.
-- **Class-K functions.** `alpha=2.0`, or a function such as `lambda h: h ** 3`.
+- **Class-K functions.** `alpha=2.0`, or a function such as `lambda h: h ** 3`. A function that is positive at 0 is refused, because the barrier could then decrease at the edge of the safe set.
 - **Autonomous systems.** Leave out `g`.
-- **Regions.** A `Box`, a `HalfSpace`, a function `r` with `r(x) <= 0` inside, or a list of these (their union).
+- **Regions.** A `Box`, a `HalfSpace`, a function `r` with `r(x) <= 0` inside, or a list of these (their union). A region outside the domain is refused, because checking it would prove nothing.
 
 ## Writing the dynamics
 
@@ -89,7 +89,7 @@ The safe set is `{x : h(x) >= 0}`.
 
 States come in batches: the first axis is the state and the second one the batch. Reduce over the coordinates with `np.sum(..., axis=0)`, and return `g` as rows, as in `[[0.0], [1.0]]` for a single input. Functions that mix the states of a batch are rejected.
 
-Barriers and controllers can use `Linear`, `ReLU`, `LeakyReLU`, `Tanh`, `Sigmoid`, `SiLU`, `Softplus` and `KANLinear` layers in an `nn.Sequential`.
+Barriers and controllers can use `Linear`, `ReLU`, `LeakyReLU`, `Tanh`, `Sigmoid`, `SiLU`, `Softplus` and `KANLinear` layers in an `nn.Sequential`. `Softplus` needs its default `beta` and `threshold`.
 
 ## Choosing the bounds
 

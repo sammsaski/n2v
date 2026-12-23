@@ -10,10 +10,12 @@ import mpmath
 import numpy as np
 import pytest
 import torch
+import torch.nn as nn
 
 from n2v import NeuralNetwork
-from n2v.nn import kan_crown
+from n2v.nn import KAN, KANLinear, kan_crown, verify_kan
 from n2v.nn.kan_bounds import EdgeFunctions
+from n2v.nn.kan_crown import crown_bounds
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.reachability.rule import RuleOptions
 from n2v.sets import Box, HalfSpace, Star, Zono
@@ -235,3 +237,124 @@ def test_no_rounding_error_leaves_the_set(seed):
                 for y in exact:
                     assert all(float(a) <= v <= float(b) for a, v, b in zip(low, y, high)), \
                         (type(s).__name__, method, options, width)
+
+
+# ---- the linear bounds against exact fractions ----------------------------------------------------------------------
+
+def _exact_layer(layer, x):
+    """The outputs of a KANLinear without base branch or of a Linear at `x`, in fractions."""
+    if isinstance(layer, nn.Linear):
+        W, b = layer.weight.tolist(), layer.bias.tolist()
+        return [sum((Fraction(w) * v for w, v in zip(row, x)), Fraction(c)) for row, c in zip(W, b)]
+    y = [Fraction(0)] * layer.out_features
+    for p, v in enumerate(x):
+        t = [Fraction(u) for u in layer.grid[p].tolist()]
+        basis = [Fraction(int(a <= v < b)) for a, b in zip(t, t[1:])]
+        for k in range(1, layer.spline_order + 1):
+            basis = [(v - t[i]) / (t[i + k] - t[i]) * basis[i]
+                     + (t[i + k + 1] - v) / (t[i + k + 1] - t[i + 1]) * basis[i + 1] for i in range(len(basis) - 1)]
+        for q in range(layer.out_features):
+            y[q] += sum(Fraction(w) * b for w, b in zip(layer.spline_weight[q, p].tolist(), basis))
+    return y
+
+
+def _exact(net, x):
+    x = [Fraction(float(v)) for v in x]
+    for layer in net:
+        x = _exact_layer(layer, x)
+    return x
+
+
+def _spline_net(order, scale, seed):
+    torch.manual_seed(seed)
+    net = nn.Sequential(nn.Linear(2, 3), KANLinear(3, 3, spline_order=order, use_base=False),
+                        KANLinear(3, 2, spline_order=order, use_base=False), nn.Linear(2, 2)).double().eval()
+    with torch.no_grad():
+        for layer in net:
+            if isinstance(layer, KANLinear):
+                layer.spline_weight.copy_(scale * torch.randn_like(layer.spline_weight))
+        net[2].grid.mul_(3 * scale)
+    return net
+
+
+@pytest.mark.parametrize("method", ["ibp", "crown", "alpha-crown"])
+@pytest.mark.parametrize("scale", [1.0, 300.0, 1e5])
+@pytest.mark.parametrize("order", [1, 2, 3])
+def test_linear_bounds_hold_in_exact_arithmetic(order, scale, method):
+    """At a single point a bound has no slack but its allowance for rounding."""
+    rng = np.random.default_rng(order)
+    for seed in range(6):
+        net = _spline_net(order, scale, seed)
+        for width in (0.0, 0.0, 1e-12, 1e-3):
+            lo = rng.uniform(-0.8, 0.7, 2)
+            hi = lo + width
+            low, high = crown_bounds(net, lo, hi, method=method, iters=3)
+            for x in (lo, hi, np.clip(rng.uniform(lo, hi), lo, hi)):
+                y = _exact(net, x)
+                assert all(Fraction(a) <= v <= Fraction(b) for a, v, b in zip(low.tolist(), y, high.tolist()))
+            if width == 0.0:
+                size = max(1.0, float(max(abs(v) for v in y)), scale)
+                assert np.all(high - low <= 1e-7 * size)               # the allowance stays small
+
+
+@pytest.mark.parametrize("scale", [1.0, 300.0, 1e5])
+def test_bounds_of_a_split_domain_hold_in_exact_arithmetic(scale):
+    """The multipliers of hidden splits enter the bound, so they enter its allowance too."""
+    rng = np.random.default_rng(11)
+    for seed in range(8):
+        net = _spline_net(1 + seed % 3, scale, seed)
+        x = rng.uniform(-0.8, 0.7, 2)
+        splits = {}
+        for i in (1, 2):
+            z = net[:i](torch.as_tensor(x)[None]).detach().numpy()[0]
+            splits[i] = (np.where(rng.random(3) < 0.5, z - 1e-9 * scale, -np.inf),
+                         np.where(rng.random(3) < 0.5, z + 1e-9 * scale, np.inf))
+        C, d = rng.normal(size=(3, 2)), rng.normal(size=3)
+        for width in (0.0, 1e-3, 0.3):
+            r = kan_crown.KANBounder(net).lower_bounds(x - width, x + width, C, d, "alpha-crown", 5, splits)
+            assert not r.infeasible
+            y = _exact(net, x)
+            for row, c, low in zip(C.tolist(), d.tolist(), r.lb.tolist()):
+                assert Fraction(low) <= sum(Fraction(w) * v for w, v in zip(row, y)) + Fraction(c)
+
+
+@pytest.mark.parametrize("method", ["auto", "ibp", "crown", "alpha-crown", "beta-crown"])
+def test_no_proof_from_rounding(method):
+    """The weights add up to less than 1.7, and to more in float64."""
+    net = KAN([3, 1], spline_order=1, use_base=False, grid_size=2).double()
+    weights = [0.5, 0.6, 0.6]
+    with torch.no_grad():
+        net[0].spline_weight.zero_()
+        net[0].spline_weight[0, :, 1] = torch.tensor(weights, dtype=torch.float64)
+    assert sum(map(Fraction, weights)) <= Fraction(1.7)
+    for attack in (True, False):
+        answer = verify_kan(net, np.zeros(3), np.zeros(3), HalfSpace(np.array([[1.0]]), np.array([1.7])),
+                            method=method, attack=attack, timeout_s=5)
+        assert answer.verdict != "VERIFIED"
+
+
+@pytest.mark.parametrize("method", ["ibp", "crown", "alpha-crown", "beta-crown"])
+def test_no_proof_where_the_unsafe_set_touches_the_minimum(method):
+    """The minimum of a piecewise linear layer is at knots and ends of the box, so it is known exactly."""
+    rng = np.random.default_rng(5)
+    for scale in (1.0, 300.0, 1e5):
+        for _ in range(15):
+            net = KAN([3, 1], spline_order=1, use_base=False, grid_size=4).double()
+            with torch.no_grad():
+                net[0].spline_weight.copy_(scale * torch.as_tensor(rng.normal(size=net[0].spline_weight.shape)))
+            lo = rng.uniform(-1, 0.5, 3)
+            hi = lo + rng.uniform(0, 0.5, 3)
+            least = Fraction(0)
+            for p in range(3):
+                points = [lo[p], hi[p], *(t for t in net[0].grid[p].tolist() if lo[p] < t < hi[p])]
+                line = KANLinear(1, 1, spline_order=1, use_base=False, grid_size=4).double()
+                with torch.no_grad():
+                    line.grid.copy_(net[0].grid[p:p + 1])
+                    line.spline_weight.copy_(net[0].spline_weight[:, p:p + 1])
+                least += min(_exact_layer(line, [Fraction(float(t))])[0] for t in points)
+            limit = float(least)
+            if Fraction(limit) < least:
+                limit = float(np.nextafter(limit, np.inf))
+            answer = verify_kan(net, lo, hi, HalfSpace(np.array([[1.0]]), np.array([limit])), method=method,
+                                attack=False, timeout_s=0.5, **({"max_nodes": 50} if method == "beta-crown" else {}))
+            assert answer.verdict != "VERIFIED"

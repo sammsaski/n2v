@@ -18,6 +18,13 @@ Three bounds of increasing strength on ``C @ f(x) + d`` over a box, all sound:
 In all of them the last KAN layer is bounded through its *combined* edges
 ``sum_q C[k,q] phi_{q,p}``, which keeps the correlation between outputs.
 
+Rounding.  The arithmetic is float64 with rounding to nearest.  Along with every
+bound goes a limit of what it can be off, against the network of the stored weights
+in exact arithmetic, and that limit is subtracted.  A sum of ``n`` products
+``a_i b_i`` is off by less than ``_unit(n)`` times the sum of ``|a_i| |b_i|``.  If
+``L z + c`` is a bound and the rows ``L`` were rounded, then the error of ``L`` counts
+times the largest ``|z|`` of the layer's box.
+
 Networks are sequences of ``KANLinear`` and ``nn.Linear`` layers.
 """
 
@@ -31,7 +38,7 @@ import torch
 import torch.nn as nn
 
 from n2v.nn.kan import KANLinear, sequential_layers
-from n2v.nn.kan_bounds import EdgeFunctions
+from n2v.nn.kan_bounds import EdgeFunctions, EdgeRelaxation
 
 __all__ = ["KANBounder", "crown_bounds", "branch_and_bound", "BaBOutcome"]
 
@@ -42,10 +49,29 @@ _MAX_TABLE = 20_000_000
 INPUT_SPLIT_MAX_DIM = 6
 
 
+def _unit(n: int) -> float:
+    """More than the relative rounding error of a sum of ``n`` products and of
+    the few operations around it."""
+    return 4.0 * (n + 4) * float(np.finfo(np.float64).eps)
+
+
+def _largest(box) -> np.ndarray:
+    return np.maximum(np.abs(box[0]), np.abs(box[1]))
+
+
 @dataclass
 class _Linear:
     W: np.ndarray
     b: np.ndarray
+
+    def size(self, largest: np.ndarray) -> np.ndarray:
+        """``|W| |z| + |b|`` for ``|z| <= largest``."""
+        return np.abs(self.W) @ largest + np.abs(self.b)
+
+
+def _line_size(r: EdgeRelaxation, largest: np.ndarray) -> np.ndarray:
+    """The sizes of the terms of ``slope z + offset``, summed over the inputs."""
+    return np.abs(r.slope) @ largest + np.maximum(np.abs(r.off_lo), np.abs(r.off_hi)).sum(axis=1)
 
 
 @dataclass
@@ -108,22 +134,26 @@ class KANBounder:
         boxes, relax = [(lo, hi)], []
         for i, layer in enumerate(self.layers):
             lo, hi = boxes[i]
+            largest = _largest(boxes[i])
             if isinstance(layer, _Linear):
                 relax.append(None)
                 mid, rad = 0.5 * (lo + hi), 0.5 * (hi - lo)
                 c, r = layer.W @ mid + layer.b, np.abs(layer.W) @ rad
-                nlo, nhi = c - r, c + r
+                off = _unit(len(lo)) * layer.size(largest)
+                nlo, nhi = c - r - off, c + r + off
             else:
                 r = layer.relax(lo, hi)
                 relax.append(r)
-                nlo, nhi = r.lo.sum(axis=1), r.hi.sum(axis=1)
+                off = (layer.allowance(largest).sum(axis=1)
+                       + _unit(layer.n_in) * np.maximum(np.abs(r.lo), np.abs(r.hi)).sum(axis=1))
+                nlo, nhi = r.lo.sum(axis=1) - off, r.hi.sum(axis=1) + off
             if i == len(self.layers) - 1:
                 boxes.append((nlo, nhi))
                 break
             if use_crown and any(j < i for j in self.kan):
                 eye = np.eye(len(nlo))
-                clo = self._substitute(eye, i, boxes[0], relax)[0]
-                chi = -self._substitute(-eye, i, boxes[0], relax)[0]
+                clo = self._substitute(eye, i, boxes, relax)[0]
+                chi = -self._substitute(-eye, i, boxes, relax)[0]
                 nlo, nhi = np.maximum(nlo, clo), np.minimum(nhi, chi)
             if i + 1 in splits:
                 nlo = np.maximum(nlo, splits[i + 1][0])
@@ -135,12 +165,20 @@ class KANBounder:
             boxes.append((nlo, nhi))
         return boxes, relax
 
-    def _substitute(self, C, last, box, relax):
+    def _substitute(self, C, last, boxes, relax):
         """Lower bound of ``C @ z``, ``z`` the output of layer ``last``, using
         the parallel lines in ``relax``.  Returns ``(lb, x)``."""
         Lam, const = np.array(C, dtype=np.float64), np.zeros(len(C))
+        off = np.zeros(len(C))                   # what Lam z + const can be off
         for i in range(last, -1, -1):
-            layer = self.layers[i]
+            layer, largest = self.layers[i], _largest(boxes[i])
+            if isinstance(layer, _Linear):
+                size, own = layer.size(largest), 0.0
+            else:
+                size = _line_size(relax[i], largest)
+                own = layer.allowance(largest, relax[i].slope).sum(axis=1)
+            off += np.abs(Lam) @ (own + _unit(Lam.shape[1] + len(largest)) * size) \
+                + _unit(1) * np.abs(const)
             if isinstance(layer, _Linear):
                 const = const + Lam @ layer.b
                 Lam = Lam @ layer.W
@@ -149,22 +187,29 @@ class KANBounder:
                 const = const + (np.maximum(Lam, 0) @ r.off_lo.sum(axis=1)
                                  + np.minimum(Lam, 0) @ r.off_hi.sum(axis=1))
                 Lam = Lam @ r.slope
-        x = np.where(Lam >= 0, box[0], box[1])
-        return const + (Lam * x).sum(axis=1), x
+        x = np.where(Lam >= 0, *boxes[0])
+        off += _unit(x.shape[1]) * (np.abs(Lam) @ _largest(boxes[0]) + np.abs(const))
+        return const + (Lam * x).sum(axis=1) - off * (1.0 + 1e-9), x
 
-    def _fold_tail(self, C, d):
-        """Absorb the linear layers after the last KAN layer into ``(C, d)``."""
-        C, d = np.atleast_2d(np.asarray(C, np.float64)), np.asarray(d, np.float64)
-        for layer in reversed(self.layers[self.kan[-1] + 1:]):
+    def _fold_tail(self, C, d, boxes):
+        """Absorb the linear layers after the last KAN layer into ``(C, d)``, and
+        what ``C z + d`` can then be off."""
+        off = np.zeros(len(C))
+        for i in range(len(self.layers) - 1, self.kan[-1], -1):
+            layer = self.layers[i]
+            off += _unit(sum(layer.W.shape)) * (
+                np.abs(C) @ layer.size(_largest(boxes[i])) + np.abs(d))
             d = d + C @ layer.b
             C = C @ layer.W
-        return C, d
+        return C, d, off
 
     # ------------------------------------------------------------------ bounds
 
     def lower_bounds(self, lo, hi, C, d=None, method="crown", iters=40,
                      splits=None, warm=None) -> _Bounds:
         """Certified lower bounds of ``C @ f(x) + d`` over ``lo <= x <= hi``.
+
+        ``f`` is the network of the stored weights in exact arithmetic.
 
         Args:
             method: ``'ibp'``, ``'crown'`` or ``'alpha-crown'``. Each is at least
@@ -182,22 +227,27 @@ class KANBounder:
             return _Bounds(np.full(len(C), np.inf), np.tile(lo, (len(C), 1)),
                            infeasible=True)
         boxes, relax = done
-        Ct, dt = self._fold_tail(C, d)
+        Ct, dt, off = self._fold_tail(C, d, boxes)
         top = self.kan[-1]
+        largest, unit = _largest(boxes[top]), _unit(self.layers[top].n_in)
+        off = off + unit * np.abs(dt)
         g = self.layers[top].combine(Ct)
         r = g.relax(*boxes[top])
-        ibp = r.lo.sum(axis=1) + dt
+        ibp = r.lo.sum(axis=1) + dt - (1.0 + 1e-9) * (
+            off + g.allowance(largest).sum(axis=1) + unit * np.abs(r.lo).sum(axis=1))
         centre = np.tile(0.5 * (lo + hi), (len(C), 1))
         if method == "ibp":
             return _Bounds(ibp, centre, boxes)
         if top:
-            lb, x = self._substitute(r.slope, top - 1, boxes[0], relax)
+            lb, x = self._substitute(r.slope, top - 1, boxes, relax)
         else:
             x = np.where(r.slope >= 0, lo, hi)
             lb = (r.slope * x).sum(axis=1)
-        out = _Bounds(lb + r.off_lo.sum(axis=1) + dt, x, boxes)
+        lb = lb + r.off_lo.sum(axis=1) + dt - (1.0 + 1e-9) * (
+            off + g.allowance(largest, r.slope).sum(axis=1) + unit * _line_size(r, largest))
+        out = _Bounds(lb, x, boxes)
         if method == "alpha-crown":
-            tuned = self._tune(g, r, dt, boxes, relax, splits, warm, iters)
+            tuned = self._tune(g, r, dt, off, boxes, relax, splits, warm, iters)
             better = tuned.lb > out.lb
             out.lb = np.where(better, tuned.lb, out.lb)
             out.x = np.where(better[:, None], tuned.x, out.x)
@@ -207,8 +257,13 @@ class KANBounder:
         out.lb = np.maximum(out.lb, ibp)
         return out
 
-    def _tune(self, g, r, d, boxes, relax, splits, warm, iters) -> _Bounds:
-        """Gradient ascent on slopes and multipliers; every iterate is certified."""
+    def _tune(self, g, r, d, off, boxes, relax, splits, warm, iters) -> _Bounds:
+        """Gradient ascent on slopes and multipliers.  Any slopes and multipliers give
+        a bound, so the best ones are kept, and their rounding error is subtracted.
+
+        Args:
+            off: What ``C z + d`` can be off already.
+        """
         T = lambda v: torch.as_tensor(v, dtype=torch.float64)      # noqa: E731
         K, top = g.n_out, self.kan[-1]
         params, table = {}, {}
@@ -241,6 +296,9 @@ class KANBounder:
         for v in params.values():
             v.requires_grad_(True)
         lo0, hi0 = T(boxes[0][0]), T(boxes[0][1])
+        largest = [T(_largest(b)) for b in boxes]
+        allowed = {i: tuple(T(v) for v in (g if i == top else self.layers[i])
+                            .allowance_parts(_largest(boxes[i]))) for i in table}
 
         def multipliers(i, Lam, const):
             for side, sign, t in (("up", 1.0, 1), ("dn", -1.0, 0)):
@@ -252,18 +310,46 @@ class KANBounder:
                     const = const - sign * (b * T(np.where(use, limit, 0.0))).sum(-1)
             return Lam, const
 
+        def split_rounding(i, Lam, const):
+            """What the multipliers of layer ``i`` add to the error: one sum per row,
+            and the terms ``b t`` with ``|t|`` at most the size of the box."""
+            if (i, "up") not in params and (i, "dn") not in params:
+                return 0.0
+            limits = torch.maximum(*(T(np.where(np.isfinite(t), np.abs(t), 0.0)) for t in splits[i]))
+            size = sum(params[i, side].clamp(min=0) for side in ("up", "dn") if (i, side) in params)
+            terms = (Lam.abs() + size) * largest[i] + size * limits
+            return _unit(terms.shape[1]) * (terms.sum(-1) + const.abs())
+
+        def rounding(i, Lam, size, own, const):
+            """What one step through layer ``i`` adds to the error."""
+            n = Lam.shape[1] + len(largest[i])
+            return (Lam.abs() * (own + _unit(n) * size)).sum(-1) + _unit(1) * const.abs()
+
+        def at(i, a, dn, up):
+            """``(size, own)`` of the lines with slopes ``a``, ``(K, Q)`` each."""
+            fixed, per_slope = allowed[i]
+            size = (a.abs() * largest[i] + torch.maximum(dn.abs(), up.abs())).sum(-1)
+            return size, (fixed + a.abs() * per_slope).sum(-1)
+
         def bound(record=False):
-            gaps = {}
+            gaps, off_ = {}, T(off)
             X, low, high, base, unit = table[top]
             a = base + unit * params[top, "lo"]
             res = low - a[..., None] * X
             Lam, const = a, res.amin(-1).sum(-1)
             if record:
                 gaps[top] = ((high - a[..., None] * X).amax(-1) - res.amin(-1))
+                size, own = at(top, a, res.amin(-1), res.amin(-1))
+                off_ = off_ + own + _unit(g.n_in) * size
+            before = Lam, const
             Lam, const = multipliers(top, Lam, const)
+            if record:
+                off_ = off_ + split_rounding(top, *before)
             for i in range(top - 1, -1, -1):
                 layer = self.layers[i]
                 if isinstance(layer, _Linear):
+                    if record:
+                        off_ = off_ + rounding(i, Lam, T(layer.size(_largest(boxes[i]))), 0.0, const)
                     const = const + Lam @ T(layer.b)
                     Lam = Lam @ T(layer.W)
                 elif i in table:
@@ -273,6 +359,8 @@ class KANBounder:
                         pos[..., None], params[i, "lo"], params[i, "hi"])
                     line = a[..., None] * X
                     dn, up = (low - line).amin(-1), (high - line).amax(-1)
+                    if record:
+                        off_ = off_ + rounding(i, Lam, *at(i, a, dn, up), const)
                     const = const + (Lam[..., None] * torch.where(
                         pos[..., None], dn, up)).sum((-1, -2))
                     if record:
@@ -280,14 +368,26 @@ class KANBounder:
                     Lam = (Lam[..., None] * a).sum(1)
                 else:
                     q = relax[i]
+                    if record:
+                        off_ = off_ + rounding(
+                            i, Lam, T(_line_size(q, _largest(boxes[i]))),
+                            T(layer.allowance(_largest(boxes[i]), q.slope).sum(axis=1)), const)
                     const = const + (Lam.clamp(min=0) @ T(q.off_lo.sum(1))
                                      + Lam.clamp(max=0) @ T(q.off_hi.sum(1)))
                     if record:
                         gaps[i] = Lam.abs() @ T(q.off_hi - q.off_lo)
                     Lam = Lam @ T(q.slope)
+                before = Lam, const
                 Lam, const = multipliers(i, Lam, const)
+                if record:
+                    off_ = off_ + split_rounding(i, *before)
             x = torch.where(Lam >= 0, lo0, hi0)
-            return const + (Lam * x).sum(-1) + T(d), x, gaps
+            lb = const + (Lam * x).sum(-1) + T(d)
+            if record:
+                off_ = off_ + _unit(len(lo0)) * (
+                    (Lam.abs() * largest[0]).sum(-1) + const.abs() + T(d).abs())
+                lb = lb - (1.0 + 1e-9) * off_
+            return lb, x, gaps
 
         best = torch.full((K,), -np.inf, dtype=torch.float64)
         best_x = torch.zeros(K, len(lo0), dtype=torch.float64)
@@ -315,8 +415,8 @@ class KANBounder:
         with torch.no_grad():
             for k, v in params.items():
                 v.copy_(kept[k])
-            gaps = bound(record=True)[2]
-        return _Bounds(best.numpy(), best_x.numpy(), boxes,
+            lb, _, gaps = bound(record=True)
+        return _Bounds(lb.numpy(), best_x.numpy(), boxes,
                        {i: v.numpy() for i, v in gaps.items()},
                        {k: v.numpy() for k, v in kept.items()})
 

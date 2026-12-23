@@ -131,3 +131,63 @@ def test_weights_that_are_not_finite():
         net[0].weight[0, 0] = float('nan')
     with pytest.raises(ValueError, match='not finite'):
         verify_cbf(net, STABLE)
+
+
+# ---- an activation, an alpha and a region that would make a wrong or an empty proof ---------------------------------
+
+LINE = ControlAffineSystem(f=lambda x: [-1.0 + 0 * x[0]], lb=[-1], ub=[1])
+
+
+def _tanh_barrier():
+    net = nn.Sequential(nn.Linear(1, 1), nn.Tanh()).double()
+    with torch.no_grad():
+        net[0].weight.fill_(1.0)
+        net[0].bias.zero_()
+    return net
+
+
+@pytest.mark.parametrize('layer', [nn.Softplus(threshold=1.0), nn.Softplus(beta=2.0)])
+def test_softplus_with_its_own_settings_is_refused(layer):
+    with pytest.raises(NotImplementedError, match='Softplus'):
+        NetworkEnclosure(nn.Sequential(nn.Linear(1, 1), layer).double())
+
+
+def test_softplus_stands_for_the_formula():
+    """Above 20 torch returns x in place of log(1 + e^x), which is 2.1e-9 less at most."""
+    net = nn.Sequential(nn.Linear(1, 1), nn.Softplus()).double()
+    with torch.no_grad():
+        net[0].weight.fill_(1.0)
+        net[0].bias.zero_()
+    for x in (19.9999, 20.0, 20.0001, 25.0, 60.0):
+        b = NetworkEnclosure(net).bounds(np.array([[x]]), np.array([[x]]))
+        low, high = b.value_lo.item(), b.value_hi.item()
+        assert low <= np.logaddexp(0.0, x) <= high
+        assert low - 2.1e-9 <= net(torch.tensor([[x]], dtype=torch.float64)).item() <= high
+
+
+def test_alpha_must_not_be_positive_at_zero():
+    """With x' = -1 every state leaves the set where tanh(x) >= 0."""
+    with pytest.raises(ValueError, match='alpha.*0'):
+        verify_cbf(_tanh_barrier(), LINE, conditions=['derivative'], alpha=lambda h: h + 2)
+    with pytest.raises(ValueError, match='alpha.*0'):
+        verify_cbf(_tanh_barrier(), LINE, conditions=['derivative'], alpha=lambda h: h / h)
+    for alpha in (1.0, lambda h: h, lambda h: h ** 3, lambda h: h - 0.1):       # the last one asks for more
+        assert verify_cbf(_tanh_barrier(), LINE, conditions=['derivative'], alpha=alpha).verdict == 'FALSIFIED'
+
+
+@pytest.mark.parametrize('name', ['unsafe', 'initial'])
+def test_a_region_outside_the_domain_is_refused(name):
+    """Every state outside the domain is without a proof, so an empty region must not count as proved."""
+    outside = lambda x: 100 - x[0] ** 2                                         # noqa: E731
+    with pytest.raises(ValueError, match='outside the system'):
+        verify_cbf(_tanh_barrier(), LINE, conditions=[name], **{name: outside})
+    with pytest.raises(ValueError, match='outside the system'):
+        verify_cbf(_tanh_barrier(), LINE, conditions=[name], **{name: [outside, lambda x: x[0] + 0.5]})
+
+
+def test_a_small_region_inside_the_domain_is_found():
+    """A region that random states miss is still checked."""
+    tiny = lambda x: (x[0] + 0.7) ** 2 - 1e-14                                  # noqa: E731
+    assert verify_cbf(_tanh_barrier(), LINE, conditions=['unsafe'], unsafe=tiny).verdict == 'VERIFIED'
+    edge = lambda x: x[0] + 1.0                                                 # noqa: E731
+    assert verify_cbf(_tanh_barrier(), LINE, conditions=['unsafe'], unsafe=edge).verdict == 'VERIFIED'

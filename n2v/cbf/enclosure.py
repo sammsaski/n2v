@@ -127,7 +127,7 @@ def _activation(m: nn.Module):
         return _increasing(np.tanh), lambda a, b: _bump(_dtanh, a, b)
     if isinstance(m, nn.Sigmoid):
         return _increasing(_sigmoid), lambda a, b: _bump(_dsigmoid, a, b)
-    if isinstance(m, nn.Softplus) and m.beta == 1:
+    if isinstance(m, nn.Softplus) and m.beta == 1 and m.threshold == 20:
         return _increasing(_softplus), _increasing(_sigmoid)
     if isinstance(m, nn.SiLU):
         return _silu_value, _silu_derivative
@@ -242,6 +242,8 @@ class NetworkEnclosure:
         net: ``nn.Sequential`` (nesting allowed) of ``nn.Linear``, ``ReLU``,
             ``LeakyReLU``, ``Tanh``, ``Sigmoid``, ``SiLU``, ``Softplus`` and
             ``KANLinear`` layers, or a single such layer. Evaluated in float64.
+            ``Softplus`` stands for ``log(1 + e^x)``. Above 20 torch returns
+            ``x`` instead, which is at most 2.1e-9 less.
         both_sides: If a kink lies on the edge of a box, include the gradients on
             both sides of it. Otherwise only the side inside the box counts, so
             that splitting a box at a kink separates the two.
@@ -272,6 +274,10 @@ class NetworkEnclosure:
                 step, sizes = ("kan", e), (e.n_out, e.n_in)
             else:
                 act = _activation(m)
+                if act is None and isinstance(m, nn.Softplus):
+                    raise NotImplementedError(
+                        f"Softplus is supported with beta=1 and threshold=20, its "
+                        f"defaults, got beta={m.beta} and threshold={m.threshold}")
                 if act is None:
                     raise NotImplementedError(
                         f"no value and gradient bounds for {type(m).__name__}; "

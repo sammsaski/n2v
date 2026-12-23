@@ -65,7 +65,7 @@ The rules of a KAN layer follow the convention of the other rules of n2v. The se
 
 A range that comes from a linear program is moved outward by a safety margin, and can then end just behind a knot. n2v does not make a star for such an overhang. It uses the line of the neighbouring cell there and adds the error of that line to the rounding radius, so the number of stars stays the number of cells and no output is lost.
 
-`verify_kan` computes in float64 as well. It pads its bounds for rounding, moves the optimum of a MILP by a tolerance, and drops a star only when it is proved to be empty.
+`verify_kan` computes in float64 as well. The bounds of `ibp` and of the CROWN methods carry a limit of their own rounding error, from the pieces of the splines to the last sum, and it is subtracted before a margin counts as proof. `verify_kan` also moves the optimum of a MILP by a tolerance, and drops a star only when it is proved to be empty.
 
 ## See also
 

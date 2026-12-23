@@ -16,7 +16,7 @@ over the range of its input. With the option kan_split the star is cut at the
 knots first, which gives more stars and a tighter union.
 
 Rounding. The pieces of the splines are computed in float64, and every bound
-of an edge is widened by an allowance for that (`_allowance`). What the set
+of an edge is widened by an allowance for that (`EdgeFunctions.allowance`). What the set
 arithmetic rounds goes into the rounding radius, as in the rule of a Linear
 layer. A range from an LP is moved outward by its safety margin and can then
 end just behind a knot. Such an overhang is not worth a star of its own: the
@@ -76,30 +76,14 @@ class _Edges(NamedTuple):
 
 # ------------------------------------------------------------------ the edges
 
-def _allowance(layer: KANLinear, size: np.ndarray, slope: np.ndarray) -> np.ndarray:
-    """For each edge, more than the float64 evaluation of its pieces and of
-    the line `slope x + offset` can be off for |x| <= size.
-
-    The Taylor coefficients of a piece, times the powers of the cell width,
-    add up to about 3^k times the largest spline weight at most."""
-    k = layer.spline_order
-    weights = np.abs(layer.spline_weight.detach().cpu().double().numpy()).max(axis=-1)
-    knots = layer.grid.detach().cpu().double().numpy()
-    reach = size + np.diff(knots, axis=1).max(axis=1)
-    total = 3.0 ** k * weights + np.abs(slope) * reach
-    if layer.base_weight is not None:
-        total = total + np.abs(layer.base_weight.detach().cpu().double().numpy()) * (1.0 + size)
-    return 64.0 * (k + 1) * _EPS * total + 2.0 ** -1060
-
-
-def _relaxed(layer: KANLinear, edges: EdgeFunctions, leaves: List[_Leaf]) -> List[_Edges]:
+def _relaxed(edges: EdgeFunctions, leaves: List[_Leaf]) -> List[_Edges]:
     """The lines of every edge on every leaf, in one vectorized pass."""
     lo = np.array([leaf.lo for leaf in leaves])
     hi = np.array([leaf.hi for leaf in leaves])
     over = np.array([leaf.over for leaf in leaves])
     r = edges.relax(lo, hi)
     size = np.maximum(np.abs(lo), np.abs(hi)) + over
-    error = np.array([_allowance(layer, s, a) for s, a in zip(size, r.slope)])
+    error = edges.allowance(size, r.slope)
     if over.any():
         # Behind the range the edge leaves its line by at most
         # (|phi'| + |slope|) times the overhang.
@@ -334,7 +318,7 @@ def _stars(layer: KANLinear, sets: List[Star], node: NodeInputs, options: RuleOp
         leaf = _Leaf(star, *_settled(edges, *_ranges(star, edges, options, node.bounds)))
         leaves += _split(leaf, edges, options, exact) if exact or options.kan_split else [leaf]
     return [_image(leaf.star, lines, options.kan_tighten)
-            for leaf, lines in zip(leaves, _relaxed(layer, edges, leaves))]
+            for leaf, lines in zip(leaves, _relaxed(edges, leaves))]
 
 
 # ------------------------------------------------------------------ the rules
@@ -386,7 +370,7 @@ def kan_zono_approx(layer: KANLinear, sets: List[Zono], node: NodeInputs, option
     out = []
     for z in sets:
         leaf = _Leaf(z, *_settled(edges, *z.bounds()))
-        r, = _relaxed(layer, edges, [leaf])
+        r, = _relaxed(edges, [leaf])
         lo, hi = _sum(r.off_lo - r.error, -1.0), _sum(r.off_hi + r.error, 1.0)
         middle = lo + 0.5 * (hi - lo)
         half = np.maximum(_add_dir(hi, -middle, 1.0), _add_dir(middle, -lo, 1.0))
@@ -404,7 +388,7 @@ def kan_box_approx(layer: KANLinear, sets: List[Box], node: NodeInputs, options:
     out = []
     for box in sets:
         lo, hi = (end.reshape(-1).copy() for end in (box.lb, box.ub))
-        r, = _relaxed(layer, edges, [_Leaf(box, lo, hi, np.zeros_like(lo))])
+        r, = _relaxed(edges, [_Leaf(box, lo, hi, np.zeros_like(lo))])
         out.append(Box(_sum(r.lo, -1.0), _sum(r.hi, 1.0)))
     return out
 

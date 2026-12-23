@@ -292,6 +292,32 @@ def _search(starts, margin, violated, scale, budget, rng) -> ConditionResult:
     return done("VERIFIED")
 
 
+def _refuse_outside(regions, system, budget, rng) -> None:
+    """Raise if a region given by functions lies outside the domain.
+
+    Every box would then be dismissed as outside the region, and the condition
+    would count as verified although nothing was checked.
+    """
+    for name, region in regions.items():
+        for lo0, hi0, rows in region.parts:
+            if rows is None:
+                continue                         # a box, compared with the domain already
+
+            def outside(lo, hi):
+                m = np.max([_iv(r).lo + np.zeros(len(lo)) for r in rows(Interval(lo.T, hi.T))], axis=0)
+                return m, np.ones_like(lo)
+
+            def member(X, lo, hi):
+                inside = np.all([np.asarray(r) + np.zeros(len(X)) <= 0 for r in rows(X.T)], axis=0)
+                return X[np.argmax(inside)] if inside.any() else None
+
+            # A proof that no state of the domain is in the region. A region that is
+            # merely hard to find ends this search without one, and is accepted.
+            if _search([(lo0, hi0)], outside, member, system.ub - system.lb, budget, rng).verdict == "VERIFIED":
+                raise ValueError(f"the {name} region lies outside the system's domain, so "
+                                 f"checking it would prove nothing")
+
+
 class _Problem:
     """Interval and pointwise evaluation of every quantity in the conditions."""
 
@@ -708,7 +734,8 @@ def verify_cbf(
             ``system.f``. Without one, the derivative condition asks that *some*
             admissible input works at every state.
         alpha: Class-K function of the derivative condition: a number for
-            ``alpha * h``, a function, or ``None`` to require ``dh/dt >= 0`` near
+            ``alpha * h``, a Lipschitz function that is 0 at 0 (or negative there,
+            which asks for more), or ``None`` to require ``dh/dt >= 0`` near
             the boundary only (barrier certificates).
         safe_when: ``'nonnegative'``, or ``'nonpositive'`` for barriers ``B`` that
             are negative on the safe set.
@@ -778,8 +805,16 @@ def verify_cbf(
             _check_pointwise(function, system, name, rng)
     if callable(alpha):
         _check_pointwise(alpha, system, "alpha", rng, scalar=True)
+        with np.errstate(all="ignore"):
+            at_zero = float(np.asarray(alpha(np.zeros(1)), dtype=np.float64).ravel()[0])
+        if not at_zero <= 0:
+            raise ValueError(f"alpha must be 0 at 0 (a class-K function), got alpha(0) = "
+                             f"{at_zero:g}. With a positive value the barrier may decrease "
+                             f"at h = 0, and trajectories may leave the safe set")
     regions = {c: _Region(r, system, c, must_fit=c == "initial")
                for c, r in (("initial", initial), ("unsafe", unsafe)) if r is not None}
+    _refuse_outside({c: r for c, r in regions.items() if c in names}, system,
+                    _Budget(10_000, time.monotonic() + min(5.0, timeout_s)), rng)
     prob = _Problem(h, system, controller, alpha,
                     1.0 if safe_when == "nonnegative" else -1.0, band,
                     bounds == "crown", slope_steps)

@@ -14,7 +14,7 @@ Here $\dot h = \nabla h \cdot (f + g\pi)$ for a controller $\pi$, and $\dot h = 
 
 ## Why they imply safety
 
-Take the closed loop. A solution from the initial set starts in $\mathcal C$. By condition 3 it cannot reach a face of $X$ while $h \ge 0$. Suppose $h$ became negative. Then on some interval $h$ would fall from $0$ to a value above $-\varepsilon$. Along the solution $h$ is Lipschitz, so it has a derivative almost everywhere. On that interval condition 2 gives $\dot h \ge 0$, or $\dot h \ge -\alpha(h) \ge 0$ as $\alpha(h) \le 0$ for $h \le 0$. Then $h$ cannot have decreased, a contradiction. So the solution stays in $\mathcal C$, which does not meet the unsafe set.
+Take the closed loop. A solution from the initial set starts in $\mathcal C$. By condition 3 it cannot reach a face of $X$ while $h \ge 0$. Suppose $h$ became negative. Then on some interval $h$ would fall from $0$ to a value above $-\varepsilon$. Along the solution $h$ is Lipschitz, so it has a derivative almost everywhere. On that interval condition 2 gives $\dot h \ge 0$, or $\dot h \ge -\alpha(h) \ge 0$ as $\alpha(h) \le 0$ for $h \le 0$. With an $\alpha$ that is positive at 0 this step fails, so `verify_cbf` refuses it. Then $h$ cannot have decreased, a contradiction. So the solution stays in $\mathcal C$, which does not meet the unsafe set.
 
 The argument needs the condition on a neighbourhood below zero, not on $\{h = 0\}$ alone. In return it needs no assumption that $\nabla h \ne 0$ on the boundary.
 

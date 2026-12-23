@@ -21,8 +21,10 @@ margin is ``1/m**2`` of the largest gap a linear relaxation of that piece can
 have.  For an affine piece ``M = 0`` and the bound is exact, which is why
 degree-1 KANs need no separate code path.
 
-Arithmetic is float64 with rounding to nearest, as elsewhere in n2v; a margin of
-a few ulps is added on top wherever a relaxation is not exact.
+Rounding.  The pieces are computed in float64 with rounding to nearest, and a
+margin of a few ulps is added on top wherever a relaxation is not exact.  What the
+pieces themselves are off, against the spline of the stored weights, is bounded by
+:meth:`EdgeFunctions.allowance`, which every caller adds.
 """
 
 from dataclasses import dataclass
@@ -118,8 +120,13 @@ class EdgeFunctions:
         self.base: Optional[np.ndarray] = (
             None if layer.base_weight is None
             else layer.base_weight.detach().cpu().double().numpy())
-        self.poly = self._to_polynomials(
-            layer.spline_weight.detach().cpu().double().numpy())
+        weights = layer.spline_weight.detach().cpu().double().numpy()
+        self.poly = self._to_polynomials(weights)
+        # The Taylor coefficients of a piece, times the powers of the cell width,
+        # add up to about 3^k times the largest spline weight at most.
+        self._size = 3.0 ** self.degree * np.abs(weights).max(axis=-1)
+        self._roundings = 64.0 * (self.degree + 1)
+        self._base_size = None if self.base is None else np.abs(self.base)
         if not np.all(np.isfinite(self.poly)) or (
                 self.base is not None and not np.all(np.isfinite(self.base))):
             raise ValueError("KANLinear has non-finite parameters")
@@ -168,6 +175,27 @@ class EdgeFunctions:
     def is_piecewise_affine(self) -> bool:
         return self.base is None and not self.poly[..., 2:].any()
 
+    def allowance(self, size: np.ndarray, slope=0.0) -> np.ndarray:
+        """How far the float64 bounds of each edge can be off, ``(..., Q, P)``.
+
+        More than the error of the pieces and of the line ``slope x + offset``
+        together, for ``|x| <= size``.
+
+        Args:
+            size: ``(..., P)``.
+            slope: The slopes of the lines, ``(..., Q, P)``; 0 for a range.
+        """
+        fixed, per_slope = self.allowance_parts(size)
+        return fixed + np.abs(slope) * per_slope[..., None, :]
+
+    def allowance_parts(self, size: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The allowance as ``fixed + |slope| per_slope``, ``(..., Q, P)`` and ``(..., P)``."""
+        total = self._size
+        if self.base is not None:
+            total = total + self._base_size * (1.0 + size[..., None, :])
+        unit = self._roundings * np.finfo(np.float64).eps
+        return unit * total + 2.0 ** -1060, unit * (size + np.diff(self.knots, axis=1).max(axis=1))
+
     def pieces(self, lo: np.ndarray, hi: np.ndarray, both_sides: bool = False) -> _Pieces:
         """Split the boxes ``[lo, hi]``, shape ``(B, P)``, at the knots.
 
@@ -205,6 +233,9 @@ class EdgeFunctions:
             self.n_in, C.shape[0], self.degree, self.knots)
         out.poly = np.einsum("kq,qpgd->kpgd", C, self.poly)
         out.base = None if self.base is None else C @ self.base
+        out._size = np.abs(C) @ self._size
+        out._base_size = None if self.base is None else np.abs(C) @ self._base_size
+        out._roundings = self._roundings + 4.0 * self.n_out
         return out
 
     # ------------------------------------------------------------ evaluation
