@@ -257,6 +257,9 @@ def flow_reach(
         )
     if config is None:
         config = FlowReachConfig(**kwargs)
+    point = np.float32(input_box.lb)
+    if np.array_equal(point, np.float32(input_box.ub)):
+        return _reach_of_a_point(model, torch.from_numpy(point.reshape(1, -1)), config)
 
     flow_seed = (config.flow_seed
                  if config.flow_seed is not None else config.seed)
@@ -270,8 +273,6 @@ def flow_reach(
     ub_arr = np.asarray(input_box.ub).reshape(-1).astype(np.float32)
     lb_t = torch.as_tensor(lb_arr, dtype=torch.float32)
     ub_t = torch.as_tensor(ub_arr, dtype=torch.float32)
-    if torch.equal(lb_t, ub_t):
-        return _reach_of_a_point(model, lb_t, config)
     x_tr = sample_box(lb_t, ub_t, n_samples=config.n_train, seed=flow_seed)
     x_ca = sample_box(lb_t, ub_t, n_samples=config.m,
                       seed=cal_seed + 1_000_000)
@@ -348,12 +349,12 @@ def _reach_of_a_point(
     x: torch.Tensor,
     config: FlowReachConfig,
 ) -> ProbabilisticSet:
-    """The set of :func:`flow_reach` for a box that holds only the point ``x``.
+    """The set of :func:`flow_reach` for a box that holds only the point ``x``, one row.
 
     The outputs differ by rounding alone, so there is no distribution to learn. The
     score is the distance to one output, calibrated like the score of a flow.
     """
-    center = forward_in_equal_batches(model, x[None])[0].cpu()
+    center = forward_in_equal_batches(model, x)[0].cpu()
     if not torch.isfinite(center).all():
         raise ValueError("the input box is a single point, and the output there is not finite")
     score_fn = PointScore(center)
