@@ -93,6 +93,8 @@ class _KeywordBranch(_Branch):
         return self.plain(x) if mask is None else self.masked(x)
 
 
+# torch 2.8 reads this attribute itself when it traces keyword-only arguments
+@pytest.mark.filterwarnings("ignore:co_lnotab is deprecated:DeprecationWarning")
 @pytest.mark.parametrize("method", ["approx", "exact"])
 @pytest.mark.parametrize("net", [_Branch, _KeywordBranch])
 def test_an_optional_argument_has_its_default(net, method):
