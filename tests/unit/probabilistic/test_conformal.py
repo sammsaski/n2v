@@ -142,36 +142,6 @@ class TestComputeNormalization:
         with pytest.raises(ValueError, match="cannot be empty"):
             compute_normalization(np.array([]))
 
-    def test_normalization_unions_train_and_calib(self):
-        """tau[k] = max over train + calib errors per component (Paper 1 eq 6)."""
-        training_errors = np.array([
-            [1.0, 0.0],
-            [0.5, 0.0],
-        ])
-        calibration_errors = np.array([
-            [0.0, 3.0],
-            [0.0, 1.5],
-        ])
-        tau = compute_normalization(training_errors, calibration_errors)
-        # Max over both: dim 0 max = 1.0 (train), dim 1 max = 3.0 (calib)
-        assert tau[0] >= 1.0
-        assert tau[1] >= 3.0
-
-    def test_normalization_clipping_block_scenario(self):
-        """Regression test for Finding 1: zero training errors must not
-        collapse tau to the 1e-10 floor when calibration errors are provided."""
-        training_errors = np.zeros((50, 2))  # clipping block scenario
-        calibration_errors = np.column_stack([
-            np.random.RandomState(0).randn(100) * 1.0,
-            np.random.RandomState(1).randn(100) * 0.1,
-        ])
-        tau = compute_normalization(training_errors, calibration_errors)
-        # tau should reflect the per-component calibration error scale,
-        # not the 1e-10 floor.
-        assert tau[0] > 0.5  # y_1 scale ~ 1.0
-        assert tau[1] > 0.05  # y_2 scale ~ 0.1
-        assert tau[1] < 0.5  # y_2 should NOT be inflated to the y_1 scale
-
 
 class TestComputeNonconformityScores:
     """Tests for compute_nonconformity_scores function."""
@@ -417,8 +387,8 @@ class TestConformalInference:
 class TestConformalInferenceByHand:
     """The whole pipeline of conformal_inference on errors computed by hand."""
 
-    # tau = [2, 4]: 2 from the calibration errors, 4 from the training errors.
-    TRAIN = np.array([[0.5, -4.0], [-0.25, 2.0]])
+    # tau = [2, 4], the largest training error of each output.
+    TRAIN = np.array([[0.5, -4.0], [-2.0, 2.0]])
     CALIB = np.array([[1.0, -0.5], [-2.0, 1.0], [0.25, 3.0], [0.5, -1.5],
                       [-1.25, 0.5]])
     # scores max(|e0| / 2, |e1| / 4) = [0.5, 1.0, 0.75, 0.375, 0.625]
@@ -427,15 +397,14 @@ class TestConformalInferenceByHand:
         (1, 0.375), (2, 0.5), (4, 0.75), (5, 1.0),
     ])
     def test_threshold_inflation_and_confidence_by_hand(self, ell, threshold):
-        """tau[k] = max over training and calibration errors of |e[k]|
-        (today's formula, deferred PROB-6) = [2, 4]; the scores are
+        """tau[k] = max over the training errors of |e[k]| = [2, 4]; the scores are
         [0.5, 1, 0.75, 0.375, 0.625]; the threshold is the ell-th smallest
         (ell 1-based); the inflation is tau times it; the confidence is the
         binomial tail for (m = 5, ell, epsilon = 0.25). Dyadic data, so the
         threshold and the inflation are exact. Catches the rank handed on as
         ell - 1 (the largest score at ell = 1), a descending sort, an
         inflation without tau, scores that average or drop the absolute
-        value, tau from the smaller of the two maxima, and a confidence
+        value, and a confidence
         computed with the coverage in place of epsilon or with another rank."""
         g = conformal_inference(self.TRAIN, self.CALIB, m=5, ell=ell,
                                 epsilon=0.25)
@@ -447,15 +416,15 @@ class TestConformalInferenceByHand:
 
     def test_one_dimensional_calibration_errors_are_one_sample(self):
         """A 1-D calibration error array is one sample of n outputs (m = 1).
-        tau = max(|train|, |calib|) per output = [1, 2, 0.5]; the one score is
-        max(0.5 / 1, 2 / 2, 0.25 / 0.5) = 1. Catches a 1-D array read as a
+        tau = [1, 0.25, 0.5]; the one score is
+        max(0.5 / 1, 2 / 0.25, 0.25 / 0.5) = 8. Catches a 1-D array read as a
         column of m samples, which refuses the legal call for m = 1 or mixes
         the outputs."""
         train = np.array([[1.0, 0.0, 0.5], [0.0, 0.25, 0.0]])
         calib = np.array([0.5, -2.0, -0.25])
         g = conformal_inference(train, calib, m=1, ell=1, epsilon=0.5)
-        assert g.threshold == 1.0
-        assert g.inflation.tolist() == [1.0, 2.0, 0.5]
+        assert g.threshold == 8.0
+        assert g.inflation.tolist() == [8.0, 2.0, 4.0]
 
     @pytest.mark.parametrize("ell, epsilon", [
         (0, 0.1), (6, 0.1), (5, 1.0), (5, -0.25),

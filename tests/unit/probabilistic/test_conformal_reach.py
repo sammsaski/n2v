@@ -839,19 +839,20 @@ class TestConformalReachOptionsReachTheRun:
         naive surrogate or one-sided box checks a skipped PCA is invisible,
         since both runs return a box that holds the calibration outputs)."""
         four = lambda x: np.hstack([_affine(x), np.sin(_affine(x))])
-        model = _Recorder(four, 40)
+        model = _Recorder(four, 45)
         with caplog.at_level(logging.INFO,
                              logger="n2v.probabilistic.conformal_reach"):
             result = conformal_reach(model, _BOX3, m=30, ell=28, epsilon=0.25,
                                      surrogate="clipping_block",
-                                     training_samples=10, pca_components=2,
+                                     training_samples=10, scale_samples=5, pca_components=2,
                                      seed=4, verbose=True)
         assert any("Calibration size m: 30" in r.getMessage()
                    for r in caplog.records)
         assert any("Reducing dimension 4 -> 2" in r.getMessage()
                    for r in caplog.records), "the requested PCA did not run"
         _, y = model.rows()
-        loose, _ = _held(result, y[10:], 1e-6 * (1.0 + np.max(np.abs(y))))
+        # The last 30 rows are the calibration set, after 10 training rows and 5 for the scales.
+        loose, _ = _held(result, y[15:], 1e-6 * (1.0 + np.max(np.abs(y))))
         assert loose >= 28
 
 

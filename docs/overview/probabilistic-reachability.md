@@ -22,7 +22,7 @@ The method `get_guarantee_string()` of the box returns the statement as a senten
 
 ## Conformal inference, step by step
 
-n2v builds the box by conformal inference, a way to turn independent random samples into a statement that needs no assumption on the form of their distribution [3]. The method follows Hashemi et al. [1, 2]. It runs in eight steps. Below, $t$ is the number of training samples, $m$ the number of calibration samples (as in the library, $m$ here counts samples, not outputs), $\ell$ the rank of the threshold, and $k$ indexes the entries of an output.
+n2v builds the box by conformal inference, a way to turn independent random samples into a statement that needs no assumption on the form of their distribution [3]. The method follows Hashemi et al. [1, 2]. It runs in eight steps. Below, $t$ is the number of training samples, $s$ the number of samples for the scales, $m$ the number of calibration samples (as in the library, $m$ here counts samples, not outputs), $\ell$ the rank of the threshold, and $k$ indexes the entries of an output.
 
 **1. Training samples.** Draw $t$ inputs uniformly from $X$ and compute their outputs $y^{(1)}, \dots, y^{(t)}$.
 
@@ -44,15 +44,15 @@ With step 2, the surrogate works on the projected outputs, and its box and its p
 
 **4. Calibration samples.** Draw $m$ more inputs uniformly from $X$, independent of the first, and compute their outputs.
 
-**5. Errors.** For every sample, the error is the gap between the output and its prediction, $q^{(i)} = y^{(i)} - g(y^{(i)})$, always in the full space of the outputs. A training output lies in the hull of the training outputs, so under the clipping block surrogate (without step 2) its error is zero.
+**5. Errors.** For every sample, the error is the gap between the output and its prediction, $q^{(i)} = y^{(i)} - g(y^{(i)})$, always in the full space of the outputs. A training output lies in the hull of the training outputs, so under the clipping block surrogate (without step 2) its error is zero and says nothing about the size of the errors to come.
 
-**6. Normalization.** Each entry gets a scale $\tau_k$ so that entries of different size count alike:
+**6. Normalization.** Each entry gets a scale $\tau_k$ so that entries of different size count alike. The scales come from errors $e^{(1)}, \dots, e^{(s)}$ that are apart from the calibration errors. Under the naive surrogate they are the errors of the training samples ($s = t$). Under the clipping block surrogate n2v draws $s$ more inputs for them:
 
 $$
-\tau_k = \max\Big(\tau^*,\ \max_{j} \big|q^{(j)}_k\big|\Big), \qquad \tau^* = \max\Big(10^{-5} \cdot \operatorname{mean}_{j,k} \big|q^{(j)}_k\big|,\ 10^{-10}\Big) .
+\tau_k = \max\Big(\tau^*,\ \max_{j} \big|e^{(j)}_k\big|\Big), \qquad \tau^* = \max\Big(10^{-5} \cdot \operatorname{mean}_{j,k} \big|e^{(j)}_k\big|,\ 10^{-10}\Big) .
 $$
 
-In n2v the inner maximum runs over the errors of the training and of the calibration samples together, and the mean in $\tau^*$ over the training errors.
+Any scales that do not read the calibration samples keep the statement valid. Scales that fit the size of the errors make the box tight.
 
 **7. Scores and threshold.** Each calibration sample gets a nonconformity score, its largest scaled error:
 
@@ -80,9 +80,7 @@ $$
 
 where $F_{a,b}$ is the cumulative distribution function of the Beta distribution with parameters $a$ and $b$. This is the confidence that n2v attaches to the box. It depends only on $m$, $\ell$ and $\varepsilon$, not on the model, and it can be computed before any sample is drawn.
 
-:::{warning}
-The argument needs the score of a new output and the $m$ calibration scores to be exchangeable, which means drawn and scaled in the same way. In n2v the scales $\tau_k$ of step 6 take their maximum over the calibration errors as well, so no calibration score exceeds 1, while the score of a new output can. The argument therefore does not cover the box exactly as n2v computes it, and the confidence above is the value that n2v attaches to the box, not a proven property of that box. In a measurement on a network with 4 inputs, 32 hidden ReLU neurons, 10 outputs and fixed random weights, with the naive surrogate, $m = 100$ and $\varepsilon = 0.05$ (stated confidence 0.963), in 400 runs with different seeds, the box held at least 95 percent of 40,000 fresh outputs in only 43 percent of the runs. In 60 runs of the same setting with the clipping block surrogate, every box reached the coverage.
-:::
+The argument needs the score of a new output and the $m$ calibration scores to be exchangeable, which means drawn and scaled in the same way. This is why the scales of step 6 must not read the calibration samples. If they did, no calibration score could exceed 1, but the score of a new output could, and the box would hold fewer outputs than it states.
 
 ```{figure} ../_static/figures/o3_confidence.svg
 :alt: Three curves of the confidence against the number of calibration samples on a logarithmic axis, one per miscoverage level. Each rises from near 0 to 1; the curve for the smallest level rises last. A dot marks m = 8000 on the curve for 0.001, at confidence 0.99699.
@@ -94,18 +92,18 @@ The static method `compute_parameters` of [`ProbabilisticBox`](#n2v.Probabilisti
 
 ## A worked example on the tiny network
 
-Take the tiny network of the tutorial on the input box $[-1, 1]^2$. Its exact reachable set, six stars, has output 1 in $[-1.5, 2.5]$ and output 2 in $[-1.5, 2.0]$. Run the conformal method with $m = 1000$ calibration samples, the default $t = m/2 = 500$ training samples, $\ell = 999$, $\varepsilon = 0.01$ and the seed 0:
+Take the tiny network of the tutorial on the input box $[-1, 1]^2$. Its exact reachable set, six stars, has output 1 in $[-1.5, 2.5]$ and output 2 in $[-1.5, 2.0]$. Run the conformal method with $m = 1000$ calibration samples, the default $t = m/2 = 500$ training samples, the default $s = m/10 = 100$ samples for the scales of the clipping block, $\ell = 999$, $\varepsilon = 0.01$ and the seed 0:
 
 | | Naive surrogate | Clipping block surrogate |
 |---|---|---|
 | Surrogate box, output 1 | $\{0.3572\}$ | $[-1.3947, 2.3923]$ |
 | Surrogate box, output 2 | $\{0.1828\}$ | $[-1.4859, 1.9453]$ |
-| Scales $\tau$ | $(2.0455, 1.7625)$ | $(0.0758, 0.0758)$ |
-| Threshold $R_{(\ell)}$ | $0.9909$ | $0.6414$ |
+| Scales $\tau$ | $(2.0351, 1.7625)$ | $(0.0333, 0.0333)$ |
+| Threshold $R_{(\ell)}$ | $0.9959$ | $1.4629$ |
 | Box, output 1 | $[-1.6696, 2.3841]$ | $[-1.4433, 2.4410]$ |
-| Box, output 2 | $[-1.5636, 1.9292]$ | $[-1.5346, 1.9939]$ |
+| Box, output 2 | $[-1.5725, 1.9381]$ | $[-1.5346, 1.9939]$ |
 | Statement | coverage 0.99, confidence 0.9995 | coverage 0.99, confidence 0.9995 |
-| Share of 100,000 fresh outputs inside | 0.99748 | 0.99871 |
+| Share of 100,000 fresh outputs inside | 0.99765 | 0.99871 |
 
 ```{figure} ../_static/figures/o3_conformal_box.svg
 :alt: Two panels with output 1 on the horizontal axis and output 2 on the vertical axis. In both, the six exact stars are filled blue and gray dots show sampled outputs. The left panel marks the mean of the training outputs with a cross and draws the probabilistic box of the naive surrogate. The right panel draws the dotted surrogate box of the clipping block and its slightly larger probabilistic box. In both panels the lower right corner of the exact set at output 1 = 2.5 lies outside the box.
@@ -126,6 +124,7 @@ The conformal method runs through [`n2v.reach`](#n2v.reach) with the method `'co
 | `ell` | `None`, which means $m - 1$ | The rank $\ell$ of the threshold, $1 \le \ell \le m$. A larger rank picks a larger score, which gives a wider box and a higher confidence. |
 | `epsilon` | `0.001` | The miscoverage level $\varepsilon$, $0 < \varepsilon < 1$. |
 | `training_samples` | `None`, which means $m // 2$ | The number of training samples $t$. |
+| `scale_samples` | `None`, which means $m // 10$, at least 1 | The number $s$ of samples for the scales of step 6 under the clipping block surrogate. The naive surrogate draws none. |
 | `pca_components` | `None` | The number of principal directions $N$ of step 2. `None` skips the step. |
 | `batch_size` | `100` | The number of inputs per call of the model. |
 | `seed` | `None` | Sets the global random state of NumPy before sampling. `None` leaves it as it is. |
@@ -133,13 +132,13 @@ The conformal method runs through [`n2v.reach`](#n2v.reach) with the method `'co
 
 With the defaults the statement has coverage 0.999 and confidence 0.99699.
 
-The parameters trade the strength of the statement against the cost of the run. The model is evaluated on $t + m$ inputs. Under the clipping block surrogate each calibration sample also costs one linear program over $t$ weights. The [guide on the surrogate and the sample sizes](../how-to/probabilistic/choose-the-surrogate-and-the-sample-sizes.md) shows the trade-offs on example runs.
+The parameters trade the strength of the statement against the cost of the run. The model is evaluated on $t + m$ inputs, and on $s$ more under the clipping block surrogate, where each calibration sample and each sample for the scales also costs one linear program over $t$ weights. The [guide on the surrogate and the sample sizes](../how-to/probabilistic/choose-the-surrogate-and-the-sample-sizes.md) shows the trade-offs on example runs.
 
 The model is a PyTorch module or any function that maps a batch of inputs to a batch of outputs, so the method reads no layer of the model. A function receives the inputs as a float32 NumPy array with one flat input per row and returns one output per row. A module receives the same rows as a tensor.
 
 ## What the result is not
 
-- It is not sound. By its statement, a share of up to $\varepsilon$ of the outputs may lie outside the box, and with probability up to $1 - \delta_2$ even more. The warning under [Where the confidence comes from](probabilistic-reachability.md#where-the-confidence-comes-from) says how far the statement holds for the box as n2v computes it. The tiny network shows an output outside the box above.
+- It is not sound. By its statement, a share of up to $\varepsilon$ of the outputs may lie outside the box, and with probability up to $1 - \delta_2$ even more. The tiny network shows an output outside the box above.
 - It speaks about inputs drawn uniformly from the box $X$, nothing else. It says nothing about inputs from another distribution, such as the data a model meets in use, nor about an input that someone chose on purpose, nor about inputs outside $X$.
 - It speaks about the procedure, not about one box. The share of outputs inside a single box either reaches the coverage or misses it. The confidence is the probability, over the samples, that the box n2v returns reaches it. Another seed gives another box.
 - It is not a [`Box`](#n2v.Box). A `ProbabilisticBox` offers its bounds, a membership test (with tolerance 0 by default), and two operations, an affine map, which keeps the statement, and a Minkowski sum. A sum with a `Box` keeps the statement. A sum with another probabilistic box holds by the union bound, where the two miscoverage levels add, the confidence is $\delta_2 + \delta_2' - 1$, and the result has no $m$ and no $\ell$ of its own.

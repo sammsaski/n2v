@@ -61,18 +61,20 @@ def conformal_steps(model, surrogate):
     t, ell = M // 2, M - 1
     np.random.seed(SEED)
     training = outputs(model, np.random.uniform(LOWER, UPPER, size=(t, 2)).astype(np.float32))
+    if surrogate == "clipping_block":
+        scaling = outputs(model, np.random.uniform(LOWER, UPPER, size=(M // 10, 2)).astype(np.float32))
     calibration = outputs(model, np.random.uniform(LOWER, UPPER, size=(M, 2)).astype(np.float32))
     if surrogate == "naive":
         mean = training.mean(axis=0)
         low, high = mean, mean
-        training_errors = training - mean
+        scale_errors = training - mean
         calibration_errors = calibration - mean
     else:
         low, high = training.min(axis=0), training.max(axis=0)
-        training_errors = np.zeros_like(training)
+        scale_errors = scaling - np.array([project_on_hull(y, training) for y in scaling])
         calibration_errors = calibration - np.array([project_on_hull(y, training) for y in calibration])
-    tau_star = max(1e-5 * np.abs(training_errors).mean(), 1e-10)
-    tau = np.maximum(tau_star, np.maximum(np.abs(training_errors).max(axis=0), np.abs(calibration_errors).max(axis=0)))
+    tau_star = max(1e-5 * np.abs(scale_errors).mean(), 1e-10)
+    tau = np.maximum(tau_star, np.abs(scale_errors).max(axis=0))
     scores = np.max(np.abs(calibration_errors) / tau, axis=1)
     threshold = np.sort(scores)[ell - 1]
     return {"training": training, "surrogate": (low, high), "tau": tau, "threshold": threshold,

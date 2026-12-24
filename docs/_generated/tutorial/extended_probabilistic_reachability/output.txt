@@ -3,8 +3,8 @@
 ProbabilisticBox(dim=2, coverage=0.9900, confidence=0.9995, m=1000, ℓ=999, ε=0.01)
 
 === reading the probabilistic box ===
-lower bounds: [-1.44330382 -1.5345608 ]
-upper bounds: [2.44098222 1.99393857]
+lower bounds: [-1.44330391 -1.5345608 ]
+upper bounds: [2.44098231 1.99393857]
 coverage: 0.99
 confidence: 0.999521
 With 99.95% confidence, at least 99.00% of outputs are contained in this set

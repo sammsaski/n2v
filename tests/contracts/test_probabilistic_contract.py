@@ -11,8 +11,8 @@ was asked about. Two rules follow and every test here is one of them:
 * an answer of "safe" comes with an epsilon. A search that found nothing has
   no epsilon and answers UNKNOWN.
 
-Four defects against these rules were deferred by the owner (DEFERRED-BUGS.md,
-bugs 1 to 4): the tests are written to the rule and carry ``deferred_bug``.
+Three defects against these rules are deferred by the owner (DEFERRED-BUGS.md,
+bugs 2 to 4): the tests are written to the rule and carry ``deferred_bug``.
 
 The last two sections test the probabilistic lane of ``verify_specification``
 itself (``_verify_specification_probabilistic`` and the validation of
@@ -506,7 +506,7 @@ def test_probabilistic_box_that_meets_the_unsafe_region_is_not_unsat(unsafe):
 
 
 # --------------------------------------------------------------------------- #
-# Deferred bug 1: coverage of the conformal box                                 #
+# Coverage of the conformal box                                                #
 # --------------------------------------------------------------------------- #
 _M, _EPSILON, _FRESH = 2000, 0.003, 40_000
 # Misses allowed among the fresh outputs when the true miss probability is
@@ -530,13 +530,9 @@ def _misses_of_the_conformal_box(n_outputs, surrogate, seed):
     return int(np.any((y < lo) | (y > hi), axis=1).sum())
 
 
-_UNDER_COVERS = "the conformal box under-covers: each output's scale is the " \
-                "largest error over the calibration samples themselves"
-
-
 @pytest.mark.parametrize("surrogate, n_outputs", [
-    pytest.param("naive", 50, marks=deferred_bug(1, _UNDER_COVERS)),
-    pytest.param("naive", 200, marks=deferred_bug(1, _UNDER_COVERS)),
+    ("naive", 50),
+    ("naive", 200),
     pytest.param("clipping_block", 50, marks=pytest.mark.slow),
     pytest.param("clipping_block", 200, marks=pytest.mark.slow),
 ])
@@ -547,9 +543,8 @@ def test_conformal_box_misses_no_more_often_than_it_states(surrogate, n_outputs)
     One failing run in three is within the stated confidence, two are not (a
     correct method fails this test about once in a thousand runs).
 
-    Today the naive surrogate misses 2 to 7 times the allowance in every run.
-    The clipping-block surrogate is within it at these sizes; it has the same
-    structure and is not shown correct in general (DEFERRED-BUGS.md)."""
+    Catches scales that read the calibration samples: with them the naive
+    surrogate misses 2 to 7 times the allowance in every run."""
     misses = [_misses_of_the_conformal_box(n_outputs, surrogate, seed)
               for seed in range(3)]
     failing = [count for count in misses if count > _ALLOWED_MISSES]
