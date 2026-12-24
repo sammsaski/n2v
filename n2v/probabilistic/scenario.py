@@ -27,6 +27,7 @@ optimization", Mathematical Programming, 2025.
 """
 
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_FLOOR, localcontext
 from typing import Callable, Optional, Union
 
 import numpy as np
@@ -43,6 +44,7 @@ from n2v.probabilistic.clopper_pearson import (
     Sampler,
     ViolationCertificate,
     _as_callable,
+    _box_outputs,
     _check_counts,
     _max_violations,
     _min_samples,
@@ -56,6 +58,30 @@ from n2v.sets.box import Box
 from n2v.sets.probabilistic_box import ProbabilisticBox
 
 
+def _above_root(k, n, beta, eps):
+    """Prove beta * P[X > k] / (eps * P[X = k]) >= n for X ~ Bin(n, eps).
+
+    This is the scenario equation divided by its positive right side.
+    Sum positive mass ratios from k+1 up, rounding every term down.
+    """
+    with localcontext() as ctx:
+        ctx.prec = 1100
+        p = Decimal.from_float(float(eps))
+        q = 1 - p
+        ctx.prec, ctx.rounding = 40, ROUND_FLOOR
+        odds = p / q
+        term = Decimal.from_float(float(beta)) * (n - k) / (k + 1) / q
+        total = term
+        for i in range(k + 2, n + 1):
+            if total >= n:
+                return True
+            term = term * (n - i + 1) * odds / i
+            if total + term == total:
+                break
+            total += term
+        return total >= n
+
+
 def _solve(k: int, n: int, beta: float) -> float:
     """The root ``eps`` of the equation in the module docstring, for one complexity ``k``."""
     if k == n:
@@ -65,12 +91,20 @@ def _solve(k: int, n: int, beta: float) -> float:
     log_binom = gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)
 
     def g(eps):
-        return (np.log(beta / n) - (k + 1) * np.log(eps) + _beta_dist.logcdf(eps, k + 1, n - k)
+        if eps == 0:
+            return np.log(beta)
+        return (np.log(beta) - np.log(n) - (k + 1) * np.log(eps) + _beta_dist.logcdf(eps, k + 1, n - k)
                 - log_binom - (n - k) * np.log1p(-eps))
 
-    lo, hi = max(k, 1e-6) / n, 1.0 - 1e-15          # the root lies above the observed rate
-    eps = float(brentq(g, lo, hi, xtol=1e-15, rtol=1e-13)) if g(hi) > 0 else 1.0
-    return min(1.0, eps * (1.0 + 1e-12))             # rounded up, past the error of the solver
+    lo, hi = k / n, np.nextafter(1., 0.)
+    if g(hi) <= 0:
+        return 1.0
+    eps = float(brentq(g, lo, hi, xtol=1e-30, rtol=1e-14))
+    step = np.spacing(eps)
+    while eps < 1 and not _above_root(k, int(n), beta, eps):
+        eps += step
+        step *= 2
+    return min(1.0, eps)
 
 
 def scenario_upper(k, n: int, beta: float):
@@ -183,12 +217,13 @@ def scenario_reach(
     n = config.n_samples
     x = _uniform(input_box, model, config.dtype)(n, _stream(config.seed, _SCENARIO_STREAM))
     model_fn = _as_callable(model)
-    y = _batched_inference(model_fn, x, config.batch_size)
+    y = _box_outputs(_batched_inference(model_fn, x, config.batch_size))
     if not np.all(np.isfinite(y)):
         raise ValueError("the model returned NaN or infinite outputs, so no box contains them; "
                          "use scenario_verify, which counts NaN as a violation")
     if config.check_oracle:
-        head, again = y[:_ORACLE_CHECK_DRAWS], _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1)
+        head, again = y[:_ORACLE_CHECK_DRAWS], _box_outputs(
+            _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1))
         # rounding differs a little between batch sizes, which is harmless here
         if not np.allclose(again, head, rtol=1e-3, atol=1e-5 + 1e-3 * np.abs(head).max()):
             raise RuntimeError(_BATCH_DEPENDENT)

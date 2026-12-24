@@ -22,6 +22,8 @@ Safety-Critical ATC Speech Recognition", TMLR, 2026.
 """
 
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_CEILING, localcontext
+from fractions import Fraction
 from typing import Callable, NamedTuple, Optional, Union
 
 import numpy as np
@@ -50,21 +52,18 @@ _VERIFY_STREAM, _TRAINING_STREAM, _CERTIFICATION_STREAM, _SCENARIO_STREAM = 1, 2
 
 # ===================================================================== bounds
 
-def _percent_up(p: float) -> str:
-    """Percentage that is never below ``p``, with at least two decimals."""
-    digits = 2 if p >= 1e-3 or p <= 0 else 1 - int(np.floor(np.log10(100 * p)))
-    return f"{np.ceil(100 * p * 10 ** digits - 1e-9) / 10 ** digits:.{digits}f}%"
-
-
 def _check_counts(k, n, beta):
-    k_arr = np.asarray(k)
     if not (n >= 1 and n == np.floor(n) and np.isfinite(n)):
         raise ValueError(f"n must be a whole number >= 1, got {n}")
-    if np.any(k_arr != np.floor(k_arr)) or np.any(k_arr < 0) or np.any(k_arr > n):
+    if int(n) >= 2**53:
+        raise ValueError("n must be below 2**53 for exact beta parameters")
+    # NumPy otherwise rounds n to the precision of k during n - k.
+    k_arr = np.asarray(k, dtype=np.float64)
+    if np.any(k_arr != np.floor(k_arr)) or np.any(k_arr < 0) or np.any(k_arr > int(n)):
         raise ValueError(f"k must be an integer in [0, {n}], got {k}")
     if not 0.0 < beta < 1.0:
         raise ValueError(f"beta must be in (0, 1), got {beta}")
-    return k_arr
+    return k_arr.astype(np.int64)
 
 
 def _check_tau(tau):
@@ -91,6 +90,7 @@ def clopper_pearson_upper(k, n: int, beta: float):
         0.0137
     """
     k = _check_counts(k, n, beta)
+    n = int(n)
     out = np.where(k == n, 1.0, _beta_dist.isf(beta, k + 1, np.maximum(n - k, 1)))
     return float(out) if out.ndim == 0 else out
 
@@ -99,6 +99,7 @@ def clopper_pearson_lower(k, n: int, beta: float):
     """Lower confidence limit: the violation probability is below it with
     probability at most ``beta``. See :func:`clopper_pearson_upper`."""
     k = _check_counts(k, n, beta)
+    n = int(n)
     out = np.where(k == 0, 0.0, _beta_dist.ppf(beta, np.maximum(k, 1), n - k + 1))
     return float(out) if out.ndim == 0 else out
 
@@ -184,9 +185,14 @@ class ViolationCertificate:
 
     def get_guarantee_string(self) -> str:
         """One-sentence reading of the certificate."""
-        return (f"With confidence 1 - {self.beta:g}, the violation probability is at most "
-                f"{_percent_up(self.violation_bound)} ({self.n_violations} of {self.n_samples} "
-                f"draws violated)")
+        # Rounding either failure probability down would strengthen the claim.
+        risk = Decimal.from_float(float(self.violation_bound))
+        digits = max(2, -1 - risk.adjusted())
+        with localcontext() as ctx:
+            ctx.prec, ctx.rounding = 17, ROUND_CEILING
+            beta = Decimal.from_float(float(self.beta)).normalize()
+            return (f"With confidence 1 - {beta}, the violation probability is at most "
+                    f"{risk:.{digits}%} ({self.n_violations} of {self.n_samples} draws violated)")
 
 
 def certify_violations(violations, n: Optional[int] = None, beta: float = 1e-6,
@@ -370,9 +376,35 @@ def _unsafe_indicator(spec) -> Callable[[np.ndarray], np.ndarray]:
     groups = unsafe_groups(spec)
 
     def inside(hs: HalfSpace, y):
-        # NaN compares false, so an undefined output counts as inside
-        with np.errstate(invalid='ignore'):
-            return ~np.any(y @ hs.G.T > hs.g.reshape(1, -1), axis=1)
+        if y.shape[1] != hs.dim:
+            raise ValueError("output dimension does not match the half-space")
+        finite = np.isfinite(y).all(axis=1)
+        values = y[finite]
+        result = np.ones(len(values), dtype=bool)
+        for row, bound, strict in zip(hs.G, hs.g[:, 0], hs.strict):
+            # Enclose each product and partial sum, including integer conversion.
+            lo = hi = np.zeros(len(values))
+            cols = np.flatnonzero(row)
+            with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+                for j in cols:
+                    x = values[:, j].astype(np.float64)
+                    a = row[j]
+                    if not np.issubdtype(y.dtype, np.floating) or y.itemsize > 8:
+                        lower = np.nextafter(x, -np.copysign(np.inf, a))
+                        upper = np.nextafter(x, np.copysign(np.inf, a))
+                    else:
+                        lower = upper = x
+                    lo = np.nextafter(lo + np.nextafter(a * lower, -np.inf), -np.inf)
+                    hi = np.nextafter(hi + np.nextafter(a * upper, np.inf), np.inf)
+            holds = hi < bound if strict else hi <= bound
+            fails = lo >= bound if strict else lo > bound
+            for i in np.flatnonzero(result & ~(holds | fails)):
+                total = sum(Fraction(row[j]) * Fraction(values[i, j].item()) for j in cols)
+                holds[i] = total < bound if strict else total <= bound
+            result &= holds
+        flags = ~finite
+        flags[finite] = result
+        return flags
 
     return lambda y: np.all([np.any([inside(h, y) for h in g], axis=0) for g in groups], axis=0)
 
@@ -453,6 +485,19 @@ def clopper_pearson_verify(
                    clopper_pearson_upper)
 
 
+def _box_outputs(y):
+    """Convert only when a float64 box can represent the observed values."""
+    if y.dtype.kind not in "biuf":
+        raise TypeError("box outputs must be real numbers")
+    values = y.astype(np.float64, copy=False)
+    if y.dtype.itemsize > 8 or (y.dtype.kind in "iu" and y.dtype.itemsize == 8):
+        # A mixed int64/float64 comparison would round both operands.
+        with np.errstate(invalid="ignore"):
+            if not np.array_equal(values.astype(y.dtype), y, equal_nan=True):
+                raise ValueError("box outputs must be exactly representable in float64")
+    return values
+
+
 def clopper_pearson_reach(
     model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
     input_box: Box,
@@ -493,13 +538,19 @@ def clopper_pearson_reach(
     else:
         x = sampler(config.training_samples, _stream(config.seed, _TRAINING_STREAM))
         # The training draws only shape the box. They play no part in the guarantee.
-        y = _batched_inference(model_fn, x, config.batch_size)
-        lb, ub = y.min(axis=0).astype(np.float64), y.max(axis=0).astype(np.float64)
+        y = _box_outputs(_batched_inference(model_fn, x, config.batch_size))
+        lb, ub = y.min(axis=0), y.max(axis=0)
         pad = config.margin * (ub - lb)
         lb, ub = lb - pad, ub + pad
     # These draws have a random stream of their own. The bound holds only for a box that was fixed
     # before they were drawn.
-    outside = _count(model_fn, lambda y: ~np.all((y >= lb) & (y <= ub), axis=1),
+    def outside_box(y):
+        if y.shape[1] != lb.size:
+            raise ValueError(f"candidate dimension {lb.size} does not match output width {y.shape[1]}")
+        y = _box_outputs(y)
+        return ~np.all((y >= lb) & (y <= ub), axis=1)
+
+    outside = _count(model_fn, outside_box,
                      sampler(n, _stream(config.seed, _CERTIFICATION_STREAM)), config)
     k = int(outside.sum())
     if k == n:
