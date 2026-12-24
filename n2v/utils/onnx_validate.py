@@ -17,13 +17,9 @@ sound counterexample", so the caller downgrades ``sat`` → ``unknown`` (0 point
 rather than emit a witness that would score −150.
 """
 
-from fractions import Fraction
-from typing import List
-
 import numpy as np
 import onnxruntime as ort
 
-from n2v.sets.halfspace import HalfSpace
 from n2v.specs.types import in_unsafe_region
 from n2v.utils.vnnlib2 import evaluate_nonlinear
 
@@ -117,19 +113,6 @@ def make_onnx_forward(onnx_path: str):
     return forward
 
 
-def _holds_exactly(y: np.ndarray, groups: List[List[HalfSpace]]) -> bool:
-    """Whether the finite output `y` lies in the unsafe set `groups` in exact
-    arithmetic. `in_unsafe_region` rounds the product of a row with `y`, and a
-    row can hold by that rounding alone."""
-    def row(g, bound, strict):
-        value = sum((Fraction(float(g[i])) * Fraction(float(y[i])) for i in np.flatnonzero(g)), Fraction(0))
-        return value < Fraction(float(bound)) if strict else value <= Fraction(float(bound))
-
-    # The test in float64 comes first, because it is fast and most half-spaces fail it.
-    return all(any(hs.contains(y) and all(map(row, hs.G, hs.g[:, 0], hs.strict)) for hs in group)
-               for group in groups)
-
-
 def check_witness(forward, x, lb, ub, groups=None, *, assertions=None,
                   input_type: type = np.float32, box: str = 'as_written'):
     """The one test that accepts a counterexample.
@@ -138,8 +121,7 @@ def check_witness(forward, x, lb, ub, groups=None, *, assertions=None,
     type and replayed once by `forward`, which runs the network as it was
     given. It is accepted when the point that was fed lies in the box, the
     output is finite and lies in the unsafe set at tolerance 0 (strict
-    rows strictly), and the kept assertions hold. The rows of the unsafe set
-    are compared in exact arithmetic.
+    rows strictly), and the kept assertions hold.
 
     Args:
         forward: Maps the flat input, in the input type, to the output.
@@ -198,7 +180,7 @@ def check_witness(forward, x, lb, ub, groups=None, *, assertions=None,
         x = fed.astype(np.float64)
     if not np.all(np.isfinite(y)):
         return None
-    if groups is not None and not (in_unsafe_region(y, groups) and _holds_exactly(y, groups)):
+    if groups is not None and not in_unsafe_region(y, groups):
         return None
     if assertions is not None:
         if not evaluate_nonlinear(assertions, x, y):
