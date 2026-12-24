@@ -8,11 +8,11 @@ This chapter states exactly what each answer of n2v promises and what it does no
 
 | Verdict | What n2v established | Which stage answers it |
 |---|---|---|
-| `SAT` | A counterexample, an input of the region whose output, computed by the model, lies in the unsafe region. The specification is violated. | `'falsify'` |
+| `SAT` | A counterexample, an input of the region whose output, computed by the model, lies in the unsafe region. The specification is violated. | `'falsify'` or `'exact'` |
 | `UNSAT` | No input of the region (more precisely, of the proof box below) has an output in the unsafe region. The specification is proved. | `'approx'` or `'exact'` |
 | `UNKNOWN` | Neither. The field `reason` says why, and `stages` shows what each stage did. | any stage that did not decide |
 
-The search of the `'falsify'` stage answers `SAT` or `UNKNOWN`, never `UNSAT`. The reach stages `'approx'` and `'exact'` answer `UNSAT` or `UNKNOWN`, never `SAT`. So a `SAT` always comes with a concrete input that the search found, and an `UNSAT` always comes from reachable sets.
+The search of the `'falsify'` stage answers `SAT` or `UNKNOWN`, never `UNSAT`. The stage `'approx'` answers `UNSAT` or `UNKNOWN`, never `SAT`. The stage `'exact'` can give all three answers. A `SAT` always comes with a concrete input that the model confirmed, whether the search or the exact stage found it, and an `UNSAT` always comes from reachable sets.
 
 ## What `UNSAT` promises
 
@@ -42,7 +42,7 @@ For a network whose input is not float32 or float16, the two boxes are the same.
 
 ## What `SAT` promises
 
-A `SAT` comes from the search of the `'falsify'` stage ([Falsification](falsification.md)), with a counterexample attached, which holds its input `x`, its output `y`, and the index of the input region it lies in. Before n2v reports it, the input is fed to the model once more, at batch size 1 and in the model's own number type, and the output of that run must be finite and lie in the unsafe region at tolerance 0 (a row with a strict inequality, which a VNN-LIB file can state, must hold strictly). The output `y` is the output of that run.
+A `SAT` comes from the search of the `'falsify'` stage ([Falsification](falsification.md)) or from the `'exact'` stage, with a counterexample attached, which holds its input `x`, its output `y`, and the index of the input region it lies in. Before n2v reports it, the input is fed to the model once more, at batch size 1 and in the model's own number type, and the output of that run must be finite and lie in the unsafe region at tolerance 0 (a row with a strict inequality, which a VNN-LIB file can state, must hold strictly). The output `y` is the output of that run.
 
 The argument `counterexample_box` sets where the input must lie:
 
@@ -51,14 +51,14 @@ The argument `counterexample_box` sets where the input must lie:
 
 A `SAT` is about the network as it computes, in its number type. An `UNSAT` is about the real-valued function of its weights. The two differ only by rounding, so the difference matters only for outputs within rounding distance of the boundary of $U$.
 
-The reach stages never answer `SAT`, also when their sets meet $U$. On the tiny network, the exact sets meet the unsafe region "output 1 $\ge 2.0$" (the input $(1, -1)$ has output 1 equal to 2.5), and `n2v.verify` with `methods=('exact',)` alone answers `UNKNOWN`. With the default stages, the search finds a counterexample and the answer is `SAT`.
+The exact stage finds its counterexample in its sets ([From sets to a verdict](from-sets-to-a-verdict.md)). A point of an exact set is the output of an input in real arithmetic, which is not enough for a `SAT`: the point goes through the same check as a point that the search finds, and only the output that the model computes counts. On the tiny network, the exact sets meet the unsafe region "output 1 $\ge 2.0$", and `n2v.verify` with `methods=('exact',)` alone answers `SAT` with the input $(1, -1)$, whose output 1 is 2.5. This covers a property in linear form of one network and a run in which every layer ran an exact rule. In all other cases a `SAT` comes from the search.
 
 ## What `UNKNOWN` means
 
 `UNKNOWN` says that n2v established neither a counterexample nor a proof. It says nothing about which of the two is true. The `stages` of the result show which stages ran and what each answered. The usual causes:
 
 - The search found no counterexample, and the approximate sets meet $U$. The meeting may come from the over-approximation alone, as for the threshold 2.75 on the tiny network, where adding the `'exact'` stage proves that specification.
-- The search found no counterexample, and the exact sets meet $U$. Then, up to the small margins by which the test widens $U$ and the thin bands described above, an output of the real-valued function lies in $U$. n2v still answers `UNKNOWN`, since a `SAT` needs a concrete input confirmed by the model.
+- The search found no counterexample, and the exact sets meet $U$. Then, up to the small margins by which the test widens $U$ and the thin bands described above, an output of the real-valued function lies in $U$. But the model confirmed none of the inputs that the exact stage took from the sets, for example because the sets only touch $U$. For a property that is not in linear form or that is over two networks, the exact stage looks for no input.
 - A stage had no rule for a layer of the network and is recorded as `'unsupported'`, with the message of the refusal (see below).
 - A solver did not decide a linear program, for which n2v writes a warning to the log, or a set misses $U$ by less than the margins of the test can resolve.
 

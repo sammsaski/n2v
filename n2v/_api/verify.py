@@ -3,8 +3,9 @@
 `verify` runs its methods in order. 'falsify' searches a counterexample and
 can answer SAT. 'approx' and 'exact' compute reach sets over the input
 region and can answer UNSAT. A property of one network in linear form is
-decided region by region. A property kept as expression trees and a
-property over two networks go to their own checks
+decided region by region, and there 'exact' can also answer SAT, with a
+point of its sets that the network confirmed. A property kept as expression
+trees and a property over two networks go to their own checks
 (`n2v.utils.verify_nonlinear`, `n2v.nn.relational`).
 """
 
@@ -21,16 +22,20 @@ from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import ReachConfig, reach
 from n2v.nn.relational import falsify_relational, verify_relational
 from n2v.reachability.registry import RULES, layer_word
-from n2v.results import Counterexample, Stage, VerifyResult
+from n2v.refine.types import LinearSpec
+from n2v.refine.witness import violation_lp
+from n2v.results import Counterexample, ReachResult, Stage, VerifyResult
 from n2v.sets import ImageStar, Star
-from n2v.specs.types import Spec
+from n2v.specs.types import InputRegion, Spec, unsafe_groups
 from n2v.utils.falsify import FalsifyConfig
 from n2v.utils.falsify import falsify as search_box
+from n2v.utils.falsify import replayed
 from n2v.utils.load_vnnlib import load_vnnlib
+from n2v.utils.lpsolver import LPFailure
 from n2v.utils.model_preprocessing import model_number_type
 from n2v.utils.verify_nonlinear import (falsify_nonlinear, network_keeps_input_predicates,
                                         verify_nonlinear_reach)
-from n2v.utils.verify_specification import verify_specification
+from n2v.utils.verify_specification import distribute_and_of_or_of_and, verify_specification
 
 Method = Union[str, FalsifyConfig, ReachConfig]
 # What a method returns: the outcome, what it rests on, the counterexample of a SAT.
@@ -178,6 +183,14 @@ def _input_star(net: NeuralNetwork, lb: np.ndarray, ub: np.ndarray) -> Star:
     return ImageStar.from_bounds(lb.reshape(shape).transpose(1, 2, 0), ub.reshape(shape).transpose(1, 2, 0))
 
 
+def _input_at(input_set: Star, variables: np.ndarray) -> np.ndarray:
+    """The point of the input set at the given values of its variables, flat,
+    in the order of the model's input."""
+    if isinstance(input_set, ImageStar):
+        return input_set.evaluate(variables).transpose(2, 0, 1).reshape(-1)
+    return input_set.center.reshape(-1) + input_set.generators @ variables
+
+
 class _Linear:
     """A linear property of one network, decided region by region."""
 
@@ -187,16 +200,16 @@ class _Linear:
         self.proof_box = proof_box
         self.box = counterexample_box
         self.seed = seed
+        self.kept = None if spec.assertions is None else {'assertions': spec.assertions}
         self.open = list(range(len(spec.regions)))
 
     def search(self, config: FalsifyConfig) -> Outcome:
         shape = _input_shape(self.net, self.spec.regions[0].lb.size)
-        kept = None if self.spec.assertions is None else {'assertions': self.spec.assertions}
         for index in self.open:
             region = self.spec.regions[index]
             _, found = search_box(
                 self.net.model, region.lb.reshape(shape), region.ub.reshape(shape), region.prop,
-                method=config.method, seed=self.seed, box=self.box, assertions=kept,
+                method=config.method, seed=self.seed, box=self.box, assertions=self.kept,
                 **config.options())
             if found is not None:
                 return 'SAT', f"a counterexample in region {index}", Counterexample(*found, index)
@@ -207,13 +220,60 @@ class _Linear:
         for index in list(self.open):
             region = self.spec.regions[index]
             lb, ub = _proof_box(region.lb, region.ub, input_type, self.proof_box)
-            sets = reach(self.net, _input_star(self.net, lb, ub), config.method, config=config)
+            input_set = _input_star(self.net, lb, ub)
+            sets = reach(self.net, input_set, config.method, config=config)
             if verify_specification(sets, region.prop).verdict == 'UNSAT':
                 self.open.remove(index)
+                continue
+            # An 'exact' run is not exact when `layer_methods` accepts an approximate rule.
+            if config.method == 'exact' and sets.exact:
+                found = self._confirmed(sets, input_set, region)
+                if found is not None:
+                    return 'SAT', f"a counterexample in region {index}", Counterexample(*found, index)
         total = len(self.spec.regions)
         if not self.open:
             return 'UNSAT', f"every region proved ({total})", None
         return 'UNKNOWN', f"{len(self.open)} of {total} regions not proved", None
+
+    def _confirmed(self, sets: ReachResult, input_set: Star,
+                   region: InputRegion) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """A counterexample `(x, y)` taken from the exact sets of a region, or
+        None.
+
+        The exact rules keep the variables of the input set as the first ones
+        of every output set (a rule can add thin bands behind them), so a point
+        of an output set names the input that is mapped to it. For each set and
+        each polytope of the unsafe region that it meets, the candidate is
+        the point farthest inside the polytope, which is the least likely to
+        be lost to the rounding of the network. A candidate counts only when
+        the network, run on it, confirms it. So a set whose variables are not
+        those of the input can lose a counterexample but not make one up.
+        """
+        try:
+            shape = _input_shape(self.net, region.lb.size)
+            polytopes = distribute_and_of_or_of_and(unsafe_groups(region.prop))[0]
+        except (UnsupportedError, ValueError):
+            return None         # no way to run the network on one input, or too many polytopes
+        inputs = input_set.num_generators
+        for reached in sets:
+            if verify_specification([reached], region.prop).verdict == 'UNSAT':
+                continue
+            star = reached.flatten_to_star() if isinstance(reached, ImageStar) else reached
+            if star.num_generators < inputs:
+                continue
+            for polytope in polytopes:
+                try:
+                    farthest = violation_lp(star, LinearSpec(polytope.G, polytope.g), include_Cd=True)
+                except LPFailure:
+                    continue    # not decided: no candidate from this pair
+                if farthest is None or farthest[1] > 0:
+                    continue
+                found = replayed(self.net.model, _input_at(input_set, farthest[0][:inputs]),
+                                 region.lb.reshape(shape), region.ub.reshape(shape), region.prop,
+                                 box=self.box, assertions=self.kept)
+                if found is not None:
+                    return found
+        return None
 
 
 class _Nonlinear:
@@ -300,15 +360,19 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         methods: The methods, run in this order up to the first that
             decides. 'falsify' searches a counterexample and answers SAT or
             UNKNOWN. 'approx' and 'exact' compute reach sets and answer
-            UNSAT or UNKNOWN. Their input set is a star of the input region,
-            an ImageStar for a linear property of a network that has a
-            layer with a rule for an image star only, such as a convolution
-            or a pooling layer, and whose input has the three axes
-            (channels, height, width). A FalsifyConfig or a ReachConfig in
-            place of a name runs that method with its options. `verify` runs no
-            method that is not named. For a property kept as expression
-            trees and for a property over two networks the search draws
-            `n_samples` points and reads no other option of a FalsifyConfig.
+            UNSAT or UNKNOWN. For a linear property of one network, 'exact'
+            also answers SAT when every layer ran an exact rule and the
+            network confirms an input taken from the sets as a
+            counterexample. The input set of both is a star of the input
+            region, an ImageStar for a linear property of a network that
+            has a layer with a rule for an image star only, such as a
+            convolution or a pooling layer, and whose input has the three
+            axes (channels, height, width). A FalsifyConfig or a ReachConfig
+            in place of a name runs that method with its options. `verify`
+            runs no method that is not named. For a property kept as
+            expression trees and for a property over two networks the search
+            draws `n_samples` points and reads no other option of a
+            FalsifyConfig.
         proof_box: The box over which an UNSAT is proved. 'outer' (the
             default): each end of the box is moved to its rounding in the
             input type of the network where that lies outside the box.
