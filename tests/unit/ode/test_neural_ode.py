@@ -211,3 +211,12 @@ def test_a_global_hook_is_refused_by_the_sets_and_not_by_the_forward():
             n2v.reach(net, n2v.Box([1.0], [1.0]), "approx")
     finally:
         handle.remove()
+
+
+@pytest.mark.parametrize("register", ["register_forward_hook", "register_forward_pre_hook"])
+def test_reach_flow_refuses_a_hook_on_the_block(register):
+    """The hook changes the output of the block, and the sets hold the solution without it."""
+    block = NeuralODE(nn.Linear(1, 1).double(), time=1.0)
+    getattr(block, register)(lambda module, *values: None)
+    with pytest.raises(UnsupportedError, match="hook"):
+        n2v.nncs.reach_flow(block, n2v.Box([0.0], [1.0]))

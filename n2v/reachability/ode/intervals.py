@@ -37,6 +37,16 @@ def _is_number(value) -> bool:
     return isinstance(value, numbers.Real) or (isinstance(value, np.ndarray) and value.dtype.kind in 'fiub')
 
 
+def _negative(value):
+    """-value. A number is taken out of its NumPy type first, because an unsigned type has no
+    negative numbers: -np.uint8(1) is 255."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    elif isinstance(value, np.ndarray) and value.dtype.kind in 'iub':
+        value = value.astype(np.float64)
+    return -value
+
+
 def _integer(exponent) -> int:
     """The exponent as an int. Other exponents have no rule here."""
     if not isinstance(exponent, numbers.Real) or exponent != int(exponent):
@@ -65,7 +75,7 @@ class _Arithmetic:
         return self
 
     def __sub__(self, other):
-        return self + (-other)
+        return self + _negative(other)
 
     def __rsub__(self, other):
         return -self + other

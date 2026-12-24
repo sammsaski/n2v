@@ -125,3 +125,13 @@ def test_vector_dynamics_mean_the_same_for_a_batch(batch):
     x, u = np.arange(2.0 * batch).reshape(batch, 2), np.ones((batch, 1))
     expected = [A @ np.tanh(row) + c + 1 / (2 + row ** 2) + 0.5 * np.exp(-row) for row in x]
     np.testing.assert_allclose(plant.step(x, u), expected, rtol=1e-14)
+
+
+@pytest.mark.parametrize("one", [np.uint8(1), np.uint64(1), np.int8(1), 1])
+def test_an_integer_constant_is_subtracted_as_a_number(one):
+    """Its negative does not exist in an unsigned type: -np.uint8(1) is 255."""
+    plant = n2v.nncs.DNonlinearODE(lambda x, u: [x[0] - one + 0 * u[0]], 1, 1)
+    loop = n2v.nncs.NNCS(torch.nn.Identity().eval(), plant)
+    assert loop.simulate([0.0], 1).states[-1] == -1
+    lb, ub = loop.reach(n2v.Box([0], [0]), 1).states[1][0].bounds()
+    assert lb.item() <= -1 <= ub.item() and ub.item() - lb.item() < 1e-6
