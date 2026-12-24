@@ -175,7 +175,9 @@ class ProbVerifyConfig:
             ``'is_tilted'``, ``'raw_mc_uniform'``; per-level for AMLS
             methods (overridable per-method below).
         beta: Confidence level for the per-method significance.
-            Default ``0.001``.
+            Default ``0.001``. ``'amls_bounded'``, ``'amls_bounded_union'``
+            and ``'raw_mc_uniform'`` divide it equally among the groups of
+            the property.
         seed: RNG seed for the verification phase. Default ``0``.
 
         t: ODE end-time. Defaults to the calibrated score's time and
@@ -209,7 +211,7 @@ class ProbVerifyConfig:
             (for 'amls_bounded' with a group of several half-spaces the
             sum of the members' bounds takes the place of the target
             where it is larger, and the confidence falls by beta for each
-            further member);
+            further member, averaged over the groups);
             ``FlowReachConfig.epsilon`` controls only the conformal layer
             (the calibrated reach set), and this field controls only the
             verification layer (the spec-disjointness test).
@@ -582,11 +584,12 @@ def _verify_specification_probabilistic(
         eps_2 = config.amls_bounded_eps_2_target
         if unsat:
             # The union of a group certified member by member is bounded by
-            # the sum of its members' bounds, and all of them hold together
-            # with the confidence lowered by the count of members.
+            # the sum of its members' bounds. Every member of every group
+            # could have passed wrongly, each with the part of beta that its
+            # group has.
             members = result.per_hs_results[result.certifying_group_idx]
             eps_2 = max(eps_2, math.fsum(r.pi_upper for r in members))
-            tests = len(members)
+            tests = sum(map(len, result.per_hs_results)) / len(result.per_hs_results)
         n_used = config.n_samples * config.amls_max_levels
         amls_levels = config.amls_max_levels
         # Best-effort: extract bounded diagnostics (struct shape varies

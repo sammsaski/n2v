@@ -36,6 +36,10 @@ from n2v.probabilistic.flow.scores import FlowScore, NonconformityScore
 from n2v.probabilistic.flow.calibrate import compute_guarantee
 from n2v.sets.halfspace import HalfSpace
 
+# Keeps the draws of estimate_coverage apart from those of flow_reach, which
+# uses the seed itself.
+_COVERAGE_STREAM = 0x636F7665
+
 
 @dataclass(frozen=True)
 class AffineTransform:
@@ -348,7 +352,9 @@ class ProbabilisticSet:
             input_box: :class:`n2v.sets.Box` to sample inputs from
                 uniformly.
             n_test: Number of test samples. Default ``2000``.
-            seed: RNG seed for the sample. Default ``None`` (uses 0).
+            seed: RNG seed for the sample. Default ``None`` (uses 0). The
+                draws differ from those of ``flow_reach`` with the same
+                seed, so they are new to the set.
 
         Returns:
             Fraction (in ``[0, 1]``) of test samples whose output lies
@@ -356,6 +362,9 @@ class ProbabilisticSet:
         """
         import torch.nn as nn
         from n2v.probabilistic.flow.sampling import sample_box
+
+        stream = np.random.SeedSequence([(seed or 0) % 2**64, _COVERAGE_STREAM])
+        seed = int(stream.generate_state(1, np.uint64)[0] >> np.uint64(1))
 
         # Sample uniformly from input_box. ``Box`` stores lb/ub as
         # column vectors; flatten to 1-D for ``sample_box``.

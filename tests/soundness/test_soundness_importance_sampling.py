@@ -675,7 +675,8 @@ def test_plain_monte_carlo_certifies_only_when_the_bound_meets_the_target(
 def test_a_spec_is_certified_by_any_group_and_states_the_largest_bound(order):
     """Two groups on the disc of radius 2 (500 samples, beta = 1e-6, target
     0.03): A = {y0 >= 1} holds about 20 % of it and is hit, B = {y0 >= 5}
-    lies beyond it and is never hit, with bound 1 - beta^(1/500) = 0.02725.
+    lies beyond it and is never hit, with bound 1 - (beta/2)^(1/500) = 0.02860
+    (the two groups share beta).
     The spec (the AND of A and B) is certified because B is, in either
     order; ``detected_any`` is true; ``eps_2_upper`` is the largest group
     bound, which is A's exact Clopper-Pearson bound at its hit count. A spec
@@ -694,7 +695,7 @@ def test_a_spec_is_certified_by_any_group_and_states_the_largest_bound(order):
         pytest.fail(f"the case needs some hits in A, got {hits_a}")
     assert result.unsat_certified is True
     assert result.detected_any is True
-    _assert_is_the_exact_bound(result.eps_2_upper, hits_a, n, beta,
+    _assert_is_the_exact_bound(result.eps_2_upper, hits_a, n, beta / 2,
                                "eps_2_upper")
     assert result.eps_2_upper == max(g[0].pi_upper
                                      for g in result.per_hs_results)
@@ -706,18 +707,14 @@ def test_a_spec_is_certified_by_any_group_and_states_the_largest_bound(order):
 
 @pytest.mark.parametrize("seeds", [
     pytest.param("one-seed-for-every-run", id="seeded-groups-share-a-draw"),
-    pytest.param(None, id="no-seed", marks=known_bug(
-        13, "raw_mc_certify_spec with seed=None draws fresh samples for each "
-            "group, so a spec of several groups is certified falsely with "
-            "probability up to the number of groups times beta: 0.34 for two "
-            "groups at beta = 0.2")),
+    pytest.param(None, id="no-seed"),
 ])
 def test_plain_monte_carlo_keeps_its_confidence_over_several_groups(seeds):
     """The spec [[U], [U]] (two groups, each U = {y <= c}) has the unsafe
     region U, of mass 0.0505 (c the 0.0505 normal quantile; the ball of
     radius 8 holds all but 1e-15 of the normal). With 32 samples and beta =
-    0.2 a run with no hit gives the bound 1 - 0.2^(1/32) = 0.0491 <= 0.05
-    = target, so a certificate is false here, and a valid check gives one in
+    0.2 for each group a run with no hit would give the bound
+    1 - 0.2^(1/32) = 0.0491 <= 0.05 = target. A certificate is false here, and a valid check gives one in
     a run with probability at most beta. Over 1000 independent runs the
     number of certificates exceeds the 1e-6 upper quantile of Bin(1000, 0.2)
     (262) with probability at most 1e-6. With a seed per run the two groups
