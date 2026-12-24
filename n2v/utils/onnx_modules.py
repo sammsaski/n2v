@@ -149,12 +149,51 @@ _REPLACEMENTS = (
     'ReduceSumSquare'))
 
 
+# Versions that the vendored converters do not know, and the older version whose
+# converter reads them: the definition of the operator is the same except for
+# the number types it allows. Three operators also got options, and
+# model_loader._refuse_misread_nodes refuses a node that uses one: dilations of
+# AveragePool, axes of Pad, and antialias, axes, keep_aspect_ratio_policy and
+# the coordinate rule 'half_pixel_symmetric' of Resize.
+_TENSOR_TYPES = (19, 21, 23, 24, 25)          # opsets that added types for every tensor
+_LATER_VERSIONS = {
+    'AveragePool': (11, (19, 22)),
+    'Constant': (13, _TENSOR_TYPES),
+    'ConstantOfShape': (9, (20, 21, 23, 24, 25)),
+    'Equal': (13, (19,)),
+    'Flatten': (13, (21, 23, 24, 25)),
+    'GreaterOrEqual': (12, (16,)),
+    'Identity': (16, _TENSOR_TYPES),
+    'IsInf': (10, (20,)),
+    'IsNaN': (13, (20,)),
+    'LessOrEqual': (12, (16,)),
+    'MaxPool': (12, (22,)),
+    'Pad': (13, (18,) + _TENSOR_TYPES),
+    'Reshape': (14, _TENSOR_TYPES),
+    'Resize': (13, (18, 19)),
+    'Shape': (15, _TENSOR_TYPES),
+    'Squeeze': (13, (21, 23, 24, 25)),
+    'TopK': (11, (24,)),
+    'Transpose': (13, (21, 23, 24, 25)),
+    'Unsqueeze': (13, (21, 23, 24, 25)),
+    **{word: (known, (22,)) for word, known in (
+        ('Acos', 7), ('Asin', 7), ('Atan', 7), ('Conv', 11), ('ConvTranspose', 11), ('Cos', 7),
+        ('Dropout', 13), ('Elu', 6), ('GlobalAveragePool', 1), ('HardSigmoid', 6), ('HardSwish', 14),
+        ('InstanceNormalization', 6), ('Round', 11), ('Selu', 6), ('Sin', 7), ('Softplus', 1),
+        ('Softsign', 1), ('Tan', 7))},
+}
+
+
 def _register() -> None:
     for operation_type, versions, converter in _REPLACEMENTS:
         for version in versions:
             description = OperationDescription(
                 domain='', operation_type=operation_type, version=version)
             _CONVERTER_REGISTRY[description] = converter
+    for operation_type, (known, versions) in _LATER_VERSIONS.items():
+        converter = _CONVERTER_REGISTRY[OperationDescription('', operation_type, known)]
+        for version in versions:
+            _CONVERTER_REGISTRY.setdefault(OperationDescription('', operation_type, version), converter)
 
 
 _register()

@@ -12,7 +12,7 @@ What n2v loads from an ONNX file and what it reads from a VNN-LIB specification 
 | Refused nodes | A node that the converter would read as another operation than the file states is refused with UnsupportedError, which names the node. See [Refused nodes](#refused-nodes). |
 | Shape subgraphs | A subgraph that computes shapes (Shape, ConstantOfShape) is folded to constants, with the batch axis fixed to 1. |
 | Quantized constants | QuantizeLinear and DequantizeLinear nodes over constants are folded into the constants. |
-| Conversion | The graph becomes a PyTorch module by onnx2torch. A file of an opset that the converter has no rule for is converted to opset 13 first. |
+| Conversion | The graph becomes a PyTorch module by onnx2torch. Operators of opsets up to 25 whose definition changed only in the number types are read as in the older opset. A file with an operator version that the converter has no rule for is converted to opset 13 first. |
 | Input shape and type | The module keeps the input shape that the file declares (None for an open axis) and its number type, such as float32. A file with several inputs keeps neither. |
 | Comparison with onnxruntime | The module and onnxruntime run on 4 random inputs drawn from [-1, 1) in the declared shape and type, an open axis taken as 1. A largest difference above 1e-4, divided by the largest absolute output of onnxruntime where that exceeds 1, raises ModelError. An input that is not a floating tensor, or a file that onnxruntime cannot run, raises UnsupportedError. `check_onnxruntime=False` leaves this step out. |
 
@@ -22,14 +22,15 @@ A reach run needs a network of one input and one output, and a graph of two inpu
 
 | Operator | Refused when |
 |---|---|
-| Every Reduce operator except ReduceSum | The axes are given as an input (opset 18 or later). |
+| Every Reduce operator except ReduceSum | The axes are given as an input (opset 18 or later) and computed by the graph. Constant axes are read. |
 | ReduceSum | A reduction over every axis with `keepdims=0`. |
 | ReduceMax, ReduceMin, ReduceProd | `keepdims=0` with several axes that are negative or not in ascending order. |
 | AveragePool | A dilation other than 1. |
-| Resize (opset 11 or later) | The coordinate rule 'tf_crop_and_resize', or nearest mode with a pair of coordinate and rounding rules whose index map differs from that of the converter ('asymmetric' with 'floor'), or that cannot be compared without the input shape and constant scales or sizes. |
+| Resize (opset 11 or later) | The coordinate rule 'tf_crop_and_resize', or nearest mode with a pair of coordinate and rounding rules whose index map differs from that of the converter ('asymmetric' with 'floor'), or that cannot be compared without the input shape and constant scales or sizes. The options of opsets 18 and 19: `antialias`, `axes`, `keep_aspect_ratio_policy`, and the coordinate rule 'half_pixel_symmetric' with an interpolating mode. |
 | ConvTranspose | An `output_shape` that asks for another size than the pads give. |
 | Split (before opset 18) | No split sizes, and an axis that cannot be divided into equal outputs. |
 | Pad (before opset 11) | A constant value other than 0. |
+| Pad (opset 18 or later) | The axes are given as an input. |
 | Gemm | `alpha` or `beta` other than 1 whose product with the stored weight or bias is not a float32 number. |
 | Graph outputs | An output that is a graph input or a constant. Outputs of a node of several outputs in another order than the node's. |
 

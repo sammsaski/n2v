@@ -255,11 +255,11 @@ def _retry_files():
                                     mode="nearest")],
             shape=[1, 2, 2, 3], inits={"S": np.float32([1, 1, 2, 2])},
             opset=9),
-        # 'Converter is not implemented' (Conv since version 22): downgraded
-        "conv-opset22": dict(
-            nodes=[helper.make_node("Conv", ["X", "W"], ["Y"],
-                                    pads=[1, 0, 1, 0], strides=[1, 2])],
-            shape=[1, 2, 3, 5], inits={"W": Wc}, opset=22),
+        # 'Converter is not implemented' (Cast since version 19): downgraded
+        "cast-opset22": dict(
+            nodes=[helper.make_node("Cast", ["X"], ["c"], to=1),
+                   helper.make_node("MatMul", ["c", "W"], ["Y"])],
+            shape=[1, 4], inits={"W": W}, opset=22),
         # 'Got unexpected input value type': the second unnamed Constant is
         # named Constant_1 by onnx2torch, as is the Add, so one is dropped
         "name-collision": dict(

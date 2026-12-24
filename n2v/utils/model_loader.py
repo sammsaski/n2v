@@ -239,6 +239,11 @@ def _resize_misread(node, attrs: dict, shape, constants: dict):
 
     ctm = text('coordinate_transformation_mode', 'half_pixel')
     nearest = text('nearest_mode', 'round_prefer_floor')
+    # Options of opsets 18 and 19.
+    if attrs.get('antialias', 0) or 'axes' in attrs or text('keep_aspect_ratio_policy', 'stretch') != 'stretch':
+        return "the converter does not read antialias, axes and keep_aspect_ratio_policy"
+    if ctm == 'half_pixel_symmetric' and text('mode', 'nearest') != 'nearest':
+        return "the converter does not read coordinate_transformation_mode 'half_pixel_symmetric'"
     if ctm == 'tf_crop_and_resize':
         return ("coordinate_transformation_mode 'tf_crop_and_resize' reads a region of "
                 "interest, which the converter does not build")
@@ -380,6 +385,8 @@ def _refuse_misread_nodes(onnx_model) -> None:
                              f"{len(node.output)} equal outputs")
         if op == 'Pad' and opset < 11 and attrs.get('value', 0.0) != 0.0:
             refuse(node, "the converter does not read the constant 'value' of this opset")
+        if op == 'Pad' and len(node.input) > 3 and node.input[3]:
+            refuse(node, "the converter does not read the axes of a Pad; give pads for every axis")
         if op == 'Gemm':
             for name, position in (('alpha', 1), ('beta', 2)):
                 factor = attrs.get(name, 1.0)
