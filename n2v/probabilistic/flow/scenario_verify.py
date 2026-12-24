@@ -99,9 +99,10 @@ class ScenarioResult:
             'verified' = no flow-set violation found (probabilistic certificate)
             'falsified' = flow-set violation found + real preimage found
             'unknown' = flow-set violation found + no preimage (hallucination)
-            or preimage search was not requested.
-        counterexample: If outcome != 'verified', a tuple (z, y, margin)
-            from the flow set. None if verified.
+            or preimage search was not requested, or no violation found
+            and the output of some sample is not finite.
+        counterexample: A tuple (z, y, margin) from the flow set for a
+            sampled violation. None otherwise.
         genuine_input: If outcome == 'falsified', a real input x in the
             input set such that f(x) is within tolerance of the
             counterexample's y. None otherwise.
@@ -419,7 +420,8 @@ def scenario_verify_halfspace(
 
     If any sample violates the spec, return a counterexample (the
     sampled latent point, the corresponding data point, and the margin).
-    Otherwise return a probabilistic certificate with violation bound
+    If a margin is not finite and no other sample violates, return
+    unknown. Otherwise return a probabilistic certificate with violation bound
     epsilon_2 = -log(beta_2) / N at confidence delta_2 = 1 - beta_2.
 
     The flow set must be calibrated separately via conformal inference;
@@ -521,12 +523,14 @@ def scenario_verify_halfspace(
     epsilon_2 = -math.log(beta_2) / n_samples
     delta_2 = 1.0 - beta_2
 
-    # Check for violations
-    violation_mask = margins > 0
-    if not violation_mask.any():
+    # A failed integration is no observation: neither a violation nor safe.
+    failed = ~np.isfinite(margins)
+    margins = np.where(failed, -np.inf, margins)
+    if not (margins > 0).any():
+        verified = not failed.any()
         return ScenarioResult(
-            verified=True,
-            outcome='verified',
+            verified=verified,
+            outcome='verified' if verified else 'unknown',
             counterexample=None,
             genuine_input=None,
             epsilon_2=epsilon_2,
@@ -625,12 +629,14 @@ class RobustnessResult:
         'verified' = no flow-set violation, joint probabilistic certificate holds
         'falsified' = genuine counterexample found (real input x)
         'unknown' = flow-set violation found but no real preimage (hallucination)
-            or preimage search was not requested.
+            or preimage search was not requested, or no violation found and
+            the output of some sample is not finite.
 
     Attributes:
         verified: True if outcome == 'verified', False otherwise.
         outcome: One of 'verified', 'falsified', 'unknown'.
-        counterexample: If outcome != 'verified', a tuple (z, y, wrong_class).
+        counterexample: A tuple (z, y, wrong_class) for a sampled violation.
+            None otherwise.
         genuine_input: If outcome == 'falsified', the real input x.
         epsilon_total: Joint miscoverage bound.
         delta_total: Joint confidence.
@@ -780,6 +786,7 @@ def verify_robustness(
         y_raw_np = y_samples_np
 
     # For each wrong class, check y_raw[k] - y_raw[true_class] <= 0
+    failed = False
     worst_margin = -float('inf')
     worst_class = -1
     worst_idx = -1
@@ -788,6 +795,9 @@ def verify_robustness(
         if k == true_class:
             continue
         margins = y_raw_np[:, k] - y_raw_np[:, true_class]
+        finite = np.isfinite(margins)
+        failed = failed or not finite.all()
+        margins = np.where(finite, margins, -np.inf)
         max_margin_idx = int(np.argmax(margins))
         max_margin = float(margins[max_margin_idx])
         if max_margin > worst_margin:
@@ -803,8 +813,8 @@ def verify_robustness(
 
     if worst_margin <= 0:
         return RobustnessResult(
-            verified=True,
-            outcome='verified',
+            verified=not failed,
+            outcome='unknown' if failed else 'verified',
             counterexample=None,
             genuine_input=None,
             epsilon_total=epsilon_total,

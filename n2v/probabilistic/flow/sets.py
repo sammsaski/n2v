@@ -26,12 +26,13 @@ applied during training.
 """
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Tuple, List, Optional
 
 import numpy as np
 import torch
 
-from n2v.probabilistic.flow.scores import NonconformityScore
+from n2v.probabilistic.flow.scores import FlowScore, NonconformityScore
 from n2v.probabilistic.flow.calibrate import compute_guarantee
 from n2v.sets.halfspace import HalfSpace
 
@@ -111,20 +112,22 @@ class AffineTransform:
         gives ``(G * std)·y_white <= g - G·mean``. Returns a new
         :class:`HalfSpace` carrying the transformed ``(G, g)`` pair.
 
-        The transformed halfspace describes the *same physical set* of
-        points as the input — just in the coordinates the flow operates
-        in. Disjointness with the calibrated conformal level set is
-        equivalent in either frame.
-
-        Soundness: this is an exact linear coordinate change, no
-        approximation. The whitening matrix ``diag(std)`` is full rank
-        (``std > 0`` by ``__post_init__``).
+        Compute each offset exactly before rounding upward so cancellation
+        cannot shrink the unsafe region. The scaled coefficients still
+        round to float64, so the transformed row is an outer bound only
+        when those products are exact.
         """
-        sigma = self.std
-        mu = self.mean
-        G_white = hs.G * sigma[None, :]                 # row-wise scale
-        g_white = hs.g.flatten() - hs.G @ mu             # shape (n_rows,)
-        return HalfSpace(G_white, g_white.reshape(-1, 1))
+        if hs.dim != self.dim:
+            raise ValueError("Halfspace and whitening dimensions differ")
+        g_white = []
+        for row, rhs in zip(hs.G, hs.g.ravel()):
+            offset = Fraction(rhs) - sum(Fraction(row[j]) * Fraction(self.mean[j])
+                                         for j in np.flatnonzero(row))
+            rounded = float(offset)
+            if Fraction(rounded) < offset:
+                rounded = np.nextafter(rounded, np.inf)
+            g_white.append(rounded)
+        return HalfSpace(hs.G * self.std, g_white, strict=hs.strict)
 
 
 class ProbabilisticSet:
@@ -188,6 +191,15 @@ class ProbabilisticSet:
         coverage, confidence = compute_guarantee(m, ell, epsilon)
         self.coverage = coverage
         self.confidence = confidence
+
+    @property
+    def flow_score(self) -> Optional[FlowScore]:
+        """The score when the set is a ball in the latent space of a flow, else None.
+
+        Only a :class:`FlowScore` itself is the latent norm. A score that is
+        derived from it, such as ``LogDetFlowScore``, has another threshold.
+        """
+        return self.score_fn if type(self.score_fn) is FlowScore else None
 
     def contains(self, y: torch.Tensor) -> torch.Tensor:
         """

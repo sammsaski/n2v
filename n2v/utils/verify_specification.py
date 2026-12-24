@@ -23,7 +23,7 @@ found) is produced only by the falsifier lane
 import itertools
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Literal, Optional, Union
 
 import numpy as np
@@ -178,7 +178,8 @@ class ProbVerifyConfig:
             Default ``0.001``.
         seed: RNG seed for the verification phase. Default ``0``.
 
-        t: ODE end-time for flow-set membership tests. Default ``1.0``.
+        t: ODE end-time. Defaults to the calibrated score's time and
+            must agree with it when specified.
         n_ode_steps: ODE step count. Default ``30``.
         ode_method: ODE solver. Default ``'rk4'``.
         ode_atol, ode_rtol: ODE tolerances. Defaults ``1e-5``.
@@ -226,7 +227,7 @@ class ProbVerifyConfig:
     seed: int = 0
 
     # Common ODE-inference settings
-    t: float = 1.0
+    t: Optional[float] = None
     n_ode_steps: int = 30
     ode_method: str = 'rk4'
     ode_atol: float = 1e-5
@@ -327,9 +328,8 @@ def verify_specification(
         spec: Property specification, in any of the shapes of
             :mod:`n2v.specs.types` (single ``HalfSpace``,
             ``list[HalfSpace]``, ``dict {'Hg': ...}``, or ``list[dict]``).
-        config: Required for probabilistic dispatch; ignored (and
-            rejected) for sound dispatch. Defaults to ``ProbVerifyConfig()``
-            when ``None`` and the reach set is probabilistic.
+        config: For probabilistic sets only. When omitted, use the
+            score's ODE settings and the other defaults of ``ProbVerifyConfig``.
         verbose: If ``True``, print :func:`spec_summary` of ``spec`` plus
             the verdict and key result fields. Off by default; results
             are unchanged either way.
@@ -373,7 +373,14 @@ def verify_specification(
     # ---- Probabilistic dispatch ----
     if isinstance(reach_set, ProbabilisticSet):
         if config is None:
-            config = ProbVerifyConfig()
+            score = reach_set.flow_score
+            if score is not None:
+                config = ProbVerifyConfig(
+                    t=score.t, n_ode_steps=score.n_steps, ode_method=score.method,
+                    ode_atol=score.atol, ode_rtol=score.rtol,
+                )
+            else:
+                config = ProbVerifyConfig()
         return _verify_specification_probabilistic(
             reach_set, spec, config, verbose=verbose,
         )
@@ -498,18 +505,16 @@ def _verify_specification_probabilistic(
     else:
         spec_groups = raw_groups
 
-    # Extract the underlying FlowODE from the score function. All
-    # flow-based score functions used by ``flow_reach`` (FlowScore,
-    # _WhiteningFlowScore) expose ``.flow_model``.
-    if not hasattr(prob_set.score_fn, 'flow_model'):
-        raise TypeError(
-            "verify_specification's probabilistic dispatch requires a "
-            "flow-based score function (with .flow_model attribute); "
-            f"got {type(prob_set.score_fn).__name__}. The non-flow "
-            "score functions (HyperrectScore, etc.) only support the "
-            "set's own .contains() / .estimate_volume()."
-        )
-    flow_ode = prob_set.score_fn.flow_model
+    # A bare flow holder describes a latent ball. For a callable score,
+    # only FlowScore defines its threshold as the latent norm.
+    score = prob_set.score_fn
+    if not hasattr(score, 'flow_model') or (callable(score) and prob_set.flow_score is None):
+        raise TypeError("Ball verification requires a FlowScore with a flow_model")
+    if config.t is None:
+        config = replace(config, t=getattr(score, 't', 1.0))
+    elif prob_set.flow_score is not None and config.t != score.t:
+        raise ValueError("Verification time must match the calibrated flow time")
+    flow_ode = score.flow_model
 
     method = config.method
     q = prob_set.threshold
