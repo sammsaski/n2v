@@ -8,7 +8,7 @@ import torch
 
 import n2v.nn.reach as _reach
 from n2v.nn.neural_network import NeuralNetwork
-from n2v.sets import HalfSpace, Star
+from n2v.sets import HalfSpace, ImageStar, ImageZono
 from n2v.specs.types import unsafe_groups
 from n2v.utils.verify_specification import verify_specification
 
@@ -64,6 +64,19 @@ class Setting:
         """The images as the network takes them."""
         return (images - self.mean) / self.std
 
+    def normalization_error(self, magnitude):
+        """Roundoff in normalized coordinates, including fixed pixels.
+
+        A subnormal difference of binary64 operands is exact. Division
+        can underflow, so include an absolute term even at a rounded zero.
+        """
+        if not np.all(np.isfinite(magnitude)):
+            raise ValueError("normalized image outside float64 range")
+        if np.all(self.mean == 0) and np.all(self.std == 1):
+            return 0.
+        fp = np.finfo(np.float64)
+        return 8 * fp.eps * magnitude + 8 * fp.smallest_subnormal
+
 
 class Question:
     """A network and the outputs that must not occur."""
@@ -79,6 +92,9 @@ class Question:
         if label is not None:
             if not isinstance(label, numbers.Integral) or not 0 <= label < outputs:
                 raise ValueError(f"label must be a class from 0 to {outputs - 1}, got {label!r}")
+            # NumPy treats a Boolean index as a mask, even though Python
+            # accepts it as an integral class number.
+            label = int(label)
             unsafe = []
             for other in range(outputs):
                 if other != label:
@@ -116,7 +132,14 @@ class Question:
 
     def _separated(self, out) -> bool:
         """Whether for one group no HalfSpace of it is met, by the quick estimate of each row."""
-        out = out if isinstance(out, Star) else out.to_star()
+        # Match PyTorch replay and verify_specification (CHW). Direct
+        # to_star() on a spatial set would read the rows in HWC order.
+        if isinstance(out, ImageStar):
+            out = out.flatten_to_star()
+        elif isinstance(out, ImageZono):
+            out = out.flatten_to_zono().to_star()
+        else:
+            out = out.to_star()
         return any(all(np.any(out.affine_map(space.G).estimate_bounds()[0] > space.g.reshape(-1)) for space in group)
                    for group in self.groups)
 

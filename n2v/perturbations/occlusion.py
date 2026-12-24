@@ -80,7 +80,10 @@ class Occlusion:
     def _star(self, position) -> ImageStar:
         # Outside the patch both images agree, so only the pixels of the patch become variables.
         low, high = (self.apply(position, value).transpose(1, 2, 0) for value in self.values)
-        return ImageStar.from_bounds(low, high)
+        star = ImageStar.from_bounds(low, high)
+        # Keep fixed pixels fixed in the generator matrix.
+        star.rounding_radius += self._setting.normalization_error(np.maximum(np.abs(low), np.abs(high)))
+        return star
 
     def verify(self, model, label: Optional[int] = None, *, unsafe=None, config=None,
                samples: int = 10, seed: int = 0) -> PerturbationResult:

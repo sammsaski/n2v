@@ -188,6 +188,7 @@ class PathPerturbation:
         slack = slack + np.where(small, error, 0.0)
         offset, slope = setting.normalized(offset), slope / setting.std
         error, slack = np.where(small, 0.0, error) / setting.std * (1.0 + 1e-12), slack / setting.std * (1.0 + 1e-12)
+        slack += setting.normalization_error(np.abs(offset) + np.abs(slope) + error + slack)
         offset, slope, error, slack = (a.transpose(1, 2, 0) for a in (offset, slope, error, slack))
         rows = np.flatnonzero(error)
         V = np.zeros(offset.shape + (2 + len(rows),))

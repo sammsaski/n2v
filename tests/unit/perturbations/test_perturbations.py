@@ -361,3 +361,58 @@ def test_a_piece_is_not_halved_without_end(monkeypatch):
     assert result.verdict == "UNKNOWN" and result.num_sets < 200
     (low, high), = result.open
     assert low <= 0.3 <= high and 0 < high - low < 1e-8
+
+
+@pytest.mark.parametrize("label", [False, True])
+def test_boolean_label_matches_integer(label):
+    scores = [-2., -1.] if not label else [-1., -2.]
+    path = P.Brightness([scores], (0., .1), clip=None)
+    result = path.verify(nn.Sequential(nn.Flatten()), label=label)
+    assert result.verdict == "SAT"
+
+
+def test_spatial_output_uses_channel_first_order():
+    path = P.Brightness([[[0., 0.]], [[.75, 0.]]], (0., .25))
+    # Entry 1 ranges from 0 to .25 in CHW order, but starts at .75 in HWC.
+    unsafe = n2v.HalfSpace([[0, 1, 0, 0]], [.125])
+    result = path.verify(nn.Sequential(nn.Identity()), unsafe=unsafe, samples=0, pieces=1, max_pieces=1)
+    assert result.verdict == "UNKNOWN"
+
+
+def test_fill_does_not_erase_interior_values_or_slopes():
+    path = P.Translation([[0., 1., 2.]], (0, .5), fill=2.**60, clip=None)
+    assert path.apply(.25)[0, 0, 1] == .75
+    least, most = path._slopes(np.array([.25]), .1)
+    assert least[0, 0, 0, 1] <= -1 <= most[0, 0, 0, 1]
+    lo, hi = path.sets()[0].estimate_bounds()
+    assert lo[0, 1, 0] <= .5 <= 1 <= hi[0, 1, 0]
+
+
+@pytest.mark.parametrize("angle", [360 * 2**52, -360. * 2**52])
+def test_whole_turns_are_horizontal(angle):
+    path = P.MotionBlur([[0., 1., 0.]], 3, angle=angle)
+    assert path.apply(1)[0, 0, 1] == 1/3
+    assert path.sets()[0].estimate_bounds()[0][0, 1, 0] <= 1/3
+
+
+def test_large_integer_quarter_turn_is_vertical():
+    path = P.MotionBlur([[0., 1., 0.]], 3, angle=360 * 2**52 + 90)
+    np.testing.assert_array_equal(path.apply(1), path.image)
+
+
+@pytest.mark.parametrize("kind", ["patch", "blend", "tiny"])
+def test_normalized_pixel_is_enclosed(kind):
+    from fractions import Fraction
+    if kind == "patch":
+        path = P.Occlusion([[1]], (1, 1), values=1, normalize=(0, 3))
+        exact = Fraction(1, 3)
+    elif kind == "blend":
+        path = P.Blend([[1]], [[1]], normalize=(-2.**60, 1))
+        exact = 2**60 + 1
+    else:
+        path = P.Occlusion([[0]], (1, 1), values=2.**-100, normalize=(0, 2.**1000))
+        exact = Fraction(1, 2**1100)
+    star, = path.sets()
+    gap = abs(exact - Fraction(star.center.item()))
+    radius = sum(abs(Fraction(v)) for v in star.generators.ravel())
+    assert gap <= radius + Fraction(star.rounding_radius.item())

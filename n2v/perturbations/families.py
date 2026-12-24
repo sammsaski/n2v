@@ -4,6 +4,7 @@ import math
 from typing import Optional, Tuple
 
 import numpy as np
+from scipy.special import cosdg, sindg
 
 from n2v.perturbations._common import as_image, positive_integer
 from n2v.perturbations.path import PathPerturbation
@@ -11,19 +12,19 @@ from n2v.perturbations.path import PathPerturbation
 
 # ---- moving the image ----------------------------------------------------------------------------------------------
 
-def _bilinear(image: np.ndarray, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
-    """The image between its pixels, at the points (S, height, width), with 0 outside: (S, channels, height, width)."""
-    image, i, j = _located(image, np.floor(rows), np.floor(columns))
+def _bilinear(image: np.ndarray, rows: np.ndarray, columns: np.ndarray, fill=0.) -> np.ndarray:
+    """Bilinear interpolation with the given exterior colour."""
+    image, i, j = _located(image, np.floor(rows), np.floor(columns), fill)
     down, right = (rows - np.floor(rows))[:, None], (columns - np.floor(columns))[:, None]
-    # Points in the frame of zeros have only zeros around them, whatever their fractions.
+    # Points beyond the frame have the same colour at all four corners.
     top = _at(image, i, j) * (1 - right) + _at(image, i, j + 1) * right
     bottom = _at(image, i + 1, j) * (1 - right) + _at(image, i + 1, j + 1) * right
     return top * (1 - down) + bottom * down
 
 
-def _located(image: np.ndarray, i: np.ndarray, j: np.ndarray):
-    """The image in a frame of two zeros, and the cells (i, j) in it. A cell farther out is moved into the frame."""
-    framed = np.pad(image, ((0, 0), (2, 2), (2, 2)))
+def _located(image: np.ndarray, i: np.ndarray, j: np.ndarray, fill: float):
+    """Frame the image directly. Subtracting a large fill can erase interior pixels."""
+    framed = np.pad(image, ((0, 0), (2, 2), (2, 2)), constant_values=fill)
     h, w = image.shape[1:]
     return framed, np.clip(i, -2, h).astype(np.int64) + 2, np.clip(j, -2, w).astype(np.int64) + 2
 
@@ -59,7 +60,7 @@ class _Motion(PathPerturbation):
     def _images(self, values: np.ndarray) -> np.ndarray:
         r, c, _, _ = self._points(values)
         h, w = self.image.shape[1:]
-        return _bilinear(self.image - self.fill, r + (h - 1) / 2, c + (w - 1) / 2) + self.fill
+        return _bilinear(self.image, r + (h - 1) / 2, c + (w - 1) / 2, self.fill)
 
     def _intervals(self, low: float, high: float) -> int:
         # A point may cross a fifth of a pixel per interval.
@@ -86,7 +87,7 @@ class _Motion(PathPerturbation):
             for right in range(int(np.max(last_j - first_j)) + 1):
                 i, j = first_i + down, first_j + right
                 visited = ((i <= last_i) & (j <= last_j))[:, None]
-                framed, a, b = _located(self.image - self.fill, i, j)
+                framed, a, b = _located(self.image, i, j, self.fill)
                 corners = [[_at(framed, a + di, b + dj) for dj in (0, 1)] for di in (0, 1)]
                 along = [corners[1][k] - corners[0][k] for k in (0, 1)]         # down the rows, at both columns
                 across = [corners[k][1] - corners[k][0] for k in (0, 1)]        # along the columns, at both rows
@@ -364,8 +365,14 @@ class MotionBlur(Blend):
         h, w = image.shape[1:]
         rows, columns = np.meshgrid(np.arange(h) + length, np.arange(w) + length, indexing="ij")
         steps = (np.arange(length) - (length - 1) / 2)[:, None, None]
-        a = math.radians(angle)
-        average = _bilinear(padded, rows - math.sin(a) * steps, columns + math.cos(a) * steps).mean(axis=0)
+        # Reduce large integers before conversion to float. Degree functions
+        # keep the zero component of a cardinal direction exactly zero.
+        if isinstance(angle, (int, np.integer)):
+            angle = int(angle) % 360
+        if not math.isfinite(angle):
+            raise ValueError("angle must be finite")
+        a = math.remainder(angle, 360)
+        average = _bilinear(padded, rows - sindg(a) * steps, columns + cosdg(a) * steps).mean(axis=0)
         super().__init__(image, np.clip(average, image.min(), image.max()), strength, clip=clip, normalize=normalize)
 
 
