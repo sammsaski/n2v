@@ -263,7 +263,7 @@ class NeuralNetwork:
             ...     config=FlowReachConfig(epsilon=0.001, m=8000, seed=42),
             ... )
         """
-        if self.input_size is not None and method in ('exact', 'approx'):
+        if self.input_size is not None:
             given = kwargs.setdefault('input_shape', self.input_size)
             if tuple(given) != tuple(self.input_size):
                 raise ValueError(

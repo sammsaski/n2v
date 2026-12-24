@@ -380,6 +380,7 @@ def verify_bab_model(
     Builds a ``reach_fn`` from ``NeuralNetwork(model).reach`` (default Star) and
     a ``falsify_fn`` from ``n2v.utils.falsify.falsify``, then calls
     :func:`verify_bab`. Layer-agnostic: works for any model n2v's reach handles.
+    ``lb`` and ``ub`` have the shape of one input of the model, which both use.
     """
     from n2v.nn.neural_network import NeuralNetwork
     from n2v.sets import Star
@@ -390,8 +391,9 @@ def verify_bab_model(
     fk = falsify_kwargs or {}
 
     def reach_fn(l, u):
+        shape = np.shape(l) if np.ndim(l) > 1 else None
         s = set_type.from_bounds(np.asarray(l).reshape(-1), np.asarray(u).reshape(-1))
-        return net.reach(s, method=reach_method)
+        return net.reach(s, method=reach_method, input_shape=shape)
 
     falsify_fn = None
     if falsify_method is not None:
