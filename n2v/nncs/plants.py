@@ -15,9 +15,15 @@ from typing import List, Tuple
 import numpy as np
 
 from n2v.nncs._matrix_exponential import exponential, multiply
+from n2v.errors import N2VError
 from n2v.sets import Box, Star
 from n2v.sets._rounding import abs_times, widened
 from n2v.utils.ns_certificate import _add_dir, _mul_dir
+
+
+class SetGrowthError(N2VError, ArithmeticError):
+    """No bounded set was found that holds the states of one step. The
+    states can escape to infinity, or the set is too large for the step."""
 
 
 def _matrix(name: str, value) -> np.ndarray:
@@ -26,6 +32,18 @@ def _matrix(name: str, value) -> np.ndarray:
     if not np.all(np.isfinite(M)):
         raise ValueError(f"{name} holds NaN or an infinite entry")
     return M
+
+
+def positive_time(value) -> float:
+    if not (isinstance(value, numbers.Real) and 0.0 < value < math.inf):
+        raise ValueError(f"control_period must be a positive, finite time, got {value!r}")
+    return float(value)
+
+
+def positive_integer(name: str, value, least: int = 1) -> int:
+    if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < least:
+        raise ValueError(f"{name} must be an integer of at least {least}, got {value!r}")
+    return int(value)
 
 
 def widen_star(star: Star, radius: np.ndarray) -> Star:
@@ -101,7 +119,11 @@ class Plant(abc.ABC):
         num_outputs: The number of outputs, the rows of C.
         control_period: The time between two samples. The time of a discrete
             plant counts steps, so its period is 1.
+        exact_step: Whether `reach_step` gives the set of next states itself,
+            in real arithmetic, and not only one that holds it.
     """
+
+    exact_step = False
 
     def __init__(self, num_states: int, num_inputs: int, C, control_period: float) -> None:
         self.num_states = num_states
@@ -113,11 +135,19 @@ class Plant(abc.ABC):
         self.num_outputs = C.shape[0]
         self.control_period = control_period
 
-    @abc.abstractmethod
     def step(self, x, u) -> np.ndarray:
         """The state one control period after `x` with the control `u` held,
         for one state or for one per row. Computed in float64, for
         simulation."""
+        x, u = np.asarray(x, dtype=np.float64), np.asarray(u, dtype=np.float64)
+        return self.trajectory(np.atleast_2d(x), np.atleast_2d(u))[:, -1].reshape(x.shape)
+
+    def _sizes_text(self) -> str:
+        """The sizes of the plant, for its text."""
+        def count(n: int, what: str) -> str:
+            return f"{n} {what}{'' if n == 1 else 's'}"
+        return ", ".join([count(self.num_states, "state"), count(self.num_inputs, "input"),
+                          count(self.num_outputs, "output")])
 
     @abc.abstractmethod
     def trajectory(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
@@ -143,6 +173,8 @@ class Plant(abc.ABC):
 class _LinearPlant(Plant):
     """What the two linear plants share: the matrices and their checks."""
 
+    exact_step = True
+
     def __init__(self, A, B, c, C, control_period: float) -> None:
         A = np.atleast_2d(_matrix("A", A))
         if A.ndim != 2 or A.shape[0] != A.shape[1]:
@@ -158,17 +190,6 @@ class _LinearPlant(Plant):
             raise ValueError(f"c must have {n} entries, one per state, got {c.size}")
         super().__init__(n, B.shape[1], C, control_period)
         self.A, self.B, self.c = A, B, c
-
-    def step(self, x, u) -> np.ndarray:
-        x, u = np.asarray(x, dtype=np.float64), np.asarray(u, dtype=np.float64)
-        return self.trajectory(np.atleast_2d(x), np.atleast_2d(u))[:, -1].reshape(x.shape)
-
-    def _sizes(self) -> str:
-        """The sizes of the plant, for its text."""
-        def count(n: int, what: str) -> str:
-            return f"{n} {what}{'' if n == 1 else 's'}"
-        return ", ".join([count(self.num_states, "state"), count(self.num_inputs, "input"),
-                          count(self.num_outputs, "output")])
 
 
 class DLinearODE(_LinearPlant):
@@ -196,7 +217,7 @@ class DLinearODE(_LinearPlant):
         return joint.affine_map(np.hstack([self.A, self.B]), self.c), []
 
     def __repr__(self) -> str:
-        return f"DLinearODE({self._sizes()})"
+        return f"DLinearODE({self._sizes_text()})"
 
 
 class LinearODE(_LinearPlant):
@@ -224,12 +245,8 @@ class LinearODE(_LinearPlant):
     """
 
     def __init__(self, A, B, c=None, C=None, *, control_period: float, substeps: int = 10) -> None:
-        if not (isinstance(control_period, numbers.Real) and 0.0 < control_period < math.inf):
-            raise ValueError(f"control_period must be a positive, finite time, got {control_period!r}")
-        if not isinstance(substeps, numbers.Integral) or isinstance(substeps, bool) or substeps < 1:
-            raise ValueError(f"substeps must be an integer of at least 1, got {substeps!r}")
-        super().__init__(A, B, c, C, float(control_period))
-        self.substeps = int(substeps)
+        super().__init__(A, B, c, C, positive_time(control_period))
+        self.substeps = positive_integer("substeps", substeps)
         n, m = self.B.shape
         # (x, u, 1) solves a linear equation without input: u and 1 stay as they are.
         M = np.zeros((n + m + 1, n + m + 1))
@@ -272,5 +289,5 @@ class LinearODE(_LinearPlant):
         return start, segments
 
     def __repr__(self) -> str:
-        return (f"LinearODE({self._sizes()}, control_period={self.control_period:g}, "
+        return (f"LinearODE({self._sizes_text()}, control_period={self.control_period:g}, "
                 f"substeps={self.substeps})")
