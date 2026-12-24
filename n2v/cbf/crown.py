@@ -446,7 +446,8 @@ _DUAL_RULES = {
     np.add: _d_add,
     np.negative: lambda x: Dual(-x.val, -x.der),
     np.positive: lambda x: x,
-    np.subtract: lambda x, y: _d_add(x, -y),
+    # A constant becomes an interval first: in an unsigned type, -1 is not a negative number.
+    np.subtract: lambda x, y: _d_add(x, -(y if isinstance(y, Dual) else _iv(y))),
     np.multiply: _d_mul,
     np.true_divide: lambda x, y: _d_mul(
         x, _DUAL_RULES[np.reciprocal](y) if isinstance(y, Dual)

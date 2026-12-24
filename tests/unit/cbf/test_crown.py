@@ -169,3 +169,12 @@ class TestVerifier:
         h, system = self.problem()
         with pytest.raises(ValueError, match="bounds"):
             verify_cbf(h, system, bounds="exact")
+
+
+@pytest.mark.parametrize('one', [np.uint8(1), np.uint64(1), np.array([1], dtype=np.uint8), np.int8(1), 1])
+def test_an_integer_constant_is_subtracted_as_a_number(one):
+    """Its negative does not exist in an unsigned type: -np.uint8(1) is 255."""
+    x = Dual.variable(Interval(np.array([[2.0]]), np.array([[2.0]])))
+    y = (x[0] - one) * x[0]                              # x^2 - x, with the derivative 3 at 2
+    assert y.val.lo.item() <= 2 <= y.val.hi.item() and y.val.hi.item() - y.val.lo.item() < 1e-9
+    assert y.der.lo.item() <= 3 <= y.der.hi.item() and y.der.hi.item() - y.der.lo.item() < 1e-9
