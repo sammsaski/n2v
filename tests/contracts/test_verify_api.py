@@ -45,7 +45,6 @@ from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_star, flat_box,
                                 flat_set, replay_onnx, replay_torch, samples,
                                 save_onnx)
-from tests.known_bugs import known_bug
 
 
 def _unit_star(n=1):
@@ -921,10 +920,7 @@ def _batchnorm_dropout_net_function(x):
 
 @pytest.mark.parametrize("dtype", [
     pytest.param(torch.float32, id="float32"),
-    pytest.param(torch.float64, id="float64", marks=known_bug(
-        13, "conformal_reach feeds an nn.Module float32 inputs whatever its "
-            "dtype, so the conformal reach of a float64 model fails with "
-            "'mat1 and mat2 must have the same dtype'", raises=RuntimeError)),
+    pytest.param(torch.float64, id="float64"),
 ])
 def test_conformal_reach_through_a_handle_covers_the_function_of_the_model(dtype):
     """`reach(method='conformal')` through a handle covers the function of

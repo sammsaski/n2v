@@ -15,6 +15,8 @@ benchmarks/
 └── vit_vnncomp2023/   a separate ViT study with its own README
 ```
 
+Two scripts stand apart from the suite and need no instances. `python benchmarks/clopper_pearson/run.py` checks the Clopper-Pearson bounds on random networks and compares them with the conformal method, in about 20 seconds. `python benchmarks/scenario/run.py` does the same for the scenario approach and compares the two bounds.
+
 ## What you need
 
 A checkout of the VNN-COMP benchmark repository (the folder that holds `benchmarks/<name>/<version>/instances.csv`). Name it with `--bench-root DIR` or the environment variable `N2V_BENCH_ROOT`. The instances are not part of this repository.

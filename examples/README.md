@@ -10,7 +10,7 @@ Install n2v as the [installation page](../docs/getting-started/installation.md) 
 python examples/quickstart.py
 ```
 
-Every script listed below builds what it needs, uses fixed seeds and downloads nothing. A script that draws a figure writes it to an `outputs/` folder beside itself (git ignores these folders). The tutorial steps also take `--save-dir DIR`. `FairN2V/` writes its tables and figures to its own `results/` folder.
+Every script listed below builds what it needs, uses fixed seeds and downloads nothing. The speech case of `CaseStudies/` also needs two packages, and is skipped without them. A script that draws a figure writes it to an `outputs/` folder beside itself (git ignores these folders). The tutorial steps also take `--save-dir DIR`. `FairN2V/` writes its tables and figures to its own `results/` folder.
 
 The times below were measured on one machine with 4 threads. Each includes about 4.5 seconds to import n2v.
 
@@ -31,6 +31,7 @@ The times below were measured on one machine with 4 threads. Each includes about
 | [`probabilistic/conformal_reach.py`](probabilistic/conformal_reach.py) | The conformal method on a model that n2v can only call. It shows reading the probabilistic box, a check of its coverage on fresh samples, and the same method through `n2v.reach` beside the exact and the approximate method. | 8 s |
 | [`probabilistic/surrogates_and_pca.py`](probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate of the conformal method, the number of training samples, and the PCA option on a network with 100 outputs. Draws one figure. | 31 s |
 | [`settings/solver_and_parallel.py`](settings/solver_and_parallel.py) | Choose the LP solver for the process, a block, one run or one query, worker processes for the exact method, and threads for a bounds query. | 30 s |
+| [`CaseStudies/`](CaseStudies/) | Four networks that classify digits, detect speech, estimate depth and compute with spikes, each certified under random noise with the same call of `n2v.scenario_verify`. Its [README](CaseStudies/README.md) gives the results. | about 3 min |
 | [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method, after [FairNNV](https://doi.org/10.1145/3677052.3698677) (Tumlin et al., 2024). Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
 | [`GNN/`](GNN/) | Two further scripts on graph neural networks. One loads a model of PyTorch Geometric and compares the approximate and the exact method. The other runs any checkpoint in the `.mat` format, with the reach set of single nodes. Its [README](GNN/README.md) gives how to run them. | see its README |
 
@@ -43,5 +44,6 @@ The tutorial folder also holds the shared helpers of the steps (`tiny_network.py
 3. `set_types/compare_set_types.py`, to choose a set type and a method.
 4. `probabilistic/conformal_reach.py`, then `probabilistic/surrogates_and_pca.py`, for models that the sound methods do not reach.
 5. `settings/solver_and_parallel.py`, when runs get long.
-6. `FairN2V/`, a complete study on a real dataset.
-7. `GNN/`, after the extended tutorial on a graph neural network.
+6. `CaseStudies/`, for recurrent, spiking and other networks that n2v can only call.
+7. `FairN2V/`, a complete study on a real dataset.
+8. `GNN/`, after the extended tutorial on a graph neural network.

@@ -40,6 +40,7 @@ These scripts go deeper into one topic. They have no page of their own. The scri
 | [probabilistic/conformal_reach.py](https://github.com/sammsaski/n2v/blob/main/examples/probabilistic/conformal_reach.py) | The conformal method on a model that n2v can only call. It shows reading the probabilistic box (bounds, coverage, confidence, membership, an affine map, what it refuses), a check of its coverage on fresh samples, and the same method through `n2v.reach` beside the exact and the approximate method. | [How to bound a black-box model](probabilistic/bound-a-black-box-model.md) | 8 s |
 | [probabilistic/surrogates_and_pca.py](https://github.com/sammsaski/n2v/blob/main/examples/probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate on the tiny network, with a figure of their boxes over the exact reachable set, the number of training samples, and the clipping block with and without PCA on a network with 100 outputs. Every box is checked on fresh samples. | [How to choose the surrogate and the sample sizes](probabilistic/choose-the-surrogate-and-the-sample-sizes.md) | 31 s |
 | [settings/solver_and_parallel.py](https://github.com/sammsaski/n2v/blob/main/examples/settings/solver_and_parallel.py) | The three HiGHS methods timed on one exact run, naming a solver for the process, a block, one run or one query, a CVXPY solver, worker processes for the exact method, and threads for a bounds query over 100 outputs. | [How to choose an LP solver](performance/choose-an-lp-solver.md), [How to run in parallel](performance/run-in-parallel.md) | 30 s |
+| [CaseStudies/](https://github.com/sammsaski/n2v/tree/main/examples/CaseStudies) | Four networks that classify digits, detect speech, estimate depth and compute with spikes, each certified under random noise with the same call of `n2v.scenario_verify`. Its README gives the results. | [How to certify a property from samples](probabilistic/certify-a-property-from-samples.md) | about 3 min |
 | [FairN2V/](https://github.com/sammsaski/n2v/tree/main/examples/FairN2V) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method, after [FairNNV](https://doi.org/10.1145/3677052.3698677) (Tumlin et al., 2024). Its README gives how to run it and its run time. | | see its README |
 | [GNN/](https://github.com/sammsaski/n2v/tree/main/examples/GNN) | Two further scripts on graph neural networks. One loads a model of PyTorch Geometric and compares the approximate and the exact method. The other runs any checkpoint in the `.mat` format, with the reach set of single nodes. Its README gives how to run them. | [A graph neural network](../getting-started/extended-tutorials/graph-neural-network.md) | see its README |
 
@@ -50,7 +51,8 @@ These scripts go deeper into one topic. They have no page of their own. The scri
 3. `compare_set_types.py`, to see what each set type and method gives on the same network.
 4. `conformal_reach.py`, then `surrogates_and_pca.py`, for models that the sound methods do not reach.
 5. `solver_and_parallel.py`, when runs get long.
-6. `FairN2V/`, a complete study on a real dataset.
-7. `GNN/`, after the extended tutorial on a graph neural network.
+6. `CaseStudies/`, for recurrent, spiking and other networks that n2v can only call.
+7. `FairN2V/`, a complete study on a real dataset.
+8. `GNN/`, after the extended tutorial on a graph neural network.
 
 For one specific task, the [how-to guides](index.md) give a short answer each. For the settings of every function, see [Settings](../reference/settings.md).

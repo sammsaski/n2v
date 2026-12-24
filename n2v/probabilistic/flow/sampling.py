@@ -93,9 +93,12 @@ def sample_box(
     gen = torch.Generator().manual_seed(seed)
     # Uniform in [-1, 1] then rescaled so we match sample_l_inf_ball's RNG
     # sequence on the symmetric case (center=(lb+ub)/2, radius=(ub-lb)/2).
-    center = (lb + ub) * 0.5
-    half_width = (ub - lb) * 0.5
+    # The arithmetic is done in float64: in float32 its rounding errors would
+    # change how often a draw falls near an end of the box.
+    low, high = lb.double(), ub.double()
+    center = (low + high) * 0.5
+    half_width = (high - low) * 0.5
     perturbations = (
         torch.rand(n_samples, dim, generator=gen) * 2 - 1
     ) * half_width
-    return center + perturbations
+    return (center + perturbations).clamp(low, high).to(lb.dtype)

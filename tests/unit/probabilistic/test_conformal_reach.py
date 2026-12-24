@@ -13,7 +13,6 @@ from n2v.probabilistic import (
     ConformalReachConfig, conformal_reach, ProbabilisticBox,
 )
 from n2v.sets import Box
-from tests.known_bugs import known_bug
 
 
 class TestConformalReachBasic:
@@ -910,15 +909,10 @@ class TestModuleModels:
         loose, strict = _held(result, y[10:], pad)
         assert loose >= 28 and strict <= 28
 
-    @known_bug(13, "conformal_reach casts the draws to float32 for every "
-                   "nn.Module, so a float64 module fails with a dtype "
-                   "mismatch instead of being evaluated", raises=RuntimeError)
     def test_float64_module_is_evaluated(self):
         """A float64 module is a legal model (every lane answers for the
         network with its stored weights); its conformal box holds exactly ell
-        of the m calibration outputs like any other. Today the wrapper hands
-        it float32 draws and torch raises RuntimeError (mat1 and mat2 must
-        have the same dtype)."""
+        of the m calibration outputs like any other."""
         module = _RecordingModule("parameters", dtype=torch.float64)
         result = conformal_reach(module, _BOX3, m=30, ell=28, epsilon=0.25,
                                  surrogate="naive", training_samples=10,
@@ -957,17 +951,12 @@ class TestBatchedInferenceShapes:
         loose, strict = _held(result, y[10:], pad)
         assert loose >= 28 and strict <= 28
 
-    @known_bug(13, "a model that returns one value per sample as a 1-D array "
-                   "is stacked into one row per batch, so conformal_reach "
-                   "fails with a numpy broadcast ValueError instead of "
-                   "returning a one-output box", raises=ValueError)
     def test_one_value_per_sample_as_a_flat_array(self):
         """A scalar model may return shape (batch,) (``x @ w``). The docstring
         of the batching helper promises outputs flattened to one row per
         sample; the box has one coordinate and, with the naive surrogate,
-        holds exactly ell of the m calibration outputs. Today the batches are
-        stacked as rows, the training outputs become one row of 10 values,
-        and the run fails with a broadcast ValueError."""
+        holds exactly ell of the m calibration outputs. Catches batches that
+        are stacked as rows, one row of 10 values for 10 samples."""
         model = _Recorder(lambda x: x @ np.array([1.5, -0.75, 2.0]), 40)
         result = conformal_reach(model, _BOX3, m=30, ell=28, epsilon=0.25,
                                  surrogate="naive", training_samples=10,

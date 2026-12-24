@@ -18,6 +18,59 @@ Conformal reachability
 .. autoclass:: n2v.ProbabilisticBox
    :members:
 
+Clopper-Pearson certificates
+----------------------------
+
+.. autofunction:: n2v.clopper_pearson_verify
+
+.. autoclass:: n2v.ClopperPearsonConfig
+   :no-members:
+   :no-show-inheritance:
+
+.. autoclass:: n2v.probabilistic.ViolationCertificate
+   :members:
+
+.. autofunction:: n2v.clopper_pearson_reach
+
+.. autoclass:: n2v.ClopperPearsonReachConfig
+   :no-members:
+   :no-show-inheritance:
+
+.. autofunction:: n2v.probabilistic.certify_violations
+
+.. autofunction:: n2v.probabilistic.clopper_pearson_upper
+
+.. autofunction:: n2v.probabilistic.clopper_pearson_lower
+
+.. autofunction:: n2v.probabilistic.max_violations
+
+.. autofunction:: n2v.probabilistic.min_samples
+
+.. autofunction:: n2v.probabilistic.nested_violation_bounds
+
+.. autofunction:: n2v.probabilistic.audited_violation_bound
+
+Scenario approach
+-----------------
+
+.. autofunction:: n2v.scenario_reach
+
+.. autoclass:: n2v.ScenarioReachConfig
+   :no-members:
+   :no-show-inheritance:
+
+.. autofunction:: n2v.scenario_verify
+
+.. autoclass:: n2v.ScenarioConfig
+   :no-members:
+   :no-show-inheritance:
+
+.. autofunction:: n2v.probabilistic.scenario_upper
+
+.. autofunction:: n2v.probabilistic.scenario_max_violations
+
+.. autofunction:: n2v.probabilistic.scenario_min_samples
+
 Flow-matching reachability
 --------------------------
 

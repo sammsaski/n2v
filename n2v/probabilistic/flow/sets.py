@@ -31,6 +31,7 @@ from typing import Tuple, List, Optional
 import numpy as np
 import torch
 
+from n2v.probabilistic._draws import check_width
 from n2v.probabilistic.flow.scores import NonconformityScore
 from n2v.probabilistic.flow.calibrate import compute_guarantee
 from n2v.sets.halfspace import HalfSpace
@@ -347,12 +348,12 @@ class ProbabilisticSet:
 
         # Sample uniformly from input_box. ``Box`` stores lb/ub as
         # column vectors; flatten to 1-D for ``sample_box``.
-        lb_arr = np.asarray(input_box.lb).reshape(-1).astype(np.float32)
-        ub_arr = np.asarray(input_box.ub).reshape(-1).astype(np.float32)
-        lb_t = torch.as_tensor(lb_arr, dtype=torch.float32)
-        ub_t = torch.as_tensor(ub_arr, dtype=torch.float32)
+        # The draws are computed in float64 and only then rounded for the model.
+        check_width(input_box, np.float32)
+        lb_t = torch.as_tensor(np.asarray(input_box.lb, dtype=np.float64).reshape(-1))
+        ub_t = torch.as_tensor(np.asarray(input_box.ub, dtype=np.float64).reshape(-1))
         x_te = sample_box(lb_t, ub_t, n_samples=n_test,
-                          seed=0 if seed is None else seed)
+                          seed=0 if seed is None else seed).float()
 
         # Forward through model (device-aware for nn.Module, numpy
         # round-trip for arbitrary callable).
