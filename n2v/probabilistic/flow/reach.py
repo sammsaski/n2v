@@ -359,11 +359,11 @@ def _reach_of_a_point(
     The outputs differ by rounding alone, so there is no distribution to learn. The
     score is the distance to one output, calibrated like the score of a flow.
     """
-    center = forward_in_equal_batches(model, x)[0].cpu()
+    center = forward_in_equal_batches(model, x, numpy_dtype=torch.float64)[0].cpu()
     if not torch.isfinite(center).all():
         raise ValueError("the input box is a single point, and the output there is not finite")
     score_fn = PointScore(center)
-    outputs = forward_in_equal_batches(model, x.expand(config.m, -1)).cpu()
+    outputs = forward_in_equal_batches(model, x.expand(config.m, -1), numpy_dtype=torch.float64).cpu()
     return ProbabilisticSet(
         score_fn=score_fn,
         threshold=calibrate(score_fn(outputs), config.ell).item(),

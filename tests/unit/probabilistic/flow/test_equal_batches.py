@@ -164,3 +164,27 @@ def test_a_box_with_one_free_side_is_taken():
     network = _RoundsByBatchSize()
     reach_set = flow_reach(network, box, _config())
     assert reach_set.estimate_coverage(network, box, n_test=500, seed=8) >= 0.9
+
+
+def test_output_scratch_space_does_not_change_previous_rows():
+    from n2v.probabilistic.flow.forward import forward_in_equal_batches
+
+    work = np.empty((1000, 1), dtype=np.float32)
+
+    def identity(x):
+        np.copyto(work, x)
+        return work
+
+    x = torch.arange(2000, dtype=torch.float32)[:, None]
+    assert torch.equal(forward_in_equal_batches(identity, x), x)
+
+
+def test_callable_point_preserves_double_precision(no_flow):
+    def model(x):
+        return np.full((len(x), 1), 2**25 + 1, dtype=np.float64)
+
+    region = flow_reach(model, Box([0], [0]))
+    unsafe = HalfSpace([-1], [-(2**25 + 0.5)])
+    assert verify_specification(region, unsafe).verdict == "UNKNOWN"
+    assert region.contains(torch.from_numpy(model([[0]]))).all()
+    assert region.estimate_coverage(model, Box([0], [0])) == 1.0

@@ -357,7 +357,8 @@ class ProbabilisticSet:
         # Forward through model (device-aware for nn.Module, numpy
         # round-trip for arbitrary callable), in batches of the size that
         # the calibration outputs were computed in.
-        y_te = forward_in_equal_batches(model, x_te)
+        dtype = torch.float64 if self.affine_transform is None else torch.float32
+        y_te = forward_in_equal_batches(model, x_te, numpy_dtype=dtype)
 
         # Bring into the set's coordinate frame.
         if self.affine_transform is not None:
