@@ -218,5 +218,5 @@ def test_reach_flow_refuses_a_hook_on_the_block(register):
     """The hook changes the output of the block, and the sets hold the solution without it."""
     block = NeuralODE(nn.Linear(1, 1).double(), time=1.0)
     getattr(block, register)(lambda module, *values: None)
-    with pytest.raises(UnsupportedError, match="hook"):
+    with pytest.raises(n2v.UnsupportedError, match="hook"):
         n2v.nncs.reach_flow(block, n2v.Box([0.0], [1.0]))
