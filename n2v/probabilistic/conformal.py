@@ -236,6 +236,11 @@ def conformal_inference(
 
     # Step 4: Compute inflation
     inflation = compute_inflation(tau, threshold)
+    # A rounded division may accept even the next representable residual.
+    # Only then widen, using the successor of the threshold and an outward
+    # product. Otherwise monotonicity already proves the original bound.
+    if np.any(np.nextafter(inflation, np.inf) / tau <= threshold):
+        inflation = np.nextafter(compute_inflation(tau, np.nextafter(threshold, np.inf)), np.inf)
 
     # Step 5: Compute guarantee
     coverage = 1 - epsilon

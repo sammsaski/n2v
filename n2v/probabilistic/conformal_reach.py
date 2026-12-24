@@ -357,7 +357,11 @@ def conformal_reach(
         projections = surr.predict(outputs_reduced)
         if pca is not None:
             projections = pca.inverse_transform(projections)
-        return outputs - projections
+        # Rounding can move a lifted projection out of the surrogate box, and
+        # a difference below the true one; both would shrink the final box.
+        projections = np.clip(projections, surrogate_lb_full, surrogate_ub_full)
+        errors = np.subtract(outputs, projections, dtype=np.float64)
+        return np.where(errors == 0, errors, np.nextafter(errors, np.copysign(np.inf, errors)))
 
     def fresh_errors(n):
         outputs = _batched_inference(
@@ -398,8 +402,8 @@ def conformal_reach(
     # ----- Step 7: final bounds -----
     if config.verbose:
         logger.info("Step 7: Computing final bounds...")
-    final_lb = surrogate_lb_full - guarantee.inflation
-    final_ub = surrogate_ub_full + guarantee.inflation
+    final_lb = np.nextafter(surrogate_lb_full - guarantee.inflation, -np.inf)
+    final_ub = np.nextafter(surrogate_ub_full + guarantee.inflation, np.inf)
 
     # ----- Step 8: build ProbabilisticBox -----
     result = ProbabilisticBox(
@@ -440,7 +444,7 @@ def _batched_inference(
     outputs = []
     for i in range(0, n, batch_size):
         batch = inputs[i:i + batch_size]
-        batch_output = model(batch)
+        batch_output = np.array(model(batch.copy()), copy=True)
         if batch_output.ndim > 2:
             batch_output = batch_output.reshape(batch_output.shape[0], -1)
         outputs.append(batch_output)
