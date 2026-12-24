@@ -9,6 +9,8 @@ This part explains the method behind n2v. It covers what it means to verify a ne
 The pipeline of n2v. The network and the specification feed two paths. Below, the input region becomes an input set, a rule per layer maps it through the network, and the output sets $\hat{Y}$ are checked against the unsafe region $U$. Above, a search looks for an input whose output lies in $U$. The gray names under the boxes are the functions and classes of n2v for each step.
 ```
 
+[The map of n2v](tool-map.md) shows the whole tool in one figure, with a link from each part to its source file.
+
 ## The steps of a run
 
 **The network.** [`n2v.NeuralNetwork`](#n2v.NeuralNetwork) takes a PyTorch module or an ONNX file and represents it as a graph of layers. It prints the layers with its own reference for each, such as `ReLU_2`, and n2v uses these references everywhere a layer is named. The chapter [Neural networks](neural-networks.md) explains what a network is as a function and which networks n2v reads.

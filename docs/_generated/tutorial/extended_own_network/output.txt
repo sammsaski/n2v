@@ -1,0 +1,41 @@
+
+=== the network ===
+mean squared error after training: 0.000
+
+=== which rules n2v has for it ===
+every layer has a rule
+  Linear_1  exact   linear_star_exact
+  Linear_2  exact   linear_star_exact
+  ReLU_3    exact   relu_star_exact
+  Linear_4  exact   linear_star_exact
+  ReLU_5    exact   relu_star_exact
+  Linear_6  exact   linear_star_exact
+
+=== a requirement that holds ===
+UNSAT: approx: every region proved (1) (0.41 s)
+  falsify  UNKNOWN         0.39 s  no counterexample in 1 of 1 regions
+  approx   UNSAT           0.02 s  every region proved (1)
+
+=== a requirement that fails ===
+SAT: falsify: a counterexample in region 0 (0.21 s)
+  falsify  SAT             0.21 s  a counterexample in region 0
+gap 60.0 m, own speed 25.0 m/s, front 20.6 m/s: acceleration -0.01 m/s^2
+
+=== a requirement that needs the exact method ===
+UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.47 s)
+  falsify  UNKNOWN         0.45 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.02 s  1 of 1 regions not proved
+UNSAT: exact: every region proved (1) (12.13 s)
+  falsify  UNKNOWN         0.45 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.02 s  1 of 1 regions not proved
+  exact    UNSAT          11.66 s  every region proved (1)
+
+=== a layer without a rule ===
+1 layer without a rule
+  Linear_1    approx  linear_star_exact
+  Softplus_2  approx  no rule
+  Linear_3    approx  linear_star_exact
+Softplus_2: no rule for Softplus on a Star
+
+=== a controller that n2v can only call ===
+acceleration from -5.79 to -4.18, coverage 0.999, confidence 0.9970

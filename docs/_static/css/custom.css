@@ -200,3 +200,15 @@ table.docutils th {
     border-radius: 0 0 0.5rem 0.5rem;
     padding: 0.5rem 1rem 1rem 1rem;
 }
+
+/* The map of n2v. It is wider than the text column where the window has room, and scrolls sideways on a narrow screen
+   instead of shrinking its text away. */
+.n2v-tool-map-frame { overflow-x: auto; margin: 1.5rem 0; }
+@media (min-width: 82em) {
+    .n2v-tool-map-frame { width: min(1180px, calc(100vw - 25rem)); }
+}
+svg.n2v-tool-map { display: block; width: 100%; min-width: 860px; height: auto; }
+svg.n2v-tool-map a { text-decoration: none; }
+svg.n2v-tool-map a:hover text,
+svg.n2v-tool-map a:focus-visible text { fill: #1565c0; }
+svg.n2v-tool-map a:focus-visible { outline: 2px solid #1565c0; outline-offset: 3px; }
