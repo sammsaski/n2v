@@ -94,6 +94,10 @@ python benchmarks/plot.py benchmarks/runs/standard --reference benchmarks/refere
 
 Read the times with care. They include the start of a Python process, about 4 seconds, and they move by several percent from run to run on a busy machine. An instance that sits close to its time limit can change between `unknown` and `timeout` with no change in the code.
 
+## Perturbations of images
+
+`python benchmarks/perturbations/run.py` runs `n2v.perturbations` on the ten MNIST images and the two classifiers of the tutorial, ten perturbations each, in about a minute with 4 processes. It counts the verdicts and checks every proof on a fine grid of the parameter. The column "Wrong" must be 0.
+
 ## Baselines
 
 `baselines/pre-redesign/` holds the smoke and the standard run of the library before the API redesign, at a 120 s cap. Its `run.json` files name the commit and the machine.
