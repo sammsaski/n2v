@@ -46,6 +46,7 @@ def test_large_noise_is_not_certified():
     case = _case('vision')
     rows = cs.certify(case, noise=[3.0], n_inputs=2, n_samples=2000, fresh=0)
     assert not any(r.certified for r in rows)
+    assert all(r.fresh_rate is None for r in rows)
 
 
 def test_reach_interval_contains_fresh_outputs():
@@ -80,3 +81,23 @@ def test_spiking_layer_emits_spikes():
     net = _case('spiking').network
     out = net.spikes(torch.rand(3, 64))
     assert set(np.unique(out.numpy())) <= {0.0, 1.0} and out.mean() > 0
+
+
+@pytest.mark.parametrize("fresh", [1, 499, 501])
+def test_validation_counts_partial_batches(fresh):
+    case = cs.Case("sign", np.copy, [(np.zeros(1), lambda y: y[:, 0] > 0)], [1.])
+    row, = cs.certify(case, fresh=fresh)
+    draws = np.random.default_rng(10000).uniform(-1, 1, (fresh, 1))
+    assert row.fresh_rate == (draws > 0).mean()
+
+
+def test_displayed_depth_interval_contains_the_certified_one(monkeypatch, capsys):
+    case = cs.Case("depth", np.copy, [(np.zeros(1), lambda y: y[:, 0] < 2)], [0.1],
+                   output=np.copy)
+    monkeypatch.setitem(cs.CASES, 'depth', lambda quick: case)
+    monkeypatch.setattr(cs, 'reach_interval', lambda *args: (2.75390625, 2.75390625, 0.001001))
+    monkeypatch.setattr('sys.argv', ['case_studies.py', 'depth', '--quick'])
+    cs.main()
+    text = capsys.readouterr().out
+    assert '[2.75, 2.76]' in text
+    assert 'probability at least 99.89% (confidence 1 - 1e-06 per interval)' in text

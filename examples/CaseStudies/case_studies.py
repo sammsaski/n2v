@@ -24,6 +24,7 @@ import argparse
 import importlib.util
 import time
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -61,7 +62,7 @@ class Row:
     clopper_pearson: float
     certified: bool
     seconds: float
-    fresh_rate: float         # violation rate on draws that were not used
+    fresh_rate: Optional[float]         # violation rate on draws that were not used
 
 
 def certify(case, noise=None, n_inputs=None, n_samples=2000, fresh=0) -> List[Row]:
@@ -74,12 +75,15 @@ def certify(case, noise=None, n_inputs=None, n_samples=2000, fresh=0) -> List[Ro
                                    n_samples=n_samples, batch_size=500, beta=BETA, tau=TAU,
                                    seed=i)
             t = time.time() - t
-            rate = 0.0
+            rate = None
             if fresh:
                 rng = np.random.default_rng(10_000 + i)
-                bad = [violates(case.model((x + rng.uniform(-eps, eps, (500, x.size)))
-                                           .astype(np.float32))) for _ in range(fresh // 500)]
-                rate = float(np.mean(bad))
+                bad = 0
+                for start in range(0, fresh, 500):
+                    size = min(500, fresh - start)
+                    draws = x + rng.uniform(-eps, eps, (size, x.size))
+                    bad += np.count_nonzero(violates(case.model(draws.astype(np.float32))))
+                rate = bad / fresh
             rows.append(Row(case.name, eps, cert.n_violations, cert.violation_bound,
                             clopper_pearson_upper(cert.n_violations, n_samples, BETA),
                             cert.certified, t, rate))
@@ -326,12 +330,18 @@ def main():
                            for (x, _), c in zip(case.problems, case.labels))
             rows.append((name, eps, sum(q.certified for q in r), len(r),
                          np.median([q.scenario for q in r]), np.mean([q.seconds for q in r]),
-                         sum(q.fresh_rate > q.scenario for q in r), star))
+                         sum(q.fresh_rate > q.scenario for q in r) if fresh else "n/a", star))
         if case.output:
             for eps in case.noise:
                 lo, hi, bound = reach_interval(case, 0, eps, n)
-                print(f'  noise {eps}: distance ahead in [{lo:.2f}, {hi:.2f}] m '
-                      f'with probability {1 - bound:.2%}')
+                low = Decimal(lo).quantize(Decimal('0.01'), rounding=ROUND_FLOOR)
+                high = Decimal(hi).quantize(Decimal('0.01'), rounding=ROUND_CEILING)
+                with localcontext() as ctx:
+                    ctx.rounding = ROUND_FLOOR
+                    coverage = 1 - Decimal(bound)
+                    print(f'  noise {eps}: distance ahead in [{low}, {high}] m '
+                          f'with probability at least {coverage:.2%} '
+                          f'(confidence 1 - {BETA:g} per interval)')
     print(f'\n{n} draws per input, tolerance {TAU:.0%}, confidence 1 - {BETA:g}')
     print(f'{"case":<9}{"noise":>7}{"certified":>11}{"median bound":>14}{"s/input":>9}'
           f'{"exceeded":>10}{"star sets":>11}')
