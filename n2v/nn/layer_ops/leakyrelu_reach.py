@@ -53,6 +53,7 @@ from n2v.reachability.layers._phases import (
 from n2v.sets._rounding import radius_after_scaling
 from n2v.utils.ns_certificate import (_add_dir, _div_dir, _mul_dir, outward_center_radius,
                                       stored_row_slack)
+from n2v.utils.predicate_cone import append_rows
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +290,7 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, own: np.ndarray,
     V_row = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
 
     # Case 1: x[index] < 0 (inactive) — add constraint V*alpha <= -c, scale by gamma
-    new_C1 = np.vstack([I.C, V_row])
+    new_C1 = append_rows(np.vstack([I.C, V_row]), I)
     new_d1 = np.vstack([I.d, -c * np.ones((1, 1))])
     scaled = _scale_rows(I, [index], gamma, own)
 
@@ -297,7 +298,7 @@ def _step_leakyrelu(I: Star, index: int, gamma: float, own: np.ndarray,
                        rounding_radius=scaled.rounding_radius)
 
     # Case 2: x[index] >= 0 (active) — add constraint -V*alpha <= c, keep V
-    new_C2 = np.vstack([I.C, -V_row])
+    new_C2 = append_rows(np.vstack([I.C, -V_row]), I)
     new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
     S2 = Star._trusted(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub,
                        rounding_radius=I.rounding_radius)
@@ -502,7 +503,7 @@ def _leakyrelu_single_star_approx(
             f"first (Star.with_finite_predicate_box)")
 
     return _apply_leakyrelu_approx_multi(current_star, final_indices, final_lb, final_ub, gamma,
-                                         magnitude, weight)
+                                         magnitude, weight, own_bounds=precomputed_bounds is None)
 
 
 def _secant_slope(lbs: np.ndarray, ubs: np.ndarray, gamma: float, s: float) -> np.ndarray:
@@ -529,6 +530,7 @@ def _apply_leakyrelu_approx_multi(
     gamma: float,
     magnitude: np.ndarray,
     weight: float,
+    own_bounds: bool = True,
 ) -> Star:
     """
     The relaxation of LeakyReLU at the entries `indices` of `I`, whose
@@ -623,7 +625,7 @@ def _apply_leakyrelu_approx_multi(
                 f"The LeakyReLU relaxation of entry {int(indices[np.argmax(bad)])} overflows "
                 f"(its input lies in [{lbs[np.argmax(bad)]}, {ubs[np.argmax(bad)]}])")
 
-    new_C = np.vstack([C0, C1, C2, C3])
+    new_C = append_rows(np.vstack([C0, C1, C2, C3]), I, local=own_bounds)
     new_d = np.vstack([d0, d1, d2, d3])
 
     new_pred_lb = np.vstack([I.predicate_lb, y_lb.reshape(-1, 1)]) if I.predicate_lb is not None else None

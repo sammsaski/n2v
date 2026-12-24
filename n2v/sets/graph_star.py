@@ -25,6 +25,7 @@ from n2v.sets.base import ReachableSet, float64_copy, refuse_unordered_bounds
 from n2v.sets.star import Star
 
 from n2v.utils.ns_certificate import outward_center_radius
+from n2v.utils.predicate_cone import box_rows, select, with_owners_of
 
 
 class GraphStar(ReachableSet):
@@ -114,6 +115,7 @@ class GraphStar(ReachableSet):
                 "V must have the shape (num_nodes, num_features, 1 + num_generators), "
                 f"got {V.shape}")
         n = V.shape[2] - 1
+        given_C = C
         C = np.zeros((0, n)) if C is None else float64_copy("C", C, finite=True)
         d = np.zeros((0, 1)) if d is None else float64_copy("d", d)
 
@@ -166,6 +168,7 @@ class GraphStar(ReachableSet):
                     f"edge_index has {edge_index.shape[1]} edges but edge_basis has "
                     f"{edge_basis.shape[0]}")
 
+        C = with_owners_of(C, given_C)
         self._store(V, C, d, predicate_lb, predicate_ub,
                     rounding_radius=np.zeros(V.shape[:2]), adjacency=adjacency,
                     edge_basis=edge_basis, edge_index=edge_index)
@@ -335,7 +338,7 @@ class GraphStar(ReachableSet):
         V = np.zeros(lb.shape + (n + 1,))
         V[:, :, 0] = np.where(wide, center, lb)
         V[nodes, features, 1 + np.arange(n)] = radius[nodes, features]
-        return cls(V, np.vstack([np.eye(n), -np.eye(n)]), np.ones((2 * n, 1)),
+        return cls(V, box_rows(np.vstack([np.eye(n), -np.eye(n)])), np.ones((2 * n, 1)),
                    -np.ones((n, 1)), np.ones((n, 1)), adjacency=adjacency)
 
     # ======================== Bounds ========================
@@ -801,7 +804,7 @@ class GraphStar(ReachableSet):
         kept_rows = names_live & ~names_removed
         return GraphStar._trusted(
             np.ascontiguousarray(sub_V[:, :, np.concatenate([[0], 1 + live])]),
-            self.C[np.ix_(kept_rows, live)], self.d[kept_rows],
+            select(self.C, np.flatnonzero(kept_rows), live), self.d[kept_rows],
             None if self.predicate_lb is None else self.predicate_lb[live],
             None if self.predicate_ub is None else self.predicate_ub[live],
             rounding_radius=radius, adjacency=sub_adjacency)

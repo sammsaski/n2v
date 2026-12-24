@@ -42,6 +42,7 @@ from n2v.reachability.layers.reshape import TensorReshape
 from n2v.reachability.registry import RULES, layer_word
 from n2v.reachability.rule import NodeInputs, RuleOptions, check_relaxation
 from n2v.results import LayerRecord, ProvenEmpty, ReachResult, RunRecord
+from n2v.utils.predicate_cone import append_rows
 
 logger = logging.getLogger(__name__)
 
@@ -1461,12 +1462,12 @@ def _with_tag_variable(s: Union[Star, ImageStar], tag: float):
     if C.ndim != 2 or C.shape[1] != n:
         C = C.reshape(-1, n) if C.size else np.zeros((0, n))
     d = np.asarray(s.d, dtype=np.float64).reshape(-1, 1)
-    C = np.hstack([C, np.zeros((C.shape[0], 1))])
+    C = append_rows(np.hstack([C, np.zeros((C.shape[0], 1))]), s)
     plb, pub = s.predicate_lb, s.predicate_ub
     if plb is None or pub is None:
         rows = np.zeros((2, n + 1))
         rows[0, n], rows[1, n] = -1.0, 1.0
-        C = np.vstack([C, rows])
+        C = append_rows(np.vstack([C, rows]), s)
         d = np.vstack([d, [[0.0], [tag]]])
     if plb is not None:
         plb = np.vstack([np.asarray(plb, dtype=np.float64).reshape(-1, 1),

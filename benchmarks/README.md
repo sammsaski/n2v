@@ -15,6 +15,8 @@ benchmarks/
 └── vit_vnncomp2023/   a separate ViT study with its own README
 ```
 
+One script stands apart from the suite and needs no instances: `python benchmarks/cone_lp/run.py` times the bounds of graph, convolutional and dense networks with and without [cone linear programs](../docs/overview/cone-linear-programs.md), and compares every bound.
+
 ## What you need
 
 A checkout of the VNN-COMP benchmark repository (the folder that holds `benchmarks/<name>/<version>/instances.csv`). Name it with `--bench-root DIR` or the environment variable `N2V_BENCH_ROOT`. The instances are not part of this repository.

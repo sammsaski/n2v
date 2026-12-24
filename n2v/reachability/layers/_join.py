@@ -14,6 +14,7 @@ import numpy as np
 
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
+from n2v.utils.predicate_cone import stack_blocks
 
 
 def same_predicate_system(sa, sb) -> bool:
@@ -79,7 +80,7 @@ def block_system(stars: List) -> Tuple[
                 f"a {type(s).__name__} has no predicate system to join with a star's")
     sizes = [int(s.num_generators) for s in stars]
     n = sum(sizes)
-    C_blocks, d_blocks, lb_parts, ub_parts = [], [], [], []
+    C_blocks, d_blocks, lb_parts, ub_parts, blocks = [], [], [], [], []
     offset = 0
     for s, size in zip(stars, sizes):
         d_s = np.asarray(s.d, dtype=np.float64).reshape(-1, 1)
@@ -88,13 +89,14 @@ def block_system(stars: List) -> Tuple[
             block[:, offset:offset + size] = np.asarray(
                 s.C, dtype=np.float64).reshape(d_s.shape[0], size)
             C_blocks.append(block)
+            blocks.append((s.C, offset))
             d_blocks.append(d_s)
         lb_parts.append(np.full((size, 1), -np.inf) if s.predicate_lb is None
                         else np.asarray(s.predicate_lb, dtype=np.float64).reshape(-1, 1))
         ub_parts.append(np.full((size, 1), np.inf) if s.predicate_ub is None
                         else np.asarray(s.predicate_ub, dtype=np.float64).reshape(-1, 1))
         offset += size
-    C = np.vstack(C_blocks) if C_blocks else np.zeros((0, n))
+    C = stack_blocks(np.vstack(C_blocks), blocks) if C_blocks else np.zeros((0, n))
     d = np.vstack(d_blocks) if d_blocks else np.zeros((0, 1))
     if all(s.predicate_lb is None and s.predicate_ub is None for s in stars):
         return C, d, None, None

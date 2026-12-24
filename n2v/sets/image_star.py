@@ -24,6 +24,7 @@ from n2v.sets.base import ReachableSet, float64_copy, image_bounds
 from n2v.sets.star import Star
 
 from n2v.utils.ns_certificate import outward_center_radius
+from n2v.utils.predicate_cone import box_rows, with_owners_of
 
 
 class ImageStar(ReachableSet):
@@ -93,6 +94,7 @@ class ImageStar(ReachableSet):
                 "V must have the shape (height, width, num_channels, 1 + num_generators), "
                 f"got {V.shape}")
         n = V.shape[3] - 1
+        given_C = C
         C = np.zeros((0, n)) if C is None else float64_copy("C", C, finite=True)
         d = np.zeros((0, 1)) if d is None else float64_copy("d", d)
 
@@ -129,6 +131,7 @@ class ImageStar(ReachableSet):
             if predicate_ub.shape[0] != n:
                 raise ValueError(f"predicate_ub has {predicate_ub.shape[0]} entries and the star has {n} generators")
 
+        C = with_owners_of(C, given_C)
         self._store(V, C, d, predicate_lb, predicate_ub,
                     rounding_radius=np.zeros(V.shape[:3]))
 
@@ -301,7 +304,7 @@ class ImageStar(ReachableSet):
             V_2d = np.hstack([center.reshape(-1, 1), generators])
 
             # Constraints: each predicate variable in [-1, 1]
-            C = np.vstack([np.eye(nVar), -np.eye(nVar)])
+            C = box_rows(np.vstack([np.eye(nVar), -np.eye(nVar)]))
             d = np.ones((2 * nVar, 1))
             pred_lb = -np.ones((nVar, 1))
             pred_ub = np.ones((nVar, 1))

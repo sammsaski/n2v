@@ -64,6 +64,7 @@ MOVES = {
     "n2v.utils.lpsolver": "_numerics",
     "n2v.utils.lpsolver_gpu": "_numerics",
     "n2v.utils.ns_certificate": "_numerics",
+    "n2v.utils.predicate_cone": "_numerics",
     "n2v.sets._rounding": "_numerics",        # the rounding rules; moves to the numerics package with them
     "n2v.utils.load_vnnlib": "specs",
     "n2v.utils.vnnlib2": "specs",

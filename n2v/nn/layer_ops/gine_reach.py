@@ -38,6 +38,7 @@ from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import GraphStar
 from n2v.sets._rounding import radius_after_sum
 from n2v.utils.gnn_loader import GINELayerSpec
+from n2v.utils.predicate_cone import stack_blocks
 
 # The variants of a GINE layer.
 _VARIANTS = ("hugine", "pyg")
@@ -115,6 +116,7 @@ def _joint_system(s: GraphStar, other: GraphStar) -> Tuple:
     C = np.zeros((rows + other.C.shape[0], n1 + n2))
     C[:rows, :n1] = s.C
     C[rows:, n1:] = other.C
+    C = stack_blocks(C, [(s.C, 0), (other.C, n1)])
     d = np.vstack([s.d, other.d])
     lb = np.vstack([_box_side(s.predicate_lb, n1, -np.inf), _box_side(other.predicate_lb, n2, -np.inf)])
     ub = np.vstack([_box_side(s.predicate_ub, n1, np.inf), _box_side(other.predicate_ub, n2, np.inf)])
