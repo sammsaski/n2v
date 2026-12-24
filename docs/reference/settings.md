@@ -63,3 +63,5 @@ The options of [`n2v.conformal_reach`](#n2v.conformal_reach), also passed as `n2
 ```
 
 The result is a [`ProbabilisticBox`](#n2v.ProbabilisticBox) whose coverage is `1 - epsilon` and whose confidence depends on `m`, `ell` and `epsilon` only. The fields `ell` and `training_samples` hold their computed values once the object is built. `ConformalReachConfig(m=10)` has `ell` 9 and `training_samples` 5.
+
+The fields of the Clopper-Pearson method are listed at [`n2v.ClopperPearsonConfig`](#n2v.ClopperPearsonConfig) and [`n2v.ClopperPearsonReachConfig`](#n2v.ClopperPearsonReachConfig). The scenario approach takes the fields of the first.
