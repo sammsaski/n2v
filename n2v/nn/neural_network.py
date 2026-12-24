@@ -228,6 +228,11 @@ class NeuralNetwork:
                   via surrogate-based conformal inference. Returns a
                   :class:`ProbabilisticBox`. A model-agnostic free-function
                   alternative is :func:`n2v.probabilistic.conformal_reach`.
+                - ``'clopper_pearson'`` (Box only): candidate box certified by
+                  the exact binomial (Clopper-Pearson) bound. Returns a
+                  :class:`ProbabilisticBox`. A model-agnostic free-function
+                  alternative is
+                  :func:`n2v.probabilistic.clopper_pearson_reach`.
             **kwargs: Method-specific arguments. Either bare kwargs (e.g.
                 ``parallel=True``, ``n_workers=8`` for sound; ``epsilon=...``,
                 ``m=...`` for flow_matching) **or** a typed config object
@@ -244,6 +249,8 @@ class NeuralNetwork:
         Returns:
             For sound methods: list of output sets (same type as input).
             For ``'flow_matching'``: a :class:`ProbabilisticSet`.
+            For ``'conformal'`` and ``'clopper_pearson'``: a
+            :class:`ProbabilisticBox`.
 
         Example:
             >>> from n2v.nn import NeuralNetwork

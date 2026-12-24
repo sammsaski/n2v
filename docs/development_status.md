@@ -85,6 +85,7 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | `exact` | Sound and complete | Star splitting at nonlinear layers |
 | `approx` | Sound (over-approximate) | Triangle/S-curve relaxation, no splitting |
 | `conformal` | Coverage with confidence | Calibrated conformal reach via `conformal_reach` / `ConformalReachConfig` |
+| `clopper_pearson` | Coverage with confidence | Exact binomial bound via `clopper_pearson_reach`; `clopper_pearson_verify` certifies a property directly |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
 
 ### Falsification

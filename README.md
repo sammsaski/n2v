@@ -2,7 +2,7 @@
 
 Python toolbox for neural network verification.
 
-This toolbox verifies specifications of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference. It supports PyTorch models and ONNX networks.
+This toolbox verifies specifications of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference and exact binomial bounds. It supports PyTorch models and ONNX networks.
 
 ## Related Tools and Software
 
@@ -130,11 +130,12 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 | `exact` | Exact in real arithmetic | Splits a star where a ReLU or another piecewise-linear layer changes its linear piece, for Star and ImageStar only |
 | `approx` | Sound (over-approximate) | Relaxations that contain the outputs, such as the triangle of ReLU and bounds of the S-shaped Sigmoid and Tanh, for every set type |
 | `conformal` | Probabilistic coverage with confidence, not sound | Surrogate-based conformal inference, model-agnostic |
+| `clopper_pearson` | Probabilistic coverage with confidence, not sound | Exact binomial bound on a box, or on any yes or no property (`n2v.clopper_pearson_verify`), model-agnostic |
 | `flow_matching` | Probabilistic coverage with confidence, not sound | Flow-matching + conformal calibration, model-agnostic |
 
 `exact` refuses a network with a layer that has no exact rule and names the layer. `ReachConfig(layer_methods={...})` sets the method of single layers, and the result then says that it is an over-approximation. `n2v.check_support(model)` lists the rule of every layer without a run.
 
-The two probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
+The three probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.clopper_pearson_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
 
 ### Falsification
 

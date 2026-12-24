@@ -20,9 +20,13 @@ from n2v.utils.load_vnnlib import load_vnnlib
 from n2v._api.support import check_support
 from n2v._api.verify import falsify, verify
 from n2v.probabilistic import (
+    ClopperPearsonConfig,
+    ClopperPearsonReachConfig,
     ConformalReachConfig,
     FlowReachConfig,
     ProbabilisticSet,
+    clopper_pearson_reach,
+    clopper_pearson_verify,
     conformal_reach,
     flow_reach,
 )
@@ -64,6 +68,10 @@ __all__ = [
     "FlowReachConfig",
     "conformal_reach",
     "ConformalReachConfig",
+    "clopper_pearson_reach",
+    "ClopperPearsonReachConfig",
+    "clopper_pearson_verify",
+    "ClopperPearsonConfig",
     # Sub-packages
     "utils",
     "probabilistic",

@@ -135,7 +135,37 @@ With the defaults the statement has coverage 0.999 and confidence 0.99699.
 
 The parameters trade the strength of the statement against the cost of the run. The model is evaluated on $t + m$ inputs. Under the clipping block surrogate each calibration sample also costs one linear program over $t$ weights. The [guide on the surrogate and the sample sizes](../how-to/probabilistic/choose-the-surrogate-and-the-sample-sizes.md) shows the trade-offs on example runs.
 
-The model is a PyTorch module or any function that maps a batch of inputs to a batch of outputs, so the method reads no layer of the model. A function receives the inputs as a float32 NumPy array with one flat input per row and returns one output per row. A module receives the same rows as a tensor.
+The model is a PyTorch module or any function that maps a batch of inputs to a batch of outputs, so the method reads no layer of the model. A function receives the inputs as a NumPy array with one flat input per row, in float32 unless the config sets `dtype='float64'`, and returns one output per row. A module receives the rows as a tensor of its own number type. The draws are the numbers of that type nearest to uniform draws from $X$, and always lie in $X$. A box that holds fewer than 1024 such numbers along a side is refused, since the draws would then not be close to uniform.
+
+## The Clopper-Pearson bound
+
+The conformal method fixes the coverage and reports the confidence. The method `'clopper_pearson'` fixes the confidence and reports the coverage. It also bounds a yes or no property directly, without an output set.
+
+Let $V$ be the probability that a random input violates a property. Draw $N$ inputs independently and count the $k$ that violate it. The count is binomial, $k \sim \mathrm{Bin}(N, V)$, and inverting its tail gives an upper limit on $V$:
+
+$$
+\mathrm{CP}^+(k, N, \beta) = \inf\{\, p : \Pr[\mathrm{Bin}(N, p) \le k] \le \beta \,\}, \qquad \Pr\big[\, V > \mathrm{CP}^+(k, N, \beta) \,\big] \le \beta .
+$$
+
+This holds for every model and every input distribution. For $k < N$ the limit is the $1 - \beta$ quantile of the Beta distribution with parameters $k + 1$ and $N - k$, and for $k = 0$ it is $1 - \beta^{1/N}$. The property is certified at the tolerance $\tau$ when the limit is at most $\tau$. With $\beta = 10^{-6}$:
+
+| Draws $N$ | Limit without a violation | Violations allowed at $\tau = 5\%$ |
+|---|---|---|
+| 300 | 4.50% | 0 |
+| 1,000 | 1.37% | 20 |
+| 5,000 | 0.28% | 179 |
+
+**A box of outputs.** The same bound certifies a box. One set of draws builds the box, and a second, independent set counts the $k$ of $m$ outputs outside it. This is the statement of a probabilistic box with $\ell = m - k$ and $\varepsilon = \mathrm{CP}^+(k, m, \beta)$, whose confidence is then $1 - \beta$. The result is therefore a [`ProbabilisticBox`](#n2v.ProbabilisticBox) as well. The box is fixed before the draws that certify it, so the warning above does not apply to it.
+
+**A strict and a loose property.** Often a strict check (the transcript is unchanged) sits next to a loose one (its meaning is unchanged), and every loose violation is also a strict one. The difference of the two counts is then binomial too. One sample bounds the loose violation probability and the gap between the two, jointly with confidence $1 - 2\beta$ (`n2v.probabilistic.nested_violation_bounds`). If an audit shows that at most a share $\rho$ of the draws that the loose check forgives are real violations, the true violation probability is at most
+
+$$
+\mathrm{CP}^+(k_{\text{loose}}, N, \beta) + \rho\, \mathrm{CP}^+(k_{\text{strict}} - k_{\text{loose}}, N, \beta)
+$$
+
+with confidence $1 - 2\beta$ (`n2v.probabilistic.audited_violation_bound`).
+
+The method follows Wooding and Johnson [4]. [How to certify a property from samples](../how-to/probabilistic/certify-a-property-from-samples.md) shows it in code.
 
 ## What the result is not
 
@@ -159,7 +189,7 @@ UnsupportedError: ProbabilisticBox has no to_star: the result would be a sound s
 
 Where a property must hold for every input, a probabilistic box is no proof. Use the sound methods ([Reachability, layer by layer](reachability.md)) and read [What a result means](what-a-result-means.md).
 
-n2v has a second probabilistic method, `'flow_matching'` ([`n2v.flow_reach`](#n2v.flow_reach)), which calibrates a flow matching model in the same way. These pages do not cover it.
+n2v has a third probabilistic method, `'flow_matching'` ([`n2v.flow_reach`](#n2v.flow_reach)), which calibrates a flow matching model as the conformal method calibrates its surrogate. These pages do not cover it.
 
 ## Where to go next
 
@@ -173,3 +203,4 @@ n2v has a second probabilistic method, `'flow_matching'` ([`n2v.flow_reach`](#n2
 1. Hashemi et al. "Scaling Data-Driven Probabilistic Robustness Analysis for Semantic Segmentation Neural Networks." NeurIPS 2025.
 2. Hashemi et al. "Probabilistic Robustness Analysis in High Dimensional Space: Application to Semantic Segmentation Network." Pre-print.
 3. Vovk, V., et al. "Algorithmic Learning in a Random World." Springer, 2005.
+4. Wooding, B., and Johnson, T. T. "Roger? Probabilistic Certificates for Safety-Critical ATC Speech Recognition." Transactions on Machine Learning Research, 2026.

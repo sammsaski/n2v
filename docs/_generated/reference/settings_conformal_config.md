@@ -9,3 +9,4 @@
 | `batch_size` | `100` | an integer of at least 1 | The samples of one forward pass. |
 | `seed` | `None` | `None`, or an integer | With an integer, the global NumPy random state is seeded with it before sampling. `None` leaves that state as it is. |
 | `verbose` | `False` | `True`, `False` | Write the steps of the run to the Python logger of n2v (levels DEBUG and INFO). |
+| `dtype` | `None` | `None`, `'float16'`, `'float32'`, `'float64'` | The number type of the inputs that a function receives. `None` stands for float32. A PyTorch module always receives its own type. A box that is too narrow for the type is refused. |

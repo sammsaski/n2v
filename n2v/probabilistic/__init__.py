@@ -1,19 +1,21 @@
 """
 Probabilistic verification module for n2v.
 
-Provides two model-agnostic probabilistic reachability methods backed by
-conformal inference:
+Provides three model-agnostic probabilistic reachability methods:
 
   * ``conformal_reach`` — surrogate-based reach (renamed from the legacy
     ``verify`` at the post-NeurIPS cleanup refactor). Returns a
     :class:`ProbabilisticBox`.
   * ``flow_reach`` — flow-matching-based reach. Returns a
     :class:`ProbabilisticSet`.
+  * ``clopper_pearson_reach`` — candidate box certified by the exact binomial
+    (Clopper-Pearson) bound. Returns a :class:`ProbabilisticBox`. Its companion
+    ``clopper_pearson_verify`` certifies a specification directly.
 
-Both accept any callable ``y = model(x)`` (PyTorch ``nn.Module``,
+All accept any callable ``y = model(x)`` (PyTorch ``nn.Module``,
 TensorFlow, JAX, ONNX session, ...) and are also dispatched via
-:meth:`NeuralNetwork.reach` (``method='conformal'`` /
-``method='flow_matching'``).
+:meth:`NeuralNetwork.reach` (``method='conformal'``,
+``method='flow_matching'`` and ``method='clopper_pearson'``).
 
 Example:
     >>> from n2v.probabilistic import conformal_reach, ConformalReachConfig
@@ -29,6 +31,20 @@ Example:
 from n2v.probabilistic.conformal_reach import (
     ConformalReachConfig,
     conformal_reach,
+)
+from n2v.probabilistic.clopper_pearson import (
+    audited_violation_bound,
+    certify_violations,
+    clopper_pearson_lower,
+    clopper_pearson_reach,
+    clopper_pearson_upper,
+    clopper_pearson_verify,
+    ClopperPearsonConfig,
+    ClopperPearsonReachConfig,
+    max_violations,
+    min_samples,
+    nested_violation_bounds,
+    ViolationCertificate,
 )
 from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
 from n2v.probabilistic.flow.sets import ProbabilisticSet
@@ -48,6 +64,18 @@ __all__ = [
     'ConformalReachConfig',
     'flow_reach',
     'FlowReachConfig',
+    'clopper_pearson_reach',
+    'ClopperPearsonReachConfig',
+    'clopper_pearson_verify',
+    'ClopperPearsonConfig',
+    'ViolationCertificate',
+    'certify_violations',
+    'clopper_pearson_upper',
+    'clopper_pearson_lower',
+    'max_violations',
+    'min_samples',
+    'nested_violation_bounds',
+    'audited_violation_bound',
     'ProbabilisticSet',
     'ProbabilisticBox',
     'ConformalGuarantee',
