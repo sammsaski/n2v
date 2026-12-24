@@ -111,6 +111,8 @@ def _phi_halfspace_torch(
     """
     # margins: (N, k) = y @ G^T - g
     margins = y @ G.T - g.unsqueeze(0)
+    if not torch.isfinite(margins).all():
+        raise ValueError("nonfinite flow margin")
     return margins.max(dim=1).values
 
 

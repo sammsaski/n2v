@@ -920,21 +920,18 @@ class _NaNFirstSample(_AffineFlow):
 _NAN_LATENTS = np.array([[0.0, 0.0], [0.0, 0.875], [0.0, 0.75]])
 
 
-@known_bug(13, "verify_robustness takes np.argmax of the class margins, which "
-               "returns the NaN entry when one sample's output is NaN, so that "
-               "sample hides every violating sample of its class and the set "
-               "is reported 'verified'")
 def test_robustness_is_not_verified_when_one_sample_output_is_nan():
     """Samples 1 and 2 have class 1 above the true class 0 by 0.875 and 0.75;
-    sample 0 has a NaN output. The answer must not be 'verified' (the passing
-    neighbour below runs scenario_verify_halfspace on the same samples)."""
+    sample 0 has a NaN output. The answer must not be 'verified', and the
+    counterexample is sample 1."""
     r = verify_robustness(_NaNFirstSample(2), 1.0, 0, 2, 0.01, 0.99, 3, 0.01,
                           latent_samples=_NAN_LATENTS)
     assert r.outcome != "verified"
+    assert r.counterexample[2] == 1 and r.counterexample[1][1] == 0.875
 
 
 def test_scenario_halfspace_is_not_verified_when_one_sample_output_is_nan():
-    """Passing neighbour of the two NaN cases: the same samples, the property
+    """The same samples, the property
     y_1 <= 0. The answer is not 'verified', because the violation test is made
     sample by sample. Catches a violation test that a NaN entry can mask."""
     r = scenario_verify_halfspace(_NaNFirstSample(2), 1.0, np.array([0.0, 1.0]), 0.0,
@@ -942,10 +939,6 @@ def test_scenario_halfspace_is_not_verified_when_one_sample_output_is_nan():
     assert r.outcome != "verified"
 
 
-@known_bug(13, "scenario_verify_halfspace picks the counterexample by np.argmax "
-               "of the margins, which returns the NaN entry, so the reported "
-               "counterexample is the sample whose output is NaN and not a "
-               "violation")
 def test_scenario_halfspace_counterexample_violates_when_one_sample_output_is_nan():
     """The same samples: the reported counterexample must be a violating
     sample, here sample 1 with margin 0.875 (exact, dyadic)."""
