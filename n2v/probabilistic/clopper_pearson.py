@@ -189,9 +189,9 @@ class ViolationCertificate:
         risk = Decimal.from_float(float(self.violation_bound))
         digits = max(2, -1 - risk.adjusted())
         with localcontext() as ctx:
-            ctx.prec, ctx.rounding = 17, ROUND_CEILING
-            beta = Decimal.from_float(float(self.beta)).normalize()
-            return (f"With confidence 1 - {beta}, the violation probability is at most "
+            ctx.rounding = ROUND_CEILING
+            # float() prints the shortest text that reads back as the same number.
+            return (f"With confidence 1 - {float(self.beta)}, the violation probability is at most "
                     f"{risk:.{digits}%} ({self.n_violations} of {self.n_samples} draws violated)")
 
 
