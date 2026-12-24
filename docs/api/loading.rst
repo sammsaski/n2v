@@ -7,6 +7,10 @@ A network, from a PyTorch module or an ONNX file, and a property, from a VNN-LIB
    :exclude-members: reach
    :no-show-inheritance:
 
+.. autoclass:: n2v.nn.NeuralODE
+   :members: is_linear
+   :no-show-inheritance:
+
 .. autofunction:: n2v.load_vnnlib
 
 The module n2v.utils

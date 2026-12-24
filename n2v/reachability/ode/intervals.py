@@ -19,7 +19,7 @@ from typing import Callable, Sequence, Tuple
 
 import numpy as np
 
-from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
+from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir, rounded_sum_error
 
 _FUNCTION_ERROR = 2.0 ** -50
 _TINY = 2.0 ** -1073
@@ -178,8 +178,9 @@ class Interval(_Arithmetic):
         """An interval needs the value only, not the derivatives."""
         return value(self)
 
-    def hull(self, other: 'Interval') -> 'Interval':
-        return Interval(np.minimum(self.lo, other.lo), np.maximum(self.hi, other.hi))
+    def both(self, other: 'Interval') -> 'Interval':
+        """What lies in both, for two ranges of the same numbers."""
+        return Interval(np.maximum(self.lo, other.lo), np.minimum(self.hi, other.hi))
 
     def sum(self, axis: int) -> 'Interval':
         """The sum along an axis, rounded outward at every addition."""
@@ -198,6 +199,22 @@ class Interval(_Arithmetic):
     def size(self) -> np.ndarray:
         """The largest absolute value of each entry."""
         return np.maximum(np.abs(self.lo), np.abs(self.hi))
+
+
+def matrix_times(W: np.ndarray, x: Interval) -> Interval:
+    """W x for a matrix of float64 numbers and an interval array with one row
+    per column of W."""
+    center, radius = x.center_radius()
+    shape = (W.shape[0],) + center.shape[1:]
+    center, radius = center.reshape(len(center), -1), radius.reshape(len(radius), -1)
+    n, abs_W = W.shape[1], np.abs(W)
+    with np.errstate(over='ignore', invalid='ignore'):
+        middle, spread = W @ center, abs_W @ radius
+        spread = _add_dir(spread, rounded_sum_error(spread, n, n), 1.0)
+        spread = _add_dir(spread, rounded_sum_error(abs_W @ np.abs(center), n, n), 1.0)
+    spread = np.where(np.isfinite(middle) & np.isfinite(spread), spread, np.inf)
+    middle = np.where(np.isfinite(middle), middle, 0.0)
+    return Interval(_add_dir(middle, -spread, -1.0).reshape(shape), _add_dir(middle, spread, 1.0).reshape(shape))
 
 
 def _widened(lo, hi) -> Interval:
@@ -268,6 +285,27 @@ def _wave(function: Callable, top: float) -> Callable:
 
 _sin = _wave(np.sin, _HALF_PI)
 _cos = _wave(np.cos, 0.0)
+
+
+def tanh_ranges(x: Interval) -> Tuple[Interval, Interval, Interval]:
+    """Ranges of tanh and of its first two derivatives."""
+    y = _tanh(x)
+    first = _clipped(1.0 - _integer_power(y, 2), 0.0, 1.0)
+    return y, first, -2.0 * y * first
+
+
+def _logistic(x: np.ndarray) -> np.ndarray:
+    # Two forms, each without cancellation on its side.
+    e = np.exp(-np.abs(x))
+    return np.where(x >= 0.0, 1.0, e) / (1.0 + e)
+
+
+def sigmoid_ranges(x: Interval) -> Tuple[Interval, Interval, Interval]:
+    """Ranges of the logistic function and of its first two derivatives."""
+    y = _clipped(_increasing(_logistic)(x), 0.0, 1.0)
+    centered = y - 0.5
+    first = _clipped(0.25 - _integer_power(centered, 2), 0.0, 0.25)
+    return y, first, -2.0 * centered * first
 
 
 def _integer_power(x: Interval, n: int) -> Interval:

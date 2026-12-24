@@ -121,7 +121,7 @@ def test_an_error_grows_with_an_unstable_plant():
     growth of the error the radius would be 1."""
     plant = NonlinearODE(lambda x, u: [3 * x[0]], 1, 1, control_period=1.0, substeps=1)
     start = n2v.Star.from_bounds([0.0, 0.0], [0.0, 0.0])
-    _, errors = plant._advanced(start, np.zeros((1, 0)), np.array([[3.0, 0.0]]), np.zeros(1), np.ones(1))
+    _, errors = plant._flow._advanced(start, np.zeros((1, 0)), np.array([[3.0, 0.0]]), np.zeros(1), np.ones(1))
     assert (np.exp(3) - 1) / 3 <= errors[0, 0] <= 6.4
 
 

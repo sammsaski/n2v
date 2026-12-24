@@ -87,6 +87,7 @@ MOVES = {
     "n2v.sets.probabilistic_box": "probabilistic",
     "n2v.nn": "nn",                           # package init, bab.py, vit_crown.py, crown_reach.py
     "n2v.nn.neural_network": "models",
+    "n2v.nn.neural_ode": "models",
     "n2v.nn.reach": "reachability",
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path

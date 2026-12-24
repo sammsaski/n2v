@@ -12,7 +12,8 @@ import torch.nn as nn
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import ReachConfig, reach
 from n2v.nncs._star_tools import enclosing_star, marked, product, proven_empty, settled, stacked
-from n2v.nncs.plants import Plant, Segment, SetGrowthError, positive_integer
+from n2v.nncs.plants import Plant, positive_integer
+from n2v.reachability.ode.flow import Segment, SetGrowthError
 from n2v.nncs.results import NNCSReachResult, NNCSVerifyResult, Trajectory
 from n2v.sets import Star
 from n2v.sets.base import ReachableSet

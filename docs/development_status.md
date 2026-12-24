@@ -75,6 +75,7 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | LeakyReLU (`nn.LeakyReLU`) | 2-way split | Modified triangle | Interval over-approx | Elementwise | -- |
 | Sigmoid (`nn.Sigmoid`) | -- (approx only) | Tangent/secant S-curve | Interval over-approx | Monotone | -- |
 | Tanh (`nn.Tanh`) | -- (approx only) | S-curve (shared w/ sigmoid) | Interval over-approx | Monotone | -- |
+| Neural ODE (`n2v.nn.NeuralODE`) | Matrix exponential (linear dynamics) | Linearization per substep | As Star | Bounds of the star | -- |
 | Sign | 2-way split | Parallelogram relaxation | Interval over-approx | Elementwise | -- |
 | MaxPool2D (`nn.MaxPool2d`) | Split + LP candidates | New predicate variables | Bounds over-approx | -- | -- |
 
