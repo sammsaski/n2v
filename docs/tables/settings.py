@@ -67,6 +67,12 @@ REACH = {
                       "The method of single layers where it differs from `method`. A reference (ReLU_2) wins over a type (ReLU). A type that the network does not hold does nothing."),
     "bounds_prepass": ("`'none'`, `'interval'`, `'zonotope'`",
                        "A pass before the run that bounds the input of every ReLU and LeakyReLU, by interval arithmetic or by a zonotope reach. The star rules of the two layers solve no LP for a neuron whose side these bounds decide."),
+    "kan_split": ("`None`, True or False",
+                  "KAN layers on a star with `'approx'`: True cuts the star at the knots of the splines before the edges are relaxed. This gives more stars and a tighter union. `None` keeps one star."),
+    "kan_max_stars": ("`None`, or an integer of at least 1",
+                      "The largest number of stars that a KAN layer makes of one star. The exact rule stops with an error when it is not enough, and `kan_split` relaxes the rest without cuts. `None` is no limit for `'exact'` and 4096 for `kan_split`."),
+    "kan_tighten": ("`None`, True or False",
+                    "KAN layers on a star with `'approx'`: True also bounds each relaxed edge by its own range, with one variable per edge. `None` does so for layers with up to 256 relaxed edges."),
 }
 
 FALSIFY = {
@@ -104,7 +110,8 @@ CONFORMAL = {
 # Values that each table names as refused, tried below.
 REFUSED_REACH = [dict(method="x"), dict(relax_method="x"), dict(relax_method="range"),
                  dict(relax_method="range", relax_factor=1.5), dict(relax_factor=0.5),
-                 dict(layer_methods={"ReLU": "x"}), dict(bounds_prepass="x"), dict(n_workers=0)]
+                 dict(layer_methods={"ReLU": "x"}), dict(bounds_prepass="x"), dict(n_workers=0),
+                 dict(kan_split=1), dict(kan_max_stars=0), dict(kan_tighten="x")]
 REFUSED_FALSIFY = [dict(method="x"), dict(n_samples=-1), dict(n_restarts=-1), dict(n_steps=-1),
                    dict(n_iters=-1), dict(batch=0), dict(step_size=0.0), dict(p_init=0.0),
                    dict(p_init=1.5)]

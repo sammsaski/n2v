@@ -87,6 +87,11 @@ MOVES = {
     "n2v.sets.probabilistic_box": "probabilistic",
     "n2v.nn": "nn",                           # package init, bab.py, vit_crown.py, crown_reach.py
     "n2v.nn.neural_network": "models",
+    "n2v.nn.kan": "models",
+    "n2v.nn.kan_bounds": "models",             # the edge functions of a KAN layer; reads the layer only
+    "n2v.nn.kan_crown": "verification",
+    "n2v.nn.kan_verify": "verification",
+    "n2v.utils.kan_loader": "models",
     "n2v.nn.reach": "reachability",
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path

@@ -17,6 +17,8 @@ The tests exist to fail when n2v is wrong. A test earns its place by naming a bu
 
 The graph neural network tests read trimmed IEEE power-flow checkpoints and NNV reference bounds from `fixtures/gnn/` (`fixtures/gnn/make_fixtures.py` says where they come from). The environment variable `N2V_GNN_CHECKPOINTS` names a directory of full checkpoints to test instead.
 
+The KAN tests use trained networks, queries and reference verdicts from `fixtures/kan/` (`fixtures/kan/make_fixtures.py` says where they come from). The tests that compare `convert_kan` with pykan run only where `pykan` is installed.
+
 A failing verdict path is a bug to fix, or a strict `xfail` naming the step of the plan that fixes it (`xfail_strict = true`: a fixed bug fails the test until its marker is removed). The markers are in `known_bugs.py`: `known_bug(step, defect)` for a defect a plan step fixes, `deferred_bug(number, defect)` for one the owner deferred. Every marked case belongs to a row of the defect registry, which states the defect, the cases that show it and the proposed fix; the change that fixes a defect removes its markers and updates its row. Each marker names the one exception the test may fail with today, so the marker absorbs the documented failure and nothing else; a precondition inside such a test uses `pytest.fail`, which the marker does not absorb, never `assert`.
 
 ## Tiers and markers

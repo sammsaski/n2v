@@ -103,6 +103,8 @@ overview/from-sets-to-a-verdict
 overview/falsification
 overview/probabilistic-reachability
 overview/graph-neural-networks
+overview/kolmogorov-arnold-networks
+overview/neural-barrier-functions
 overview/what-a-result-means
 ```
 

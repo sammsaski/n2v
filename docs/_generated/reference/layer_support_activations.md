@@ -8,3 +8,5 @@
 | Sin | flat or image | approx | approx | exact | – | – |
 | Cos | flat or image | approx | approx | exact | – | – |
 | Softmax | flat | approx | approx | approx | – | – |
+| PiecewiseLinearKAN | flat | exact, approx | approx | approx | – | – |
+| KANLinear | flat | approx | approx | approx | – | – |

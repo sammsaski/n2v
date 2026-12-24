@@ -73,6 +73,8 @@ Activations
 
 .. automodule:: n2v.nn.layer_ops.softmax_reach
 
+.. automodule:: n2v.reachability.layers.kan
+
 Pooling and image layout
 ------------------------
 

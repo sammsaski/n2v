@@ -160,6 +160,9 @@ from n2v.reachability.layers.identity import (
     identity_star_exact,
     identity_zono_exact,
 )
+from n2v.reachability.layers.kan import (
+    kan_box_approx, kan_star_approx, kan_zono_approx, piecewise_linear_kan_box_approx,
+    piecewise_linear_kan_star_approx, piecewise_linear_kan_star_exact, piecewise_linear_kan_zono_approx)
 from n2v.reachability.layers.mul import (
     mul_box_approx,
     mul_box_exact,
@@ -221,6 +224,7 @@ from n2v.reachability.layers.unsqueeze import (
     unsqueeze_star_exact,
     unsqueeze_zono_exact,
 )
+from n2v.nn.kan import KANLinear
 from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
 from n2v.utils import onnx_modules
 from n2v.sets.image_star import ImageStar
@@ -276,6 +280,8 @@ def layer_word(layer) -> Optional[str]:
             return word
     if isinstance(layer, nn.Linear):
         return 'Linear'
+    if isinstance(layer, KANLinear):
+        return 'PiecewiseLinearKAN' if layer.is_piecewise_affine else 'KANLinear'
     if isinstance(layer, nn.ReLU):
         return 'ReLU'
     if isinstance(layer, nn.LeakyReLU):
@@ -363,6 +369,15 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Linear', Box, 'approx'): linear_box_approx,
     ('Linear', Hexatope, 'exact'): linear_hexatope_exact,
     ('Linear', Octatope, 'exact'): linear_octatope_exact,
+
+    ('KANLinear', Star, 'approx'): kan_star_approx,
+    ('KANLinear', Zono, 'approx'): kan_zono_approx,
+    ('KANLinear', Box, 'approx'): kan_box_approx,
+
+    ('PiecewiseLinearKAN', Star, 'exact'): piecewise_linear_kan_star_exact,
+    ('PiecewiseLinearKAN', Star, 'approx'): piecewise_linear_kan_star_approx,
+    ('PiecewiseLinearKAN', Zono, 'approx'): piecewise_linear_kan_zono_approx,
+    ('PiecewiseLinearKAN', Box, 'approx'): piecewise_linear_kan_box_approx,
 
     ('ReLU', Star, 'exact'): relu_star_exact,
     ('ReLU', Star, 'approx'): relu_star_approx,

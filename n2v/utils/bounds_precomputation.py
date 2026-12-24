@@ -38,9 +38,11 @@ from onnx2torch.node_converters.pad import OnnxPadDynamic
 from typing import Dict, Tuple, Union, Optional, Any
 
 from n2v.errors import UnsupportedError
+from n2v.nn.kan import KANLinear
 from n2v.nn.layer_ops.batchnorm_reach import batchnorm_box_exact
 from n2v.nn.layer_ops.dispatcher import _check_layer, reach_layer
 from n2v.nn.layer_ops.pad_reach import _PAD_TYPES, _extract_padding
+from n2v.reachability.layers.kan import kan_box_approx
 from n2v.reachability.registry import layer_word
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star, Zono, Box
@@ -54,10 +56,11 @@ from n2v.utils.ns_certificate import (
 logger = logging.getLogger(__name__)
 
 # Layer types that are nonlinear and benefit from pre-computed bounds
-NONLINEAR_TYPES = (nn.ReLU, nn.LeakyReLU, nn.Sigmoid, nn.Tanh)
+_ACTIVATIONS = (nn.ReLU, nn.LeakyReLU, nn.Sigmoid, nn.Tanh)
+NONLINEAR_TYPES = _ACTIVATIONS + (KANLinear,)
 # Layers that keep every entry in its place: behind them a flat input set
 # still stands for the input tensor in its own order.
-_KEEPS_LAYOUT = NONLINEAR_TYPES + (nn.Identity, nn.Dropout)
+_KEEPS_LAYOUT = _ACTIVATIONS + (nn.Identity, nn.Dropout)
 
 
 def compute_intermediate_bounds(
@@ -813,6 +816,10 @@ def _ibp_propagate_layer(
         b = layer.bias.detach().double().numpy() if layer.bias is not None else None
         new_lb, new_ub = _ibp_linear(lb, ub, W, b)
         return new_lb, new_ub, None
+
+    elif isinstance(layer, KANLinear):
+        box, = kan_box_approx(layer, [Box(lb, ub)], NodeInputs(), RuleOptions())
+        return box.lb.reshape(-1), box.ub.reshape(-1), None
 
     elif isinstance(layer, nn.ReLU):
         new_lb, new_ub = _ibp_relu(lb, ub)

@@ -13,6 +13,8 @@
 | `nn.Sigmoid` | Sigmoid |
 | `nn.Tanh` | Tanh |
 | `nn.Softmax` | Softmax |
+| `n2v.nn.KANLinear, order 1 without base branch` | PiecewiseLinearKAN |
+| `n2v.nn.KANLinear, any other` | KANLinear |
 | `nn.MaxPool2d` | MaxPool2d |
 | `nn.ZeroPad2d` | Pad |
 | `nn.ConstantPad2d` | Pad |

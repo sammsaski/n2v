@@ -76,6 +76,7 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | Sigmoid (`nn.Sigmoid`) | -- (approx only) | Tangent/secant S-curve | Interval over-approx | Monotone | -- |
 | Tanh (`nn.Tanh`) | -- (approx only) | S-curve (shared w/ sigmoid) | Interval over-approx | Monotone | -- |
 | Sign | 2-way split | Parallelogram relaxation | Interval over-approx | Elementwise | -- |
+| KAN (`n2v.nn.KANLinear`) | Split at the knots (order 1, no base branch) | Lines around each edge, optional split at the knots | Chord slope and error generators | Ranges of the edges | -- |
 | MaxPool2D (`nn.MaxPool2d`) | Split + LP candidates | New predicate variables | Bounds over-approx | -- | -- |
 
 ### Verification Methods
@@ -86,6 +87,8 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | `approx` | Sound (over-approximate) | Triangle/S-curve relaxation, no splitting |
 | `conformal` | Coverage with confidence | Calibrated conformal reach via `conformal_reach` / `ConformalReachConfig` |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
+| `verify_kan` | Sound; complete for piecewise linear KANs | Star sets, IBP, CROWN, alpha- and beta-CROWN and a MILP for Kolmogorov-Arnold networks |
+| `verify_cbf` | Sound | Neural control barrier functions by branch and bound with CROWN-style bounds |
 
 ### Falsification
 

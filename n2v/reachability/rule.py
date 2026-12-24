@@ -20,6 +20,7 @@ that holds the image.
 """
 
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Mapping, Optional, Tuple
 
 
@@ -93,6 +94,22 @@ def check_relaxation(relax_method: str, relax_factor: Optional[float]) -> None:
             f"at a layer, give that layer the method 'exact'")
 
 
+def check_kan_options(kan_split, kan_max_stars, kan_tighten) -> None:
+    """
+    Refuse options that the star rules of a KAN layer cannot read.
+
+    Raises:
+        ValueError: kan_split or kan_tighten is not True, False or None, or
+            kan_max_stars is no integer of at least 1.
+    """
+    for name, value in (('kan_split', kan_split), ('kan_tighten', kan_tighten)):
+        if value is not None and not isinstance(value, bool):
+            raise ValueError(f"{name} must be True, False or None, got {value!r}")
+    if kan_max_stars is not None and (isinstance(kan_max_stars, bool) or not isinstance(kan_max_stars, Integral)
+                                      or kan_max_stars < 1):
+        raise ValueError(f"kan_max_stars must be an integer of at least 1, got {kan_max_stars!r}")
+
+
 @dataclass(frozen=True)
 class RuleOptions:
     """The options of a run that a rule can read.
@@ -118,6 +135,13 @@ class RuleOptions:
             of an attention block read the range of each entry of a star:
             'estimate' for the interval estimate over the bounds of the
             star's variables, 'lp' for one pair of LPs per entry.
+        kan_split: Whether the approximate rule of a KAN layer cuts a star
+            at the knots before it relaxes the edges; None means no.
+        kan_max_stars: The largest number of stars that a KAN layer makes
+            of one star; None for the default of the rule.
+        kan_tighten: Whether the approximate rule of a KAN layer also bounds
+            each relaxed edge by its own range; None does so for layers
+            with few relaxed edges.
         verbose: Whether a rule reports its progress.
     """
 
@@ -128,7 +152,11 @@ class RuleOptions:
     relax_method: str = 'standard'
     solver: Optional[str] = None
     ranges: str = 'estimate'
+    kan_split: Optional[bool] = None
+    kan_max_stars: Optional[int] = None
+    kan_tighten: Optional[bool] = None
     verbose: bool = False
 
     def __post_init__(self):
         check_relaxation(self.relax_method, self.relax_factor)
+        check_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)

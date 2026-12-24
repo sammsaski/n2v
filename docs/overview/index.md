@@ -29,6 +29,10 @@ The pipeline of n2v. The network and the specification feed two paths. Below, th
 
 **Graph neural networks.** A network that works on the nodes of a graph is an [`n2v.nn.GraphNeuralNetwork`](#n2v.nn.GraphNeuralNetwork). Its input set is a graph star, a star whose points are node feature matrices, and its layers have rules of their own. The chapter [Graph neural networks](graph-neural-networks.md) defines the layers, the set and the rules.
 
+**Kolmogorov-Arnold networks.** A layer of such a network has a learned spline on every edge. n2v cuts the input set at the knots of the splines, or holds each spline between two lines. The chapter [Kolmogorov-Arnold networks](kolmogorov-arnold-networks.md) explains both.
+
+**Neural barrier functions.** A network can also be the proof that a controlled system stays safe, if it meets conditions on its value and its derivative. [`n2v.cbf.verify_cbf`](#n2v.cbf.verify_cbf) checks these conditions over a region of states. The chapter [Neural barrier functions](neural-barrier-functions.md) states them and explains the check.
+
 ## The chapters
 
 Read the chapters in this order, since each one builds on the ones before it.
@@ -44,6 +48,8 @@ Read the chapters in this order, since each one builds on the ones before it.
 | 7 | [Falsification](falsification.md) | The search for a counterexample. |
 | 8 | [Probabilistic reachability](probabilistic-reachability.md) | A guarantee for most outputs, with coverage and confidence. |
 | 9 | [Graph neural networks](graph-neural-networks.md) | The graph layers, the graph star, the rules of the layers, the reach set of one node, and specifications on a graph. |
-| 10 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
+| 10 | [Kolmogorov-Arnold networks](kolmogorov-arnold-networks.md) | Layers with splines on the edges, their certified bounds, and the methods built on them. |
+| 11 | [Neural barrier functions](neural-barrier-functions.md) | The conditions that make a network a proof of safety, and how they are bounded over a region. |
+| 12 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
 
 All chapters use one small network wherever an example fits. It is the tiny network of the [tutorial](../getting-started/tutorial/index.md), with two inputs, three hidden ReLU neurons and two outputs, on the input box $[-1, 1]^2$.
