@@ -27,6 +27,7 @@ import re
 import numpy as np
 
 from n2v.nn import crown_reach as cr
+from n2v.utils.onnx_validate import make_onnx_forward
 
 # CIFAR-10 normalization baked OUTSIDE the ONNX (the ONNX input is the normalized
 # image). Used only by the convenience raw-image entry points (eps_box / norm_img);
@@ -50,13 +51,6 @@ def _build_torch_vit(patch_size, depth, dim=48, heads=3, dim_head=16, mlp_dim=96
             self.register_buffer("running_mean", torch.zeros(d))
             self.register_buffer("running_var", torch.ones(d))
             self.eps = 1e-5
-
-        def affine(self):
-            scale = self.weight.detach().cpu().numpy() / (
-                (self.running_var.detach().cpu().numpy() + self.eps) ** 0.5)
-            shift = (self.bias.detach().cpu().numpy()
-                     - scale * self.running_mean.detach().cpu().numpy())
-            return scale, shift
 
         def forward(self, x):
             m = self.running_mean.view(1, 1, -1); v = self.running_var.view(1, 1, -1)
@@ -136,56 +130,132 @@ def _infer_arch(inits):
     return patch_size, depth
 
 
+# The parts of a block, by the prefix of their names in the file.
+_BLOCK_NORMS = {"0.fn.0.norm": "norm_attn", "1.fn.0.norm": "norm_ff"}
+_BLOCK_LINEAR = {"0.fn.1.query": "attn.query", "0.fn.1.key": "attn.key",
+                 "0.fn.1.value": "attn.value", "0.fn.1.out": "attn.out",
+                 "1.fn.1.0": "ff.l0", "1.fn.1.3": "ff.l3"}
+
+
+def _linear_weights(graph, inits):
+    """The weight of every linear map in the blocks, by the name of the bias
+    that the file adds to the product. The weights have no telling names, and
+    the order of the nodes does not say which map they belong to."""
+    weights = {}
+    for node in graph.node:
+        if node.op_type != "MatMul" or node.input[1] not in inits:
+            continue
+        users = [n for n in graph.node if node.output[0] in n.input]
+        bias = [name for n in users if n.op_type == "Add" for name in n.input if name in inits]
+        if len(users) != 1 or len(bias) != 1 or bias[0] in weights:
+            raise ValueError(f"the MatMul with the weight {node.input[1]} is not followed by "
+                             f"the Add of one bias")
+        weights[bias[0]] = inits[node.input[1]].transpose(0, 1).contiguous()
+    return weights
+
+
+def _require_attention_scale(graph, inits, depth, scale):
+    """Refuse a file whose softmax does not get its scores times `scale`."""
+    import onnx
+    constants = {name: value.numpy() for name, value in inits.items()}
+    producer = {}
+    for node in graph.node:
+        producer.update(dict.fromkeys(node.output, node))
+        if node.op_type == "Constant" and node.attribute[0].name == "value":
+            constants[node.output[0]] = onnx.numpy_helper.to_array(node.attribute[0].t)
+    found = []
+    for node in graph.node:
+        if node.op_type == "Softmax":
+            scores = producer.get(node.input[0])
+            value = constants.get(scores.input[1]) if scores is not None and len(scores.input) == 2 else None
+            if value is None or value.size != 1 or scores.op_type not in ("Mul", "Div"):
+                raise NotImplementedError("the scores of a softmax are not scaled by one constant")
+            found.append(float(value.item()) if scores.op_type == "Mul" else 1.0 / float(value.item()))
+    if found != [scale] * depth:
+        raise NotImplementedError(f"{depth} softmax nodes with the scale {scale} expected, got {found}")
+
+
+def _require_same_outputs(model, onnx_path):
+    """Refuse a file that computes something else than the rebuilt `model`.
+    Both run on a few fixed inputs. onnxruntime computes in the type of the
+    file, and its rounding stays far below the slack for float32."""
+    import torch
+    X = np.random.default_rng(0).standard_normal((4, 3 * 32 * 32)).astype(np.float32)
+    X[0] = 0
+    try:
+        expected = make_onnx_forward(str(onnx_path))(X)
+    except Exception as e:  # noqa: BLE001 - any error means that nothing was compared
+        raise NotImplementedError("onnxruntime does not run the file, so the rebuilt network "
+                                  "cannot be compared with it") from e
+    with torch.no_grad():
+        got = model(torch.from_numpy(X.astype(np.float64)).reshape(-1, 3, 32, 32)).numpy()
+    slack = 1e-4 * (1.0 + np.max(np.abs(expected), axis=1, keepdims=True))
+    if got.shape != expected.shape or not np.all(np.abs(got - expected) <= slack):
+        raise NotImplementedError("the network rebuilt from the file has other outputs than the file")
+
+
 def load_vit_onnx(onnx_path):
-    """Reconstruct a loaded ``ViT_BN`` torch model from a VNN-COMP ViT ONNX file
-    (architecture inferred from the initializers; weights loaded strictly)."""
+    """Reconstruct a loaded ``ViT_BN`` torch model from a VNN-COMP ViT ONNX file.
+
+    The architecture and most weights come from the names of the initializers.
+    The matrices of the linear maps, the ``epsilon`` of each BatchNormalization
+    and the scale of the attention scores are read from the graph. At the end
+    the model is compared with onnxruntime on a few inputs.
+
+    Raises:
+        ValueError: A MatMul of the file belongs to no linear map of a block.
+        NotImplementedError: The file is no ViT of this architecture, or it
+            computes another function than the rebuilt model.
+    """
     import onnx
     import torch
-    proto = onnx.load(str(onnx_path))
-    inits = {i.name: torch.from_numpy(onnx.numpy_helper.to_array(i).copy()).float()
-             for i in proto.graph.initializer}
+    graph = onnx.load(str(onnx_path)).graph
+    inits = {i.name: torch.from_numpy(onnx.numpy_helper.to_array(i).copy()).double()
+             for i in graph.initializer}
+    if "0.positions" not in inits:
+        raise NotImplementedError("the file has no initializer 0.positions, it is no VNN-COMP ViT")
     patch_size, depth = _infer_arch(inits)
-    model = _build_torch_vit(patch_size, depth)
-    sd = model.state_dict(); dim = model.dim
-    sd["cls_token"] = inits["0.cls_token"].view(dim)
-    sd["positions"] = inits["0.positions"]
-    sd["projection.weight"] = inits["0.projection.weight"]
-    sd["projection.bias"] = inits["0.projection.bias"]
-    sd["head_norm.weight"] = inits["2.1.weight"]; sd["head_norm.bias"] = inits["2.1.bias"]
-    sd["head_norm.running_mean"] = inits["2.1.running_mean"]
-    sd["head_norm.running_var"] = inits["2.1.running_var"]
-    sd["head.weight"] = inits["2.2.weight"]; sd["head.bias"] = inits["2.2.bias"]
-    for i in range(depth):
-        sd[f"blocks.{i}.norm_attn.weight"] = inits[f"1.{i}.0.fn.0.norm.weight"]
-        sd[f"blocks.{i}.norm_attn.bias"] = inits[f"1.{i}.0.fn.0.norm.bias"]
-        sd[f"blocks.{i}.norm_attn.running_mean"] = inits[f"1.{i}.0.fn.0.norm.running_mean"]
-        sd[f"blocks.{i}.norm_attn.running_var"] = inits[f"1.{i}.0.fn.0.norm.running_var"]
-        sd[f"blocks.{i}.attn.query.bias"] = inits[f"1.{i}.0.fn.1.query.bias"]
-        sd[f"blocks.{i}.attn.key.bias"] = inits[f"1.{i}.0.fn.1.key.bias"]
-        sd[f"blocks.{i}.attn.value.bias"] = inits[f"1.{i}.0.fn.1.value.bias"]
-        sd[f"blocks.{i}.attn.out.bias"] = inits[f"1.{i}.0.fn.1.out.bias"]
-        sd[f"blocks.{i}.norm_ff.weight"] = inits[f"1.{i}.1.fn.0.norm.weight"]
-        sd[f"blocks.{i}.norm_ff.bias"] = inits[f"1.{i}.1.fn.0.norm.bias"]
-        sd[f"blocks.{i}.norm_ff.running_mean"] = inits[f"1.{i}.1.fn.0.norm.running_mean"]
-        sd[f"blocks.{i}.norm_ff.running_var"] = inits[f"1.{i}.1.fn.0.norm.running_var"]
-        sd[f"blocks.{i}.ff.l0.bias"] = inits[f"1.{i}.1.fn.1.0.bias"]
-        sd[f"blocks.{i}.ff.l3.bias"] = inits[f"1.{i}.1.fn.1.3.bias"]
-    matmul_nodes = [n for n in proto.graph.node
-                    if n.op_type == "MatMul" and any(inp in inits for inp in n.input)]
-    expected = ["query", "key", "value", "out", "ff.l0", "ff.l3"]
-    if len(matmul_nodes) != 6 * depth:
-        raise ValueError(f"expected {6*depth} weight-matmul nodes, got {len(matmul_nodes)}")
-    for i in range(depth):
-        for j, key in enumerate(expected):
-            node = matmul_nodes[i * 6 + j]
-            wname = next(n for n in node.input if n in inits)
-            w_torch = inits[wname].transpose(0, 1).contiguous()
-            pkey = (f"blocks.{i}.{key}.weight" if "ff" in key
-                    else f"blocks.{i}.attn.{key}.weight")
-            sd[pkey] = w_torch
-    model.load_state_dict(sd, strict=True)
+    model = _build_torch_vit(patch_size, depth).double()        # exact for every type of the file
+
+    linear = {f"1.{i}.{name}": f"blocks.{i}.{part}"
+              for i in range(depth) for name, part in _BLOCK_LINEAR.items()}
+    norms = {f"1.{i}.{name}": f"blocks.{i}.{part}"
+             for i in range(depth) for name, part in _BLOCK_NORMS.items()}
+    norms["2.1"] = "head_norm"
+    weights = _linear_weights(graph, inits)
+    if set(weights) != {f"{name}.bias" for name in linear}:
+        raise ValueError(f"expected {6 * depth} weight-matmul nodes, one for each linear map of "
+                         f"the blocks, got {len(weights)} with the biases {sorted(weights)}")
+
+    source = {"cls_token": "0.cls_token", "positions": "0.positions",
+              "projection.weight": "0.projection.weight", "projection.bias": "0.projection.bias",
+              "head.weight": "2.2.weight", "head.bias": "2.2.bias"}
+    source.update({f"{part}.bias": f"{name}.bias" for name, part in linear.items()})
+    source.update({f"{part}.{kind}": f"{name}.{kind}" for name, part in norms.items()
+                   for kind in ("weight", "bias", "running_mean", "running_var")})
+    state = {key: inits.get(name) for key, name in source.items()}
+    state.update({f"{part}.weight": weights[f"{name}.bias"] for name, part in linear.items()})
+    if state["cls_token"] is not None:
+        state["cls_token"] = state["cls_token"].reshape(-1)
+    for key, value in model.state_dict().items():
+        if state[key] is None or state[key].shape != value.shape:
+            raise NotImplementedError(
+                f"{key} needs an initializer of the shape {tuple(value.shape)}, the file has "
+                f"{'none' if state[key] is None else tuple(state[key].shape)}")
+    model.load_state_dict(state, strict=True)
+
+    epsilon = {node.input[1]: next((a.f for a in node.attribute if a.name == "epsilon"),
+                                   float(np.float32(1e-5)))
+               for node in graph.node if node.op_type == "BatchNormalization"}
+    if set(epsilon) != {f"{name}.weight" for name in norms}:
+        raise NotImplementedError(f"BatchNormalization nodes for {sorted(norms)} expected, "
+                                  f"got them for the scales {sorted(epsilon)}")
+    for name, part in norms.items():
+        model.get_submodule(part).eps = epsilon[f"{name}.weight"]
+    _require_attention_scale(graph, inits, depth, model.blocks[0].attn.scale)
     model.eval()
-    return model.double()        # lower in float64 (exact BatchNorm affine)
+    _require_same_outputs(model, onnx_path)
+    return model
 
 
 # =========================================================================== #
@@ -220,7 +290,20 @@ def _lin(layer):
             layer.bias.detach().cpu().numpy().astype(np.float64))
 
 
+def _norm_affine(norm):
+    """The scale and the shift of a BatchNorm, in float64 from its stored numbers."""
+    weight, bias, mean, var = (getattr(norm, name).detach().cpu().numpy().astype(np.float64)
+                               for name in ("weight", "bias", "running_mean", "running_var"))
+    scale = weight / np.sqrt(var + norm.eps)
+    return scale, bias - scale * mean
+
+
 def _patch_embed(model):
+    conv = model.projection
+    patch = (model.patch_size, model.patch_size)
+    if (conv.kernel_size, conv.stride, conv.padding, conv.dilation, conv.groups) != \
+            (patch, patch, (0, 0), (1, 1), 1):
+        raise NotImplementedError(f"the patch projection must read each pixel once, got {conv}")
     p = model.patch_size; Hg = 32 // p; E = model.dim; N = model.n_tokens
     proj_w = model.projection.weight.detach().cpu().numpy().astype(np.float64)
     proj_b = model.projection.bias.detach().cpu().numpy().astype(np.float64)
@@ -244,9 +327,15 @@ def _patch_embed(model):
 
 def to_ops(model):
     """Lower a ``ViT_BN`` (this module's or the benchmark's -- duck-typed on the
-    same attribute names) to a CROWN op DAG."""
+    same attribute names) to a CROWN op DAG.
+
+    Raises:
+        NotImplementedError: The heads together are not as wide as the
+            embedding, or the patch projection is no plain patch embedding.
+    """
     E = model.dim; H = model.heads; D = model.dim_head; N = model.n_tokens
-    scale = float(model.blocks[0].attn.scale)
+    if H * D != E:
+        raise NotImplementedError(f"{H} heads of width {D} on an embedding of width {E}")
     ops = []
 
     def push(op):
@@ -257,7 +346,8 @@ def to_ops(model):
     x = push(_affine_op(0, Wpe, bpe, (N, E)))
 
     for blk in model.blocks:
-        sc1, sh1 = blk.norm_attn.affine()
+        scale = float(blk.attn.scale)
+        sc1, sh1 = _norm_affine(blk.norm_attn)
         xn = push(_bn_op(x, sc1, sh1, N, E))
         Wq, bq = _lin(blk.attn.query); Wk, bk = _lin(blk.attn.key)
         Wv, bv = _lin(blk.attn.value); Wo, bo = _lin(blk.attn.out)
@@ -291,7 +381,7 @@ def to_ops(model):
         ao = push(_per_token_op(oc, Wo, bo, N))
         x = push(dict(type="add", **{"in": [x, ao]}, dim=N * E, mat=(N, E)))
 
-        sc2, sh2 = blk.norm_ff.affine()
+        sc2, sh2 = _norm_affine(blk.norm_ff)
         xn2 = push(_bn_op(x, sc2, sh2, N, E))
         W1, b1 = _lin(blk.ff.l0); W2, b2 = _lin(blk.ff.l3)
         f1 = push(_per_token_op(xn2, W1, b1, N))
@@ -303,7 +393,7 @@ def to_ops(model):
     for e in range(E):
         Wm[e, e * N + np.arange(N)] = 1.0 / N
     z = push(_affine_op(x, Wm, np.zeros(E), (E, 1)))
-    hsc, hsh = model.head_norm.affine()
+    hsc, hsh = _norm_affine(model.head_norm)
     zb = push(_affine_op(z, np.diag(hsc), hsh, (E, 1)))
     Wh, bh = _lin(model.head)
     push(_affine_op(zb, Wh, bh, (10, 1)))
