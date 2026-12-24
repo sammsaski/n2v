@@ -481,7 +481,7 @@ def falsify_nonlinear(model, lb, ub, result, input_shape, *,
 
     # One batched forward over all candidates (the backend batches in a single
     # session call when the model's batch dim is dynamic).
-    Y = np.asarray(forward(candidates), dtype=np.float64)
+    Y = np.asarray(forward(candidates.copy()), dtype=np.float64)
     if Y.ndim == 1:
         Y = Y.reshape(candidates.shape[0], -1)
     for x, y in zip(candidates, Y):

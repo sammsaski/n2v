@@ -117,7 +117,9 @@ class _Search:
 
     def output(self, batch: torch.Tensor) -> torch.Tensor:
         """The model's output for a batch, one flat row per input."""
-        out = self.model(batch)
+        # Keep candidate rows intact even for an in-place first layer.
+        # clone also preserves the gradient back to the search point.
+        out = self.model(batch.clone())
         if not isinstance(out, torch.Tensor):
             raise UnsupportedError(
                 f"falsify needs a model that returns one tensor, got a {type(out).__name__}")

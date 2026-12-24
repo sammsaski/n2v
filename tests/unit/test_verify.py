@@ -148,3 +148,39 @@ def test_check_support_lists_the_layer_that_reach_refuses():
     assert n2v.check_support(net, method="exact", layer_methods=accepted).supported
     config = n2v.ReachConfig(method="exact", layer_methods=accepted)
     assert len(n2v.reach(net, box, "exact", config=config).sets) == 1
+
+
+@pytest.mark.parametrize("search", [n2v.verify, n2v.falsify])
+def test_inplace_first_layer_keeps_the_checked_witness(search):
+    net = nn.LeakyReLU(0.5, inplace=True).eval()
+    spec = Spec.from_box([-1.], [-1.], HalfSpace(np.array([[1.]]), np.array([0.])))
+    result = search(net, spec)
+    assert result.verdict == "SAT"
+    assert result.counterexample.x.item() == -1.
+    assert result.counterexample.y.item() == -0.5
+
+
+def test_refine_inplace_relu_keeps_the_checked_witness():
+    from n2v import refine
+
+    net = nn.Sequential(nn.ReLU(inplace=True), nn.Linear(1, 1, bias=False)).double().eval()
+    star = Star.from_bounds(np.array([-4.]), np.array([-2.]))
+    result = refine.verify_refine(star, net, refine.LinearSpec([[1.]], [0.]))
+    assert result.status == refine.Status.SAT
+    assert -4. <= result.counterexample_x.item() <= -2.
+
+
+def test_inplace_first_layer_keeps_nonlinear_witness(tmp_path):
+    net = nn.Sequential(nn.LeakyReLU(0.5, inplace=True), nn.Linear(1, 1, bias=False)).double().eval()
+    with torch.no_grad():
+        net[1].weight.fill_(1.)
+    path = tmp_path / "product.vnnlib"
+    path.write_text("""(vnnlib-version <2.0>)
+(declare-network N (declare-input X real [1]) (declare-output Y real [1]))
+(assert (and (>= X[0] -1.0) (<= X[0] -1.0)))
+(assert (>= (* X[0] Y[0]) 0.125))
+""")
+    result = n2v.verify(net, path, methods="falsify")
+    assert result.verdict == "SAT"
+    assert result.counterexample.x.item() == -1.
+    assert result.counterexample.y.item() == -0.5

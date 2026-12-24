@@ -1425,3 +1425,23 @@ def test_one_handle_of_a_float64_model_answers_every_reach_for_its_weights():
         assert_covered(sets, outputs, what)
         assert verify_specification(sets, y0_at_least_2).verdict != "UNSAT", (
             what)
+
+
+@pytest.mark.parametrize("entry", ["reach", "verify"])
+def test_sound_methods_refuse_flush_to_zero(entry):
+    """The exact gain is one, but the intermediate 2**-1024 can vanish."""
+    from n2v.errors import N2VError
+
+    model = nn.Sequential(_affine([[2.**-1022]]), _affine([[2.**1022]])).eval()
+    point = Star.from_bounds([0.25], [0.25])
+    spec = n2v.Spec.from_box([0.25], [0.25], HalfSpace([[-1.]], [-0.125]))
+    if not torch.set_flush_denormal(True):
+        pytest.skip("this processor cannot enable flush-to-zero")
+    try:
+        with pytest.raises(N2VError, match="flush"):
+            if entry == "reach":
+                n2v.reach(model, point, "approx")
+            else:
+                n2v.verify(model, spec, methods="approx")
+    finally:
+        torch.set_flush_denormal(False)

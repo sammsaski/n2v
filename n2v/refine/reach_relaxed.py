@@ -61,29 +61,6 @@ class ReluLayer:
     pass
 
 
-def _bias_free(mod):
-    """A copy of an affine image module with its additive term removed:
-    ``lin(x) = mod(x) - mod(0)`` exactly, so generator columns never pass
-    through a bias add-then-subtract (which rounds away up to ulp(|bias|)
-    per entry)."""
-    import torch
-    import torch.nn as nn
-
-    lin = copy.deepcopy(mod)
-    if isinstance(lin, (nn.Conv2d, nn.ConvTranspose2d)):
-        lin.bias = None
-    elif isinstance(lin, nn.BatchNorm2d):
-        if lin.running_mean is None:
-            raise TypeError("BatchNorm2d(track_running_stats=False) is not "
-                            "an affine map in eval mode")
-        with torch.no_grad():
-            lin.running_mean.zero_()
-            if lin.bias is not None:
-                lin.bias.zero_()
-    # nn.AvgPool2d has no additive term
-    return lin
-
-
 @dataclass
 class ConvLayer:
     """A convolutional (or other spatially-structured affine) layer, applied
@@ -93,10 +70,8 @@ class ConvLayer:
     application differs (the ImageStar insight, Tran et al.: an affine map of
     a star is the map of its anchor and generator columns; for a convolution
     that is one batched conv over the columns, bias applied to the anchor
-    only). The generator columns go through ``linear_module``, a bias-free
-    copy of the module, so a bias is never added to them and subtracted
-    again. Mathematically identical to LinearLayer with the conv's dense
-    matrix; the dense matrix is simply never built.
+    only). The core ImageStar rules carry the input rounding radius and
+    bound the rounding of the map itself, without a dense matrix.
 
     An ``nn.AvgPool2d`` whose border divisor torch and ONNX disagree on
     (``ceil_mode=True`` and ``count_include_pad=True`` with a window that
@@ -107,7 +82,6 @@ class ConvLayer:
     module: object      # torch.nn Conv2d/AvgPool2d (float64, eval mode)
     in_shape: tuple     # (C, H, W) consumed by this layer
     out_shape: tuple    # shape produced (before flattening)
-    linear_module: object = None  # bias-free copy of ``module`` (generators)
 
     def __post_init__(self):
         import torch
@@ -126,37 +100,19 @@ class ConvLayer:
                                               dtype=torch.float64))
             _check_ceil_mode_divisor(self.module, self.in_shape[-2:],
                                      out.shape[-2:])
-        if self.linear_module is None:
-            self.linear_module = _bias_free(self.module)
 
     def apply(self, S: Star) -> Star:
-        import torch
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        # NEVER .to() the shared modules (in-place device move would break the
-        # CPU exact-forward path that validates counterexamples): cache device
-        # copies on first use instead.
-        mod = getattr(self, "_dev_module", None)
-        lin = getattr(self, "_dev_linear", None)
-        if mod is None or lin is None:
-            if dev != "cpu":
-                mod = copy.deepcopy(self.module).to(dev)
-                lin = copy.deepcopy(self.linear_module).to(dev)
-            else:
-                mod, lin = self.module, self.linear_module
-            self._dev_module, self._dev_linear = mod, lin
-        cols = torch.tensor(np.asarray(S.V, dtype=np.float64).T.copy(),
-                            dtype=torch.float64, device=dev)
-        cols = cols.reshape(cols.shape[0], *self.in_shape)
-        with torch.no_grad():
-            # the anchor keeps the additive term (the module's own bias add);
-            # generator columns are mapped by the linear part only
-            anchor = mod(cols[:1]).reshape(1, -1)
-            gens = ([lin(c).reshape(c.shape[0], -1)
-                     for c in torch.split(cols[1:], 1024)]
-                    if cols.shape[0] > 1 else [])
-            out = torch.cat([anchor] + gens)
-        out = out.cpu().numpy().T
-        return Star(out, S.C, S.d, S.predicate_lb, S.predicate_ub)
+        from n2v.reachability.layers.reshape import reshape_flat_star
+        from n2v.reachability.registry import RULES, layer_word
+        from n2v.reachability.rule import NodeInputs, RuleOptions
+        from n2v.sets.image_star import ImageStar
+
+        # The flat basis is CHW, an ImageStar stores HWC. Both conversions
+        # permute the radius with the basis and keep the predicate system.
+        image = reshape_flat_star(S, self.in_shape)
+        rule = RULES[layer_word(self.module), ImageStar, "exact"]
+        result, = rule(self.module, [image], NodeInputs(), RuleOptions())
+        return result.flatten_to_star()
 
 
 Layer = object  # LinearLayer | ReluLayer | ConvLayer
@@ -388,6 +344,10 @@ def _relu_layer_relaxed(
     dim = S.dim
     nVar = S.num_generators
 
+    # Split and relax the stored preactivation. ReLU is 1-Lipschitz:
+    # even if rounding changes its sign, the true output is within the
+    # incoming radius of the ReLU of that stored point, in either child.
+    radius = S.rounding_radius
     Vpre = S.V  # pre-ReLU basis (read pre-activations from here, before edits)
     V = S.V.copy()
 
@@ -460,10 +420,11 @@ def _relu_layer_relaxed(
                 newd = np.vstack([S.d, extra_d])
             else:
                 newC, newd = extra, extra_d
-            return (Star(V, newC, newd, S.predicate_lb, S.predicate_ub), [],
-                    used_bounds, used_duals)
-        return (Star(V, S.C, S.d, S.predicate_lb, S.predicate_ub), [],
-                used_bounds, used_duals)
+        else:
+            newC, newd = S.C, S.d
+        result = Star._trusted(V, newC, newd, S.predicate_lb, S.predicate_ub,
+                               rounding_radius=radius)
+        return result, [], used_bounds, used_duals
 
     m = len(crossing)
     new_nVar = nVar + m
@@ -546,7 +507,8 @@ def _relu_layer_relaxed(
         else None
     )
 
-    return Star(newV, newC, newd, plb, pub), meta, used_bounds, used_duals
+    result = Star._trusted(newV, newC, newd, plb, pub, rounding_radius=radius)
+    return result, meta, used_bounds, used_duals
 
 
 def relu_positions(layers: List[Layer]) -> List[int]:
@@ -672,7 +634,8 @@ def relaxed_reach(
         # No layer transformed the star (e.g. empty/Flatten-only ``layers``): wrap
         # a fresh Star so we attach provenance to it rather than mutating the
         # caller's input set (which is reused across calls).
-        S = Star(S.V, S.C, S.d, S.predicate_lb, S.predicate_ub)
+        S = Star._trusted(S.V, S.C, S.d, S.predicate_lb, S.predicate_ub,
+                          rounding_radius=S.rounding_radius)
     _attach_provenance(S, meta, fixed, bound_mode, checkpoints, relu_bounds,
                        relu_duals)
     return S, meta

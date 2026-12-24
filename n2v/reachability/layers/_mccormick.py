@@ -14,8 +14,9 @@ import numpy as np
 
 from n2v.reachability.layers._join import block_system, same_predicate_system
 from n2v.sets import Star
+from n2v.sets._rounding import widened
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
-from n2v.utils.ns_certificate import _ETA, _add_dir, _div_dir, _mul_dir
+from n2v.utils.ns_certificate import _ETA, _div_dir, _mul_dir
 
 
 # Above the rounding of a McCormick coefficient or right-hand side relative to
@@ -68,10 +69,9 @@ def _predicate_reach(pred_lb, pred_ub, n: int) -> np.ndarray:
 
 def _mccormick_operand_ranges(star: 'Star', solver,
                               operand: str) -> Tuple[np.ndarray, np.ndarray]:
-    """Per-dimension ranges of one operand of a McCormick Mul/Div, before
-    the outward pad the callers apply.
+    """Outward ranges of one operand of a McCormick Mul/Div.
 
-    The ranges are those of the stored arrays: the LP range, or the rigorous
+    Start with the stored arrays: the LP range, or the rigorous
     interval estimate on a dimension whose LP
     returns no optimum (a solver failure, or a presolve 'infeasible' that is
     not a certificate). The envelopes need a bounded box, so a range that is
@@ -86,11 +86,10 @@ def _mccormick_operand_ranges(star: 'Star', solver,
         ``(lo, hi)``, 1-D float64 arrays of length ``star.dim``.
     """
     lo, hi = star._stored_ranges(lp_solver=solver)
-    # The operand the star stands for lies within its rounding radius of the
-    # stored star, so the box is moved outward by that radius.
-    radius = star.rounding_radius.reshape(-1)
-    lo = _add_dir(lo, -radius, -1.0)
-    hi = _add_dir(hi, radius, 1.0)
+    # Padding resets generator-free rows to their stored centers. Do it
+    # before widening, since even a constant row can have a nonzero radius.
+    lo, hi = _outward_lp_ranges(lo, hi, star.V)
+    lo, hi = widened(lo, hi, star.rounding_radius)
     bad = ~(np.isfinite(lo) & np.isfinite(hi))
     if np.any(bad):
         i = int(np.argmax(bad))
@@ -149,15 +148,10 @@ def mccormick_product(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -
                           sb.V[:, 1:]])
 
     # Get bounds for both operands via LP (HiGHS whatever lp_solver is: the
-    # outward pad below is sized for it, see _bound_lp_solver)
+    # outward pad is sized for it, see _bound_lp_solver)
     solver = _bound_lp_solver(lp_solver)
-    lbs_a, ubs_a = _mccormick_operand_ranges(sa, solver, "first operand")
-    lbs_b, ubs_b = _mccormick_operand_ranges(sb, solver, "second operand")
-
-    # SOUNDNESS: the envelopes and the z box below are valid only on a box
-    # that contains the operands; pad the LP ranges outward.
-    a, b = _outward_lp_ranges(lbs_a, ubs_a, sa_V[:, :n + 1])  # bounds on x
-    c, d = _outward_lp_ranges(lbs_b, ubs_b, sb_V[:, :n + 1])  # bounds on y
+    a, b = _mccormick_operand_ranges(sa, solver, "first operand")
+    c, d = _mccormick_operand_ranges(sb, solver, "second operand")
 
     # Interval arithmetic for z predicate bounds (rounded outward: the
     # verification LP enforces the predicate box without slack)
@@ -302,12 +296,6 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
     solver = _bound_lp_solver(lp_solver)
     a, b = _mccormick_operand_ranges(sa, solver, "numerator")
     c, d = _mccormick_operand_ranges(sb, solver, "denominator")
-
-    # SOUNDNESS: pad the LP ranges outward (see mccormick_product),
-    # before the zero-straddle check so a denominator that reaches zero
-    # within the LP tolerance is rejected.
-    a, b = _outward_lp_ranges(a, b, sa_V[:, :n + 1])
-    c, d = _outward_lp_ranges(c, d, sb_V[:, :n + 1])
 
     if np.any((c <= 0) & (d >= 0)):
         bad = int(np.argmax((c <= 0) & (d >= 0)))
