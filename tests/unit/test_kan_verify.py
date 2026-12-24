@@ -147,3 +147,24 @@ def test_tiny_slope_cannot_prove_separation():
     unsafe = HalfSpace([[1.], [-1.]], [target, -target])
     result = verify_kan(net, [0], [65536], unsafe)
     assert result.verdict != "VERIFIED"
+
+
+def test_milp_keeps_a_verdict_that_is_proved_when_the_time_is_over(monkeypatch):
+    """The check of the MILP margin may stop early. A positive bound still proves the property."""
+    import n2v.nn.kan_verify as kv
+    from n2v.nn.kan_crown import BaBOutcome
+    net = random_kan([2, 3, 1], spline_order=1, use_base=False, seed=1)
+    unsafe = output_below(forward(net, sample_box(LB, UB, 2000)).min() - 1.0, 0, 1)
+    exact = verify_kan(net, LB, UB, unsafe, method="milp", attack=False)
+    assert exact.verdict == "VERIFIED"
+    for missing, verdict in ((0.25, "VERIFIED"), (1.5, "UNKNOWN")):
+        # the search ends this share of the margin below its target
+        stopped = BaBOutcome("UNKNOWN", -missing * exact.margin, None, 5, "timeout")
+        monkeypatch.setattr(kv, "branch_and_bound", lambda *a, **k: stopped)
+        r = verify_kan(net, LB, UB, unsafe, method="milp", attack=False)
+        assert r.verdict == verdict
+        if verdict == "VERIFIED":
+            assert r.margin == pytest.approx((1 - missing) * exact.margin, rel=1e-6)
+            assert 0 < r.margin < exact.margin
+        else:
+            assert r.margin is None and r.reason == "timeout"

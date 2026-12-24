@@ -117,8 +117,9 @@ def verify_kan(
             - ``'star-approx'``, ``'star-split'``: star reachability without and
               with knot splitting.
             - ``'star-exact'``, ``'milp'``: exact, for order-1 KANs without base
-              branch. Positive MILP margins require a branch and bound check
-              within the same time budget.
+              branch. Branch and bound checks a positive margin of the MILP, since
+              the solver works with tolerances. If the time ends during this check,
+              the margin is what has been proved so far.
         timeout_s: Budget for ``'beta-crown'`` and ``'milp'``. The other methods
             run to completion.
         attack: Search for a counterexample first.
@@ -426,5 +427,12 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
     check = branch_and_bound(net, lb, ub, prop.G, -prop.g,
                              lambda v: float(prop.margin(v)) - proposed,
                              unsafe, deadline, root_iters=0, child_iters=0)
-    return KANVerifyResult(check.verdict, proposed if check.verdict == "VERIFIED" else None,
-                           check.counterexample, nodes=check.nodes, reason=check.reason)
+    verdict, margin = check.verdict, None
+    if verdict == "VERIFIED":
+        margin = proposed
+    elif verdict == "UNKNOWN" and check.margin + proposed > 0:
+        # The search stopped before it reached the proposed margin, but what it has proved
+        # so far is enough for the property.
+        verdict, margin = "VERIFIED", check.margin + proposed
+    return KANVerifyResult(verdict, margin, check.counterexample, nodes=check.nodes,
+                           reason="" if verdict == "VERIFIED" else check.reason)

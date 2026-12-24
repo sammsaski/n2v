@@ -193,14 +193,94 @@ def test_a_small_region_inside_the_domain_is_found():
     assert verify_cbf(_tanh_barrier(), LINE, conditions=['unsafe'], unsafe=edge).verdict == 'VERIFIED'
 
 
-def test_region_hidden_reduction():
+# x0 <= 127/128 is safe. In the slab above 126/128 a term pulls back into the safe set, and it is too
+# weak at every single state. Added over the states of a batch, it looks strong enough.
+WALL = linear([-1., 0.], 127/128)
+UNIT = {'lb': [0, 0], 'ub': [1, 1]}
+
+
+def _push(x, add):
+    return 2.0**-10 * np.cos(40 * x[1]) - 0.05 * add(np.maximum(x[:1] - 126/128, 0))
+
+
+def _system(add):
+    return ControlAffineSystem(f=lambda x: [_push(x, add), 0 * x[1]], **UNIT)
+
+
+def _own(x):
+    return np.sum(x, axis=0)
+
+
+# None of these is active at a few random states, so comparing values does not show the mistake.
+HIDDEN = {
+    'sum': np.sum,
+    'last axis': lambda v: np.sum(v, axis=-1),
+    'first state': lambda v: v[0][0],
+    'reversed': lambda v: v[0][::-1],
+    'reshaped': lambda v: np.sum(v.reshape(-1), axis=0),
+    'matrix': lambda v: np.ones(v.shape[1]) @ v[0],
+    'weights by position': lambda v: v[0] * np.arange(v.shape[1]),
+}
+
+
+@pytest.mark.parametrize('seed', range(3))
+@pytest.mark.parametrize('add', HIDDEN.values(), ids=HIDDEN)
+def test_functions_that_mix_states_are_refused(add, seed):
+    options = {'conditions': ['derivative'], 'seed': seed}
+    with pytest.raises(ValueError, match='f .*batch'):
+        verify_cbf(WALL, _system(add), **options)
+    field = ControlAffineSystem(f=lambda x: [0 * x[0], 0 * x[1]], g=lambda x: [[1.0], [0.0]], **UNIT)
+    with pytest.raises(ValueError, match='the controller .*batch'):
+        verify_cbf(WALL, field, controller=lambda x: [_push(x, add)], **options)
+    with pytest.raises(ValueError, match='g .*batch'):
+        verify_cbf(WALL, ControlAffineSystem(f=field.f, g=lambda x: [[_push(x, add)], [0.0]], **UNIT),
+                   controller=lambda x: [1.0 + 0 * x[0]], **options)
+    with pytest.raises(ValueError, match='the unsafe region .*batch'):
+        verify_cbf(WALL, field, controller=lambda x: [0 * x[0]], conditions=['unsafe'], seed=seed,
+                   unsafe=lambda x: _push(x, add))
+
+
+def test_the_same_dynamics_per_state_are_falsified():
+    assert verify_cbf(WALL, _system(_own), conditions=['derivative']).verdict == 'FALSIFIED'
+
+
+def test_alpha_that_mixes_states_is_refused():
+    def alpha(h):
+        return h + 1e-3 * np.sum(np.maximum(h - 0.999, 0))
+    with pytest.raises(ValueError, match='alpha .*batch'):
+        verify_cbf(_tanh_barrier(), LINE, alpha=alpha, conditions=['derivative'])
+
+
+def test_region_with_a_hidden_reduction():
     system = ControlAffineSystem(f=lambda x: [0.], lb=[0], ub=[1])
     h = linear([1.], -121/128)
 
-    def region(x):
-        return np.sum(np.maximum(x - 118/128, 0)) - 5/128
+    def region(axis):
+        return lambda x: np.sum(np.maximum(x - 118/128, 0), axis=axis) - 5/128
 
-    # The random probe misses the active part. At 122/128, h > 0 inside.
-    result = verify_cbf(h, system, unsafe=region, conditions=["unsafe"])
-    assert result.verdict == "FALSIFIED"
-    assert region(result.conditions["unsafe"].counterexample) <= 0
+    with pytest.raises(ValueError, match='axis=0'):
+        verify_cbf(h, system, unsafe=region(None), conditions=['unsafe'])
+    # At 122/128, h > 0 inside.
+    result = verify_cbf(h, system, unsafe=region(0), conditions=['unsafe'])
+    assert result.verdict == 'FALSIFIED'
+    assert region(0)(result.conditions['unsafe'].counterexample) <= 0
+
+
+KEPT = {
+    'list': lambda x: [x[1], -x[0]],
+    'stack': lambda x: np.stack([x[1], np.sin(x[0]) * 2.0]),
+    'matrix': lambda x: np.array([[0., 1.], [-1., -2.]]) @ x,
+    'concatenate': lambda x: np.concatenate([x[1:], -x[:1]]),
+    'norm': lambda x: -x / np.sqrt(1 + np.sum(x**2, axis=0)),
+    'constant': lambda x: [0.0, np.ones_like(x[0])],
+    'centres': lambda x: [np.sum((x[0][None] - np.arange(5.)[:, None])**2, axis=0), np.clip(x[1], -1, 1)],
+    'reshape': lambda x: x.reshape(2, 1, -1)[:, 0],
+    'shape': lambda x: [np.zeros(x.shape[1]), x[0]],
+    'ellipsis': lambda x: [x[0, ...], x[..., :][1]],
+}
+
+
+@pytest.mark.parametrize('f', KEPT.values(), ids=KEPT)
+def test_functions_that_keep_states_apart_are_accepted(f):
+    result = verify_cbf(linear([-1., 0.], 0.5), ControlAffineSystem(f=f, **UNIT), conditions=['derivative'])
+    assert result.verdict in ('VERIFIED', 'FALSIFIED', 'UNKNOWN')

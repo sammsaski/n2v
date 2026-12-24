@@ -31,6 +31,7 @@ import torch.nn as nn
 from n2v.cbf.crown import Dual, NoDerivativeRule, minimum_on_box, _parts
 from n2v.cbf.enclosure import NetworkEnclosure
 from n2v.cbf.interval import Interval, _iv
+from n2v.cbf.state_tracer import MixedStates, check_states_stay_apart
 from n2v.sets import Box, HalfSpace
 
 __all__ = ["ControlAffineSystem", "verify_cbf", "CBFResult", "ConditionResult"]
@@ -210,13 +211,7 @@ class _Region:
                 raise ValueError(f"the {name} region lies outside the system's domain")
             return system.lb, system.ub, rows
         if callable(p):
-            def rows(x):
-                # The pointwise probe can miss a reduction across states.
-                # Keep the batch axis for both interval and concrete calls.
-                values = [p(x[:, i:i + 1]) for i in range(x.shape[1])]
-                return [np.stack(values).reshape(x.shape[1])]
-
-            return system.lb, system.ub, rows
+            return system.lb, system.ub, lambda x: [p(x)]
         raise TypeError(f"the {name} region must be a Box, a HalfSpace, a function "
                         f"r with r(x) <= 0 inside, or a list of these; got "
                         f"{type(p).__name__}")
@@ -703,7 +698,11 @@ def _domain_search(prob, budget, rng, slack, violation, boundary=False):
 
 def _check_pointwise(function, system, name, rng, scalar=False) -> None:
     """Raise if ``function`` computes the value at one state from other states of
-    the batch, which would silently invalidate every bound."""
+    the batch, which would silently invalidate every bound.
+
+    Values at a few random states show wrong shapes and most mistakes. The trace of the
+    operations also shows a mistake that is not active at these states.
+    """
     size = 3 if scalar else system.dim + 3             # no accidental broadcasting
     X = (rng.uniform(0.0, 1.0, size) if scalar else
          rng.uniform(system.lb, system.ub, (size, system.dim)).T)
@@ -720,6 +719,10 @@ def _check_pointwise(function, system, name, rng, scalar=False) -> None:
         alone = np.concatenate([entries(X[..., i:i + 1], 1) for i in range(size)], axis=1)
         same = together.shape == alone.shape and np.allclose(
             together, alone, rtol=1e-6, atol=1e-9, equal_nan=True)
+        if same:
+            check_states_stay_apart(function, None if scalar else system.dim)
+    except MixedStates:
+        same = False
     except ValueError as e:
         raise ValueError(f"{name} cannot be evaluated on a batch of states: {e}") from e
     if not same:

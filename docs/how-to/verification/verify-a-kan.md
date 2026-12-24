@@ -89,7 +89,7 @@ An edge is `w * silu(x) + spline(x)`. With `spline_order=1` and `use_base=False`
 | `'star-approx'` | sound | sound | a reachable set, not only a verdict |
 | `'star-split'` | sound | sound | tighter sets, few inputs |
 | `'star-exact'` | **exact** | not available | the exact reachable set |
-| `'milp'` | **exact** | not available | the exact margin |
+| `'milp'` | **exact** | not available | the exact margin, or a smaller proved one if the time runs out |
 
 `verify_kan` accepts `KANLinear` and `nn.Linear` layers. For networks with other layers, use `n2v.verify`.
 
