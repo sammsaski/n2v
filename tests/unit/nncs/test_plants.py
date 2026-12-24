@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from n2v import Star
 from n2v.nncs import DLinearODE, LinearODE
 
 
@@ -65,3 +66,11 @@ def test_matrices_that_do_not_fit_are_refused(arguments, message):
 def test_a_time_grid_that_makes_no_sense_is_refused(arguments, message):
     with pytest.raises(ValueError, match=message):
         LinearODE(np.eye(1), np.ones((1, 1)), **arguments)
+
+
+def test_the_curve_between_samples_is_covered_when_the_squared_step_underflows():
+    """x'' = a^2 u with a = 1e150 and a step of 1e-165, whose square is below the float64 range."""
+    plant = LinearODE([[0.0, 1e150], [0.0, 0.0]], [[0.0], [1e150]], control_period=1e-165, substeps=1)
+    _, (segment,) = plant.reach_step(Star.from_bounds(np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0])), 0)
+    # Halfway, the parabola lies h^2 / 8 |x''| = 1.25e-31 below the straight line between its ends.
+    assert segment.error[0] >= 1.25e-31

@@ -272,9 +272,9 @@ class LinearODE(_LinearPlant):
         def image(mid, rad):
             return widen_star(joint.affine_map(mid[:, :-1], mid[:, -1]), abs_times(rad, size))
 
-        # The square of the length of a part, rounded up, over 8.
+        # The square of the length of a part over 8. Every step is rounded up, so it is never 0.
         length = _mul_dir(self.control_period / self.substeps, 1.0 + 2.0 ** -51, 1.0)
-        eighth = _mul_dir(length, length, 1.0) / 8.0
+        eighth = _mul_dir(_mul_dir(length, length, 1.0), 0.125, 1.0)
         start = joint.affine_map(np.eye(self.num_states, joint.dim))
         segments = []
         for i in range(self.substeps):
