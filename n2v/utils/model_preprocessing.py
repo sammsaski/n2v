@@ -31,6 +31,9 @@ try:
 except Exception:  # pragma: no cover - onnx2torch is optional here
     _OnnxSoftmaxV1V11 = None
 
+# The names under which load_onnx keeps the number type of a file's input.
+_DECLARED_TYPES = {'float16': torch.float16, 'float32': torch.float32, 'float64': torch.float64}
+
 # The layers whose forward reads the training flag.
 _MODE_DEPENDENT_LAYERS = (
     nn.modules.dropout._DropoutNd, nn.modules.batchnorm._BatchNorm, OnnxDropoutDynamic)
@@ -38,9 +41,11 @@ _MODE_DEPENDENT_LAYERS = (
 
 def model_number_type(model: nn.Module) -> torch.dtype:
     """The number type a model runs in: the type of its first floating
-    parameter or buffer, float32 for a model with none."""
+    parameter or buffer. A model with none runs in the floating type that its
+    ONNX file declares for the input, and in float32 without a file."""
     tensors = itertools.chain(model.parameters(), model.buffers())
-    return next((t.dtype for t in tensors if t.is_floating_point()), torch.float32)
+    declared = _DECLARED_TYPES.get(getattr(model, 'meta', {}).get('onnx_input_dtype'), torch.float32)
+    return next((t.dtype for t in tensors if t.is_floating_point()), declared)
 
 
 def refuse_training_mode(model: nn.Module) -> None:
