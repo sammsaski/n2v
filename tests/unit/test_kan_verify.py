@@ -136,3 +136,14 @@ def test_timeout_returns_unknown_not_a_claim():
                    output_below(y.min() - 1e-4, 0, 1), method="beta-crown",
                    timeout_s=0.5, attack=False)
     assert r.verdict in ("UNKNOWN", "FALSIFIED")
+
+
+def test_tiny_slope_cannot_prove_separation():
+    from n2v.nn import KANLinear
+    net = KANLinear(1, 1, 1, 1, False, (0, 65536)).double()
+    net.spline_weight.data[:] = torch.tensor([0., 2.**-15])
+    # The target lies 3/8 of the way between the knot values.
+    target = 3 * 2.**-18
+    unsafe = HalfSpace([[1.], [-1.]], [target, -target])
+    result = verify_kan(net, [0], [65536], unsafe)
+    assert result.verdict != "VERIFIED"

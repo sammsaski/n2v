@@ -22,6 +22,7 @@ import torch
 import torch.nn as nn
 
 from n2v.cbf import crown
+from n2v.cbf.interval import _dot_error
 from n2v.nn.kan import KANLinear, sequential_layers
 from n2v.nn.kan_bounds import EdgeFunctions
 
@@ -176,7 +177,8 @@ class _Affine:
         return np.abs(self.c) + np.abs(self.G).sum(-1) + self.R
 
     def linear(self, W: np.ndarray) -> None:
-        self.c, self.R = W @ self.c, np.abs(W) @ self.R
+        error = _dot_error(W, self.size())
+        self.c, self.R = W @ self.c, np.abs(W) @ self.R + error
         self.G = np.einsum("qp,bpkg->bqkg", W, self.G)
 
     def scale(self, dlo, dhi, bound, kinks: bool) -> None:
@@ -443,7 +445,8 @@ class NetworkEnclosure:
         c = 0.5 * (lo + hi)
         # radius as seen from the rounded centre
         r = np.maximum(hi - c, c - lo)
-        a, b, z = lo, hi, c                       # interval and centre value
+        a, b = lo, hi
+        zl = zu = c  # Enclose the centre through the entire prefix.
         if self.both_sides:                       # step over a kink on the edge
             a, b = lo - _ROUND * (1.0 + np.abs(lo)), hi + _ROUND * (1.0 + np.abs(hi))
         # derivatives along the unit vectors, then along the given directions
@@ -453,6 +456,7 @@ class NetworkEnclosure:
         Jlo = Jhi = seed
         along = None if V is None else _Affine(V)
         for step in self._steps:
+            edge_error = 0.0
             if trace is not None:
                 trace.append((a, b, Jlo[..., -1], Jhi[..., -1]))
             if step[0] == "linear":
@@ -460,13 +464,16 @@ class NetworkEnclosure:
                 P, N = np.maximum(W, 0), np.minimum(W, 0)
                 size = np.maximum(np.abs(a), np.abs(b)) @ np.abs(W).T + np.abs(bias)
                 a, b = a @ P.T + b @ N.T + bias, b @ P.T + a @ N.T + bias
-                z = z @ W.T + bias
-                Jlo, Jhi = P @ Jlo + N @ Jhi, P @ Jhi + N @ Jlo
+                if centred:
+                    zl, zu = zl @ P.T + zu @ N.T + bias, zu @ P.T + zl @ N.T + bias
+                error = _dot_error(W, _size(Jlo, Jhi))
+                Jlo, Jhi = P @ Jlo + N @ Jhi - error, P @ Jhi + N @ Jlo + error
                 if along is not None:
                     along.linear(W)
             elif step[0] == "act":
                 dlo, dhi = step[2](a, b)
-                z = step[1](z, z)[0]
+                if centred:
+                    zl, zu = step[1](zl, zu)
                 a, b = step[1](a, b)
                 if along is not None:
                     along.scale(dlo, dhi, _size(Jlo, Jhi)[..., n:], kinks=step[3])
@@ -478,14 +485,19 @@ class NetworkEnclosure:
                 if along is not None:
                     along.edges(*_edge_slopes(e, a, b, dlo, dhi),
                                 bound=_size(Jlo, Jhi)[..., n:])
+                # Near a knot, cancellation can hide the size of the coefficients.
+                edge_error = e.allowance(_size(a, b)).sum(-1)
                 vlo, vhi = e.range(a, b)
                 size = np.maximum(np.abs(vlo), np.abs(vhi)).sum(-1)
-                a, b, z = vlo.sum(-1), vhi.sum(-1), e.forward(z)
+                a, b = vlo.sum(-1), vhi.sum(-1)
+                if centred:
+                    cl, cu = e.range(zl, zu)
+                    zl, zu = cl.sum(-1), cu.sum(-1)
                 Jlo, Jhi = _product(dlo[..., None], dhi[..., None],
                                     Jlo[:, None], Jhi[:, None])      # (B, Q, P, n)
                 Jlo, Jhi = Jlo.sum(2), Jhi.sum(2)
             # Pad every step for rounding, by the size of its terms.
-            pad = _ROUND * (1.0 + size)
+            pad = _ROUND * (1.0 + size) + edge_error
             a, b = a - pad, b + pad
             jpad = _ROUND * (1.0 + _size(Jlo, Jhi))
             Jlo, Jhi = Jlo - jpad, Jhi + jpad
@@ -499,6 +511,7 @@ class NetworkEnclosure:
             if centred:
                 # Mean value form: |h(x) - h(c)| <= sum_i max|dh/dx_i| r_i. It beats the
                 # interval bounds on small boxes.
-                dev = (_size(Jlo, Jhi)[..., :n] * r[:, None]).sum(-1) + pad
-                a, b = np.maximum(a, z - dev), np.minimum(b, z + dev)
+                zl, zu = zl - pad, zu + pad
+                dev = (_size(Jlo, Jhi)[..., :n] * r[:, None]).sum(-1)
+                a, b = np.maximum(a, zl - dev), np.minimum(b, zu + dev)
         return a, b, Jlo, Jhi

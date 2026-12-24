@@ -191,3 +191,16 @@ def test_a_small_region_inside_the_domain_is_found():
     assert verify_cbf(_tanh_barrier(), LINE, conditions=['unsafe'], unsafe=tiny).verdict == 'VERIFIED'
     edge = lambda x: x[0] + 1.0                                                 # noqa: E731
     assert verify_cbf(_tanh_barrier(), LINE, conditions=['unsafe'], unsafe=edge).verdict == 'VERIFIED'
+
+
+def test_region_hidden_reduction():
+    system = ControlAffineSystem(f=lambda x: [0.], lb=[0], ub=[1])
+    h = linear([1.], -121/128)
+
+    def region(x):
+        return np.sum(np.maximum(x - 118/128, 0)) - 5/128
+
+    # The random probe misses the active part. At 122/128, h > 0 inside.
+    result = verify_cbf(h, system, unsafe=region, conditions=["unsafe"])
+    assert result.verdict == "FALSIFIED"
+    assert region(result.conditions["unsafe"].counterexample) <= 0

@@ -151,7 +151,9 @@ class _Edges:
 
     def __init__(self, e, a, b, dlo, dhi, slopes, tl, tu):
         r = e.relax(a, b)
-        self.S, self.lo, self.hi = map(torch.as_tensor, (r.slope, r.off_lo, r.off_hi))
+        error = e.allowance(np.maximum(np.abs(a), np.abs(b)), r.slope)
+        self.S, self.lo, self.hi = map(torch.as_tensor, (
+            r.slope, r.off_lo - error, r.off_hi + error))
         self.tl, self.tu = torch.as_tensor(tl)[:, None], torch.as_tensor(tu)[:, None]
         self.kinks = e.degree == 1
         if self.kinks:

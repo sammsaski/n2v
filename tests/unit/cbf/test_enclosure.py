@@ -125,3 +125,28 @@ def test_values_beat_plain_interval_propagation():
 def test_unsupported_layer_raises():
     with pytest.raises(NotImplementedError, match="Softmax"):
         NetworkEnclosure(nn.Sequential(nn.Linear(2, 2), nn.Softmax(dim=1)))
+
+
+@pytest.mark.parametrize("method", ["interval", "centred", "linear"])
+def test_closed_knot(method):
+    """The value at the right knot is 1 even if the slope rounds to 2**60."""
+    layer = KANLinear(1, 1, 1, 1, False, (-1, 0)).double()
+    layer.spline_weight.data[:] = torch.tensor([-2.**60, 1.])
+    post = nn.Linear(1, 1, bias=False).double()
+    post.weight.data.fill_(1)
+    net = NetworkEnclosure(nn.Sequential(layer, post))
+    lo, hi = [[-2.**-30]], [[0.]]
+    if method == "linear":
+        # The lower line for -h must stay below -1 at x = 0.
+        p, q = net.linear_bounds(lo, hi, [[0.]], [[-1., 0.]])
+        assert p.item() * 2.**-31 + q.item() <= -1.
+    else:
+        assert net.bounds(lo, hi, centred=method == "centred").value_hi.item() >= 1.
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_directional_cancellation(sign):
+    linear = nn.Linear(3, 1, bias=False).double()
+    linear.weight.data[:] = torch.tensor([2.**60, sign, -2.**60])
+    b = NetworkEnclosure(linear).bounds([[0]*3], [[1]*3], directions=np.ones((1, 3, 1)))
+    assert b.dir_lo.item() <= sign <= b.dir_hi.item()

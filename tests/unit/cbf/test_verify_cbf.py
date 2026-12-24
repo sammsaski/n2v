@@ -250,3 +250,25 @@ class TestBestInputOnAKink:
                                     u_lb=[-1e-3], u_ub=[1e-3])
         r = verify_cbf(self.ridge(kind), plant, conditions=['derivative'], max_boxes=50000)
         assert r.verdict == 'VERIFIED', str(r)
+
+
+def test_controller_cancellation():
+    plant = ControlAffineSystem(lambda x: [-x[0]], lambda x: [[1.]], lb=[-2], ub=[2])
+
+    def control(x):
+        return [x[0] + 2 + 2.**60 - 2.**60 - x[0]]
+
+    # The true control is 2, so the field points out at x=1.
+    result = verify_cbf(diamond(n=1), plant, controller=control,
+                        conditions=["derivative"], max_boxes=200)
+    assert result.verdict != "VERIFIED"
+
+
+def test_barrier_cancellation():
+    h = nn.Sequential(*(nn.Linear(1, 1) for _ in range(3))).double()
+    for layer, bias in zip(h, (2.**60, -2.**60, .25)):
+        layer.weight.data.fill_(1.)
+        layer.bias.data.fill_(bias)
+    plant = ControlAffineSystem(lambda x: [0.], lb=[-2], ub=[2])
+    result = verify_cbf(h, plant, initial=Box([-1], [-1]), conditions=["initial"])
+    assert result.verdict != "VERIFIED"

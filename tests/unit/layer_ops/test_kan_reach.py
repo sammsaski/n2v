@@ -200,3 +200,13 @@ class TestThroughNeuralNetwork:
         lo, hi = hull(NeuralNetwork(net).reach(Star.from_bounds(LB, UB), method="approx"))
         y = forward(net.double(), sample_box(LB, UB, 300))
         assert np.all(y >= lo - 1e-6) and np.all(y <= hi + 1e-6)
+
+
+def test_reject_underflow_in_quadratic_piece():
+    layer = KANLinear(1, 1, 1, 2, False).double()
+    length = 2.**560
+    layer.grid[:] = torch.arange(6, dtype=torch.double) * length
+    layer.spline_weight.data[:] = torch.tensor([1., 0., 0.])
+    # B_0(length) = 1/2, but its quadratic coefficient rounds to zero.
+    with pytest.raises(ValueError, match="coefficient"):
+        reach_layer(layer, [Box([0], [length])], "approx")

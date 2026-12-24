@@ -86,3 +86,20 @@ def test_comparison_raises():
     """A data-dependent branch cannot be evaluated on a set; fail loudly."""
     with pytest.raises(TypeError):
         bool(Interval(np.zeros(1), np.ones(1)) > 0.5)
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_underflow_then_rescale(sign):
+    x = Interval(sign, sign)
+    small, large = 2.**-600, 2.**600
+    y = x * small * small * large * large
+    assert y.lo <= sign <= y.hi
+
+
+def test_underflow_in_matrix_product_power_and_exponential():
+    small = 2.**-600
+    x = Interval([small], [small])
+    assert (np.array([[small]]) @ x).hi.item() > 0
+    square = x ** 2
+    assert square.lo.item() == 0 < square.hi.item()
+    assert np.exp(Interval(-1000, -1000)).hi > 0

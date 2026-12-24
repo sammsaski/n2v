@@ -210,7 +210,13 @@ class _Region:
                 raise ValueError(f"the {name} region lies outside the system's domain")
             return system.lb, system.ub, rows
         if callable(p):
-            return system.lb, system.ub, lambda x: [p(x)]
+            def rows(x):
+                # The pointwise probe can miss a reduction across states.
+                # Keep the batch axis for both interval and concrete calls.
+                values = [p(x[:, i:i + 1]) for i in range(x.shape[1])]
+                return [np.stack(values).reshape(x.shape[1])]
+
+            return system.lb, system.ub, rows
         raise TypeError(f"the {name} region must be a Box, a HalfSpace, a function "
                         f"r with r(x) <= 0 inside, or a list of these; got "
                         f"{type(p).__name__}")
@@ -427,19 +433,19 @@ class _Problem:
             # The partial derivatives of the closed loop over the box give A and its error.
             x = Dual.variable(Interval(lo.T, hi.T))
             if u is not None:
-                box = point = u.T
+                box = u.T
             elif isinstance(self.controller, NetworkEnclosure):
                 e = self.controller.bounds(lo, hi)
                 box = [Dual(Interval(e.value_lo[:, j], e.value_hi[:, j]),
                             Interval(e.jac_lo[:, j], e.jac_hi[:, j]))
                        for j in range(self.n_u)]
-                point = self.controller.value(c).T
             else:
-                box, point = self._user_control(x), self.point_control(c).T
+                box = self._user_control(x)
             slopes = [_parts(v, n)[1] for v in closed(x, box)]
         except NoDerivativeRule:
             return None
         # F(c) is computed in intervals as well, so that its rounding goes into e.
+        point = u.T if u is not None else self.control(c, c)
         at_c = [_full(v, B) for v in closed(Interval(c.T, c.T), point)]
         Fc = np.stack([_middle(v) for v in at_c], 1)
         D = [Interval(np.broadcast_to(d.lo, (B, n)), np.broadcast_to(d.hi, (B, n)))

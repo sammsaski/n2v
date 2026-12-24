@@ -26,7 +26,7 @@ __all__ = ["verify_kan", "KANVerifyResult", "KAN_METHODS"]
 KAN_METHODS = ("auto", "ibp", "crown", "alpha-crown", "beta-crown",
                "star-approx", "star-split", "star-exact", "milp")
 _EXACT = ("star-exact", "milp")
-#: A MILP optimum counts as positive only beyond the solver's own tolerances.
+#: Slack for the margin proposed by the MILP solver.
 _MILP_TOL = 1e-6
 
 
@@ -43,7 +43,7 @@ class KANVerifyResult:
         counterexample: Input of an unsafe output, or ``None``.
         method: Method that produced the verdict.
         time_s: Wall time.
-        nodes: Stars, or subdomains for ``'beta-crown'``.
+        nodes: Stars, or subdomains checked by branch and bound.
         reason: Why a verdict is ``'UNKNOWN'``.
     """
 
@@ -117,7 +117,8 @@ def verify_kan(
             - ``'star-approx'``, ``'star-split'``: star reachability without and
               with knot splitting.
             - ``'star-exact'``, ``'milp'``: exact, for order-1 KANs without base
-              branch.
+              branch. Positive MILP margins require a branch and bound check
+              within the same time budget.
         timeout_s: Budget for ``'beta-crown'`` and ``'milp'``. The other methods
             run to completion.
         attack: Search for a counterexample first.
@@ -387,7 +388,7 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
     cost = np.zeros(n_var)
     cost[t] = 1.0
 
-    candidates, per_group, reason = [], [], ""
+    per_group, reason = [], ""
     for group in prop.groups:
         worst = np.inf
         for hs in group:
@@ -406,16 +407,24 @@ def _by_milp(net, lb, ub, prop, unsafe, deadline):
                        constraints=[base, LinearConstraint(A.tocsr(), -np.inf, top)],
                        options={"time_limit": left, "mip_rel_gap": 1e-6})
             if res.x is not None:
-                candidates.append(np.clip(res.x[:len(lb)], lb, ub))
-            # only a dual bound proves anything; status 1 is a limit, whose dual
-            # bound is still valid
+                x = np.clip(res.x[:len(lb)], lb, ub)
+                if unsafe(x):
+                    return KANVerifyResult("FALSIFIED", counterexample=x)
             dual = getattr(res, "mip_dual_bound", None)
             ok = res.status in (0, 1) and dual is not None and np.isfinite(dual)
             worst = min(worst, float(dual) - _MILP_TOL if ok else -np.inf)
             if res.status != 0:
                 reason = res.message
         per_group.append(worst)
-    r = _decide(max(per_group), candidates, unsafe)
-    if r.verdict == "UNKNOWN" and reason:
-        r.reason = reason
-    return r
+    proposed = max(per_group)
+    if time.monotonic() >= deadline:
+        return KANVerifyResult("UNKNOWN", reason="timeout")
+    if proposed <= 0:
+        return KANVerifyResult("UNKNOWN", reason=reason or "no positive MILP margin")
+    # The solver may drop small coefficients. Certify its proposed margin
+    # on the original network within the remaining time.
+    check = branch_and_bound(net, lb, ub, prop.G, -prop.g,
+                             lambda v: float(prop.margin(v)) - proposed,
+                             unsafe, deadline, root_iters=0, child_iters=0)
+    return KANVerifyResult(check.verdict, proposed if check.verdict == "VERIFIED" else None,
+                           check.counterexample, nodes=check.nodes, reason=check.reason)

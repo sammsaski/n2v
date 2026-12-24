@@ -121,7 +121,13 @@ class EdgeFunctions:
             None if layer.base_weight is None
             else layer.base_weight.detach().cpu().double().numpy())
         weights = layer.spline_weight.detach().cpu().double().numpy()
-        self.poly = self._to_polynomials(weights)
+        # Small Taylor coefficients are multiplied by powers of the cell
+        # width. Losing even a subnormal here can discard a whole basis.
+        try:
+            with np.errstate(under="raise", over="raise", invalid="raise"):
+                self.poly = self._to_polynomials(weights)
+        except FloatingPointError as exc:
+            raise ValueError("KAN polynomial coefficient outside float64 range") from exc
         # The Taylor coefficients of a piece, times the powers of the cell width,
         # add up to about 3^k times the largest spline weight at most.
         self._size = 3.0 ** self.degree * np.abs(weights).max(axis=-1)

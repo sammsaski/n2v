@@ -15,20 +15,23 @@ _EPS = 8 * np.finfo(np.float64).eps
 _TINY = np.finfo(np.float64).tiny
 
 
-def _out(lo, hi):
+def _out(lo, hi, *, underflow=False):
     """Widen by a few units in the last place to absorb rounding."""
     with np.errstate(invalid="ignore"):
-        lo = np.where(lo == 0, lo, lo - _EPS * np.abs(lo) - _TINY)
-        hi = np.where(hi == 0, hi, hi + _EPS * np.abs(hi) + _TINY)
+        # Keep exact zeros on domain boundaries, but enclose values rounded to zero.
+        gap = np.finfo(np.float64).smallest_subnormal * underflow
+        lo = np.where(lo == 0, -gap, lo - _EPS * np.abs(lo) - _TINY)
+        hi = np.where(hi == 0, gap, hi + _EPS * np.abs(hi) + _TINY)
     return Interval(np.where(np.isnan(lo), -np.inf, lo),
                     np.where(np.isnan(hi), np.inf, hi))
 
 
 def _times(a, b):
-    """Product with ``0 * inf = 0``, the right rule for interval end points."""
+    """Endpoint product and whether a nonzero product rounded to zero."""
     with np.errstate(invalid="ignore", over="ignore"):
         c = a * b
-    return np.where((a == 0) | (b == 0), 0.0, c)
+    zero = (a == 0) | (b == 0)  # 0 * inf = 0 at an endpoint
+    return np.where(zero, 0.0, c), (c == 0) & ~zero
 
 
 class Interval(np.lib.mixins.NDArrayOperatorsMixin):
@@ -122,8 +125,8 @@ def _neg(x):
 def _mul(x, y):
     """The extremes of a product are among the products of the ends."""
     x, y = _iv(x), _iv(y)
-    p = [_times(a, b) for a in (x.lo, x.hi) for b in (y.lo, y.hi)]
-    return _out(np.minimum.reduce(p), np.maximum.reduce(p))
+    p, lost = zip(*(_times(a, b) for a in (x.lo, x.hi) for b in (y.lo, y.hi)))
+    return _out(np.minimum.reduce(p), np.maximum.reduce(p), underflow=np.any(lost, axis=0))
 
 
 def _reciprocal(x):
@@ -152,11 +155,19 @@ def _power(x, n):
     if n < 0:
         return _reciprocal(_power(x, -n))
     a, b = x.lo ** n, x.hi ** n
+    underflow = ((a == 0) & (x.lo != 0)) | ((b == 0) & (x.hi != 0))
     if n % 2 or n == 0:
-        return _out(a, b)
+        return _out(a, b, underflow=underflow)
     # An even power has its minimum at zero if the interval contains it.
     lo = np.where((x.lo <= 0) & (x.hi >= 0), 0.0, np.minimum(a, b))
-    return _out(lo, np.maximum(a, b))
+    result = _out(lo, np.maximum(a, b), underflow=underflow)
+    return Interval(np.maximum(0., result.lo), result.hi)
+
+
+def _dot_error(A, magnitude):
+    """Bound dot product roundoff by the size of the terms before cancellation."""
+    n = A.shape[-1]
+    return _EPS * n * (np.abs(A) @ magnitude) + n * _TINY
 
 
 def _matmul(A, x):
@@ -167,8 +178,7 @@ def _matmul(A, x):
     # Positive entries keep the order of the ends, negative ones swap it.
     P, N = np.maximum(A, 0), np.minimum(A, 0)
     lo, hi = P @ x.lo + N @ x.hi, P @ x.hi + N @ x.lo
-    # sums of many terms: scale the pad by the terms, not by the result
-    pad = _EPS * A.shape[-1] * (np.abs(A) @ np.maximum(np.abs(x.lo), np.abs(x.hi)))
+    pad = _dot_error(A, np.maximum(np.abs(x.lo), np.abs(x.hi)))
     return Interval(lo - pad, hi + pad)
 
 
@@ -188,7 +198,7 @@ def _monotone(f, floor=None):
             raise ValueError(f"np.{f.__name__} of an interval below {floor}; "
                              f"shrink the domain or rewrite the dynamics")
         with np.errstate(divide="ignore", over="ignore"):
-            return _out(f(x.lo), f(x.hi))
+            return _out(f(x.lo), f(x.hi), underflow=f is np.exp)
     return rule
 
 
