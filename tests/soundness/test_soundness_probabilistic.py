@@ -20,10 +20,10 @@ on, each against an oracle computed here and never by n2v:
   (``TestSampling``);
 - the stated confidence is the binomial tail summed in rationals.
 
-These properties do not depend on the per-output scale tau, so they hold on
-today's library although tau is the deferred PROB-6 formula (its coverage
-failure with many outputs is marked in
-``tests/contracts/test_probabilistic_contract.py``).
+These properties do not depend on the per-output scale tau. That the coverage
+also holds with many outputs, where it rests on scales that do not read the
+calibration outputs, is checked in
+``tests/contracts/test_probabilistic_contract.py``.
 """
 
 from fractions import Fraction
@@ -150,9 +150,10 @@ class TestCalibrationRank:
         ell of the m calibration outputs, and with the naive surrogate (box =
         centre plus and minus tau R) exactly ell. The calibration outputs are
         the last m rows the model was evaluated on (training first, then
-        calibration, as the algorithm states), as the model returned them. This is independent of the per-output scale of the deferred
-        PROB-6, so it holds on today's library. One case has an output that
-        is constant on the box (its tau is the floor).
+        for the clipping block the samples for the scales, then calibration,
+        as the algorithm states), as the model returned them. This holds for
+        every per-output scale. One case has an output that is constant on the
+        box (its tau is the floor).
 
         Catches a threshold taken at the wrong rank or from a descending sort,
         an inflation that drops tau, scores that average instead of taking the
@@ -170,15 +171,17 @@ class TestCalibrationRank:
         1e-7."""
         m, ell = options["m"], options["ell"]
         t = options["training_samples"]
-        model = _Recorder(fn, t + m)
+        s = 0 if options["surrogate"] == "naive" else max(1, m // 10)
+        model = _Recorder(fn, t + s + m)
         if route == "config":
             result = conformal_reach(model, Box(lb, ub),
                                      ConformalReachConfig(**options, seed=3))
         else:
             result = conformal_reach(model, Box(lb, ub), seed=3, **options)
         x, y = model.rows()
-        assert len(x) == t + m, f"{len(x)} model rows, expected {t} + {m}"
-        train_y, calib_y = y[:t], y[t:]
+        assert len(x) == t + s + m, (
+            f"{len(x)} model rows, expected {t} + {s} + {m}")
+        train_y, calib_y = y[:t], y[t + s:]
         assert (result.m, result.ell, result.epsilon) == (
             m, ell, options["epsilon"])
         assert abs(result.confidence - float(_exact_confidence(
@@ -225,7 +228,7 @@ class TestOneOutputInterval:
         the ell-th smallest distance of a calibration output to that interval
         (the L-infinity projection on a one-dimensional hull is clipping).
         Computed here from the outputs the model gave, in a few lines of
-        numpy; the deferred PROB-6 does not touch it.
+        numpy.
 
         Catches every wrong threshold rank, sort order, inflation, score or
         lower bound, and for the clipping block a projection that returns the
@@ -234,13 +237,14 @@ class TestOneOutputInterval:
         of the output scale for the naive surrogate, 1e-6 for the clipping
         block (the LP's feasibility tolerance is 1e-7)."""
         m, ell, t = 40, 38, 10
-        model = _Recorder(_one_output, t + m)
+        s = 0 if surrogate == "naive" else m // 10  # rows for the scales
+        model = _Recorder(_one_output, t + s + m)
         result = conformal_reach(model, Box(_LB3, _UB3), m=m, ell=ell,
                                  epsilon=0.125, surrogate=surrogate,
                                  training_samples=t, seed=11)
         _, y = model.rows()
-        assert y.shape == (t + m, 1)
-        train, calib = y[:t, 0], y[t:, 0]
+        assert y.shape == (t + s + m, 1)
+        train, calib = y[:t, 0], y[t + s:, 0]
         if surrogate == "naive":
             lo = hi = train.mean()
             dist = np.abs(calib - lo)

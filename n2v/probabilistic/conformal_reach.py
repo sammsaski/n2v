@@ -59,6 +59,12 @@ class ConformalReachConfig:
             in ``(0, 1)``. Default ``0.001``.
         training_samples: Number of samples used to fit the surrogate.
             ``None`` defaults to ``m // 2``.
+        scale_samples: Number of samples from which the clipping block takes
+            the scale of the error in each output. They are apart from the
+            training samples, whose errors are zero, and from the calibration
+            samples, which a scale must not read. ``None`` defaults to
+            ``m // 10``, at least 1. The naive surrogate takes its scales from
+            the training samples and draws none of these.
         pca_components: Reduce output dimensionality via PCA before
             surrogate fitting. ``None`` disables PCA. Useful when the
             output dim is very large (e.g. semantic segmentation).
@@ -73,6 +79,7 @@ class ConformalReachConfig:
     ell: Optional[int] = None
     epsilon: float = 0.001
     training_samples: Optional[int] = None
+    scale_samples: Optional[int] = None
     pca_components: Optional[int] = None
     batch_size: int = 100
     seed: Optional[int] = None
@@ -83,6 +90,8 @@ class ConformalReachConfig:
             object.__setattr__(self, 'ell', self.m - 1)
         if self.training_samples is None:
             object.__setattr__(self, 'training_samples', self.m // 2)
+        if self.scale_samples is None:
+            object.__setattr__(self, 'scale_samples', max(1, self.m // 10))
         if self.surrogate not in ('naive', 'clipping_block'):
             raise ValueError(
                 f"ConformalReachConfig.surrogate must be 'naive' or "
@@ -106,6 +115,11 @@ class ConformalReachConfig:
             raise ValueError(
                 f"ConformalReachConfig.training_samples must be >= 1, "
                 f"got {self.training_samples}"
+            )
+        if self.scale_samples < 1:
+            raise ValueError(
+                f"ConformalReachConfig.scale_samples must be >= 1, "
+                f"got {self.scale_samples}"
             )
         if self.batch_size < 1:
             raise ValueError(
@@ -336,51 +350,41 @@ def conformal_reach(
     if config.verbose:
         logger.debug("  Surrogate bounds computed")
 
-    # ----- Step 4: calibration samples + outputs -----
-    if config.verbose:
-        logger.info(f"Step 4: Generating {config.m} calibration samples...")
-    calibration_inputs = _sample_from_box(input_box, config.m)
-    calibration_outputs = _batched_inference(model_fn, calibration_inputs,
-                                             config.batch_size)
-    if pca is not None:
-        calibration_outputs_reduced = pca.transform(calibration_outputs)
-    else:
-        calibration_outputs_reduced = calibration_outputs
-
-    # ----- Step 5: errors in full output space -----
-    # Faithful to Paper 2 §3.2: q(x) = f(x) - g(x), g(x) = A · CLP(A^T · f(x))
-    # lives in full output space. Computing errors in reduced space would
+    # Errors in full output space, faithful to Paper 2 §3.2: q(x) = f(x) - g(x),
+    # g(x) = A · CLP(A^T · f(x)). Computing errors in reduced space would
     # silently drop the PCA residual (I - A A^T) f(x), breaking coverage.
-    if config.verbose:
-        logger.info("Step 5: Computing calibration errors (full space)...")
-    calibration_projections_reduced = surr.predict(calibration_outputs_reduced)
-    if pca is not None:
-        calibration_projections_full = pca.inverse_transform(
-            calibration_projections_reduced
-        )
-    else:
-        calibration_projections_full = calibration_projections_reduced
-    calibration_errors = calibration_outputs - calibration_projections_full
-
-    # Fast path: clipping_block without PCA — training outputs are convex
-    # hull vertices, project to themselves, errors are zero.
-    if config.surrogate == 'clipping_block' and pca is None:
-        training_errors = np.zeros_like(training_outputs)
-    else:
-        training_projections_reduced = surr.predict(training_outputs_reduced)
+    def errors_of(outputs, outputs_reduced):
+        projections = surr.predict(outputs_reduced)
         if pca is not None:
-            training_projections_full = pca.inverse_transform(
-                training_projections_reduced
-            )
-        else:
-            training_projections_full = training_projections_reduced
-        training_errors = training_outputs - training_projections_full
+            projections = pca.inverse_transform(projections)
+        return outputs - projections
+
+    def fresh_errors(n):
+        outputs = _batched_inference(
+            model_fn, _sample_from_box(input_box, n), config.batch_size)
+        return errors_of(
+            outputs, outputs if pca is None else pca.transform(outputs))
+
+    # ----- Step 4: errors for the scales, apart from the calibration set -----
+    # The training outputs are vertices of the clipping block and have no error.
+    if config.surrogate == 'clipping_block':
+        if config.verbose:
+            logger.info(f"Step 4: Generating {config.scale_samples} samples "
+                        f"for the scales...")
+        scale_errors = fresh_errors(config.scale_samples)
+    else:
+        scale_errors = errors_of(training_outputs, training_outputs_reduced)
+
+    # ----- Step 5: calibration errors -----
+    if config.verbose:
+        logger.info(f"Step 5: Generating {config.m} calibration samples...")
+    calibration_errors = fresh_errors(config.m)
 
     # ----- Step 6: conformal inference -----
     if config.verbose:
         logger.info("Step 6: Running conformal inference...")
     guarantee = conformal_inference(
-        training_errors=training_errors,
+        training_errors=scale_errors,
         calibration_errors=calibration_errors,
         m=config.m,
         ell=config.ell,

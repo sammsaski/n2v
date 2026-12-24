@@ -32,7 +32,7 @@ print(pbox.get_guarantee_string())
 
 ```text
 ProbabilisticBox(dim=2, coverage=0.9990, confidence=0.9969, m=8000, ℓ=7999, ε=0.001)
-lower [-1.781 -1.572] upper [2.449 1.968]
+lower [-1.77  -1.572] upper [2.439 1.968]
 With 99.69% confidence, at least 99.90% of outputs are contained in this set
 ```
 
@@ -99,10 +99,10 @@ print("share inside the box:", pbox.contains(fresh_outputs).mean())
 ```
 
 ```text
-share inside the box: 0.99952
+share inside the box: 0.99932
 ```
 
-The share is an estimate from samples, not the guarantee. Here it lies above the coverage 0.999. On a model with many outputs a measured share can lie below the coverage, and [How to choose the surrogate and the sample sizes](choose-the-surrogate-and-the-sample-sizes.md#reduce-many-outputs) shows one such run.
+The share is an estimate from samples, not the guarantee. Here it lies above the coverage 0.999. A share below the coverage is possible, but only for a few of the boxes that one gets from different seeds: the confidence bounds how many. [How to choose the surrogate and the sample sizes](choose-the-surrogate-and-the-sample-sizes.md#reduce-many-outputs) measures the share for a model with 100 outputs.
 
 ## Variations
 
@@ -127,7 +127,7 @@ print("upper", np.round(same.bounds()[1], 3))
 ```
 
 ```text
-upper [2.449 1.968]
+upper [2.439 1.968]
 ```
 
 **Keywords in place of a config.** `n2v.conformal_reach(model, box, surrogate="naive", m=8000, seed=0)` builds the same config from its keywords. A call with both a config and keywords is refused.
