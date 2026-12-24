@@ -32,8 +32,9 @@ import torch
 import torch.nn as nn
 
 from n2v.probabilistic.flow.calibrate import calibrate
+from n2v.probabilistic.flow.forward import forward_in_equal_batches
 from n2v.probabilistic.flow.sampling import sample_box
-from n2v.probabilistic.flow.scores import FlowScore
+from n2v.probabilistic.flow.scores import FlowScore, PointScore
 from n2v.probabilistic.flow.sets import AffineTransform, ProbabilisticSet
 from n2v.probabilistic.flow.train import _train_flow, _train_flow_tight
 from n2v.sets import Box
@@ -155,36 +156,6 @@ class FlowReachConfig:
             )
 
 
-def _forward_for_pipeline(
-    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
-    x: torch.Tensor,
-) -> torch.Tensor:
-    """Forward ``x`` through ``model`` and return a torch tensor.
-
-    For ``nn.Module``: device-aware (matches the model's device) so GPU
-    acceleration on the forward pass is preserved.
-
-    For arbitrary callables: numpy round-trip (``x`` is converted to
-    numpy, the callable's output is converted back to a float32 tensor
-    on CPU). No device acceleration; users that want GPU should provide
-    an ``nn.Module``.
-    """
-    if isinstance(model, nn.Module):
-        with torch.no_grad():
-            try:
-                target_device = next(model.parameters()).device
-            except StopIteration:
-                try:
-                    target_device = next(model.buffers()).device
-                except StopIteration:
-                    target_device = torch.device('cpu')
-            return model(x.to(target_device))
-    # Arbitrary callable: numpy round-trip.
-    x_np = x.detach().cpu().numpy()
-    y_np = model(x_np)
-    return torch.as_tensor(y_np, dtype=torch.float32)
-
-
 def flow_reach(
     model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
     input_box: Box,
@@ -226,6 +197,21 @@ def flow_reach(
         - ``affine_transform``: per-dim whitening
           (``y_white = (y_raw - y_mean) / y_std``).
         - ``m``, ``ell``, ``epsilon``, ``dim``: calibration parameters.
+
+        A box that is a single point needs no flow. The model is
+        evaluated there, and the set is a small box around the output: the
+        score is the distance to it, and the threshold covers the rounding of
+        the model. ``affine_transform`` is ``None`` then.
+
+    Raises:
+        ValueError: The input box is a single point and the output there is
+            not finite, or it becomes a single point in float32 only.
+
+    Note:
+        The model gets the samples in batches of a fixed size, see
+        :mod:`n2v.probabilistic.flow.forward`. On a very small box, compute the
+        outputs you test against the set in batches of that size too, or use
+        :meth:`ProbabilisticSet.estimate_coverage`, which does so.
 
     Reproducibility:
         Identical seeds + identical config produce bit-identical reach
@@ -271,6 +257,14 @@ def flow_reach(
         )
     if config is None:
         config = FlowReachConfig(**kwargs)
+    point = np.float32(input_box.lb)
+    if np.array_equal(input_box.lb, input_box.ub):
+        return _reach_of_a_point(model, torch.from_numpy(point.reshape(1, -1)), config)
+    if np.array_equal(point, np.float32(input_box.ub)):
+        raise ValueError(
+            "the input box is no single point, but it is one in float32, the type of "
+            "the samples, so the samples say nothing about the rest of the box"
+        )
 
     flow_seed = (config.flow_seed
                  if config.flow_seed is not None else config.seed)
@@ -290,9 +284,9 @@ def flow_reach(
     x_te = sample_box(lb_t, ub_t, n_samples=2_000,
                       seed=cal_seed + 2_000_000)
 
-    y_tr = _forward_for_pipeline(model, x_tr)
-    y_ca = _forward_for_pipeline(model, x_ca)
-    y_te = _forward_for_pipeline(model, x_te)
+    y_tr = forward_in_equal_batches(model, x_tr)
+    y_ca = forward_in_equal_batches(model, x_ca)
+    y_te = forward_in_equal_batches(model, x_te)
 
     # Per-dim whitening from training outputs (matches legacy).
     y_mean = y_tr.mean(dim=0)
@@ -352,4 +346,29 @@ def flow_reach(
         epsilon=config.epsilon,
         dim=output_dim,
         affine_transform=transform,
+    )
+
+
+def _reach_of_a_point(
+    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
+    x: torch.Tensor,
+    config: FlowReachConfig,
+) -> ProbabilisticSet:
+    """The set of :func:`flow_reach` for a box that holds only the point ``x``, one row.
+
+    The outputs differ by rounding alone, so there is no distribution to learn. The
+    score is the distance to one output, calibrated like the score of a flow.
+    """
+    center = forward_in_equal_batches(model, x, numpy_dtype=torch.float64)[0].cpu()
+    if not torch.isfinite(center).all():
+        raise ValueError("the input box is a single point, and the output there is not finite")
+    score_fn = PointScore(center)
+    outputs = forward_in_equal_batches(model, x.expand(config.m, -1), numpy_dtype=torch.float64).cpu()
+    return ProbabilisticSet(
+        score_fn=score_fn,
+        threshold=calibrate(score_fn(outputs), config.ell).item(),
+        m=config.m,
+        ell=config.ell,
+        epsilon=config.epsilon,
+        dim=len(center),
     )
