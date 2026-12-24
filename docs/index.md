@@ -8,9 +8,10 @@ n2v is an extension of [NNV](https://github.com/verivital/nnv), the Neural Netwo
 
 | You want to | Go to | What you find there |
 |---|---|---|
-| learn the tool from the start | [Get Started](getting-started/what-is-n2v.md) | What n2v is, the installation, a quickstart, a tutorial in four steps and four extended tutorials. |
+| learn the tool from the start | [Get Started](getting-started/what-is-n2v.md) | What n2v is, the installation, a quickstart, a user guide, a tutorial in four steps and five extended tutorials. |
 | understand the method | [Theory](overview/index.md) | How sets are mapped through a network and turned into a verdict. |
 | solve one specific task | [How-to Guides](how-to/index.md) | One question per page, answered with a short piece of code. |
+| find a part of the tool and its source file | [The map of n2v](overview/tool-map.md) | One figure of the whole tool, in which every part is a link. |
 | look up a signature or a support table | [Reference](api/index.rst) | The API, the rules of each layer, the settings and a glossary. |
 
 ::::{grid} 1 1 3 3
@@ -34,7 +35,7 @@ A first run on a small network, from loading it to a verdict.
 :link: getting-started/tutorial/index
 :link-type: doc
 
-Four steps, from a network you can draw to the verdict on an image classifier, followed by four extended tutorials.
+Four steps, from a network you can draw to the verdict on an image classifier, followed by five extended tutorials.
 :::
 ::::
 
@@ -85,6 +86,7 @@ The [quickstart](getting-started/quickstart.md) runs this code and shows what it
 getting-started/what-is-n2v
 getting-started/installation
 getting-started/quickstart
+getting-started/user-guide
 getting-started/tutorial/index
 getting-started/extended-tutorials/index
 ```
@@ -94,6 +96,7 @@ getting-started/extended-tutorials/index
 :caption: Theory
 
 overview/index
+overview/tool-map
 overview/the-problem
 overview/neural-networks
 overview/specifications
