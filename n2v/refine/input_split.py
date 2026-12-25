@@ -35,6 +35,7 @@ from n2v.refine.bab import (_eval_mode_model, _finite_input_star,
 from n2v.refine.reach_relaxed import extract_layers
 from n2v.refine.types import LinearSpec, RefineResult, Status
 from n2v.refine.witness import clip_to_raw_box
+from n2v.utils.ns_certificate import require_gradual_underflow
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,7 @@ def verify_refine_input_crown(
     from n2v.refine.crown_bounds import CrownBatch, prepare_layers
 
     _require_float64_model(model, "verify_refine_input_crown")
+    require_gradual_underflow()
     model = _eval_mode_model(model)
     # Interval bounds (the CROWN search box) are undefined on infinite
     # predicate intervals: finitize first, exactly as verify_refine does

@@ -37,6 +37,7 @@ from n2v.specs.types import unsafe_groups
 from n2v.utils.lpsolver import LPFailure, confirm_infeasible
 from n2v.utils.ns_certificate import (
     _ETA, _SAFETY, _add_dir, _gamma_rows, outward_interval_bounds, outward_spec_rows,
+    require_gradual_underflow,
 )
 
 logger = logging.getLogger(__name__)
@@ -354,6 +355,8 @@ def verify_specification(
         ValueError: If ``reach_set`` is a bare empty list, if the property
             names no unsafe set, or if it is over another number of
             outputs than a reach set.
+        N2VError: In sound dispatch, if tiny numbers are flushed to zero in
+            the calling thread.
 
     Notes:
         - Multiple property groups (``list[dict]``): AND across groups.
@@ -386,6 +389,7 @@ def verify_specification(
             "verification is parameter-free."
         )
 
+    require_gradual_underflow()
     sets = _reach_sets(reach_set)
     groups = unsafe_groups(spec)
     verdict = 'UNSAT' if _unsafe_set_is_missed(groups, sets) else 'UNKNOWN'

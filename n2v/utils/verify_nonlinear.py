@@ -45,7 +45,8 @@ from n2v.sets import Star
 from n2v.sets._rounding import abs_times, sum_rounding_error
 from n2v.utils.model_preprocessing import model_number_type
 from n2v.utils.ns_certificate import (_add_dir_scalar, _div_dir, _mul_dir,
-                                      outward_interval_bounds, rounded_sum_error)
+                                      outward_interval_bounds,
+                                      require_gradual_underflow, rounded_sum_error)
 from n2v.utils.onnx_validate import check_witness
 from n2v.utils.verify_specification import _reach_sets
 from n2v.utils.vnnlib2 import _COMPARE, evaluate_nonlinear
@@ -353,6 +354,7 @@ def verify_nonlinear_reach(reach_sets, input_set, result, *,
             that the reach function did not return, or an assertion reads an
             entry that the input set or a reach set does not have.
     """
+    require_gradual_underflow()
     assertions = result.get("assertions")
     if assertions is None:
         raise ValueError("the property has no 'assertions'. Pass a property that "

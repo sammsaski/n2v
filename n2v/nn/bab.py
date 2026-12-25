@@ -28,6 +28,7 @@ from typing import Callable, List, Optional, Sequence
 import numpy as np
 
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _lp_pad
+from n2v.utils.ns_certificate import require_gradual_underflow
 from n2v.utils.verify_specification import verify_specification
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -146,6 +147,7 @@ def verify_bab(
         sensitivity_fn / branch: branching heuristic (see module docstring).
         max_nodes / timeout_s: budget; exhausting it yields UNKNOWN.
     """
+    require_gradual_underflow()
     bound_fn = bound_fn or _default_bound_fn
     clock = _clock or time.monotonic
     t0 = clock()
@@ -309,6 +311,7 @@ def verify_bab_relu(
     if not 0.0 < relax_factor <= 1.0:
         raise ValueError(
             f"verify_bab_relu: relax_factor must be in (0, 1], got {relax_factor}")
+    require_gradual_underflow()
 
     clock = _clock or time.monotonic
     t0 = clock()
