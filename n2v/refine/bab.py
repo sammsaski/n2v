@@ -36,6 +36,7 @@ from n2v.sets.star import Star
 from n2v.config import resolve_lp_solver
 from n2v.utils.lpsolver import LPFailure
 from n2v.utils.lpsolver_gpu import gpu_available
+from n2v.utils.ns_certificate import require_gradual_underflow
 from n2v.utils.verify_specification import verify_specification
 from n2v.refine.operations import split, split_wave
 from n2v.refine.reach_relaxed import BOUND_MODES, extract_layers, relaxed_reach
@@ -314,6 +315,7 @@ def verify_refine(
         raise ValueError(f"frontier_width must be an int >= 1 "
                          f"(got {frontier_width!r})")
     _require_float64_model(model, "verify_refine")
+    require_gradual_underflow()
     model = _eval_mode_model(model)
     if layers is None:
         layers = extract_layers(model)

@@ -263,3 +263,15 @@ def test_mccormick_with_an_empty_operand_does_not_raise(op):
     empty = Star(x.V, C, d, x.predicate_lb, x.predicate_ub)
     out = (_mul_sets if op == 'mul' else _div_sets)([empty], [y])[0]
     assert isinstance(out, Star) and out.dim == x.dim
+
+
+@pytest.mark.parametrize('op', [_mul_sets, _div_sets])
+def test_mccormick_constant_row_keeps_its_rounding_radius(op):
+    """The real numerator is one even though its stored centre is zero."""
+    one = Star.from_bounds([1.], [1.])
+    w = np.eye(1)
+    b = np.array([2.**53])
+    x = one.affine_map(w, b).affine_map(w, -b)
+    assert x.V[0, 0] == 0 and x.rounding_radius.item() >= 1
+    out = op([x], [one])[0]
+    assert out.predicate_lb[-1, 0] <= 1 <= out.predicate_ub[-1, 0]

@@ -28,6 +28,7 @@ from n2v.utils.falsify import FalsifyConfig
 from n2v.utils.falsify import falsify as search_box
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.model_preprocessing import model_number_type
+from n2v.utils.ns_certificate import require_gradual_underflow
 from n2v.utils.verify_nonlinear import (falsify_nonlinear, network_keeps_input_predicates,
                                         verify_nonlinear_reach)
 from n2v.utils.verify_specification import verify_specification
@@ -236,7 +237,7 @@ class _Nonlinear:
             return 'UNKNOWN', "no counterexample", None
         model = self.net.model
         with torch.no_grad():
-            fed = torch.as_tensor(x, dtype=model_number_type(model)).reshape(1, *shape)
+            fed = torch.tensor(x, dtype=model_number_type(model)).reshape(1, *shape)
             y = model(fed).detach().cpu().numpy().reshape(-1)
         return 'SAT', "a counterexample", Counterexample(x, y)
 
@@ -344,6 +345,8 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         raise ValueError(
             f"counterexample_box must be 'as_written' or 'input_type', got {counterexample_box!r}")
     configs = _configs(methods)
+    # Check before reading the property or rounding its box in this thread.
+    require_gradual_underflow()
     started = time.perf_counter()
     prop = _property(spec)
     if isinstance(prop, Spec):

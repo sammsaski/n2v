@@ -1183,3 +1183,15 @@ class TestInputSplitEngine:
             assert -x[0] <= -(c + r)
         if centre == "dyadic":
             assert res.status == Status.SAT, res.status
+
+
+def test_input_split_covers_rounding_of_the_input_star():
+    # The exact input is 1, though (x*x) rounds down before cancellation.
+    x = 2**27 + 1
+    star = Star([[x]]).affine_map([[x]], [1 - x*x])
+    model = nn.Linear(1, 1, bias=False).double().eval()
+    with torch.no_grad():
+        model.weight.fill_(1.)
+    spec = LinearSpec([[-1.]], [-0.5])
+    result = verify_refine_input_crown(star, model, spec, node_budget=16)
+    assert result.status != Status.UNSAT

@@ -32,6 +32,7 @@ from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_pre
                                          with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
 from n2v.utils.model_preprocessing import refuse_training_mode
+from n2v.utils.ns_certificate import require_gradual_underflow
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, PHASE
@@ -486,6 +487,8 @@ def reach_pytorch_model(
         config = kwargs.pop('config', None)
         config = _validate_reach_config(method, config, **kwargs)
         return conformal_reach(model, input_set, config)
+
+    require_gradual_underflow()
 
     # Sound dispatch ('exact' / 'approx'): if the caller passed
     # ``config=ReachConfig(...)`` (the documented form), validate it and

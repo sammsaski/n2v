@@ -208,3 +208,17 @@ class TestHalfSpaceContainsAtTheBoundary:
         if not Fraction(x[0]) > Fraction(1, 2):
             pytest.fail("the point is not outside")
         assert not hs.contains(x)
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_exact_product_decides_a_row_that_rounds_to_equality(self, strict):
+        """The exact product differs from the bound by +/- 2**-104."""
+        eps = 2.**-52
+        x = [1 + eps]
+        above = HalfSpace([[1 + eps]], [1 + 2*eps], strict=[strict])
+        below = HalfSpace([[1 - eps]], [1.], strict=[strict])
+        assert not above.contains(x)
+        assert below.contains(x)
+
+    def test_cancellation_does_not_make_an_unsafe_point(self):
+        hs = HalfSpace([[2.**54, 1., -2.**54]], [0.])
+        assert not hs.contains(np.ones(3))

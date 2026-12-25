@@ -551,3 +551,19 @@ def test_relaxed_reach_records_a_copy_of_the_fixed_phases():
     out, _ = relaxed_reach(S_in, layers, fixed)
     fixed[NeuronKey(1, 0)] = Phase.INACTIVE
     assert out.fixed == {NeuronKey(0, 0): Phase.ACTIVE}
+
+
+@pytest.mark.parametrize("kind", [nn.Conv2d, nn.ConvTranspose2d])
+def test_spatial_layer_encloses_cancelling_product(kind):
+    # The exact single-pixel output is 1 even if the product rounds down.
+    x = 2**27 + 1
+    layer = kind(1, 1, 1).double()
+    with torch.no_grad():
+        layer.weight.fill_(x)
+        layer.bias.fill_(1 - x*x)
+    net = nn.Sequential(nn.Unflatten(1, (1, 1, 1)), layer, nn.Flatten()).eval()
+    star = Star([[x]])
+    out, _ = relaxed_reach(star, extract_layers(net))
+    assert out.estimate_bounds()[1].item() >= 1
+    spec = LinearSpec([[-1.0]], [-0.5])
+    assert verify_refine(star, net, spec, **CPU_CONFIG).status != Status.UNSAT

@@ -603,3 +603,15 @@ def test_witness_wave_falls_back_for_a_star_with_an_infinite_box():
     (alpha, t), = violation_witness_wave([S], spec, device="cpu")
     assert np.all(np.isfinite(alpha)) and np.all(np.abs(alpha) <= 1.0 + 1e-9)
     assert t == pytest.approx(-1.0, abs=1e-9)
+
+
+def test_dual_prune_includes_rounding_for_points_and_segments():
+    # x*x rounds down by 1. Both images include y = 1 at the center.
+    x = 2**27 + 1
+    stars = [Star.from_bounds(np.array([x, -r]), np.array([x, r]))
+             for r in (0., 1.)]
+    images = [s.affine_map([[x, 0.25]], [1 - x*x]) for s in stars]
+    touching = LinearSpec([[-8.]], [-8.])
+    assert certified_prune_wave(images, touching, device="cpu") == [False, False]
+    disjoint = LinearSpec([[-1.]], [-100.])
+    assert certified_prune_wave(images, disjoint, device="cpu") == [True, True]
