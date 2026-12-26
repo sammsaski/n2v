@@ -29,6 +29,7 @@ A reach run needs a network of one input and one output, and a graph of two inpu
 | Resize (opset 11 or later) | The coordinate rule 'tf_crop_and_resize', or nearest mode with a pair of coordinate and rounding rules whose index map differs from that of the converter ('asymmetric' with 'floor'), or that cannot be compared without the input shape and constant scales or sizes. The options of opsets 18 and 19: `antialias`, `axes`, `keep_aspect_ratio_policy`, and the coordinate rule 'half_pixel_symmetric' with an interpolating mode. |
 | ConvTranspose | An `output_shape` that asks for another size than the pads give. |
 | Split (before opset 18) | No split sizes, and an axis that cannot be divided into equal outputs. |
+| Split (opset 18 or later) | A `num_outputs` that leaves the last output empty, or split sizes computed by the graph. |
 | Pad (before opset 11) | A constant value other than 0. |
 | Pad (opset 18 or later) | The axes are given as an input. |
 | Gemm | `alpha` or `beta` other than 1 whose product with the stored weight or bias is not a float32 number. |
