@@ -1,8 +1,9 @@
 """The operators that n2v converts itself for files of opset 18.
 
 Newer PyTorch exporters write opset 18 or later. There the axes of a
-reduction are an input of the node, and a Reshape carries allowzero=1. The
-converters are in ``n2v/utils/onnx_modules.py``.
+reduction are an input of the node, a Reshape carries allowzero=1, and a
+Split has a version of its own. The converters are in
+``n2v/utils/onnx_modules.py``.
 
 Oracle: onnxruntime on the same file. The entries are multiples of 1/8 in
 [1/8, 2], so a product or a sum of them is exact in float32 and the bases of
@@ -16,7 +17,16 @@ from onnx import helper
 
 from n2v.errors import UnsupportedError
 from n2v.utils.model_loader import load_onnx
-from tests.cell_support import assert_covered, flat_set, reach_model, replay_onnx, samples, save_onnx
+from n2v.utils.onnx_modules import OnnxSplit18
+from tests.cell_support import (
+    assert_covered,
+    flat_set,
+    image_set,
+    reach_model,
+    replay_onnx,
+    samples,
+    save_onnx,
+)
 
 _SHAPE = [1, 2, 3, 4]
 _REDUCTIONS = ("ReduceL1", "ReduceL2", "ReduceLogSum", "ReduceLogSumExp", "ReduceMax", "ReduceMean",
@@ -145,3 +155,76 @@ def test_a_file_of_opset_18_is_reached(tmp_path, kind):
     sets = reach_model(load_onnx(path), flat_set(kind, lo, hi), "approx", f"opset 18 on a {kind}",
                        input_shape=tuple(_SHAPE[1:]))
     assert_covered(sets, replay_onnx(path, samples(lo, hi, 64), _SHAPE), f"opset 18 on a {kind}")
+
+
+def _split_file(tmp_path, shape, axis, sizes=None, num_outputs=None, computed=False):
+    """X -> Split -> the chunks in reverse order, joined -> Y. An entry of Y
+    is at another place than in X, so a wrong cut shows."""
+    count = num_outputs or len(sizes)
+    chunks, inits = [f"C{i}" for i in range(count)], {}
+    nodes, inputs, attributes = [], ["X"], {"axis": axis}
+    if num_outputs is None:
+        inputs.append("S")
+        if computed:
+            nodes = [helper.make_node("ReduceMin", ["X"], ["L"], keepdims=0),
+                     helper.make_node("Cast", ["L"], ["I"], to=7),
+                     helper.make_node("Expand", ["I", "N"], ["S"])]
+            inits["N"] = np.array([count])
+        else:
+            inits["S"] = np.array(sizes)
+    else:
+        attributes["num_outputs"] = num_outputs
+    nodes += [helper.make_node("Split", inputs, chunks, **attributes),
+              helper.make_node("Concat", chunks[::-1], ["Y"], axis=axis)]
+    return save_onnx(tmp_path, nodes, shape, shape, inits=inits, opset=18)
+
+
+_SPLITS = {
+    "sizes": dict(axis=3, sizes=[1, 3]),
+    "sizes-three": dict(axis=-1, sizes=[1, 2, 1]),
+    "sizes-channels": dict(axis=1, sizes=[1, 1]),
+    "equal": dict(axis=3, num_outputs=2),
+    "last-smaller": dict(axis=2, num_outputs=2),       # 3 entries: 2 and 1
+}
+
+
+@pytest.mark.parametrize("name", _SPLITS)
+def test_a_split_of_opset_18_computes_the_operator(tmp_path, name):
+    """Catches chunks of floor(length / count) entries, and sizes that are
+    not read."""
+    _agrees(_split_file(tmp_path, _SHAPE, **_SPLITS[name]))
+
+
+@pytest.mark.parametrize("name", _SPLITS)
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Box", "ImageStar", "ImageZono"])
+def test_a_split_of_opset_18_is_reached(tmp_path, name, kind):
+    """The outputs of onnxruntime are in the set. Catches a rule that cuts
+    the axis at other places than the module."""
+    path = _split_file(tmp_path, _SHAPE, **_SPLITS[name])
+    rng = np.random.default_rng(7)
+    lo = rng.integers(-64, 64, size=24) / 8.0
+    hi = lo + rng.integers(1, 5, size=24) / 8.0
+    make = image_set if kind.startswith("Image") else flat_set
+    box = make(kind, lo.reshape(_SHAPE[1:]), hi.reshape(_SHAPE[1:]))
+    sets = reach_model(load_onnx(path), box, "approx", f"Split 18 on a {kind}",
+                       input_shape=tuple(_SHAPE[1:]))
+    assert_covered(sets, replay_onnx(path, samples(lo, hi, 64), _SHAPE), f"Split 18 on a {kind}",
+                   out_chw=tuple(_SHAPE[1:]) if kind.startswith("Image") else None)
+
+
+@pytest.mark.parametrize("length,count", [(4, 3), (5, 4)])
+def test_a_split_with_an_empty_chunk_is_refused(length, count):
+    """Chunks of ceil(length / count) entries leave nothing for the last one.
+    onnxruntime refuses the node, so there is no value to compare with."""
+    with pytest.raises(ValueError, match="cannot be split into"):
+        OnnxSplit18(num_splits=count, axis=0)(torch.arange(length))
+
+
+def test_split_sizes_computed_by_the_graph_are_refused(tmp_path):
+    """Catches a rule that cuts equal chunks where it does not know the
+    sizes. The sizes are the integer part of the smallest entry, twice."""
+    path = _split_file(tmp_path, [1, 4], 1, sizes=[2, 2], computed=True)
+    with pytest.raises((UnsupportedError, NotImplementedError)):
+        model = load_onnx(path, check_onnxruntime=False)
+        reach_model(model, flat_set("Star", np.full(4, 2.0), np.full(4, 2.5)), "approx", "computed sizes",
+                    input_shape=(4,))

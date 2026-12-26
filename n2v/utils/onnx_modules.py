@@ -10,7 +10,7 @@ by the name of its class reads both alike.
 """
 
 import math
-from typing import Optional
+from typing import List, Optional
 
 import torch
 from torch import nn
@@ -18,6 +18,7 @@ from torch import nn
 from onnx2torch.node_converters.reduce import OnnxReduceStaticAxes
 from onnx2torch.node_converters.registry import _CONVERTER_REGISTRY, OperationDescription
 from onnx2torch.node_converters.reshape import OnnxReshape
+from onnx2torch.node_converters.split import OnnxSplit13
 from onnx2torch.onnx_graph import OnnxGraph
 from onnx2torch.onnx_node import OnnxNode
 from onnx2torch.utils.common import (
@@ -83,6 +84,33 @@ class OnnxSlice(nn.Module, OnnxToTorchModule):
         return output
 
 
+class OnnxSplit18(nn.Module, OnnxToTorchModule):
+    """ONNX Split of opset 18 with the attribute num_outputs: `num_splits`
+    chunks of ceil(length / num_splits) entries, of which the last can be
+    smaller. A Split that gets its sizes as an input is an `OnnxSplit13`."""
+
+    def __init__(self, num_splits: int, axis: int = 0):
+        super().__init__()
+        self.num_splits = num_splits
+        self.axis = axis
+
+    def chunk_sizes(self, length: int) -> List[int]:
+        """The number of entries of each chunk of an axis of `length` entries.
+
+        Raises:
+            ValueError: The axis is used up before the last chunk.
+        """
+        chunk = math.ceil(length / self.num_splits)
+        last = length - chunk * (self.num_splits - 1)
+        if last < 1:
+            raise ValueError(f"Split: an axis of length {length} cannot be split into {self.num_splits} "
+                             f"chunks of {chunk} entries")
+        return [chunk] * (self.num_splits - 1) + [last]
+
+    def forward(self, input_tensor: torch.Tensor) -> torch.Tensor:  # noqa: D102
+        return torch.split(input_tensor, self.chunk_sizes(input_tensor.shape[self.axis]), dim=self.axis)
+
+
 def _convert_flatten(node: OnnxNode, graph: OnnxGraph) -> OperationConverterResult:  # noqa: ARG001
     axis = node.attributes.get('axis', 1)
     module = nn.Flatten(start_dim=1) if axis == 1 else OnnxFlatten(axis=axis)
@@ -115,6 +143,15 @@ def _convert_reshape(node: OnnxNode, graph: OnnxGraph) -> OperationConverterResu
     return OperationConverterResult(torch_module=OnnxReshape(), onnx_mapping=onnx_mapping_from_node(node))
 
 
+def _convert_split_18(node: OnnxNode, graph: OnnxGraph) -> OperationConverterResult:  # noqa: ARG001
+    axis, count = node.attributes.get('axis', 0), node.attributes.get('num_outputs')
+    if count is None:
+        module = OnnxSplit13(axis=axis, num_splits=len(node.output_values))
+    else:
+        module = OnnxSplit18(axis=axis, num_splits=count)
+    return OperationConverterResult(torch_module=module, onnx_mapping=onnx_mapping_from_node(node))
+
+
 def _convert_reduce_18(node: OnnxNode, graph: OnnxGraph) -> OperationConverterResult:
     """The reductions of opset 18, whose axes are an input and not an
     attribute. Constant axes give the module of the older versions."""
@@ -137,11 +174,13 @@ def _convert_reduce_18(node: OnnxNode, graph: OnnxGraph) -> OperationConverterRe
 
 
 # The versions of Flatten, Slice and Reshape are the ones the vendored
-# converters are registered for; the reductions of opset 18 have none there.
+# converters are registered for; the reductions and the Split of opset 18 have
+# none there.
 _REPLACEMENTS = (
     ('Flatten', (1, 9, 11, 13), _convert_flatten),
     ('Slice', (10, 11, 13), _convert_slice),
     ('Reshape', (5, 13, 14), _convert_reshape),
+    ('Split', (18,), _convert_split_18),
     ('ReduceMax', (18, 20), _convert_reduce_18),
     ('ReduceMin', (18, 20), _convert_reduce_18),
 ) + tuple((word, (18,), _convert_reduce_18) for word in (
