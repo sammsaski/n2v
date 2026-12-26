@@ -349,7 +349,7 @@ def layer_word(layer) -> Optional[str]:
         return 'Slice'
     if isinstance(layer, OnnxGather):
         return 'Gather'
-    if isinstance(layer, (OnnxSplit, OnnxSplit13)):
+    if isinstance(layer, (OnnxSplit, OnnxSplit13, onnx_modules.OnnxSplit18)):
         return 'Split'
     return None
 

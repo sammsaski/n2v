@@ -255,11 +255,11 @@ def _retry_files():
                                     mode="nearest")],
             shape=[1, 2, 2, 3], inits={"S": np.float32([1, 1, 2, 2])},
             opset=9),
-        # 'Converter is not implemented' (Conv since version 22): downgraded
-        "conv-opset22": dict(
-            nodes=[helper.make_node("Conv", ["X", "W"], ["Y"],
-                                    pads=[1, 0, 1, 0], strides=[1, 2])],
-            shape=[1, 2, 3, 5], inits={"W": Wc}, opset=22),
+        # 'Converter is not implemented' (Cast since version 19): downgraded
+        "cast-opset22": dict(
+            nodes=[helper.make_node("Cast", ["X"], ["c"], to=1),
+                   helper.make_node("MatMul", ["c", "W"], ["Y"])],
+            shape=[1, 4], inits={"W": W}, opset=22),
         # 'Got unexpected input value type': the second unnamed Constant is
         # named Constant_1 by onnx2torch, as is the Add, so one is dropped
         "name-collision": dict(
@@ -293,14 +293,12 @@ def test_a_file_the_first_conversion_refuses_is_loaded_by_the_opset_retry(
 
 
 def test_a_file_the_opset_retry_cannot_convert_is_refused(tmp_path):
-    """An opset-18 Split with ``num_outputs`` has no converter, and the
-    version conversion to opset 13 fails: the load must raise
-    ``NotImplementedError`` (the type of the first error, with both
-    messages), not answer and not crash with another type."""
-    nodes = [helper.make_node("Split", ["X"], ["A", "B"], axis=1,
-                              num_outputs=2)]
-    path = _save(tmp_path, nodes, [("X", [1, 5])], [("A", [1, 3]),
-                                                    ("B", [1, 2])], opset=18)
+    """Mish (new in opset 18) has no converter, and the version conversion
+    to opset 13 fails: the load must raise ``NotImplementedError`` (the type
+    of the first error, with both messages), not answer and not crash with
+    another type."""
+    nodes = [helper.make_node("Mish", ["X"], ["Y"])]
+    path = _save(tmp_path, nodes, [("X", [1, 5])], [("Y", [1, 5])], opset=18)
     with pytest.raises(NotImplementedError, match="opset upgrade"):
         load_onnx(path)
 

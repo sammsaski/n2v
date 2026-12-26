@@ -824,7 +824,7 @@ _AP_ONNX_REGIMES = {
     "pads-cip": (13, dict(kernel_shape=[3, 2], strides=[1, 2],
                           pads=[1, 0, 1, 0], count_include_pad=1),
                  (2, 3, 5), (2, 3, 2)),
-    # no converter for opset 19: load_onnx downgrades the model first
+    # version 19 is read by the converter of version 11
     "opset19": (19, dict(kernel_shape=[2, 2], strides=[2, 2]), (2, 4, 5),
                 (2, 2, 2)),
     "opset19-dilations": (19, dict(kernel_shape=[2, 2], strides=[2, 2],
