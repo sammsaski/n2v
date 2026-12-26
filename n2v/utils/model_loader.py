@@ -485,6 +485,27 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
     return worst
 
 
+# The operators whose converters look for the weights (every input but the
+# first) among the initializers of the graph only.
+_WEIGHTED_OPS = frozenset({
+    'BatchNormalization', 'Conv', 'ConvTranspose', 'Gemm', 'InstanceNormalization', 'LayerNormalization'})
+
+
+def _weights_to_initializers(onnx_model) -> None:
+    """Turn the Constant nodes that give the weights of a layer into
+    initializers of the same name, in place. ONNX allows both forms, and the
+    function of the graph stays the same."""
+    graph = onnx_model.graph
+    weights = {name for node in graph.node if node.op_type in _WEIGHTED_OPS for name in node.input[1:]}
+    weights -= {value.name for value in graph.output}
+    for node in list(graph.node):
+        if node.op_type == 'Constant' and node.output[0] in weights and node.attribute[0].name == 'value':
+            tensor = graph.initializer.add()
+            tensor.CopyFrom(node.attribute[0].t)
+            tensor.name = node.output[0]
+            graph.node.remove(node)
+
+
 def load_onnx(
     onnx_path: Union[str, Path],
     check_onnxruntime: bool = True,
@@ -493,12 +514,12 @@ def load_onnx(
     Load an ONNX model and convert it to a PyTorch module in eval mode.
 
     The file is checked by onnx, refused when it holds a node the converter
-    is known to misread, and converted. Two steps change the graph before
+    is known to misread, and converted. Three steps change the graph before
     the conversion and leave its function as it is: a subgraph that
     computes shapes is folded to constants with the batch axis fixed to 1,
-    and quantize and dequantize nodes over constants are folded into
-    initializers. A file of an opset the converter has no rule for is
-    converted to opset 13 first.
+    the Constant nodes of weights become initializers, and quantize and
+    dequantize nodes over constants are folded into initializers. A file of
+    an opset the converter has no rule for is converted to opset 13 first.
 
     Args:
         onnx_path: Path to the ONNX file.
@@ -539,6 +560,7 @@ def load_onnx(
     # constant-fold away; onnx-simplifier does this. Gated on those ops
     # being present so ordinary models are untouched.
     onnx_model = _fold_shape_subgraph(onnx_model)
+    _weights_to_initializers(onnx_model)
 
     # QDQ-quantized models route int weights through DequantizeLinear before
     # Conv/Gemm/MatMul; those consumers need real initializers, so fold the

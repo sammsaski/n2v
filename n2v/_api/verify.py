@@ -8,6 +8,7 @@ property over two networks go to their own checks
 (`n2v.utils.verify_nonlinear`, `n2v.nn.relational`).
 """
 
+import copy
 import os
 import time
 from typing import Mapping, Optional, Sequence, Tuple, Union
@@ -285,6 +286,41 @@ class _Relational:
         return verdict, "the joint reach set does not exclude the unsafe set", None
 
 
+class _SampleBySample(nn.Module):
+    """A network whose ONNX file declares an input without a batch axis, as a
+    function of a batch of flat inputs. The search feeds several inputs at
+    once. The first axis of this input is an axis of the data, so the
+    network runs on each input alone, in the shape `declared`."""
+
+    def __init__(self, model: nn.Module, declared: Tuple[int, ...]):
+        super().__init__()
+        self.model = model
+        self.declared = declared
+        self.meta = {'onnx_input_dtype': model.meta.get('onnx_input_dtype')}
+
+    def forward(self, batch: torch.Tensor):
+        if batch.shape[1] != int(np.prod(self.declared)):
+            raise ValueError(f"the property has {batch.shape[1]} inputs and the ONNX file declares "
+                             f"the input {self.declared}")
+        outputs = [self.model(x.reshape(self.declared)) for x in batch]
+        if not isinstance(outputs[0], torch.Tensor):
+            return outputs[0]           # several outputs, which the search refuses
+        return torch.stack([y.reshape(-1) for y in outputs])
+
+
+def _on_batches(backend):
+    """The backend for a search: its network takes a batch of inputs, also
+    where the ONNX file declares an input without a batch axis. The backend
+    itself keeps the loaded network, whose graph the proof reads."""
+    net = getattr(backend, 'net', None)
+    declared = None if net is None else getattr(net.model, 'meta', {}).get('onnx_input_shape')
+    if not declared or None in declared or net.input_size is not None or (declared[0] == 1 and len(declared) > 1):
+        return backend
+    searched = copy.copy(backend)
+    searched.net = NeuralNetwork(_SampleBySample(net.model, declared))
+    return searched
+
+
 def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify', 'approx'),
            proof_box: str = 'outer', counterexample_box: str = 'as_written',
            seed: int = 0) -> VerifyResult:
@@ -359,7 +395,7 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         name = 'falsify' if searching else config.method
         began = time.perf_counter()
         try:
-            outcome, note, found = backend.search(config) if searching else backend.prove(config)
+            outcome, note, found = _on_batches(backend).search(config) if searching else backend.prove(config)
         except NotImplementedError as error:
             outcome, note, found = 'unsupported', str(error), None
         stages.append(Stage(name, outcome, time.perf_counter() - began, note))
