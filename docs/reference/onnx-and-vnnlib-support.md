@@ -11,12 +11,13 @@ What n2v loads from an ONNX file and what it reads from a VNN-LIB specification 
 | The file | A path that does not exist raises FileNotFoundError. The ONNX checker checks the file. |
 | Refused nodes | A node that the converter would read as another operation than the file states is refused with UnsupportedError, which names the node. See [Refused nodes](#refused-nodes). |
 | Shape subgraphs | A subgraph that computes shapes (Shape, ConstantOfShape) is folded to constants, with the batch axis fixed to 1. |
+| Weights as nodes | Constant nodes that give the weights of a layer (Conv, ConvTranspose, Gemm and the normalization layers) become stored weights. |
 | Quantized constants | QuantizeLinear and DequantizeLinear nodes over constants are folded into the constants. |
 | Conversion | The graph becomes a PyTorch module by onnx2torch. A file of an opset that the converter has no rule for is converted to opset 13 first. |
 | Input shape and type | The module keeps the input shape that the file declares (None for an open axis) and its number type, such as float32. A file with several inputs keeps neither. |
 | Comparison with onnxruntime | The module and onnxruntime run on 4 random inputs drawn from [-1, 1) in the declared shape and type, an open axis taken as 1. A largest difference above 1e-4, divided by the largest absolute output of onnxruntime where that exceeds 1, raises ModelError. An input that is not a floating tensor, or a file that onnxruntime cannot run, raises UnsupportedError. `check_onnxruntime=False` leaves this step out. |
 
-A reach run needs a network of one input and one output, and a graph of two inputs or two outputs is refused at the run. A float64 input and an open batch axis load and run.
+A reach run needs a network of one input and one output, and a graph of two inputs or two outputs is refused at the run. A float64 input and an open batch axis load and run. An input without a batch axis, such as `[5]` or `[3, 4]`, loads and runs too: the search for a counterexample then runs the network on one input at a time, which is slower.
 
 ## Refused nodes
 

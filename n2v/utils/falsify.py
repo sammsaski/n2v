@@ -241,7 +241,7 @@ def _evaluate(search: _Search, x: torch.Tensor, rows):
     output = search.output(x.reshape(1, *search.shape))[0]
     y = output.detach().cpu().numpy()
     hit = (x.detach().cpu().numpy(), y) if in_unsafe_region(y, search.groups) else None
-    return _margin(output, rows), hit
+    return _margin(output.to(search.dtype), rows), hit      # an output can be of an integer type
 
 
 def _step(x: torch.Tensor, margin: torch.Tensor, step, lo, hi) -> torch.Tensor:
