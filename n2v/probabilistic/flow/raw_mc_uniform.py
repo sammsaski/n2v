@@ -15,7 +15,6 @@ from typing import Optional, Union
 
 import numpy as np
 import torch
-from scipy.stats import beta as _beta_dist
 
 from n2v.probabilistic.flow.amls import _push_through_flow, _resolve_device
 from n2v.probabilistic.flow.amls_bounded import (
@@ -33,6 +32,7 @@ def _clopper_pearson_upper(
         return 1.0
     if n_success >= n_total:
         return 1.0
+    from scipy.stats import beta as _beta_dist  # here, because it takes long to load
     return float(_beta_dist.ppf(
         1.0 - beta, n_success + 1, n_total - n_success,
     ))

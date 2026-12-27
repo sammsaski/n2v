@@ -47,7 +47,6 @@ import functools
 import numbers
 from typing import FrozenSet, Iterator, Optional, Union
 
-import cvxpy as cp
 
 from n2v.errors import UnsupportedError
 
@@ -96,6 +95,7 @@ def _cvxpy_installed() -> FrozenSet[str]:
     Read once per process: CVXPY takes about a millisecond to list them, and
     the list is needed for every LP that names a CVXPY solver.
     """
+    import cvxpy as cp  # here, because it takes long to load and few runs need it
     return frozenset(cp.installed_solvers())
 
 

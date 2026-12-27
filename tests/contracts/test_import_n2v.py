@@ -139,3 +139,21 @@ def test_import_n2v_changes_no_process_state(fresh_import):
     assert done.returncode == 0, done.stderr
     changed = json.loads(done.stdout.splitlines()[-1])
     assert changed == {}, f"import n2v changed: {changed}"
+
+
+# Libraries that few calls need and that take long to load. Together they
+# take about as long as torch, and every run of a script pays for them.
+_LOADED_ON_DEMAND = ("torchvision", "torch._dynamo", "cvxpy", "onnxsim", "scipy.stats")
+
+_ON_DEMAND = r'''
+import json, sys
+import n2v
+print(json.dumps([name for name in json.loads(sys.argv[1]) if name in sys.modules]))
+'''
+
+
+def test_import_n2v_leaves_rarely_used_libraries_out():
+    """The first call that needs one of these libraries loads it."""
+    done = _run(_ON_DEMAND, json.dumps(_LOADED_ON_DEMAND))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.splitlines()[-1]) == []

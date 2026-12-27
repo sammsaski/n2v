@@ -11,7 +11,6 @@ from typing import Optional, Union
 import numpy as np
 import onnx
 import onnxruntime as ort
-import onnxsim
 import torch
 import torch.nn as nn
 from onnx import helper, numpy_helper, shape_inference, version_converter
@@ -72,6 +71,7 @@ def _simplify(onnx_model):
             f"the model computes with the shape of its input ({sorted(reads_shape)}) and input "
             f"{inp.name!r} has a symbolic axis other than the batch axis; fix that axis in "
             f"the file")
+    import onnxsim  # here, because it takes long to load and few models need it
     try:
         shape = [d.dim_value if d.dim_value > 0 else 1 for d in dims]
         simplified, ok = onnxsim.simplify(

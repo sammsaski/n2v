@@ -46,7 +46,6 @@ from fractions import Fraction
 from typing import (Any, Dict, List, Literal, NamedTuple, Optional, Sequence,
                     Tuple)
 
-import cvxpy as cp
 import numpy as np
 from scipy.optimize import linprog as scipy_linprog
 from scipy.sparse import issparse
@@ -1478,6 +1477,7 @@ def _solve_lp_cvxpy(
     ``solve``. The rows are handed over as given, and the optimum is the
     solver's own: nothing here pushes it outward, and ``info['proven']`` is
     False."""
+    import cvxpy as cp  # here, because it takes long to load and few runs need it
     f = np.asarray(f, dtype=np.float64).reshape(-1)
     A, b = _rows_or_none(A, b)
     Aeq, beq = _rows_or_none(Aeq, beq)

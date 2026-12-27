@@ -7,7 +7,6 @@ from decimal import ROUND_FLOOR, Decimal
 from typing import Optional, Tuple, Union
 
 import numpy as np
-from scipy.stats import beta
 
 from n2v.errors import UnsupportedError
 from n2v.sets.box import Box
@@ -86,6 +85,7 @@ class ProbabilisticBox:
         self.ell = int(ell)
         self.epsilon = float(epsilon)
         self.coverage = 1 - self.epsilon
+        from scipy.stats import beta  # here, because it takes long to load
         # P(X > 1 - epsilon) for X ~ Beta(ell, m + 1 - ell).
         self.confidence = float(1 - beta.cdf(1 - self.epsilon, self.ell, self.m + 1 - self.ell))
 
@@ -258,6 +258,7 @@ class ProbabilisticBox:
         Raises:
             ValueError: If targets cannot be achieved with m <= max_m
         """
+        from scipy.stats import beta  # here, because it takes long to load
         epsilon = 1 - target_coverage
 
         # Binary search for minimum m

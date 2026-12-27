@@ -8,7 +8,6 @@ and the double-step probabilistic guarantee computation.
 from typing import Tuple
 
 import torch
-from scipy.stats import beta as beta_dist
 
 
 def calibrate(scores: torch.Tensor, ell: int) -> torch.Tensor:
@@ -42,5 +41,6 @@ def compute_guarantee(m: int, ell: int, epsilon: float) -> Tuple[float, float]:
         confidence = 1 - betacdf(1-epsilon, ell, m+1-ell).
     """
     coverage = 1.0 - epsilon
+    from scipy.stats import beta as beta_dist  # here, because it takes long to load
     confidence = 1.0 - beta_dist.cdf(coverage, ell, m + 1 - ell)
     return (coverage, float(confidence))
