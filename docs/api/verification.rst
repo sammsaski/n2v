@@ -7,6 +7,8 @@ The verdict on a property: a run of methods in order, the search for a counterex
 
 .. autofunction:: n2v.falsify
 
+.. autofunction:: n2v.verify_samples
+
 .. autoclass:: n2v.FalsifyConfig
    :members:
    :no-show-inheritance:

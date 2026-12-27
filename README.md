@@ -20,6 +20,7 @@ A click on the figure opens it in the documentation, where every part is a link 
 | Binomial bound | `n2v.clopper_pearson_reach`, `n2v.clopper_pearson_verify` | The same kind of statement for a box, or for any yes or no property of the output, from the exact binomial distribution | any model that can be called |
 | Scenario box | `n2v.scenario_reach`, `n2v.scenario_verify` | The same kind of statement for the smallest box around all samples, from the scenario approach | any model that can be called |
 | Conformal flow set | `n2v.flow_reach` | The same statement for a learned set, which need not be convex | any model that can be called |
+| Proofs and samples joined | `n2v.verify_samples` | The share of all inputs that a change within a given set can break lies in the stated range, at the stated confidence. Every sampled input counts with a proof, a counterexample or as open | as `n2v.verify` |
 
 n2v carries the star-set reachability of the MATLAB tool [NNV](https://github.com/verivital/nnv) to Python and builds on it:
 
