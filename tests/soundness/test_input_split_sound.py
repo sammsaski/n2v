@@ -40,6 +40,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from n2v.errors import N2VError
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets.star import Star
 from n2v.utils.lpsolver import check_feasibility
@@ -564,6 +565,36 @@ class TestCrownBatchBounds:
         pieces, ranges = _exact(layers, lb, ub)
         _assert_bounds_hold(cb, 0, margin_lo, pieces, ranges, G, g)
 
+    def test_underflow_in_coefficients_before_a_large_input(self):
+        # The diagonal weights times the final weights underflow in the
+        # backward pass. A slack paid only on the final sum is too small.
+        scale = 2.0 ** -537
+        layers = [(np.diag([1.625, 1.625, -3.375]) * scale, [0.] * 3, False),
+                  ([[scale] * 3], [0.], False)]
+        x = np.full((1, 3), 1. / scale)
+        cb = CrownBatch(prepare_layers(_engine_layers(layers)), x, x)
+        lower, _, _ = cb.margin_report(np.ones((1, 1)), np.zeros(1))
+        assert lower[0, 0] <= -scale / 8
+
+    @pytest.mark.parametrize("late", [False, True])
+    def test_a_process_that_flushes_tiny_numbers_is_refused(self, late):
+        """The slack covers gradual underflow only. The mode belongs to the
+        thread and can change after the box bounds were made."""
+        layers = prepare_layers(_engine_layers([([[1.]], [0.], False)]))
+        box, cb = np.ones((1, 1)), None
+        if late:
+            cb = CrownBatch(layers, box, box)
+        if not torch.set_flush_denormal(True):
+            pytest.skip("this processor cannot flush tiny numbers to zero")
+        try:
+            with pytest.raises(N2VError, match="set_flush_denormal"):
+                if late:
+                    cb.margin_report(np.ones((1, 1)), np.zeros(1))
+                else:
+                    CrownBatch(layers, box, box)
+        finally:
+            torch.set_flush_denormal(False)
+
     def test_relu_relaxation_contains_relu_in_exact_arithmetic(self):
         """``_relu_relax`` keeps ``sl z <= relu(z) <= su z + bu`` on [l, u]
         for the stored (rounded) coefficients, checked in fractions at l, 0
@@ -579,6 +610,9 @@ class TestCrownBatchBounds:
                             [0.0, -1.0, 0.3, -0.7, -2.5, 0.0, -0.1]])
         u = np.concatenate([rng.uniform(0.01, 30.0, 40),
                             [0.7, 0.0, 0.9, -0.2, -2.5, 0.0, 3.3]])
+        # The product of the two endpoints underflows before division.
+        l = np.append(l, -2.0 ** -600)
+        u = np.append(u, 2.0 ** -600)
         sl, su, bu = (t.numpy() for t in _relu_relax(torch.tensor(l),
                                                      torch.tensor(u)))
         for i in range(l.size):
@@ -856,10 +890,7 @@ class TestInputSplitEngine:
 
     @pytest.mark.parametrize("instance", [
         "cancelling-biases", "deep-chain",
-        pytest.param("subnormal-products", marks=known_bug(
-            19, "the CROWN rounding slack has no absolute term for products "
-                "that underflow into the subnormal range: margin_lo = 5e-324 "
-                "> 0 where the exact margin is -2^-1077, a false UNSAT")),
+        "subnormal-products",
         "normal-range-products"])
     def test_counterexample_at_rounding_scale_is_never_unsat(self, instance):
         """A point input whose exact output lies in the unsafe region by less
