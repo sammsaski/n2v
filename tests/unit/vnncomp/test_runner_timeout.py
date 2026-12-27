@@ -16,6 +16,7 @@ are found, the verdict it writes).
 
 import ast
 import gzip
+import json
 import os
 import shutil
 import signal
@@ -250,6 +251,25 @@ def test_the_alarm_is_armed_for_the_instance_timeout(
     handler, remaining = seen[0]
     assert handler is R._on_alarm
     assert armed - 0.25 < remaining <= armed
+
+
+@pytest.mark.parametrize("branch", _BRANCHES)
+def test_the_alarm_counts_the_time_before_main(monkeypatch, tmp_path, capsys, alarm_restored, branch):
+    """The program began 20 s ago (it loaded its libraries), and the limit is 30 s: the alarm is armed for the
+    8.5 s that are left before the reserve, and the record says that the run took 20 s."""
+    seen, log = [], tmp_path / "log.json"
+
+    def work(*args, **kwargs):
+        seen.append(signal.getitimer(signal.ITIMER_REAL)[0])
+        return {"result": R.RESULT_UNSAT, "counterexample": None}
+
+    monkeypatch.setattr(R, _BRANCHES[branch], work)
+    onnx_arg = _RELATIONAL_ONNX if branch == "relational" else "model.onnx"
+    monkeypatch.setattr(sys, "argv", ["vnncomp_runner.py", "category", onnx_arg, "spec.vnnlib",
+                                      str(tmp_path / "out.txt"), "30", "--log", str(log)])
+    assert R.main(time.monotonic() - 20) == 0
+    assert 8.0 < seen[0] <= 8.5
+    assert 20 <= json.loads(log.read_text())["seconds"] < 21
 
 
 @pytest.mark.parametrize("branch", _BRANCHES)
