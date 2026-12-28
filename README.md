@@ -92,8 +92,8 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 | Document | Description |
 |----------|-------------|
 | [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and four extended tutorials |
-| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, what a result means |
-| [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability and performance |
+| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, graph neural networks, control systems, what a result means |
+| [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability, control systems and performance |
 | [docs/reference/](docs/reference/) | Layer support, ONNX and VNN-LIB support, settings, glossary, troubleshooting |
 | [docs/api/](docs/api/) | The API reference |
 | [docs/project/](docs/project/) | The benchmark suite and the competition entry, how to contribute, and how to cite n2v |
@@ -135,6 +135,10 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 `exact` refuses a network with a layer that has no exact rule and names the layer. `ReachConfig(layer_methods={...})` sets the method of single layers, and the result then says that it is an over-approximation. `n2v.check_support(model)` lists the rule of every layer without a run.
 
 The two probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
+
+### Control Systems
+
+`n2v.nncs` verifies a neural network in a loop with a linear plant, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
 
 ### Falsification
 
