@@ -6,7 +6,8 @@ the distance between two numbers of that type. It is not moved back: on one side
 this is rare, but it adds up over many inputs, and violations would be missed.
 
 On a side that holds few numbers of the type, the rounded draws bunch up on a few
-points, and a certificate would say little about the box. Such a box is refused.
+points, and a certificate would say little about the box. Such a box is refused,
+and so is one with an infinite side, which has no uniform distribution.
 """
 
 from typing import Callable, Optional, Union
@@ -47,22 +48,34 @@ def draw_type(model: Union[Callable, nn.Module], dtype=None) -> np.dtype:
     return own
 
 
-def check_width(box: Box, dtype) -> None:
-    """Refuses a box with a side that is too narrow for draws of type ``dtype``.
+def check_width(box: Box, dtype, *, flow: bool = False) -> None:
+    """Refuses a box with a side that is infinite or too narrow for draws of type ``dtype``.
+
+    Args:
+        flow: The draws are for the flow-matching method, whose type cannot be
+            chosen, so the error names other ways out.
 
     Raises:
-        ValueError: A side that is not a single point holds fewer than
-            ``MIN_NUMBERS_PER_SIDE`` numbers of the type.
+        ValueError: A side is not finite in the type, or it is not a single
+            point and holds fewer than ``MIN_NUMBERS_PER_SIDE`` numbers of it.
     """
     lb, ub = (np.asarray(b, dtype=np.float64).reshape(-1) for b in (box.lb, box.ub))
     dtype = np.dtype(dtype)
+    with np.errstate(over='ignore', invalid='ignore'):
+        endless = ~(np.isfinite(lb.astype(dtype)) & np.isfinite(ub.astype(dtype)) & np.isfinite(ub - lb))
+    if np.any(endless):
+        i = int(np.argmax(endless))
+        raise ValueError(f"side {i} of the box, [{float(lb[i])!r}, {float(ub[i])!r}], has no uniform draws in {dtype}: "
+                         f"its ends and its width must be finite numbers of that type. Give the side finite bounds")
     # the numbers are spaced widest at the end of the side farther from zero
     spacing = np.spacing(np.maximum(np.abs(lb), np.abs(ub)).astype(dtype)).astype(np.float64)
     narrow = (ub > lb) & ~(ub - lb >= MIN_NUMBERS_PER_SIDE * spacing)
     if np.any(narrow):
         i = int(np.argmax(narrow))
         more = f" ({np.count_nonzero(narrow)} sides are too narrow)" if np.count_nonzero(narrow) > 1 else ""
-        way_out = ("Widen the box" if dtype == np.float64 else
+        way_out = ("The flow-matching method always draws in float32. Widen the box, or use the method 'conformal' or "
+                   "'clopper_pearson' with a model that computes in double precision" if flow else
+                   "Widen the box" if dtype == np.float64 else
                    "Compute in double precision: convert a PyTorch model with model.double(), or pass dtype='float64' "
                    "for a function that computes in double precision")
         raise ValueError(

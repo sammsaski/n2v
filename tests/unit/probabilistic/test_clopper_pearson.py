@@ -17,7 +17,6 @@ from n2v.nn import NeuralNetwork
 from n2v.probabilistic import (
     ClopperPearsonConfig,
     ClopperPearsonReachConfig,
-    ViolationCertificate,
     audited_violation_bound,
     certify_violations,
     clopper_pearson_lower,
@@ -29,6 +28,7 @@ from n2v.probabilistic import (
     nested_violation_bounds,
 )
 from n2v.sets import Box, HalfSpace, ProbabilisticBox
+from n2v.utils.verify_specification import VerificationResult
 
 
 def _linear(x):
@@ -36,6 +36,12 @@ def _linear(x):
 
 
 UNIT = Box(np.zeros(2), np.ones(2))
+
+
+def _assert_rate(result, rate, n, tol, beta=1e-6):
+    """The bound of the result is the one for a share of violating draws within `tol` of `rate`."""
+    low, high = (clopper_pearson_upper(int(np.clip(share * n, 0, n)), n, beta) for share in (rate - tol, rate + tol))
+    assert result.n_samples_used == n and low <= result.epsilon_total <= high
 
 
 class TestUpperLimit:
@@ -148,39 +154,82 @@ class TestCertificate:
 class TestVerify:
 
     def test_safe_halfspace(self):
-        c = clopper_pearson_verify(_linear, UNIT, HalfSpace([[-1., -1.]], [-3.]), seed=0)
-        assert isinstance(c, ViolationCertificate)
-        assert (c.n_violations, c.certified, c.counterexample) == (0, True, None)
+        r = clopper_pearson_verify(_linear, UNIT, HalfSpace([[-1., -1.]], [-3.]), seed=0)
+        assert isinstance(r, VerificationResult)
+        assert (r.verdict, r.counterexample_x, r.counterexample_y) == ('UNSAT', None, None)
+        assert r.epsilon_total == clopper_pearson_upper(0, 1000, 1e-6)
+        assert (r.delta_total, r.n_samples_used) == (1 - 1e-6, 1000)
+        assert r.total_time_s > 0
+
+    def test_too_few_draws_leave_it_open(self):
+        r = clopper_pearson_verify(_linear, UNIT, HalfSpace([[-1., -1.]], [-3.]), n_samples=100, seed=0)
+        assert r.verdict == 'UNKNOWN' and r.epsilon_total == clopper_pearson_upper(0, 100, 1e-6) > 0.05
 
     def test_counterexample_is_a_real_violation(self):
         spec = HalfSpace([[-1., -1.]], [-1.])                # unsafe: y1 + y2 >= 1
-        c = clopper_pearson_verify(_linear, UNIT, spec, seed=0)
-        assert not c.certified
-        assert c.empirical_rate == pytest.approx(0.5, abs=0.06)
-        assert spec.contains(_linear(c.counterexample.reshape(1, -1)).ravel())
-        assert np.all((c.counterexample >= 0) & (c.counterexample <= 1))
+        r = clopper_pearson_verify(_linear, UNIT, spec, seed=0)
+        assert r.verdict == 'SAT'
+        _assert_rate(r, 0.5, 1000, 0.06)
+        np.testing.assert_array_equal(r.counterexample_y, _linear(r.counterexample_x[None])[0])
+        assert spec.contains(r.counterexample_y)
+        assert np.all((r.counterexample_x >= 0) & (r.counterexample_x <= 1))
+
+    def test_a_violation_within_the_tolerance_is_still_a_counterexample(self):
+        """The verdict is about the property, and epsilon_total says how rare its violations are."""
+        r = clopper_pearson_verify(_linear, UNIT, lambda y: y[:, 0] > 0.99, n_samples=5000, tau=0.05, seed=0)
+        assert r.verdict == 'SAT' and r.counterexample_x[0] > 0.99 and r.epsilon_total <= 0.05
+
+    def test_a_border_output_of_a_strict_row_is_no_counterexample(self):
+        def rounded(x):
+            return np.round(x)
+        strict = HalfSpace([[1., 0.]], [0.], strict=[True])
+        assert clopper_pearson_verify(rounded, UNIT, strict, seed=0).verdict != 'SAT'
+        assert clopper_pearson_verify(rounded, UNIT, HalfSpace([[1., 0.]], [0.]), seed=0).verdict == 'SAT'
+
+    @pytest.mark.parametrize("spec", [HalfSpace([[1., 0.]], [-1.]), lambda y: y[:, 0] <= -1.], ids=["set", "function"])
+    def test_a_violation_that_the_input_alone_does_not_show_is_no_counterexample(self, spec):
+        """It still counts toward the bound, so the answer is neither SAT nor UNSAT."""
+        def shifted(x):
+            return x - 5.0 * (len(x) > 1)
+        r = clopper_pearson_verify(shifted, UNIT, spec, seed=0, check_oracle=False)
+        assert (r.verdict, r.counterexample_x, r.epsilon_total) == ('UNKNOWN', None, 1.0)
+
+    def test_the_search_goes_on_after_a_draw_that_is_not_confirmed(self):
+        def shifted(x):
+            return np.where((len(x) > 1) & (x < 0.5), x + 5.0, x)
+        r = clopper_pearson_verify(shifted, UNIT, lambda y: y[:, 0] > 0.8, seed=0, check_oracle=False)
+        assert r.verdict == 'SAT' and r.counterexample_x[0] > 0.8
+
+    def test_an_undefined_output_counts_but_is_no_counterexample(self):
+        """NaN lies in no unsafe set, and a function of the outputs decides for itself."""
+        def undefined(x):
+            return np.full_like(x, np.nan)
+        r = clopper_pearson_verify(undefined, UNIT, HalfSpace([[1., 0.]], [-1.]), seed=0)
+        assert (r.verdict, r.epsilon_total) == ('UNKNOWN', 1.0)
+        r = clopper_pearson_verify(undefined, UNIT, lambda y: np.isnan(y[:, 0]), seed=0)
+        assert r.verdict == 'SAT' and np.isnan(r.counterexample_y).all()
 
     def test_or_and_and_of_groups(self):
         low, high = HalfSpace([[1., 0.]], [.1]), HalfSpace([[-1., 0.]], [-.9])
         n = 4000
         either = clopper_pearson_verify(_linear, UNIT, [low, high], n_samples=n, seed=1)
-        assert either.empirical_rate == pytest.approx(.2, abs=.03)
+        _assert_rate(either, .2, n, .03)
         right = HalfSpace([[0., 1.]], [.5])
         both = clopper_pearson_verify(
             _linear, UNIT, [{'Hg': [low, high]}, {'Hg': right}], n_samples=n, seed=1)
-        assert both.empirical_rate == pytest.approx(.1, abs=.03)
+        _assert_rate(both, .1, n, .03)
 
     def test_callable_specification(self):
         """Any indicator of the output works, e.g. 'the predicted label changed'."""
         c = clopper_pearson_verify(_linear, UNIT, lambda y: y.argmax(1) != 0,
                                    n_samples=4000, seed=2)
-        assert c.empirical_rate == pytest.approx(.5, abs=.04)
+        _assert_rate(c, .5, 4000, .04)
 
     def test_custom_sampler(self):
         def sampler(n, rng):
             return rng.normal(0.0, 1e-3, size=(n, 2))
-        c = clopper_pearson_verify(_linear, sampler, HalfSpace([[-1., 0.]], [-.5]), seed=0)
-        assert c.n_violations == 0
+        r = clopper_pearson_verify(_linear, sampler, HalfSpace([[-1., 0.]], [-.5]), seed=0)
+        assert r.verdict == 'UNSAT' and r.epsilon_total == clopper_pearson_upper(0, 1000, 1e-6)
 
     def test_module_is_wrapped_and_seed_reproduces(self):
         torch.manual_seed(0)
@@ -188,7 +237,7 @@ class TestVerify:
         spec = HalfSpace([[1., -1.]], [0.])
         a = clopper_pearson_verify(model, UNIT, spec, seed=5)
         b = clopper_pearson_verify(model, UNIT, spec, config=ClopperPearsonConfig(seed=5))
-        assert a.n_violations == b.n_violations
+        assert a.epsilon_total == b.epsilon_total and a.verdict == b.verdict
 
     def test_seed_does_not_touch_the_global_rng(self):
         np.random.seed(3)

@@ -349,7 +349,7 @@ class ProbabilisticSet:
         # Sample uniformly from input_box. ``Box`` stores lb/ub as
         # column vectors; flatten to 1-D for ``sample_box``.
         # The draws are computed in float64 and only then rounded for the model.
-        check_width(input_box, np.float32)
+        check_width(input_box, np.float32, flow=True)
         lb_t = torch.as_tensor(np.asarray(input_box.lb, dtype=np.float64).reshape(-1))
         ub_t = torch.as_tensor(np.asarray(input_box.ub, dtype=np.float64).reshape(-1))
         x_te = sample_box(lb_t, ub_t, n_samples=n_test,

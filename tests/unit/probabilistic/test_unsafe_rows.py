@@ -14,5 +14,5 @@ import n2v
 def test_unsafe_boundary(verify, row, bound, strict, violations):
     unsafe = n2v.HalfSpace(row, [bound], strict=[strict])
     cert = verify(lambda x: np.ones((len(x), len(row))), n2v.Box([0], [1]), unsafe)
-    assert cert.n_violations == violations
-    assert (cert.counterexample is None) == (violations == 0)
+    assert (cert.verdict == "UNSAT") == (violations == 0)
+    assert (cert.epsilon_total == 1.0) == (violations == 1000)

@@ -18,7 +18,7 @@ def test_reused_output_storage(verify):
     unsafe = n2v.HalfSpace([1], [1/16])
     expected = verify(np.copy, box, unsafe, seed=2825)
     actual = verify(identity, box, unsafe, seed=2825)
-    assert actual.n_violations == expected.n_violations
+    assert actual.epsilon_total == expected.epsilon_total
 
 
 @pytest.mark.parametrize("verify", [n2v.clopper_pearson_verify, n2v.scenario_verify])
@@ -26,4 +26,4 @@ def test_inplace_witness_is_input(verify):
     box = n2v.Box([-2], [-1])
     model = nn.LeakyReLU(0.5, inplace=True).eval()
     cert = verify(model, box, n2v.HalfSpace([1], [-0.1]), seed=0)
-    assert box.contains(cert.counterexample)
+    assert box.contains(cert.counterexample_x)

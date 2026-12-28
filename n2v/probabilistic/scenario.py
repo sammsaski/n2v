@@ -28,7 +28,7 @@ optimization", Mathematical Programming, 2025.
 
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_FLOOR, localcontext
-from typing import Callable, Optional, Union
+from typing import TYPE_CHECKING, Callable, List, Optional, Union
 
 import numpy as np
 import torch.nn as nn
@@ -42,7 +42,6 @@ from n2v.probabilistic.clopper_pearson import (
     _SCENARIO_STREAM,
     ClopperPearsonConfig,
     Sampler,
-    ViolationCertificate,
     _as_callable,
     _box_outputs,
     _check_counts,
@@ -56,6 +55,9 @@ from n2v.probabilistic.clopper_pearson import (
 from n2v.probabilistic.conformal_reach import _batched_inference
 from n2v.sets.box import Box
 from n2v.sets.probabilistic_box import ProbabilisticBox
+
+if TYPE_CHECKING:
+    from n2v.utils.verify_specification import VerificationResult
 
 
 def _above_root(k, n, beta, eps):
@@ -155,30 +157,47 @@ def scenario_verify(
     spec,
     config: Optional[ScenarioConfig] = None,
     **kwargs,
-) -> ViolationCertificate:
-    """Bound the probability that a random input violates a specification.
+) -> "VerificationResult":
+    """Bound the probability that a random input violates a specification, and look for a
+    counterexample.
 
     Takes the arguments of :func:`~n2v.probabilistic.clopper_pearson_verify` and
-    returns the same certificate, with the scenario bound in place of the exact
-    binomial one.
+    returns the same :class:`~n2v.utils.verify_specification.VerificationResult`,
+    with the scenario bound in place of the exact binomial one in ``epsilon_total``.
 
     Example:
-        >>> cert = scenario_verify(model, Box(lb, ub), lambda y: y.argmax(1) != label)
-        >>> cert.certified, cert.violation_bound
+        >>> result = scenario_verify(model, Box(lb, ub), lambda y: y.argmax(1) != label)
+        >>> result.verdict, result.epsilon_total
     """
     return _verify(model, inputs, spec, _resolve(ScenarioConfig, config, kwargs), scenario_upper)
 
 
-def _support_size(y: np.ndarray, lb: np.ndarray, ub: np.ndarray) -> int:
-    """Size of a set of samples that spans the same bounding box (greedy cover of
-    its faces, so an upper bound on the complexity)."""
+def _support(y: np.ndarray, lb: np.ndarray, ub: np.ndarray) -> List[int]:
+    """Indices of samples that span the same bounding box (greedy cover of its
+    faces, so their number is an upper bound on the complexity)."""
     on_face = np.concatenate([y == lb, y == ub], axis=1)
-    k = 0
+    support = []
     while on_face.shape[1]:
         # Keep the sample that touches most of the faces still open, and close those.
-        on_face = on_face[:, ~on_face[np.argmax(on_face.sum(axis=1))]]
-        k += 1
-    return k
+        support.append(int(np.argmax(on_face.sum(axis=1))))
+        on_face = on_face[:, ~on_face[support[-1]]]
+    return support
+
+
+def _check_single_inputs(model_fn, x, y, lb, ub, support) -> None:
+    """Raise if the outputs ``y`` of the draws ``x``, computed in batches, do not speak for single inputs.
+
+    The first draws are evaluated again one at a time. An output that changes by more than rounding shows
+    a model that mixes the entries of a batch. One that leaves the box shows a box so tight that rounding
+    decides what lies in it, such as the box of a single point. The draws in ``support`` define the box and
+    lie on its faces, so their last bits say nothing about a fresh draw and only the others are tested.
+    """
+    head = y[:_ORACLE_CHECK_DRAWS]
+    alone = _box_outputs(_batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1))
+    fresh = ~np.isin(np.arange(len(head)), support)
+    if (not np.allclose(alone, head, rtol=1e-3, atol=1e-5 + 1e-3 * np.abs(head).max())
+            or not np.all((alone[fresh] >= lb) & (alone[fresh] <= ub))):
+        raise RuntimeError(_BATCH_DEPENDENT)
 
 
 def scenario_reach(
@@ -210,6 +229,8 @@ def scenario_reach(
     Raises:
         ValueError: If every sample supports the box, so nothing is certified, or if an
             output is not finite.
+        RuntimeError: If an output that is computed for one input alone leaves the box
+            that the batches gave. See ``check_oracle`` in the config.
     """
     config = _resolve(ScenarioReachConfig, config, kwargs)
     if not isinstance(input_box, Box):
@@ -221,14 +242,11 @@ def scenario_reach(
     if not np.all(np.isfinite(y)):
         raise ValueError("the model returned NaN or infinite outputs, so no box contains them; "
                          "use scenario_verify, which counts NaN as a violation")
-    if config.check_oracle:
-        head, again = y[:_ORACLE_CHECK_DRAWS], _box_outputs(
-            _batched_inference(model_fn, x[:_ORACLE_CHECK_DRAWS], 1))
-        # rounding differs a little between batch sizes, which is harmless here
-        if not np.allclose(again, head, rtol=1e-3, atol=1e-5 + 1e-3 * np.abs(head).max()):
-            raise RuntimeError(_BATCH_DEPENDENT)
     lb, ub = y.min(axis=0), y.max(axis=0)
-    k = _support_size(y, lb, ub)
+    support = _support(y, lb, ub)
+    k = len(support)
+    if config.check_oracle:
+        _check_single_inputs(model_fn, x, y, lb, ub, support)
     if k == n:
         raise ValueError(f"all {n} samples support the box, so there is nothing to certify; "
                          "increase n_samples or use method='clopper_pearson'")
