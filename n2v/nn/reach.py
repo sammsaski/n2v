@@ -498,7 +498,7 @@ def reach_pytorch_model(
             f"{', '.join(repr(name) for name in _REACH_METHODS)}."
         )
 
-    if method in ('conformal', 'flow_matching'):
+    if method in ('conformal', 'clopper_pearson', 'scenario', 'flow_matching'):
         model = _on_flat_samples(model, kwargs.pop('input_shape', None), input_set)
 
     if method == 'flow_matching':

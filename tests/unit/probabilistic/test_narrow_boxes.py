@@ -143,7 +143,7 @@ class TestRoundingIsNotHidden:
             flow_reach(model, box, FlowReachConfig(
                 epsilon=0.1, n_train=64, m=20_000, flow_epochs=1, flow_config='base', flow_coupling='none',
                 flow_use_ema=False, infer_steps=2, infer_solver='euler', seed=0))
-        x = max(seen, key=len)
+        x = np.unique(np.concatenate(seen), axis=0)       # the flow method repeats inputs to fill a batch
         assert np.mean((x < lb).any(axis=1)) == pytest.approx(rate, abs=0.01)
 
 

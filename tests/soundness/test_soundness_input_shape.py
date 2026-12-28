@@ -43,6 +43,8 @@ def _relational():
 
 PROBABILISTIC = [
     ("conformal", lambda: n2v.ConformalReachConfig(surrogate="naive", m=200, epsilon=0.05, seed=1)),
+    ("clopper_pearson", lambda: n2v.ClopperPearsonReachConfig(seed=1)),
+    ("scenario", lambda: n2v.ScenarioReachConfig(seed=1)),
     ("flow_matching", lambda: n2v.FlowReachConfig(n_train=64, flow_epochs=1, m=200, epsilon=0.05, infer_steps=2)),
 ]
 

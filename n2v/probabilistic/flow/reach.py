@@ -206,7 +206,7 @@ def flow_reach(
 
     Raises:
         ValueError: The input box is a single point and the output there is
-            not finite, or it becomes a single point in float32 only.
+            not finite, or a side of the box is too narrow for float32 draws.
 
     Note:
         The model gets the samples in batches of a fixed size, see
@@ -261,11 +261,6 @@ def flow_reach(
     point = np.float32(input_box.lb)
     if np.array_equal(input_box.lb, input_box.ub):
         return _reach_of_a_point(model, torch.from_numpy(point.reshape(1, -1)), config)
-    if np.array_equal(point, np.float32(input_box.ub)):
-        raise ValueError(
-            "the input box is no single point, but it is one in float32, the type of "
-            "the samples, so the samples say nothing about the rest of the box"
-        )
 
     flow_seed = (config.flow_seed
                  if config.flow_seed is not None else config.seed)

@@ -23,7 +23,7 @@ FIRST_OPSET, LAST_OPSET = map(int, CAPABILITIES["onnx-opset-versions"])
 
 # The layers with a rule that stand for no claimed operator.
 PYTORCH_ONLY = {"GCNConv", "SAGEConv", "GINEConv", "GlobalAddPool", "GlobalMeanPool",      # not from an ONNX file
-                "NeuralODE", "LinearNeuralODE"}
+                "NeuralODE", "LinearNeuralODE", "KANLinear", "PiecewiseLinearKAN"}
 ONE_ENTRY_ONLY = {"ReduceMax", "ReduceMin", "ReduceProd", "ReduceLogSumExp"}               # over axes of size 1
 
 FLAT, SEQUENCE, IMAGE = [1, 6], [1, 2, 3], [1, 2, 3, 4]       # several channels, and height is not width
