@@ -34,6 +34,10 @@ def _product_above(P: np.ndarray, Q: np.ndarray) -> np.ndarray:
     return value + rounded_sum_error(value, P.shape[1], P.shape[1])
 
 
+class MatrixOverflowError(ValueError, OverflowError):
+    """The matrix exponential has an entry that float64 cannot hold."""
+
+
 def multiply(X: Pair, Y: Pair) -> Pair:
     """Every product of a matrix within X and a matrix within Y."""
     (Xm, Xr), (Ym, Yr) = X, Y
@@ -61,7 +65,7 @@ def exponential(M: np.ndarray, period: float, parts: int = 1, multiple: int = 1)
         of rad of the entry of mid.
 
     Raises:
-        ValueError: An entry overflows float64.
+        MatrixOverflowError: An entry overflows float64.
     """
     n = M.shape[0]
     with np.errstate(over="ignore", invalid="ignore"):
@@ -89,7 +93,7 @@ def exponential(M: np.ndarray, period: float, parts: int = 1, multiple: int = 1)
         for _ in range(halvings):
             P = multiply(P, P)
     if not (np.all(np.isfinite(P[0])) and np.all(np.isfinite(P[1]))):
-        raise ValueError(
+        raise MatrixOverflowError(
             "The matrix exponential of the plant overflows float64: the plant grows too fast "
             "for this control period")
     return P
