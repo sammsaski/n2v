@@ -73,10 +73,14 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
 
    .. grid-item-card:: Kolmogorov-Arnold networks
       :link: kan
+      :link-type: doc
+
       KAN, KANLinear and verify_kan of n2v.nn, and the loaders of a KAN
 
    .. grid-item-card:: Neural barrier functions
       :link: cbf
+      :link-type: doc
+
       verify_cbf, ControlAffineSystem and the results of n2v.cbf
 
    .. grid-item-card:: Errors
