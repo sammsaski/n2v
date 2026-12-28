@@ -16,6 +16,7 @@ from n2v.reachability.layers._join import block_system, same_predicate_system
 from n2v.sets import Star
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
 from n2v.utils.ns_certificate import _ETA, _add_dir, _div_dir, _mul_dir
+from n2v.utils.predicate_cone import append_rows, with_owners_of
 
 
 # Above the rounding of a McCormick coefficient or right-hand side relative to
@@ -129,6 +130,7 @@ def mccormick_product(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -
         sa_V, sb_V = sa.V, sb.V
         joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
                    if np.asarray(sa.C).size else np.zeros((0, n)))
+        joint_C = with_owners_of(joint_C, sa.C)
         joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
                    if np.asarray(sa.d).size else np.zeros((0, 1)))
         joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
@@ -240,7 +242,7 @@ def mccormick_product(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -
     constraint_blocks_C.append(C_mc)
     constraint_blocks_d.append(d_mc)
 
-    new_C = np.vstack(constraint_blocks_C)
+    new_C = append_rows(np.vstack(constraint_blocks_C), joint_C)
     new_d = np.vstack(constraint_blocks_d)
 
     # Predicate bounds: joint predicates + new z variables
@@ -284,6 +286,7 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
         sa_V, sb_V = sa.V, sb.V
         joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
                    if np.asarray(sa.C).size else np.zeros((0, n)))
+        joint_C = with_owners_of(joint_C, sa.C)
         joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
                    if np.asarray(sa.d).size else np.zeros((0, 1)))
         joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
@@ -382,7 +385,7 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
     constraint_blocks_C.append(np.array(C_rows))
     constraint_blocks_d.append(np.array(d_rows).reshape(-1, 1))
 
-    new_C = np.vstack(constraint_blocks_C)
+    new_C = append_rows(np.vstack(constraint_blocks_C), joint_C)
     new_d = np.vstack(constraint_blocks_d)
 
     if joint_pred_lb is not None:

@@ -49,6 +49,7 @@ from n2v.reachability.layers._phases import (
 )
 from n2v.sets._rounding import radius_after_scaling, widened
 from n2v.utils.ns_certificate import _add_dir, _mul_dir, outward_interval_slack
+from n2v.utils.predicate_cone import append_rows
 
 logger = logging.getLogger(__name__)
 
@@ -276,7 +277,7 @@ def _step_relu(I: Star, index: int, lp_solver: Optional[str] = None) -> List[Sta
         row = I.V[index, 1:I.num_generators + 1].reshape(1, -1)
 
         # The piece x <= 0, where the output entry is 0.
-        new_C1 = np.vstack([I.C, row])
+        new_C1 = append_rows(np.vstack([I.C, row]), I)
         new_d1 = np.vstack([I.d, -c * np.ones((1, 1))])
         new_V1 = I.V.copy()
         new_V1[index, :] = 0
@@ -285,7 +286,7 @@ def _step_relu(I: Star, index: int, lp_solver: Optional[str] = None) -> List[Sta
                            rounding_radius=I.rounding_radius)
 
         # The piece x >= 0, where the output entry is x.
-        new_C2 = np.vstack([I.C, -row])
+        new_C2 = append_rows(np.vstack([I.C, -row]), I)
         new_d2 = np.vstack([I.d, c * np.ones((1, 1))])
         S2 = Star._trusted(I.V, new_C2, new_d2, I.predicate_lb, I.predicate_ub,
                            rounding_radius=I.rounding_radius)
@@ -424,7 +425,8 @@ def _relu_single_star_approx(I: Star, precomputed_bounds: tuple = None) -> Star:
     count("n_relaxed", len(crossing))
     if len(crossing) == 0:
         return In
-    return _apply_triangle_approx_multi(In, crossing, end_lb[crossing], end_ub[crossing])
+    return _apply_triangle_approx_multi(In, crossing, end_lb[crossing], end_ub[crossing],
+                                        own_bounds=precomputed_bounds is None)
 
 
 def _relu_single_star_relaxed(
@@ -519,7 +521,7 @@ def _relu_single_star_relaxed(
 
     lbs = np.array([refined_lb.get(int(i), end_lb[i]) for i in relaxed])
     ubs = np.array([refined_ub.get(int(i), end_ub[i]) for i in relaxed])
-    return _apply_triangle_approx_multi(In, relaxed, lbs, ubs)
+    return _apply_triangle_approx_multi(In, relaxed, lbs, ubs, own_bounds=precomputed_bounds is None)
 
 
 def relu_zono_approx(layer, sets: List[Zono], node: NodeInputs, options: RuleOptions) -> List[Zono]:
@@ -692,7 +694,8 @@ def _apply_triangle_approx_multi(
     I: Star,
     indices: np.ndarray,
     lbs: np.ndarray,
-    ubs: np.ndarray
+    ubs: np.ndarray,
+    own_bounds: bool = True,
 ) -> Star:
     """
     The triangle relaxation of the crossing neurons `indices` of `I`.
@@ -705,6 +708,8 @@ def _apply_triangle_approx_multi(
         indices: The neurons, each with lbs < 0 < ubs.
         lbs: A lower bound of each neuron over the stored star.
         ubs: An upper bound of each neuron over the stored star.
+        own_bounds: Whether the bounds were computed on `I`. Bounds from
+            elsewhere can cut `I` (see predicate_cone.append_rows).
 
     Returns:
         The star with the new variables and rows and the rounding radius
@@ -773,7 +778,7 @@ def _apply_triangle_approx_multi(
                                          G3, I.predicate_lb, I.predicate_ub)
     d3 = d3.reshape(-1, 1)
 
-    new_C = np.vstack([C0, C1, C2, C3])
+    new_C = append_rows(np.vstack([C0, C1, C2, C3]), I, local=own_bounds)
     new_d = np.vstack([d0, d1, d2, d3])
 
     # Update predicate bounds

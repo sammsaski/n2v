@@ -27,11 +27,12 @@ from n2v.sets.volume import VolumeEstimate, star_volume
 
 # Import utility modules
 from n2v.utils import lpsolver
-from n2v.utils.lpsolver import (LPBound, LPFailure, lp_bounds, solve_lp, check_feasibility, solve_lp_batch,
-                                 _bound_lp_solver, _outward_lp_ranges)
+from n2v.utils.lpsolver import LPBound, LPFailure, _bound_lp_solver, _outward_lp_ranges
 from n2v.utils.ns_certificate import outward_interval_bounds as _outward_bounds
 from n2v.utils.ns_certificate import (_add_dir, _add_dir_scalar, outward_center_radius,
                                       outward_spec_rows, rounded_sum_error)
+from n2v.utils.predicate_cone import (append_rows, box_rows, check_feasibility, lp_bounds, solve_lp, solve_lp_batch,
+                                      stack_blocks, with_owners_of)
 
 from n2v.config import get_n_workers, resolve_lp_solver, should_use_parallel
 
@@ -136,6 +137,7 @@ class Star(ReachableSet):
             raise ValueError(
                 f"V must be a matrix whose first column is the center, got shape {V.shape}")
         n = V.shape[1] - 1
+        given_C = C
         C = np.zeros((0, n)) if C is None else float64_copy("C", C, finite=True)
         d = np.zeros((0, 1)) if d is None else float64_copy("d", d)
 
@@ -181,6 +183,7 @@ class Star(ReachableSet):
             if state_ub.shape[0] != V.shape[0]:
                 raise ValueError(f"State ub size doesn't match dimension {V.shape[0]}")
 
+        C = with_owners_of(C, given_C)
         self._store(V, C, d, predicate_lb, predicate_ub,
                     rounding_radius=np.zeros(V.shape[0]),
                     state_lb=state_lb, state_ub=state_ub, relax_meta=relax_meta)
@@ -266,7 +269,7 @@ class Star(ReachableSet):
         V[:, 0] = center
         V[wide, 1 + np.arange(wide.size)] = radius[wide]
         star = cls._trusted(
-            V, np.vstack([np.eye(wide.size), -np.eye(wide.size)]), np.ones((2 * wide.size, 1)),
+            V, box_rows(np.vstack([np.eye(wide.size), -np.eye(wide.size)])), np.ones((2 * wide.size, 1)),
             -np.ones((wide.size, 1)), np.ones((wide.size, 1)),
             rounding_radius=np.zeros(center.size))
         # A corner rebuilt from a variable at -1 or 1 gives the bound only to
@@ -296,7 +299,7 @@ class Star(ReachableSet):
         base = cls.from_bounds(lb, ub)
         tag = fresh_predicate_tag()
         V = np.hstack([base.V[:, :1], np.zeros((base.dim, 1)), base.V[:, 1:]])
-        C = np.hstack([np.zeros((base.C.shape[0], 1)), base.C])
+        C = stack_blocks(np.hstack([np.zeros((base.C.shape[0], 1)), base.C]), [(base.C, 1)])
         plb = np.vstack([[[0.0]], base.predicate_lb])
         pub = np.vstack([[[tag]], base.predicate_ub])
         return cls(V, C, base.d, plb, pub)
@@ -472,6 +475,7 @@ class Star(ReachableSet):
         new_C = np.zeros((rows1 + other.C.shape[0], n1 + other.num_generators))
         new_C[:rows1, :n1] = self.C
         new_C[rows1:, n1:] = other.C
+        new_C = stack_blocks(new_C, [(self.C, 0), (other.C, n1)])
         new_d = np.vstack([self.d, other.d])
 
         def side(name: str, missing: float) -> Optional[np.ndarray]:
@@ -534,7 +538,7 @@ class Star(ReachableSet):
         # rigorous emptiness certificate would then prove the wrong system).
         H_alpha, g_alpha = outward_spec_rows(H, g, star.V,
                                              star.predicate_lb, star.predicate_ub)
-        new_C = np.vstack([star.C, H_alpha])
+        new_C = append_rows(np.vstack([star.C, H_alpha]), star)
         new_d = np.vstack([star.d, g_alpha.reshape(-1, 1)])
         return Star._trusted(star.V, new_C, new_d, star.predicate_lb, star.predicate_ub,
                              rounding_radius=star.rounding_radius)
@@ -787,7 +791,7 @@ class Star(ReachableSet):
         return new_lb, new_ub, True, False
 
     def _lp_sides(self, lb: np.ndarray, ub: np.ndarray, lp_solver: str) -> List[LPBound]:
-        """lpsolver.lp_bounds for the lower and then the upper side of every
+        """predicate_cone.lp_bounds for the lower and then the upper side of every
         entry, over the constraint rows and the box [lb, ub].
 
         One call, or one call per group of entries on threads when the
@@ -800,8 +804,8 @@ class Star(ReachableSet):
 
         def solve(entries: np.ndarray) -> List[LPBound]:
             objectives = [generators[i] for i in entries for _ in (0, 1)]
-            return lpsolver.lp_bounds(objectives, rows, rhs, lb, ub, [True, False] * len(entries),
-                                      lp_solver, np.repeat(center[entries], 2))
+            return lp_bounds(objectives, rows, rhs, lb, ub, [True, False] * len(entries),
+                             lp_solver, np.repeat(center[entries], 2))
 
         entries = np.arange(self.dim)
         n_workers = get_n_workers(self.dim) if should_use_parallel(self.dim) else 1
@@ -1157,7 +1161,7 @@ class Star(ReachableSet):
         ub = self.predicate_ub if self.predicate_ub is not None else None
 
         # Call centralized LP solver
-        x_opt, fval, status, info = solve_lp(
+        fval, status = solve_lp(
             f=f,
             A=A,
             b=b,
@@ -1370,7 +1374,7 @@ class Star(ReachableSet):
         upper = _add_dir(_add_dir(point[asked], slack[asked], 1.0), -center, 1.0)
         lower = _add_dir(_add_dir(-point[asked], slack[asked], 1.0), center, 1.0)
         cut = Star._trusted(
-            self.V, np.vstack([self.C, G, -G]),
+            self.V, append_rows(np.vstack([self.C, G, -G]), self),
             np.concatenate([self.d.reshape(-1), upper, lower]).reshape(-1, 1),
             self.predicate_lb, self.predicate_ub,
             rounding_radius=self.rounding_radius)
