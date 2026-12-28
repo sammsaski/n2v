@@ -39,6 +39,8 @@ The pipeline of n2v. The network and the specification feed two paths. Below, th
 
 **Neural barrier functions.** A network can also be the proof that a controlled system stays safe, if it meets conditions on its value and its derivative. [`n2v.cbf.verify_cbf`](#n2v.cbf.verify_cbf) checks these conditions over a region of states. The chapter [Neural barrier functions](neural-barrier-functions.md) states them and explains the check.
 
+**Proofs by splits.** For the question whether any input of a box has an unsafe output, n2v also has engines that bound only the rows of the unsafe region and split the problem until each part is easy. The chapter [Proofs by splits](proofs-by-splits.md) explains each engine and why its proofs hold.
+
 ## The chapters
 
 Read the chapters in this order, since each one builds on the ones before it.
@@ -58,6 +60,7 @@ Read the chapters in this order, since each one builds on the ones before it.
 | 11 | [Cone linear programs](cone-linear-programs.md) | How the bounds of a large graph or image are computed from small linear programs. |
 | 12 | [Kolmogorov-Arnold networks](kolmogorov-arnold-networks.md) | Layers with splines on the edges, their certified bounds, and the methods built on them. |
 | 13 | [Neural barrier functions](neural-barrier-functions.md) | The conditions that make a network a proof of safety, and how they are bounded over a region. |
-| 14 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
+| 14 | [Proofs by splits](proofs-by-splits.md) | The engines that decide one question by many cheap bounds: splits of the input, of ReLU signs and over a graph of operations. |
+| 15 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
 
 All chapters use one small network wherever an example fits. It is the tiny network of the [tutorial](../getting-started/tutorial/index.md), with two inputs, three hidden ReLU neurons and two outputs, on the input box $[-1, 1]^2$.

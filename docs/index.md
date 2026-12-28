@@ -110,6 +110,7 @@ overview/control-systems
 overview/cone-linear-programs
 overview/kolmogorov-arnold-networks
 overview/neural-barrier-functions
+overview/proofs-by-splits
 overview/what-a-result-means
 ```
 
