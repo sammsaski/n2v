@@ -22,7 +22,6 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
-from n2v.reachability.layers._parameters import float64_params
 from n2v.reachability.layers._scale_shift import scaled_box, scaled_star, scaled_zono
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -51,12 +50,9 @@ def _parameters(layer: Union[nn.BatchNorm1d, nn.BatchNorm2d]) -> Tuple[np.ndarra
             f"it is not supported")
     mean = layer.running_mean.detach().cpu().double().numpy()
     var = layer.running_var.detach().cpu().double().numpy()
-    if layer.weight is not None:
-        weight, bias = float64_params(layer)
-        gamma = weight.numpy()
-        beta = bias.numpy() if bias is not None else np.zeros_like(mean)
-    else:
-        gamma, beta = np.ones_like(mean), np.zeros_like(mean)
+    gamma, beta = (default if p is None else p.detach().cpu().double().numpy()
+                   for p, default in ((layer.weight, np.ones_like(mean)),
+                                      (layer.bias, np.zeros_like(mean))))
     eps = float(layer.eps)
     name = type(layer).__name__
     for label, values in (("running mean", mean), ("weight", gamma), ("bias", beta)):
