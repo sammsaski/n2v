@@ -136,6 +136,8 @@ print(result.verdict, "|", result.reason)
 SAT | falsify: a counterexample in region 0
 ```
 
+The [`n2v` command](verify-from-the-command-line.md) does this from a shell for a VNN-LIB 2.0 or 2.1 query.
+
 `model` takes a PyTorch module, an [`n2v.NeuralNetwork`](#n2v.NeuralNetwork) or the path of an ONNX file. `spec` takes an [`n2v.Spec`](#n2v.Spec), the path of a VNN-LIB file, or what [`n2v.load_vnnlib`](#n2v.load_vnnlib) returned. [How to write a specification](../networks-and-specifications/write-a-specification.md) builds specifications in code and from files.
 
 **A convolutional network.** For a network that has a convolution or a pooling layer, `n2v.verify` builds an [`n2v.ImageStar`](#n2v.ImageStar) from the box of each input region and runs its reach stages on it. It needs the shape of one input for this, and so does the search. Give a PyTorch model as `n2v.NeuralNetwork(model, input_size=(channels, height, width))`. An ONNX file declares the shape. The extended tutorial [A convolutional network](../../getting-started/extended-tutorials/convolutional-network.md) shows such a run.

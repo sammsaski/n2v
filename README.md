@@ -38,6 +38,7 @@ pip install -e third_party/onnx2torch -e .
 - torchdiffeq >= 0.2.3
 - ONNX 1.21.0 and ONNX Runtime 1.26.0
 - onnxsim
+- vnnlib
 - onnx2torch (from `third_party/onnx2torch`), which installs torchvision
 
 `highspy` is optional (`pip install -e ".[highs]"`). It is the direct interface to HiGHS, with which the emptiness of a set on a proof path is backed by a machine-checked certificate. More in [docs/getting-started/installation.md](docs/getting-started/installation.md).
@@ -84,6 +85,16 @@ print(answer.verdict)                # 'UNSAT': no input of the box has an unsaf
 ```
 
 `n2v.verify` answers `SAT` with a counterexample, `UNSAT` when it proved that there is none, or `UNKNOWN`. It also takes the path of an ONNX file and the path of a VNN-LIB file, as in `n2v.verify("model.onnx", "specification.vnnlib")`. The snippet runs from the root of the repository. [examples/quickstart.py](examples/quickstart.py) runs the same network with a second specification that fails, and the tutorial in [docs/getting-started/tutorial/](docs/getting-started/tutorial/) continues from there.
+
+### Command Line
+
+The `n2v` command follows the solver interface of the VNN-LIB standard, version 2.1. It decides queries over the element type `real`:
+
+```bash
+n2v verify examples/tutorial/data/acasxu/prop_2_v2.vnnlib --network acasxu=examples/tutorial/data/acasxu/ACASXU_run2a_2_1_batch_2000.onnx --timeout 60
+```
+
+It prints `sat` with an assignment, `unsat`, `unknown` or `timed-out`. More in [docs/how-to/verification/verify-from-the-command-line.md](docs/how-to/verification/verify-from-the-command-line.md).
 
 ### Documentation
 

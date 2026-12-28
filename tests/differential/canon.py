@@ -231,8 +231,11 @@ def parse_neuralsat(path, neuralsat_dir):
 
 def parse_official(path):
     """The official VNNLIB-Python package (2.0 only)."""
-    import vnnlib as _vnnlib  # noqa: PLC0415
     from vnnlib import compat  # noqa: PLC0415
+    try:
+        from vnnlib import query as _vnnlib  # noqa: PLC0415    vnnlib 1.2 and later
+    except ImportError:
+        import vnnlib as _vnnlib  # noqa: PLC0415
     local, cleanup = materialize(path)
     try:
         q = _vnnlib.parse_query_file(local)

@@ -1,112 +1,169 @@
-"""Child process that runs n2v's existing VNN-COMP verification pipeline.
-
-Invoked by :mod:`n2v.cli.vnnlib_cli` as
-``python <path>/n2v/cli/_worker.py JOB.json RESULT.json`` in its own session, with
-fd 1 already pointing at stderr, so nothing it (or torch / onnx2torch / LP
-solvers / C extensions) prints can reach the CLI's stdout.
-
-It reuses ``examples/Submission/VNN_COMP2026/vnncomp_runner.py`` unchanged:
-the runner is loaded by file path and its module-level
-``format_counterexample`` is wrapped so that the RAW witness vectors that the
-runner already re-validated with onnxruntime are captured for the CLI.
-"""
-
-from __future__ import annotations
+"""The work of ``n2v verify``, done in a child process (see n2v.cli.vnnlib_cli): the lines that go to stdout."""
 
 import os
 import sys
+from typing import Dict, List, Optional, Sequence, Tuple
 
-# Launched by file path: drop this file's directory from sys.path so sibling
-# modules (spec.py, ...) can never shadow top-level packages.
-if sys.path and os.path.abspath(sys.path[0]) == os.path.dirname(os.path.abspath(__file__)):
-    sys.path.pop(0)
+import numpy as np
 
-import importlib.util  # noqa: E402
-import json  # noqa: E402
-import logging  # noqa: E402
-import subprocess  # noqa: E402
-import time  # noqa: E402
-import traceback  # noqa: E402
+import n2v
+from n2v.cli import models, spec
+from n2v.errors import SpecError
+from n2v.nn import NeuralNetwork, ReachConfig
+from n2v.utils.falsify import FalsifyConfig
+from n2v.utils.vnnlib2 import read_property
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-RUNNER_PATH = os.environ.get("N2V_RUNNER_PATH") or os.path.join(
-    REPO_ROOT, "examples", "Submission", "VNN_COMP2026", "vnncomp_runner.py")
+# The layers without an exact rule. Under the method 'exact' they run their approximate one, so that the method still
+# splits the ReLUs. An UNSAT is as sound as before.
+_APPROXIMATE = ("Add", "Sub", "Mul", "Div", "Concat", "MatMul", "Pow", "Softmax", "Sigmoid", "Tanh", "Sin", "Cos",
+                "Round", "Floor", "Ceil")
 
-
-def _load_runner():
-    if not os.path.isfile(RUNNER_PATH):
-        raise RuntimeError(f"n2v VNN-COMP runner not found at {RUNNER_PATH} "
-                           "(set N2V_RUNNER_PATH)")
-    spec = importlib.util.spec_from_file_location("n2v_vnncomp_runner", RUNNER_PATH)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+# How far from its finite end, or from 0, an input without a bound is searched.
+_WINDOW = 1000.0
 
 
-def _test_sleep(seconds: float) -> None:
-    """TEST-ONLY hook (env N2V_CLI_TEST_SLEEP): simulate a slow verifier that
-    also owns a helper process, so the CLI's timeout + process-group kill can
-    be tested.  The helper's PID is written to N2V_CLI_TEST_PIDFILE."""
-    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
-    pidfile = os.environ.get("N2V_CLI_TEST_PIDFILE")
-    if pidfile:
-        with open(pidfile, "w") as f:
-            f.write(f"{os.getpid()}\n{helper.pid}\n")
-    time.sleep(seconds)
+def note(text: str) -> None:
+    print(f"n2v: {text}", file=sys.stderr, flush=True)
 
 
-def run(job: dict) -> dict:
-    import numpy as np
+def verify(query_path: str, networks: Sequence[str], workers: int, folder: Optional[str], scratch: str) -> List[str]:
+    """Decide the query and return the lines for stdout: the verdict, then the assignment of a `sat`, unless
+    `folder` takes it. `scratch` is an empty folder for changed copies of the ONNX files."""
+    query = spec.load_query(query_path)
+    spec.check_fragment(query)
+    paths = spec.resolve_networks(query, networks)
+    for network in query.networks:
+        models.check_onnx(network, paths[network.name])
+    if folder is not None:
+        spec.check_folder(folder)
+    verdict, assignment = _decide(query, paths, workers, scratch)
+    if assignment is None:
+        return [verdict]
+    if folder is None:
+        return [verdict, *spec.assignment_lines(query, assignment)]
+    spec.write_assignment(query, assignment, folder)
+    return [verdict]
 
-    sleep_s = os.environ.get("N2V_CLI_TEST_SLEEP")
-    if sleep_s:
-        _test_sleep(float(sleep_s))
 
-    runner = _load_runner()
-    captured = {}
-    original = runner.format_counterexample
+def _decide(query: spec.Query, paths: Dict[str, str], workers: int,
+            scratch: str) -> Tuple[str, Optional[spec.Assignment]]:
+    """The verdict, with the assignment of a `sat`.
 
-    def capture(input_vec, output_vec, vnnlib_path=None):
-        captured["input"] = np.asarray(input_vec, dtype=np.float64).ravel().tolist()
-        captured["output"] = np.asarray(output_vec, dtype=np.float64).ravel().tolist()
-        return original(input_vec, output_vec, vnnlib_path)
-
-    runner.format_counterexample = capture   # resolved as a module global
-
-    nets = job["networks"]                   # [[name, onnx_path], ...]
-    if len(nets) == 1:
-        res = runner.verify_instance(nets[0][1], job["vnnlib"], job["category"],
-                                     workers=job.get("workers"))
+    The search reads the decimals of the query as the nearest float64, which is what a network can be fed. The proofs
+    read them exactly (`spec.exact_number`).
+    """
+    searched = _read(spec.engine_text(query))
+    proved = _read(spec.engine_text(query, spec.exact_number))
+    if not _regions(proved):
+        note("no input satisfies the asserts over the inputs")
+        return "unsat", None
+    model = _load(query, paths, scratch)
+    n2v.set_parallel(True, n_workers=workers)
+    exact = ReachConfig(method="exact", parallel=workers > 1, n_workers=workers, bounds_prepass="interval",
+                        layer_methods=dict.fromkeys(_APPROXIMATE, "approx"))
+    stages = [(FalsifyConfig(), searched)] if _regions(searched) else []
+    reason = _no_proof(proved)
+    if reason:
+        note(f"only a counterexample is searched: {reason}")
+        for region in _regions(searched):
+            _close(region)
     else:
-        res = runner.verify_relational_instance(
-            repr([(n, p) for n, p in nets]), job["vnnlib"], job["category"])
-    verdict = res["result"]
-    return {"verdict": verdict,
-            "witness": captured if verdict == "sat" and captured else None,
-            "error": None}
+        stages += [("approx", proved), (exact, proved)]
+
+    failure = None
+    for method, prop in stages:
+        try:
+            # Both boxes as they are written: the outward rounding is in the text already, and the point that is
+            # printed is checked below.
+            result = n2v.verify(model, prop, methods=method, proof_box="as_written",
+                                counterexample_box="input_type")
+        except Exception as error:          # one method that fails leaves the others
+            note(f"{getattr(method, 'method', method)} failed: {type(error).__name__}: {error}")
+            failure = failure or error
+            continue
+        for stage in result.stages:
+            note(f"{stage.method}: {stage.outcome} in {stage.seconds:.2f} s, {stage.note}")
+        if result.verdict == "UNSAT":
+            return "unsat", None
+        if result.verdict == "SAT":
+            assignment = _assignment(query, paths, result.counterexample.x)
+            if assignment is not None:
+                return "sat", assignment
+            note("the counterexample does not hold in float64 and is dropped")
+    if failure is not None:
+        raise failure
+    return "unknown", None
 
 
-def main(argv=None) -> int:
-    argv = sys.argv if argv is None else argv
-    job_path, result_path = argv[1], argv[2]
-    os.dup2(2, 1)                 # belt and braces: fd 1 -> stderr
-    sys.stdout = sys.stderr
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
-                        format="n2v[worker]: %(levelname)s: %(message)s", force=True)
-    with open(job_path) as f:
-        job = json.load(f)
+def _read(text: str) -> dict:
+    """The property as n2v's reader gives it, without the regions that hold no input."""
     try:
-        result = run(job)
-    except Exception as e:  # noqa: BLE001
-        traceback.print_exc(file=sys.stderr)
-        result = {"verdict": None, "witness": None,
-                  "error": f"{type(e).__name__}: {e}"}
-    tmp = result_path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(result, f)
-    os.replace(tmp, result_path)
-    return 0
+        prop = read_property(text)
+    except SpecError as error:
+        raise spec.CLIError(f"n2v does not support the query: {error}") from error
+    if "pairs" in prop:
+        prop["pairs"] = [region for region in prop["pairs"] if _holds_a_point(region)]
+    return prop
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def _holds_a_point(region: dict) -> bool:
+    return bool((region["lb"] <= region["ub"]).all())
+
+
+def _regions(prop: dict) -> List[dict]:
+    """The input boxes of a property, as dicts with 'lb' and 'ub'. A property that is not linear has one."""
+    if "pairs" in prop:
+        return prop["pairs"]
+    return [prop] if _holds_a_point(prop) else []
+
+
+def _no_proof(prop: dict) -> Optional[str]:
+    """Why no proof is tried, or None. A star keeps one row per entry of the input and one column per entry that is
+    not fixed, so an image without fixed pixels can ask for more memory than there is."""
+    if prop.get("format") == "relational":
+        return None               # coupled inputs may be bounded by the inputs of the other network
+    if not all(np.isfinite(r["lb"]).all() and np.isfinite(r["ub"]).all() for r in _regions(prop)):
+        return "an input has no finite lower and upper bound"
+    needed = 8 * max(r["lb"].size * (np.count_nonzero(r["ub"] > r["lb"]) + 1) for r in _regions(prop))
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    if needed > memory // 2:
+        return f"the set of its inputs takes {needed / 2 ** 30:.0f} GiB"
+    return None
+
+
+def _close(region: dict) -> None:
+    """Give the open ends of a box a finite place, for the search."""
+    lb, ub = region["lb"], region["ub"]
+    low = np.where(np.isfinite(lb), lb, np.where(np.isfinite(ub), ub - _WINDOW, -_WINDOW))
+    region["ub"] = np.where(np.isfinite(ub), ub, np.where(np.isfinite(lb), lb + _WINDOW, _WINDOW))
+    region["lb"] = low
+
+
+def _load(query: spec.Query, paths: Dict[str, str], scratch: str):
+    """What `n2v.verify` takes as its model: the network, or one network per declared name."""
+    loaded = {}
+    for network in query.networks:
+        try:
+            loaded[network.name] = NeuralNetwork.from_onnx(models.prepare_onnx(network, paths[network.name], scratch))
+        except Exception as error:          # the converter raises KeyError and others on a graph it cannot take
+            raise spec.CLIError(f"n2v cannot load {paths[network.name]}: {type(error).__name__}: {error}") from error
+    return loaded if len(loaded) > 1 else loaded[query.networks[0].name]
+
+
+def _assignment(query: spec.Query, paths: Dict[str, str], x: np.ndarray) -> Optional[spec.Assignment]:
+    """The full assignment at the joint input `x`, or None where it does not satisfy the query.
+
+    The search ran the network in the number type of its file. Over the real numbers its output can be another one,
+    so it is computed again in float64 on the original file, and every assert is checked on the printed decimals.
+    """
+    assignment, start = {}, 0
+    for network in query.networks:
+        source, target = network.inputs[0], network.outputs[0]
+        part = np.asarray(x, dtype=np.float64).reshape(-1)[start:start + source.size]
+        start += source.size
+        y = models.forward64(paths[network.name], part.reshape(source.shape))
+        if y.size != target.size or not np.isfinite(y).all():
+            return None
+        assignment[source.name] = spec.input_decimals(query, part)
+        assignment[target.name] = spec.decimals(y)
+    return assignment if spec.satisfies(query, assignment) else None

@@ -55,6 +55,8 @@ PRIVATE_OK_TARGETS = {"_numerics", "_profiling", "_budget"}
 # After PLAN step 24 this table collapses to the identity and is deleted.
 MOVES = {
     "n2v": "top",
+    "n2v.__main__": "cli",
+    "n2v.cli": "cli",
     "n2v.config": "config",
     "n2v.errors": "errors",
     "n2v.profiling": "_profiling",

@@ -51,7 +51,7 @@ pytest --durations=50                                  # the slow end of the tie
 pytest -m slow tests/unit/probabilistic/flow           # one tier in one directory
 ```
 
-The default tier needs `onnx`, `onnxruntime` (pinned to the VNN-COMP grading version in `pyproject.toml`), `torch`, `cvxpy`, `highspy` and the `third_party/onnx2torch` editable install; a missing one fails the suite rather than skipping it. The optional gates that remain are for genuinely optional packages (`plotly`, `scikit-image`, `beartype`, the official `vnnlib` package).
+The default tier needs `onnx`, `onnxruntime` (pinned to the VNN-COMP grading version in `pyproject.toml`), `torch`, `cvxpy`, `highspy`, `vnnlib` and the `third_party/onnx2torch` editable install; a missing one fails the suite rather than skipping it. The optional gates that remain are for genuinely optional packages (`plotly`, `scikit-image`, `beartype`).
 
 ## Writing a test
 

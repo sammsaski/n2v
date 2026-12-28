@@ -22,6 +22,8 @@ ipykernel>=6.0.0
 onnx==1.21.0
 onnxruntime==1.26.0
 onnxsim
+# The n2v command: the official parser of the VNN-LIB standard
+vnnlib>=1.0.2,<2
 # onnx2torch is installed from git submodule (see installation instructions)
 # To install: pip install -e third_party/onnx2torch
 

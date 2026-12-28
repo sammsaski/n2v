@@ -32,4 +32,4 @@ Each script prints what its page shows and builds everything it needs, so any st
 | `mnist.py` | The two MNIST classifiers of steps 4 and 5, the loading of the sample images, and the robustness property of an image with the check of its margins on reachable sets. |
 | `train_fc.py`, `train_cnn.py` | Optional scripts that train the two classifiers again. They download MNIST. The trained models are already in `models/`. |
 | `models/` | The trained classifiers, and the power-flow model of the graph tutorial as a `.mat` checkpoint. |
-| `data/` | The tiny network as an ONNX file with two VNN-LIB specifications, ten MNIST test images, one per digit, and the ACAS Xu files of the extended tutorial. |
+| `data/` | The tiny network as an ONNX file with two VNN-LIB specifications, ten MNIST test images, one per digit, and the ACAS Xu files of the extended tutorial. `prop_2_v2.vnnlib` and `prop_3_v2.vnnlib` are two of its properties in VNN-LIB 2.1, for the `n2v` command. |

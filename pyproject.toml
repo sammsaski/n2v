@@ -36,7 +36,13 @@ dependencies = [
     "onnxruntime==1.26.0",
     #   onnxsim: simplifies an ONNX file before it is converted
     "onnxsim",
+    # Command line:
+    #   vnnlib: the official parser of the VNN-LIB standard, used by n2v/cli/spec.py
+    "vnnlib>=1.0.2,<2",
 ]
+
+[project.scripts]
+n2v = "n2v.cli.vnnlib_cli:main"
 
 [project.optional-dependencies]
 dev = [

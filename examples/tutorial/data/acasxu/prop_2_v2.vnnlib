@@ -1,13 +1,12 @@
-(vnnlib-version <2.0>)
+; ACAS Xu property 2, in VNN-LIB 2.1: the text of prop_2.vnnlib over the declared tensors of the networks
 
-; Converted from examples/ACASXu/vnnlib/prop_1.vnnlib (VNN-LIB 1.0).
-; `real` = explicit consent to a real-valued analysis (standard section 3.5).
+(vnnlib-version <2.1>)
+
+; real: the query is about the network as a function over the real numbers
 (declare-network acasxu
     (declare-input  X real [1,1,1,5])
     (declare-output Y real [1,5])
 )
-
-; ACAS Xu property 1
 
 ; Unscaled Input 0: (55947.691, 60760)
 (assert (<= X[0,0,0,0] 0.679857769))
@@ -29,5 +28,8 @@
 (assert (<= X[0,0,0,4] -0.45))
 (assert (>= X[0,0,0,4] -0.5))
 
-; Unsafe if COC >= 1500. Output scaling is 373.94992 with a bias of 7.518884: (1500 - 7.518884) / 373.94992 = 3.991125
-(assert (>= Y[0,0] 3.991125645861615))
+; Unsafe if COC is maximal
+(assert (<= Y[0,1] Y[0,0]))
+(assert (<= Y[0,2] Y[0,0]))
+(assert (<= Y[0,3] Y[0,0]))
+(assert (<= Y[0,4] Y[0,0]))

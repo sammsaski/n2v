@@ -1,590 +1,424 @@
-"""VNN-LIB 2.0 query front-end for the CLI, built on the OFFICIAL ``vnnlib``
-parser (PyPI ``vnnlib``, by the standard's authors).
+"""The query of an ``n2v verify`` run: read, checked, handed to n2v and evaluated.
 
-Everything the CLI needs to know about a query -- networks, declarations in
-declaration order, element types, shapes, ``equal-to`` / ``isomorphic-to`` --
-comes from the official typed AST.  This module also implements the
-standard's verify-command error conditions (section 5.3.2) that can be
-checked before any verification work starts, plus an exact (rational)
-evaluator used to re-check a satisfying assignment against the query.
-
-n2v's own regex lowering (``n2v.utils.vnnlib2``) is still what the
-verification pipeline consumes; the official parser is the gatekeeper.
+The official parser of the standard (the PyPI package ``vnnlib``) reads and type-checks the query. n2v's own reader
+gets the text that `engine_text` prints from the parser's tree, because it does not take every layout that the
+standard allows. A counterexample is checked against the parser's tree as well (`satisfies`), in exact arithmetic.
 """
-
-from __future__ import annotations
 
 import os
 import re
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+try:
+    from vnnlib import query as vnn    # vnnlib 1.2 and later
+except ImportError:
+    import vnnlib as vnn
+
+VERSIONS = ("2.0", "2.1")
+
+# White space and comments, which may stand between any two words.
+_GAP = r"(?:\s|;[^\n]*(?:\n|\Z))*"
+_HEADER = re.compile(rf"\A{_GAP}\({_GAP}vnnlib-version{_GAP}(<?)([0-9]+\.[0-9]+)(>?){_GAP}\)")
+_DECLARED_TYPE = re.compile(r"\(\s*declare-(?:input|hidden|output)\s+[^\s()]+\s+([A-Za-z0-9]+)")
+_COMMENT = re.compile(r";[^\n]*")
+# Comments, strings and index lists are matched first, so that nothing inside them is changed.
+_TOLERATED = re.compile(r';[^\n]*|"[^"\n]*"|\[[^\]]*\]'
+                        r"|(?<![^\s()])(?P<integer>-?[0-9]+)(?![^\s()\];])"
+                        r"|\((?P<space>\s+)")
+
+_COMPARISONS = ((vnn.LessEqual, "<="), (vnn.LessThan, "<"), (vnn.GreaterEqual, ">="), (vnn.GreaterThan, ">"),
+                (vnn.Equal, "=="), (vnn.NotEqual, "!="))
+
 
 class CLIError(Exception):
-    """A user-facing error: printed on stderr, nothing on stdout, exit 1."""
-
-
-# Official-parser DType enum member name -> VNN-LIB element-type token
-# (ONNX "Set 1" names, standard section 4.1.6).
-DTYPE_TOKENS = {
-    "Real": "real", "F16": "float16", "F32": "float32", "F64": "float64",
-    "BF16": "bfloat16", "F8E4M3FN": "float8e4m3fn", "F8E5M2": "float8e5m2",
-    "F8E4M3FNUZ": "float8e4m3fnuz", "F8E5M2FNUZ": "float8e5m2fnuz",
-    "F4E2M1": "float4e2m1", "I8": "int8", "I16": "int16", "I32": "int32",
-    "I64": "int64", "U8": "uint8", "U16": "uint16", "U32": "uint32",
-    "U64": "uint64", "C64": "complex64", "C128": "complex128",
-    "Bool": "bool", "String": "string",
-}
-
-# Element types n2v can carry through assignment output (value printing and
-# TensorProto serialisation).  `real` is materialised as float64.
-NUMPY_DTYPES = {
-    "real": np.float64, "float64": np.float64, "float32": np.float32,
-    "float16": np.float16, "int8": np.int8, "int16": np.int16,
-    "int32": np.int32, "int64": np.int64, "uint8": np.uint8,
-    "uint16": np.uint16, "uint32": np.uint32, "uint64": np.uint64,
-}
-# Types accepted under the non-standard --assume-real consent flag.
-ASSUME_REAL_TYPES = ("float16", "float32", "float64")
-
-# The header must be the first form of the file: anchor the match after any
-# leading whitespace / `;` comments so a version mentioned in a comment is
-# never mistaken for the header.
-_VERSION_RE = re.compile(
-    r"\A(?:\s+|;[^\n]*(?:\n|\Z))*"
-    r"(\(\s*vnnlib-version\s+(<?)\s*([0-9]+\.[0-9]+)\s*(>?)\s*\))")
+    """An error of the user's input: its message goes to stderr, and the exit code is 1."""
 
 
 @dataclass
-class Decl:
-    network: str
-    kind: str                 # 'input' | 'hidden' | 'output'
+class Tensor:
+    """A declared input, hidden or output variable."""
     name: str
-    dtype: str                # declared element-type token, e.g. 'real'
+    dtype: str
     shape: Tuple[int, ...]
-    onnx_name: Optional[str]
+
+    @property
+    def size(self) -> int:
+        return int(np.prod(self.shape, dtype=np.int64))
 
     @property
     def header(self) -> str:
-        """Command-line assignment header (standard section 5.3.1)."""
-        return f"{self.name} {self.dtype} [{','.join(str(d) for d in self.shape)}]"
+        """The line above the values of the variable (section 6.3.1)."""
+        return f"{self.name} {self.dtype} [{','.join(map(str, self.shape))}]"
 
 
 @dataclass
-class NetInfo:
+class Network:
+    """A declared network. `relation` is the declared link to another network, `(word, name)`."""
     name: str
-    equal_to: Optional[str]
-    isomorphic_to: Optional[str]
-    inputs: List[Decl] = field(default_factory=list)
-    hidden: List[Decl] = field(default_factory=list)
-    outputs: List[Decl] = field(default_factory=list)
-
-    @property
-    def decls(self) -> List[Decl]:
-        # The grammar fixes the order inside a network: inputs, hidden, outputs.
-        return self.inputs + self.hidden + self.outputs
+    relation: Optional[Tuple[str, str]] = None
+    inputs: List[Tensor] = field(default_factory=list)
+    hidden: List[Tensor] = field(default_factory=list)
+    outputs: List[Tensor] = field(default_factory=list)
 
 
 @dataclass
 class Query:
-    path: str
-    text: str                 # possibly header-normalised text
-    header_rewritten: bool
-    ast: object               # vnnlib.Query
-    networks: List[NetInfo]
+    networks: List[Network]
+    assertions: list              # the formulas of the asserts, as trees of the official parser
 
     @property
-    def decls(self) -> List[Decl]:
-        return [d for n in self.networks for d in n.decls]
+    def tensors(self) -> List[Tensor]:
+        """Every variable in the order of its declaration."""
+        return [t for n in self.networks for t in n.inputs + n.hidden + n.outputs]
 
 
 # ---------------------------------------------------------------------------
-# Parsing / type checking
+# Reading
 # ---------------------------------------------------------------------------
-
-def _token(dtype) -> str:
-    name = getattr(dtype, "name", None) or str(dtype).split(".")[-1]
-    return DTYPE_TOKENS.get(name, name.lower())
-
-
-def _strip_quotes(s: Optional[str]) -> Optional[str]:
-    if not s:
-        return None
-    s = s.strip()
-    if len(s) >= 2 and s[0] == s[-1] == '"':
-        s = s[1:-1]
-    return s or None
-
 
 def load_query(path: str) -> Query:
-    """Parse and type-check ``path`` with the official parser."""
-    import vnnlib
+    """Read and check the query file `path`.
 
+    Raises:
+        CLIError: The file cannot be read, is no VNN-LIB 2.0 or 2.1 query, or declares an element type other than
+            `real`, for which n2v has no sound analysis (section 6.3.2, case 3).
+    """
     try:
-        with open(path, "r") as f:
+        # A comment may hold any byte. newline="" leaves the line ends to the parser.
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
             text = f.read()
-    except OSError as e:
-        raise CLIError(f"cannot read query file {path!r}: {e}") from e
-
-    m = _VERSION_RE.match(text)
-    if m is None:
-        raise CLIError(f"{path}: missing (vnnlib-version ...) header; only "
-                       "VNN-LIB 2.0 queries are supported")
-    if m.group(3) != "2.0":
-        raise CLIError(f"{path}: VNN-LIB version {m.group(3)} is not supported "
-                       "(supported: 2.0)")
-    rewritten = False
-    # The standard's grammar (p.16) writes `(vnnlib-version 2.0)`, while the
-    # official parser (and the VNN-COMP 2026 corpus) use `<2.0>`.  Accept both.
-    if not m.group(2):
-        text = text[:m.start(1)] + "(vnnlib-version <2.0>)" + text[m.end(1):]
-        rewritten = True
-
-    try:
-        ast = vnnlib.parse_query_string(text)
-    except vnnlib.VNNLibException as e:
-        raise CLIError(f"{path}: query rejected by the VNN-LIB parser "
-                       f"(vnnlib {vnnlib.__version__}):\n{e}") from e
-
-    nets = []
-    for n in ast.networks:
-        info = NetInfo(n.name, n.equal_to or None, n.isometric_to or None)
-        for kind, src, dst in (("input", n.inputs, info.inputs),
-                               ("hidden", n.hidden, info.hidden),
-                               ("output", n.outputs, info.outputs)):
-            for d in src:
-                dst.append(Decl(n.name, kind, d.name, _token(d.dtype),
-                                tuple(int(x) for x in d.shape),
-                                _strip_quotes(d.onnx_name)))
-        nets.append(info)
-    return Query(os.path.abspath(path), text, rewritten, ast, nets)
+    except OSError as error:
+        raise CLIError(f"cannot read the query file {path!r}: {error}") from error
+    query = _parse(_normalized_header(text, path), path)
+    _check_scopes(query, path)
+    _check_types({t.dtype for t in query.tensors})
+    return query
 
 
-# ---------------------------------------------------------------------------
-# Canonical query text handed to n2v's own (regex-based) lowering
-# ---------------------------------------------------------------------------
+def _normalized_header(text: str, path: str) -> str:
+    """The text with `(vnnlib-version <2.0>)` as its header. The parser reads 2.1 the same way, with a warning.
 
-_BRACKET_RE = re.compile(r"\s*\[\s*([0-9,\s]*?)\s*\]")
-
-
-def _squeeze_brackets(text: str, glue: bool) -> str:
-    """``X [0, 1]`` -> ``X[0,1]`` (glue) or ``real [1, 2]`` -> ``real [1,2]``."""
-    return _BRACKET_RE.sub(
-        lambda m: ("[" if glue else " [") + re.sub(r"\s+", "", m.group(1)) + "]",
-        text)
-
-
-def canonical_text(query: Query) -> str:
-    """The query re-printed from the OFFICIAL parser's AST, in the layout
-    n2v's regex lowering (``n2v.utils.vnnlib2``) understands.
-
-    The official parser accepts free whitespace that the lowering does not
-    (``X[0, 1]``, ``X [0,1]``, ``real[1,2]``, comments between tokens, CRLF);
-    without this, such valid queries fail inside the verifier.  The official
-    printer keeps every literal's lexeme verbatim, so nothing is rounded."""
-    lines = ["(vnnlib-version <2.0>)"]
-    lines += [_squeeze_brackets(str(n).strip(), glue=False)
-              for n in query.ast.networks]
-    lines += [_squeeze_brackets(str(a).strip(), glue=True)
-              for a in query.ast.assertions]
-    return "\n".join(lines) + "\n"
+    The grammar of standard 2.0 writes the version without brackets, which 2.1 corrects. Both forms are read for 2.0.
+    """
+    header = _HEADER.match(text)
+    if header is None or bool(header[1]) != bool(header[3]):
+        raise CLIError(f"{path}: the query does not start with (vnnlib-version <2.1>) or (vnnlib-version <2.0>)")
+    version = header[2]
+    if version not in VERSIONS:
+        raise CLIError(f"{path}: VNN-LIB version {version} is not supported (supported: {' and '.join(VERSIONS)})")
+    if not header[1] and version != "2.0":
+        raise CLIError(f"{path}: the version stands in brackets: (vnnlib-version <{version}>)")
+    # The line breaks stay, so that the line numbers of the parser's messages are those of the file.
+    return "(vnnlib-version <2.0>)" + "\n" * header[0].count("\n") + text[header.end():]
 
 
-# ---------------------------------------------------------------------------
-# Section 5.3.2 (1): --network mappings
-# ---------------------------------------------------------------------------
+def _parse(text: str, path: str) -> Query:
+    """The query of a text, by the official parser.
 
-def resolve_networks(query: Query, mappings: Sequence[str]) -> Dict[str, str]:
-    """Validate ``--network NAME=PATH`` options; return name -> ONNX path for
-    EVERY declared network (``equal-to`` networks resolve to their target)."""
-    declared = {n.name: n for n in query.networks}
-    given: Dict[str, str] = {}
-    problems = []
-    for m in mappings:
-        name, sep, p = m.partition("=")
-        if not sep or not name or not p:
-            problems.append(f"malformed --network {m!r} (expected NAME=PATH)")
+    The parser refuses three things that the standard allows: an integer such as `1` as a `real` number, white space
+    after an opening parenthesis, and a query without asserts. A refused text is tried again with the first two
+    rewritten, then with an assert added, which is dropped from the result.
+    """
+    tolerated = _TOLERATED.sub(_rewrite, text)
+    closed = tolerated + "\n(assert (<= 0.0 0.0))"
+    first_error = None
+    for attempt in (text, tolerated, closed):
+        try:
+            tree = vnn.parse_query_string(attempt)
+        except (vnn.VNNLibException, ValueError) as error:    # ValueError: a word that is no UTF-8 or no number
+            first_error = first_error or error
             continue
-        if name in given:
-            problems.append(f"network {name!r} mapped more than once")
-            continue
-        if name not in declared:
-            problems.append(f"--network {name}=... does not name a network "
-                            f"declared in the query (declared: "
-                            f"{', '.join(declared)})")
-            continue
-        if declared[name].equal_to:
-            problems.append(f"network {name!r} is declared (equal-to "
-                            f"{declared[name].equal_to}) and must not be given "
-                            "its own --network mapping")
-            continue
-        given[name] = p
-    for n in query.networks:
-        if not n.equal_to and n.name not in given:
-            problems.append(f"no --network mapping for network {n.name!r}")
-    for name, p in given.items():
-        if not os.path.isfile(p):
-            problems.append(f"ONNX file for network {name!r} not found: {p}")
-    if problems:
-        raise CLIError("insufficient or unnecessary ONNX models for the "
-                       "query's network declarations (VNN-LIB 2.0 section "
-                       "5.3.2):\n  " + "\n  ".join(problems))
-
-    out = {k: os.path.abspath(v) for k, v in given.items()}
-    for n in query.networks:
-        target, seen = n, set()
-        while target.equal_to:
-            if target.name in seen:
-                raise CLIError(f"cyclic equal-to chain at network {n.name!r}")
-            seen.add(target.name)
-            target = declared[target.equal_to]
-        out[n.name] = out[target.name]
-    return out
+        assertions = [a.expr for a in tree.assertions]
+        if attempt is closed:
+            if len(assertions) != 1:
+                break
+            assertions = []
+        return Query([_network(n) for n in tree.networks], assertions)
+    # vnnlib 1.2 refuses a decimal that a declared float type cannot hold, with one message per number. The reason
+    # that helps is the type.
+    _check_types(set(_DECLARED_TYPE.findall(_COMMENT.sub("", text))))
+    message = str(first_error)
+    raise CLIError(f"{path}: the VNN-LIB parser refuses the query:\n{message[:2000]}")
 
 
-# ---------------------------------------------------------------------------
-# Section 5.3.2 (2): ONNX element types / shapes vs declarations
-# ---------------------------------------------------------------------------
-
-def _onnx_token(elem_type: int) -> str:
-    import onnx
-    name = onnx.TensorProto.DataType.Name(elem_type).lower()
-    return {"float": "float32", "double": "float64"}.get(name, name)
+def _rewrite(match) -> str:
+    if match["integer"]:
+        return match["integer"] + ".0"
+    if match["space"]:
+        return "(" + "\n" * match["space"].count("\n")
+    return match[0]
 
 
-def _onnx_dims(vi) -> Optional[List[Optional[int]]]:
-    tt = vi.type.tensor_type
-    if not tt.HasField("shape"):
-        return None                              # unknown rank: wildcard
-    return [d.dim_value if d.HasField("dim_value") and d.dim_value > 0
-            else None for d in tt.shape.dim]     # symbolic dim: wildcard
+def _network(tree) -> Network:
+    def tensors(declarations):
+        return [Tensor(d.name, _type_name(d.dtype), tuple(int(n) for n in d.shape)) for d in declarations]
+
+    isomorphic_to = tree.isomorphic_to if hasattr(tree, "isomorphic_to") else tree.isometric_to
+    relations = [(word, name) for word, name in (("equal-to", tree.equal_to), ("isomorphic-to", isomorphic_to)) if name]
+    if len(relations) > 1:
+        raise CLIError(f"network {tree.name!r} is declared both equal-to and isomorphic-to (section 3.1.3)")
+    return Network(tree.name, relations[0] if relations else None,
+                   tensors(tree.inputs), tensors(tree.hidden), tensors(tree.outputs))
 
 
-def check_onnx(net: NetInfo, onnx_path: str) -> None:
-    import onnx
-    try:
-        model = onnx.load(onnx_path, load_external_data=False)
-    except Exception as e:  # noqa: BLE001
-        raise CLIError(f"cannot load ONNX model {onnx_path!r} for network "
-                       f"{net.name!r}: {e}") from e
-    init = {i.name for i in model.graph.initializer}
-    graph = {"input": [v for v in model.graph.input if v.name not in init],
-             "output": list(model.graph.output)}
-    problems = []
-    for kind, decls in (("input", net.inputs), ("output", net.outputs)):
-        vis = graph[kind]
-        if any(d.onnx_name for d in decls):
-            by_name = {v.name: v for v in vis}
-            pairs = []
-            for d in decls:
-                key = d.onnx_name or d.name
-                if key not in by_name:
-                    problems.append(f"{kind} {d.name!r}: ONNX graph has no "
-                                    f"{kind} named {key!r}")
-                else:
-                    pairs.append((d, by_name[key]))
-        else:
-            if len(decls) != len(vis):
-                problems.append(f"query declares {len(decls)} {kind}(s) but "
-                                f"the ONNX graph has {len(vis)}")
-                continue
-            pairs = list(zip(decls, vis))
-        for d, vi in pairs:
-            et = _onnx_token(vi.type.tensor_type.elem_type)
-            if d.dtype != "real" and et != d.dtype:
-                problems.append(f"{kind} {d.name!r} declared {d.dtype} but "
-                                f"ONNX {kind} {vi.name!r} has element type {et}")
-            dims = _onnx_dims(vi)
-            if dims is None:
-                continue
-            if len(dims) != len(d.shape) or any(
-                    o is not None and o != q for o, q in zip(dims, d.shape)):
-                shown = ["?" if o is None else str(o) for o in dims]
-                problems.append(f"{kind} {d.name!r} declared shape "
-                                f"[{','.join(map(str, d.shape))}] but ONNX "
-                                f"{kind} {vi.name!r} has shape "
-                                f"[{','.join(shown)}]")
-    if problems:
-        raise CLIError(f"ONNX model {onnx_path} does not match the "
-                       f"declarations of network {net.name!r} (VNN-LIB 2.0 "
-                       "section 5.3.2):\n  " + "\n  ".join(problems))
+def _type_name(dtype) -> str:
+    """The parser's name of an element type (Real, F32) as the standard writes it for `real` and the floats."""
+    name = dtype.name
+    return {"F16": "float16", "F32": "float32", "F64": "float64"}.get(name, name.lower())
 
 
-# ---------------------------------------------------------------------------
-# Section 5.3.2 (3): soundness over the declared element types
-# ---------------------------------------------------------------------------
-
-def check_soundness(query: Query, assume_real: bool) -> List[Decl]:
-    """Error unless every declared type is `real` (or the user consented via
-    the non-standard --assume-real).  Returns the non-real declarations."""
-    nonreal = [d for d in query.decls if d.dtype != "real"]
-    if not nonreal:
-        return []
-    types = sorted({d.dtype for d in nonreal})
-    names = ", ".join(d.name for d in nonreal)
-    if not assume_real:
+def _check_types(types) -> None:
+    others = sorted(set(types) - {"real"})
+    if others:
         raise CLIError(
-            f"n2v cannot provide sound analysis over element type(s) "
-            f"{', '.join(types)} (variables: {names}). n2v's set arithmetic "
-            "is real-valued (float64) and does not model floating-point "
-            "rounding, so it only supports the `real` element type. Per "
-            "VNN-LIB 2.0 sections 4.1.6 and 5.3.2(3), consent to a real-valued "
-            "analysis by rewriting the declarations with the `real` type.")
-    bad = [t for t in types if t not in ASSUME_REAL_TYPES]
-    if bad:
-        raise CLIError(f"element type(s) {', '.join(bad)} are not supported "
-                       "by n2v, even with --assume-real")
-    return nonreal
+            f"the query declares the element type {', '.join(others)}, and n2v supports `real` only: its analysis is "
+            f"over the real numbers and does not model floating-point rounding. To ask for that analysis, declare "
+            f"the variables of the query as `real` (VNN-LIB 2.1, sections 3.5 and 6.3.2)")
+
+
+def _check_scopes(query: Query, path: str) -> None:
+    """What the parser leaves unchecked: names that are declared twice, and negative indices."""
+    names = [n.name for n in query.networks] + [t.name for t in query.tensors]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise CLIError(f"{path}: the name {', '.join(twice)} is declared more than once")
+    for node in _nodes(query.assertions):
+        if isinstance(node, vnn.Var) and any(i < 0 for i in node.indices):
+            raise CLIError(f"{path}: {node.name} has a negative index")
+
+
+def _nodes(formulas):
+    """Every node of the given trees."""
+    stack = list(formulas)
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, (vnn.And, vnn.Or, vnn.Plus, vnn.Multiply)):
+            stack.extend(node.args)
+        elif isinstance(node, vnn.Minus):
+            stack.extend((node.head, *node.rest))
+        elif isinstance(node, vnn.Negate):
+            stack.append(node.expr)
+        elif not isinstance(node, vnn.Var) and hasattr(node, "lhs"):
+            stack.extend((node.lhs, node.rhs))
 
 
 # ---------------------------------------------------------------------------
-# Queries outside n2v's fragment (theories of standard chapter 4)
+# The networks of the query
 # ---------------------------------------------------------------------------
 
 def check_fragment(query: Query) -> None:
+    """Refuse a query that n2v has no method for (the theories of chapter 4)."""
     problems = []
-    hidden = [d.name for n in query.networks for d in n.hidden]
-    if hidden:
-        problems.append(f"hidden-node declarations ({', '.join(hidden)}) "
-                        "need theory H; n2v supports only NH")
     for n in query.networks:
+        if n.hidden:
+            problems.append(f"network {n.name!r} declares a hidden node (theory H)")
         if len(n.inputs) != 1 or len(n.outputs) != 1:
-            problems.append(f"network {n.name!r} declares {len(n.inputs)} "
-                            f"input(s) and {len(n.outputs)} output(s), which "
-                            "needs theory MIO; n2v supports only SIO")
+            problems.append(f"network {n.name!r} declares {len(n.inputs)} inputs and {len(n.outputs)} outputs, and "
+                            f"n2v takes one of each (theory MIO)")
     if len(query.networks) > 2:
-        problems.append(f"{len(query.networks)} networks (theory MNET with >2 "
-                        "networks); n2v supports at most two networks")
+        problems.append(f"the query is over {len(query.networks)} networks, and n2v takes at most two (theory MNET)")
     if problems:
-        raise CLIError("query is outside the fragment n2v supports:\n  "
+        raise CLIError("n2v does not support the query:\n  " + "\n  ".join(problems))
+
+
+def resolve_networks(query: Query, options: Sequence[str]) -> Dict[str, str]:
+    """The ONNX file of every declared network, from the `--network NAME=PATH` options. A network that is declared
+    equal-to another one has the file of that one and takes no option of its own (section 6.3)."""
+    declared = {n.name: n for n in query.networks}
+    copies = {n.name: n.relation[1] for n in query.networks if n.relation and n.relation[0] == "equal-to"}
+    files: Dict[str, str] = {}
+    problems = []
+    for option in options:
+        name, _, path = option.partition("=")
+        if not name or not path:
+            problems.append(f"--network {option!r} is not of the form NAME=PATH")
+        elif name in files:
+            problems.append(f"--network names {name!r} more than once")
+        elif name not in declared:
+            problems.append(f"--network names {name!r}, and the query declares {', '.join(declared)}")
+        elif name in copies:
+            problems.append(f"--network names {name!r}, which is declared equal-to {copies[name]!r}")
+        else:
+            files[name] = path
+            if not os.path.isfile(path):
+                problems.append(f"the ONNX file of network {name!r} is not found: {path}")
+    problems += [f"network {name!r} has no --network option" for name in declared
+                 if name not in files and name not in copies]
+    if problems:
+        raise CLIError("the ONNX files do not match the networks of the query (VNN-LIB 2.1, section 6.3.2):\n  "
                        + "\n  ".join(problems))
+    return {name: files[copies.get(name, name)] for name in declared}
 
 
 # ---------------------------------------------------------------------------
-# Exact evaluation of the query on a full assignment
+# The text for n2v's reader
 # ---------------------------------------------------------------------------
 
-def _arith(e, env) -> Fraction:
-    import vnnlib as V
-    if isinstance(e, V.Var):
-        return Fraction(float(env[e.name][tuple(e.indices)]))
-    if isinstance(e, V.Negate):
-        return -_arith(e.expr, env)
-    if isinstance(e, V.Plus):
-        return sum((_arith(a, env) for a in e.args), Fraction(0))
-    if isinstance(e, V.Minus):
-        return _arith(e.head, env) - sum((_arith(a, env) for a in e.rest),
-                                         Fraction(0))
-    if isinstance(e, V.Multiply):
-        out = Fraction(1)
-        for a in e.args:
-            out *= _arith(a, env)
-        return out
-    lexeme = getattr(e, "lexeme", None)
-    if lexeme is not None:
-        return Fraction(lexeme)
-    return Fraction(e.value)
+def _term(node, number: Callable[[str], str]) -> str:
+    if isinstance(node, vnn.Var):
+        return node.name + (f"[{','.join(map(str, node.indices))}]" if len(node.indices) else "")
+    if isinstance(node, vnn.Negate):
+        return f"(- {_term(node.expr, number)})"
+    if isinstance(node, vnn.Minus):
+        return f"(- {' '.join(_term(a, number) for a in (node.head, *node.rest))})"
+    if isinstance(node, (vnn.Plus, vnn.Multiply)):
+        word = "+" if isinstance(node, vnn.Plus) else "*"
+        return f"({word} {' '.join(_term(a, number) for a in node.args)})"
+    return number(node.lexeme)
 
 
-def _boolean(e, env) -> bool:
-    import vnnlib as V
-    if isinstance(e, V.And):
-        return all(_boolean(a, env) for a in e.args)
-    if isinstance(e, V.Or):
-        return any(_boolean(a, env) for a in e.args)
-    lhs, rhs = _arith(e.lhs, env), _arith(e.rhs, env)
-    for cls, ok in ((V.LessEqual, lhs <= rhs), (V.LessThan, lhs < rhs),
-                    (V.GreaterEqual, lhs >= rhs), (V.GreaterThan, lhs > rhs),
-                    (V.NotEqual, lhs != rhs), (V.Equal, lhs == rhs)):
-        if isinstance(e, cls):
-            return ok
-    raise CLIError(f"cannot evaluate query node {type(e).__name__}")
+def _comparison(node) -> str:
+    return next(word for kind, word in _COMPARISONS if isinstance(node, kind))
 
 
-def satisfies(query: Query, env: Dict[str, np.ndarray]) -> bool:
-    """True iff every assertion holds on ``env`` (name -> array of the
-    declared shape), evaluated exactly over the rationals."""
-    return all(_boolean(a.expr, env) for a in query.ast.assertions)
+def _formula(node, number: Callable[[str], str]) -> str:
+    if isinstance(node, (vnn.And, vnn.Or)):
+        word = "and" if isinstance(node, vnn.And) else "or"
+        return f"({word} {' '.join(_formula(a, number) for a in node.args)})"
+    word, left, right = _comparison(node), _term(node.lhs, number), _term(node.rhs, number)
+    if word == "!=":              # the reader has no linear form for it
+        return f"(or (< {left} {right}) (> {left} {right}))"
+    return f"({word} {left} {right})"
 
 
-# ---------------------------------------------------------------------------
-# Assignment output (standard section 5.3.1)
-# ---------------------------------------------------------------------------
+def engine_text(query: Query, number: Callable[[str], str] = str) -> str:
+    """The query in the layout of n2v's reader, with every number as `number` prints it.
 
-def format_value(v, dtype: str) -> str:
-    """Round-trippable text for one element of the declared type."""
-    if dtype in ("real", "float64"):
-        return repr(float(v))
-    if dtype == "float32":
-        return str(np.float32(v))      # shortest repr that round-trips
-    if dtype == "float16":
-        return str(np.float16(v))
-    return str(int(v))
-
-
-def format_assignment(query: Query, env: Dict[str, np.ndarray]) -> List[str]:
-    lines = []
-    for d in query.decls:
-        lines.append(d.header)
-        arr = np.asarray(env[d.name]).reshape(-1)       # row-major
-        lines.extend(format_value(v, d.dtype) for v in arr)
-    return lines
-
-
-def serialise_assignment(query: Query, env: Dict[str, np.ndarray],
-                         folder: str) -> List[str]:
-    from onnx import numpy_helper
-    os.makedirs(folder, exist_ok=True)
-    written = []
-    for d in query.decls:
-        arr = np.asarray(env[d.name], dtype=NUMPY_DTYPES[d.dtype]).reshape(d.shape)
-        tensor = numpy_helper.from_array(arr, name=d.name)
-        out = os.path.join(folder, f"{d.name}.pb")
-        with open(out, "wb") as f:
-            f.write(tensor.SerializeToString())
-        written.append(out)
-    return written
-
-
-# ---------------------------------------------------------------------------
-# Trusting an `unsat`: the model must stay inside the claimed fragment
-# ---------------------------------------------------------------------------
-
-def _all_nodes(graph):
-    import onnx
-    for n in graph.node:
-        yield n
-        for a in n.attribute:
-            if a.type == onnx.AttributeProto.GRAPH:
-                yield from _all_nodes(a.g)
-            elif a.type == onnx.AttributeProto.GRAPHS:
-                for g in a.graphs:
-                    yield from _all_nodes(g)
-
-
-def unverified_features(query: Query, net_paths: Dict[str, str]) -> List[str]:
-    """Features of the query/models outside what has been checked for n2v.
-
-    Used only to print warnings on stderr; the verdict is never changed.
-    The operator check compares against the verified list in the capability
-    table (``supports --onnx-operators``).  Several unlisted operators (Sign,
-    Softmax on images, MaxPool/Pad/AveragePool with padding, Cast to int,
-    ReduceMax/Min/L2/...) were found to be propagated unsoundly in some forms.
-    Separately, n2v flattens multi-channel spatial (ImageStar) outputs in HWC
-    order while VNN-LIB indexes them CHW.
+    The reader needs an assert that names an output. Where the query has none, one that always holds is added.
     """
-    import onnx
-    from n2v.cli.capabilities import CAPABILITIES
+    lines = ["(vnnlib-version <2.0>)"]
+    for n in query.networks:
+        relation = f" ({' '.join(n.relation)})" if n.relation else ""
+        tensors = [f"(declare-{kind} {t.name} real [{','.join(map(str, t.shape))}])"
+                   for kind, group in (("input", n.inputs), ("output", n.outputs)) for t in group]
+        lines.append(f"(declare-network {n.name}{relation} {' '.join(tensors)})")
+    lines += [f"(assert {_formula(a, number)})" for a in query.assertions]
+    outputs = {t.name for n in query.networks for t in n.outputs}
+    if not any(isinstance(node, vnn.Var) and node.name in outputs for node in _nodes(query.assertions)):
+        first = query.networks[0].outputs[0]
+        entry = first.name + (f"[{','.join('0' for _ in first.shape)}]" if first.shape else "")
+        lines.append(f"(assert (<= {entry} {entry}))")
+    return "\n".join(lines) + "\n"
 
-    supported = {line.split()[0] for line in CAPABILITIES["onnx-operators"]}
-    reasons = []
-    for path in dict.fromkeys(net_paths.values()):
-        try:
-            model = onnx.load(path, load_external_data=False)
-        except Exception as e:  # noqa: BLE001
-            reasons.append(f"cannot inspect {path}: {e}")
-            continue
-        bad = sorted({(n.domain or "ai.onnx") + "::" + n.op_type
-                      if n.domain not in ("", "ai.onnx") else n.op_type
-                      for n in _all_nodes(model.graph)
-                      if n.domain not in ("", "ai.onnx") or n.op_type not in supported})
-        if bad:
-            reasons.append(f"{os.path.basename(path)} uses operator(s) not on the "
-                           f"verified list (`supports --onnx-operators`): {', '.join(bad)}")
-    for d in (d for n in query.networks for d in n.outputs):
-        if len(d.shape) >= 3 and sum(1 for s in d.shape[1:] if s > 1) >= 2:
-            reasons.append(f"output {d.name} has multi-channel spatial shape "
-                           f"[{','.join(map(str, d.shape))}]; n2v's ordering of "
-                           "image-shaped outputs has not been verified against "
-                           "VNN-LIB's row-major indexing")
-    return reasons
+
+def exact_number(lexeme: str) -> str:
+    """A decimal as a term of numbers that float64 holds exactly: `0.1` as `(/ 1 10)`.
+
+    The reader stores a decimal beside a name as the nearest float64, which can cut off the point that satisfies a
+    query: with X0 = 0.401 and X1 = 0.413 it finds no X0 - X1 <= -0.012. It rounds the result of arithmetic outward,
+    so a proof over this text covers every real number that the query accepts.
+    """
+    value = Fraction(lexeme)
+    try:
+        if Fraction(float(value)) == value:
+            return lexeme
+    except OverflowError:
+        raise CLIError(f"the number {lexeme[:40]}... is too large") from None
+    power = -len(lexeme.partition(".")[2])
+    digits = int(abs(value) / Fraction(10) ** power)
+    parts = []
+    while digits:
+        digits, part = divmod(digits, 10 ** 15)
+        if part:
+            parts.append(_times_power_of_ten(part, power))
+        power += 15
+    term = parts[0] if len(parts) == 1 else f"(+ {' '.join(parts)})"
+    return f"(- {term})" if value < 0 else term
+
+
+def _times_power_of_ten(digits: int, power: int) -> str:
+    if power == 0:
+        return str(digits)
+    # 10^22 is the largest power of ten that float64 holds.
+    whole, rest = divmod(abs(power), 22)
+    factors = [str(10 ** 22)] * whole + ([str(10 ** rest)] if rest else [])
+    return f"({'/' if power < 0 else '*'} {digits} {' '.join(factors)})"
 
 
 # ---------------------------------------------------------------------------
-# Float64 forward pass (witness replay under `real` semantics)
+# Assignments
 # ---------------------------------------------------------------------------
 
-def _double_model(model):
-    """Copy of ``model`` with every float32 tensor/type promoted to float64,
-    so onnxruntime evaluates the graph in double precision (weights read as
-    the exact reals their float32 values denote)."""
-    import onnx
-    from onnx import TensorProto, numpy_helper
-
-    m = onnx.ModelProto()
-    m.CopyFrom(model)
-    F, D = TensorProto.FLOAT, TensorProto.DOUBLE
-
-    def tensor(t):
-        if t.data_type == F:
-            t.CopyFrom(numpy_helper.from_array(
-                numpy_helper.to_array(t).astype(np.float64), t.name))
-
-    def graph(g):
-        for t in g.initializer:
-            tensor(t)
-        for vi in list(g.input) + list(g.output) + list(g.value_info):
-            if vi.type.tensor_type.elem_type == F:
-                vi.type.tensor_type.elem_type = D
-        for n in g.node:
-            for a in list(n.attribute):
-                if a.type == onnx.AttributeProto.TENSOR:
-                    tensor(a.t)
-                elif a.type == onnx.AttributeProto.GRAPH:
-                    graph(a.g)
-                elif a.type == onnx.AttributeProto.GRAPHS:
-                    for sg in a.graphs:
-                        graph(sg)
-                if n.op_type == "Cast" and a.name == "to" and a.i == F:
-                    a.i = D
-                if n.op_type == "Constant" and a.name in ("value_float", "value_floats"):
-                    vals = np.asarray(a.f if a.name == "value_float" else list(a.floats),
-                                      dtype=np.float64)
-                    n.attribute.remove(a)
-                    n.attribute.append(onnx.helper.make_attribute(
-                        "value", numpy_helper.from_array(vals)))
-    graph(m.graph)
-    return m
+# The values of every variable in row-major order, as the decimals that are printed.
+Assignment = Dict[str, List[str]]
 
 
-def forward64(onnx_path: str, in_name: str, out_name: str, x: np.ndarray,
-              y_ref: Optional[np.ndarray] = None) -> np.ndarray:
-    """Evaluate the ONNX model at ``x`` in float64.
+def decimals(values: np.ndarray) -> List[str]:
+    """Numbers as the shortest decimals that give back the same float64, without an exponent, which VNN-LIB does not
+    have. A zero has no sign."""
+    return [np.format_float_positional(v + 0.0, trim="0") for v in np.asarray(values, dtype=np.float64).reshape(-1)]
 
-    First choice: onnxruntime on a float64-promoted copy of the RAW graph.
-    Fallback (operators with float-only ORT kernels, e.g. Conv): n2v's own
-    ONNX->torch conversion run in float64, accepted only if it agrees with the
-    float32 onnxruntime replay ``y_ref`` (guards against converter bugs)."""
-    import onnx
-    import onnxruntime as ort
 
-    x = np.asarray(x, dtype=np.float64)
-    try:
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = 1
-        so.log_severity_level = 3
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-        m = _double_model(onnx.load(onnx_path))
-        sess = ort.InferenceSession(m.SerializeToString(), so,
-                                    providers=["CPUExecutionProvider"])
-        return np.asarray(sess.run([out_name], {in_name: x})[0], dtype=np.float64)
-    except Exception as e:  # noqa: BLE001
-        ort_err = e
-    try:
-        import torch
-        from n2v.utils.model_loader import load_onnx
-        net = load_onnx(onnx_path).double().eval()
-        with torch.no_grad():
-            y = net(torch.from_numpy(x)).numpy().astype(np.float64)
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"no float64 forward pass available (onnxruntime: "
-                           f"{ort_err}; torch: {e})") from e
-    if y_ref is not None:
-        y = y.reshape(np.asarray(y_ref).shape)
-        if not np.allclose(y, y_ref, rtol=1e-3, atol=1e-4):
-            raise RuntimeError("float64 torch replay disagrees with the float32 "
-                               "onnxruntime replay of the raw model")
-    return y
+def input_decimals(query: Query, values: np.ndarray) -> List[str]:
+    """The decimals of an input. A value that is the float64 of a number of the query is that number as the query
+    writes it, so that an input fixed at a long decimal satisfies the query that fixes it."""
+    lexemes = {node.lexeme for node in _nodes(query.assertions) if hasattr(node, "lexeme")}
+    # The other sign as well, for a query that writes (- 0.1). A number that the query writes itself goes first.
+    opposites = {lexeme[1:] if lexeme.startswith("-") else "-" + lexeme for lexeme in lexemes}
+    written = {float(lexeme): lexeme for lexeme in (*opposites, *lexemes)}
+    values = np.asarray(values, dtype=np.float64).reshape(-1)
+    return [written.get(float(v), text) for v, text in zip(values, decimals(values))]
+
+
+def satisfies(query: Query, assignment: Assignment) -> bool:
+    """Whether every assert holds for the assignment, in exact arithmetic on its decimals."""
+    shapes = {t.name: t.shape for t in query.tensors}
+
+    def term(node) -> Fraction:
+        if isinstance(node, vnn.Var):
+            place = np.ravel_multi_index(tuple(node.indices), shapes[node.name]) if len(node.indices) else 0
+            return Fraction(assignment[node.name][place])
+        if isinstance(node, vnn.Negate):
+            return -term(node.expr)
+        if isinstance(node, vnn.Minus):
+            return term(node.head) - sum(term(a) for a in node.rest)
+        if isinstance(node, vnn.Plus):
+            return sum((term(a) for a in node.args), Fraction(0))
+        if isinstance(node, vnn.Multiply):
+            product = Fraction(1)
+            for a in node.args:
+                product *= term(a)
+            return product
+        return Fraction(node.lexeme)
+
+    def holds(node) -> bool:
+        if isinstance(node, vnn.And):
+            return all(holds(a) for a in node.args)
+        if isinstance(node, vnn.Or):
+            return any(holds(a) for a in node.args)
+        left, right = term(node.lhs), term(node.rhs)
+        return {"<=": left <= right, "<": left < right, ">=": left >= right, ">": left > right,
+                "==": left == right, "!=": left != right}[_comparison(node)]
+
+    return all(holds(a) for a in query.assertions)
+
+
+def assignment_lines(query: Query, assignment: Assignment) -> List[str]:
+    """The assignment as the lines of section 6.3.1: a header per variable, then one value per line."""
+    return [line for t in query.tensors for line in (t.header, *assignment[t.name])]
+
+
+def check_folder(folder: str) -> None:
+    """Refuse a folder that `write_assignment` could not write, before the verification rather than after it."""
+    place = os.path.abspath(folder)
+    while not os.path.lexists(place):
+        place = os.path.dirname(place)
+    if not os.path.isdir(place) or not os.access(place, os.W_OK | os.X_OK):
+        raise CLIError(f"--serialise-assignments {folder}: {place} is not a folder that can be written")
+
+
+def write_assignment(query: Query, assignment: Assignment, folder: str) -> None:
+    """Write every variable as `<folder>/<name>.pb`, a TensorProto. ONNX has no real type, so a `real` variable is
+    written as float64."""
+    from onnx import numpy_helper
+
+    os.makedirs(folder, exist_ok=True)
+    for t in query.tensors:
+        values = np.array([float(v) for v in assignment[t.name]], dtype=np.float64).reshape(t.shape)
+        with open(os.path.join(folder, f"{t.name}.pb"), "wb") as f:
+            f.write(numpy_helper.from_array(values, t.name).SerializeToString())

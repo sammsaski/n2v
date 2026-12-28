@@ -56,7 +56,9 @@ These operators load, check_support lists them as layers without a rule, and a r
 | Version | Statements |
 |---|---|
 | 1.0 | `declare-const` of each input `X_i` and each output `Y_j` as `Real`, and `assert`. |
-| 2.0 | `vnnlib-version`, `declare-network` with `declare-input` and `declare-output` (name, number type, shape) and `equal-to` or `isomorphic-to`, and `assert`. An entry is named by its index, as `X[0]`. |
+| 2.0, 2.1 | `vnnlib-version`, `declare-network` with `declare-input` and `declare-output` (name, number type, shape) and `equal-to` or `isomorphic-to`, and `assert`. An entry is named by its index, as `X[0]`. |
+
+The [`n2v` command](../how-to/verification/verify-from-the-command-line.md) reads versions 2.0 and 2.1 with the official parser of the standard and is stricter: it takes the element type `real` only.
 
 A file is read as version 2.0 when it holds a `vnnlib-version` or a `declare-network` statement. A statement that its version does not have is refused.
 

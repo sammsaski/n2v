@@ -1,4 +1,4 @@
-"""``python -m n2v``: the VNN-LIB 2.0 standard solver executable (see n2v.cli)."""
+"""``python -m n2v``: the same as the ``n2v`` command (see n2v.cli)."""
 
 import sys
 

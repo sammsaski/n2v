@@ -40,7 +40,7 @@ python examples/quickstart.py
 
 ## Dependencies
 
-Step 2 installs the packages of this table. `import n2v` loads all of them.
+Step 2 installs the packages of this table. `import n2v` loads all of them except vnnlib.
 
 | Package | Version | Used for |
 |---|---|---|
@@ -53,6 +53,7 @@ Step 2 installs the packages of this table. `import n2v` loads all of them.
 | onnx | 1.21.0 | reading ONNX files |
 | onnxruntime | 1.26.0 | comparing a loaded ONNX file with the PyTorch modules it was converted to |
 | onnxsim | any | simplifying an ONNX file before it is converted |
+| vnnlib | 1.0.2 or later, before 2 | reading the query of the [`n2v` command](../how-to/verification/verify-from-the-command-line.md) |
 | [onnx2torch](https://github.com/sammsaski/onnx2torch) | from `third_party/onnx2torch` | converting ONNX files to PyTorch modules |
 | torchvision | as onnx2torch requires | a dependency of onnx2torch |
 
