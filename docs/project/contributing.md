@@ -74,6 +74,7 @@ The tests are under `tests/`, grouped by what they check, with `contracts/` (the
 
 ```bash
 pytest                                               # the default tier
+pytest -n auto                                       # the same on every core
 pytest tests/soundness/test_soundness_relu_cells.py  # one file
 pytest -k "relu and exact"                           # the tests whose name matches
 pytest -m slow                                       # the slow tier

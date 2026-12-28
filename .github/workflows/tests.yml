@@ -12,7 +12,63 @@ on:
     - cron: "17 3 * * *"
 
 jobs:
+  # The default tier (pytest.ini deselects slow, gpu and corpus) in three parts
+  # at the same time, each on all cores of its runner. The part "rest" is
+  # everything outside the first two, so a new test folder needs no change here.
+  part:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unit
+            select: tests/unit
+          - name: soundness
+            select: tests/soundness
+          - name: rest
+            select: tests --ignore=tests/unit --ignore=tests/soundness
+    name: part (${{ matrix.name }})
+    env:
+      # One thread per worker: the workers already use every core.
+      OMP_NUM_THREADS: 1
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install torch==2.8.0+cpu torchvision==0.23.0+cpu --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev,gnn]"
+          pip install -e third_party/onnx2torch
+
+      - name: Run the tests of this part
+        run: pytest ${{ matrix.select }} -n auto --dist worksteal
+
+      # The tests of the FairN2V example sit beside it, outside the test
+      # suite, so the runs of the suite do not collect them.
+      - name: Run the tests of the FairN2V example
+        if: matrix.name == 'rest'
+        run: pytest examples/FairN2V/tests
+
+  # One check with a fixed name that passes only when every part passed.
   test:
+    if: always() && github.event_name != 'schedule'
+    needs: part
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.part.result }}" = success
+
+  slow:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -31,23 +87,8 @@ jobs:
           pip install -e ".[dev,gnn]"
           pip install -e third_party/onnx2torch
 
-      # The default tier: pytest.ini deselects slow, gpu and corpus. One run,
-      # so test order (and the config/RNG isolation fixtures) is exercised the
-      # same way everywhere.
-      - name: Run the default test tier
-        if: github.event_name != 'schedule'
-        run: pytest
-
-      # The tests of the FairN2V example sit beside it, outside the test
-      # suite, so the runs of the suite do not collect them.
-      - name: Run the tests of the FairN2V example
-        if: github.event_name != 'schedule'
-        run: pytest examples/FairN2V/tests
-
       - name: Run the slow tier
-        if: github.event_name == 'schedule'
         run: pytest -m slow
 
       - name: Run the slow tests of the FairN2V example
-        if: github.event_name == 'schedule'
         run: pytest examples/FairN2V/tests -m slow

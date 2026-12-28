@@ -25,6 +25,7 @@ The default run takes about 35 minutes on one process with four threads:
 
 ```bash
 pytest                 # the default tier: everything not marked slow, gpu or corpus
+pytest -n auto         # the same on every core
 pytest -m slow         # long flow training, large Monte Carlo sweeps, the 300-sample softmax cell
 pytest -m gpu          # tests that need a CUDA device
 pytest -m corpus       # tests that need external data: the VNN-COMP corpus, reference checkouts
