@@ -87,6 +87,7 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | `conformal` | Coverage with confidence | Calibrated conformal reach via `conformal_reach` / `ConformalReachConfig` |
 | `clopper_pearson` | Coverage with confidence | Exact binomial bound via `clopper_pearson_reach`; `clopper_pearson_verify` certifies a property directly |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
+| `n2v.nncs.NNCS` | Sound; exact at the samples for linear plants and piecewise linear networks with `exact` | Closed loops of a neural network and a plant, over a number of control steps and at every time between them |
 
 ### Falsification
 
