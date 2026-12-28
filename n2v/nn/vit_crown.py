@@ -176,12 +176,12 @@ def _require_attention_scale(graph, inits, depth, scale):
         raise NotImplementedError(f"{depth} softmax nodes with the scale {scale} expected, got {found}")
 
 
-def _require_same_outputs(model, onnx_path):
-    """Refuse a file that computes something else than the rebuilt `model`.
+def _require_same_outputs(model, shape, onnx_path):
+    """Refuse a file that computes something else than the rebuilt `model`, a function of inputs [B, *shape].
     Both run on a few fixed inputs. onnxruntime computes in the type of the
     file, and its rounding stays far below the slack for float32."""
     import torch
-    X = np.random.default_rng(0).standard_normal((4, 3 * 32 * 32)).astype(np.float32)
+    X = np.random.default_rng(0).standard_normal((4, int(np.prod(shape)))).astype(np.float32)
     X[0] = 0
     try:
         expected = make_onnx_forward(str(onnx_path))(X)
@@ -189,7 +189,7 @@ def _require_same_outputs(model, onnx_path):
         raise NotImplementedError("onnxruntime does not run the file, so the rebuilt network "
                                   "cannot be compared with it") from e
     with torch.no_grad():
-        got = model(torch.from_numpy(X.astype(np.float64)).reshape(-1, 3, 32, 32)).numpy()
+        got = model(torch.from_numpy(X.astype(np.float64)).reshape(-1, *shape)).numpy()
     slack = 1e-4 * (1.0 + np.max(np.abs(expected), axis=1, keepdims=True))
     if got.shape != expected.shape or not np.all(np.abs(got - expected) <= slack):
         raise NotImplementedError("the network rebuilt from the file has other outputs than the file")
@@ -255,7 +255,7 @@ def load_vit_onnx(onnx_path):
         model.get_submodule(part).eps = epsilon[f"{name}.weight"]
     _require_attention_scale(graph, inits, depth, model.blocks[0].attn.scale)
     model.eval()
-    _require_same_outputs(model, onnx_path)
+    _require_same_outputs(model, (3, 32, 32), onnx_path)
     return model
 
 
