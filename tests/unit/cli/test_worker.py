@@ -215,8 +215,12 @@ def test_a_method_that_fails_leaves_the_others(decide, make_query, relu_net, mon
     monkeypatch.setattr(_worker.n2v, "verify", broken_search)
     assert decide(make_query(BOX + "(assert (>= Y[0,1] 2.5))"), relu_net) == ["unsat"]
     assert "planted" in capfd.readouterr().err
+    # The exact method returns the counterexample that the search missed.
+    assert decide(make_query(BOX + "(assert (>= Y[0,1] 1.5))"), relu_net)[0] == "sat"
+    # Without an upper bound on every input only the search runs, and no other method can answer.
+    open_box = "(assert (>= X[0,0] 0.0))\n(assert (and (>= X[0,1] 0.0) (<= X[0,1] 1.0)))\n"
     with pytest.raises(RuntimeError, match="planted"):
-        decide(make_query(BOX + "(assert (>= Y[0,1] 1.5))"), relu_net)
+        decide(make_query(open_box + "(assert (>= Y[0,1] 1.5))"), relu_net)
 
 
 def test_a_set_that_does_not_fit_in_memory(monkeypatch):
