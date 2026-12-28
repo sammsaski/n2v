@@ -1,5 +1,6 @@
 """
-Pow(x, p): the power of a set by a constant whole exponent p.
+Pow(x, p): the power of a set by a constant whole exponent p, and Pow(c, x):
+a positive constant to the power of a set.
 
 The exponent is a constant of the graph node, not an attribute of a module.
 The graph walk hands it over as the second operand of the node,
@@ -12,6 +13,10 @@ which has a rule for stars only.
 All Pow nodes of the VNN-COMP corpus are of this form (p = 2 for ml4acopf,
 collins and smart_turn, p = 3 for nn4sys pensieve); the base is always a
 computed set, and there is no exponential form `c ** x`.
+
+The form `c ** x`, for one positive number c, is monotone in x. Each entry gets
+the range between its two ends, on a predicate variable or generator of its
+own: the ties to x are dropped. For boxes the rule is exact.
 
 The rules, per entry with range [l, u]:
 
@@ -53,9 +58,13 @@ rounded product, `4 gamma_3 |v| + (k + 1) 2**-1074`: the absolute part of a
 subnormal power is multiplied by k. Measured on this machine against exact
 rationals (k from 2 to 1100, 10,120 bases at both signs, normal and
 subnormal results): the power within 0.99 u relative and 0.5 times 2**-1074
-absolute. The exponent itself must be a float64 number, or the powers
-would be taken with a neighbor of it; an exponent above 2**53, where
-p - 1 is not a float64 number, gives no slope and no tangent row.
+absolute. The same bound is assumed of c ** x for a positive float64 number c
+and any float64 exponent. Measured against 50-digit decimals (233,120 pairs, c
+from 3e-4 to 3e3 and close to 1): within 1.01 u and 0.5 times 2**-1074.
+
+The exponent itself must be a float64 number, or the powers would be taken
+with a neighbor of it; an exponent above 2**53, where p - 1 is not a float64
+number, gives no slope and no tangent row.
 """
 
 import numpy as np
@@ -206,6 +215,61 @@ def _node_exponent(sets: List, node: NodeInputs):
     return sets, int(p)
 
 
+def _node_base(node: NodeInputs) -> Optional[float]:
+    """The constant c of a node `c ** x`, None for a node `x ** p`.
+
+    Raises:
+        NotImplementedError: The base is a computed set, of an integer type
+            (ONNX then truncates the result), or no single positive finite
+            number.
+    """
+    if node.position != 1:
+        return None
+    base = node.operands[0] if node.operands else None
+    if base is None or isinstance(base, list):
+        raise NotImplementedError("Pow with a computed base and a computed exponent is not supported")
+    base = np.asarray(base)
+    if base.dtype.kind != 'f' or base.size != 1 or not 0.0 < float(base.reshape(-1)[0]) < np.inf:
+        raise NotImplementedError(
+            "Pow with a computed exponent is supported for one positive finite floating number as the base only")
+    return float(base.reshape(-1)[0])
+
+
+def _range_of_exponential(base: float, l: np.ndarray, u: np.ndarray):
+    """The range of base ** x over each interval [l_i, u_i], moved outward by
+    the error bound of the power; the value 1 at an end of exactly 0 stays."""
+    x_lo, x_hi = (l, u) if base >= 1.0 else (u, l)
+    with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+        lo, hi = (np.array([np.float64(base) ** v for v in x], dtype=np.float64) for x in (x_lo, x_hi))
+    lo, hi = _widen_relative(lo, hi, x_lo, x_hi, 3)
+    return np.maximum(lo, 0.0), hi
+
+
+def _exponential_ends(base: float, l, u, what: str):
+    """`_range_of_exponential` for a set that cannot hold an infinite end."""
+    l, u = (np.asarray(e, dtype=np.float64).reshape(-1) for e in (l, u))
+    lo, hi = _range_of_exponential(base, l, u)
+    beyond = np.flatnonzero(~np.isfinite(hi))
+    if beyond.size:
+        i = int(beyond[0])
+        raise ValueError(f"Pow of a {what}: {base!r} ** x on entry {i}, whose range is [{l[i]!r}, {u[i]!r}], "
+                         f"is beyond float64")
+    return lo, hi
+
+
+def _exponential_star(star: Star, base: float, lp_solver: Optional[str]) -> Star:
+    """The box of base ** x over the entries of a star, on new variables."""
+    if star.dim == 0:
+        return star
+    l, u = _entry_ranges(star, lp_solver)
+    # The LP ranges are padded; the interval estimate can be the tighter one.
+    low, high = star._stored_estimate()
+    l, u = np.maximum(l, np.ravel(low)), np.minimum(u, np.ravel(high))
+    radius = np.asarray(star.rounding_radius, dtype=np.float64).reshape(-1)
+    lo, hi = _exponential_ends(base, _add_dir(l, -radius, -1.0), _add_dir(u, radius, 1.0), 'star')
+    return Star.fresh_from_bounds(lo, hi)
+
+
 def _refuse_zero(p: int) -> None:
     """x ** 0 has a rule for stars only."""
     if p == 0:
@@ -242,9 +306,12 @@ def pow_star_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) ->
 
     Raises:
         UnsupportedError: An exponent of 2 or more, whose rule is an
-            over-approximation.
-        NotImplementedError: As _node_exponent.
+            over-approximation, or a set as the exponent.
+        NotImplementedError: As _node_exponent and _node_base.
     """
+    if _node_base(node) is not None:
+        raise UnsupportedError("The exact method has no rule for a power whose exponent is a star. "
+                               "Pass layer_methods={'Pow': 'approx'}")
     sets, p = _node_exponent(sets, node)
     if p == 1:
         return list(sets)
@@ -259,6 +326,9 @@ def pow_zono_exact(layer, sets: List, node: NodeInputs, options: RuleOptions) ->
     """x ** 1 on zonotopes and image zonotopes: the zonotope itself. The
     exponent 0 is refused with NotImplementedError and every other exponent
     with UnsupportedError. Arguments as in pow_star_exact."""
+    if _node_base(node) is not None:
+        raise UnsupportedError("The exact method has no rule for a power whose exponent is a zonotope. "
+                               "Pass layer_methods={'Pow': 'approx'}")
     sets, p = _node_exponent(sets, node)
     if p == 1:
         return list(sets)
@@ -313,16 +383,21 @@ def pow_star_approx(layer, sets: List, node: NodeInputs,
             nothing: where an LP finds no optimum, the range is the interval
             estimate over the predicate box, and the rows of the star stay in
             front.
+
+    A node `c ** x` gives the box of its ranges on new predicate variables.
     """
-    sets, p = _node_exponent(sets, node)
-    if p == 1:
-        return list(sets)
-    if p == 0:
-        return _constant_one(sets)
+    base = _node_base(node)
+    if base is None:
+        sets, p = _node_exponent(sets, node)
+        if p == 1:
+            return list(sets)
+        if p == 0:
+            return _constant_one(sets)
     out = []
     for s in sets:
         star = s.to_star() if isinstance(s, ImageStar) else s
-        res = _pow_single_star(star, p, options.lp_solver)
+        res = (_pow_single_star(star, p, options.lp_solver) if base is None
+               else _exponential_star(star, base, options.lp_solver))
         if isinstance(s, ImageStar):
             res = ImageStar._from_star(res, s.height, s.width, s.num_channels)
         out.append(res)
@@ -583,17 +658,24 @@ def pow_zono_approx(layer, sets: List, node: NodeInputs,
             that float64 does not hold (an odd one above 2**53, for example).
         ValueError: The range of x ** p on an entry is beyond float64, which
             a zonotope cannot hold.
+
+    A node `c ** x` gives the box of its ranges in the same way.
     """
-    sets, p = _node_exponent(sets, node)
-    if p == 1:
-        return list(sets)
-    _refuse_zero(p)
+    base = _node_base(node)
+    if base is None:
+        sets, p = _node_exponent(sets, node)
+        if p == 1:
+            return list(sets)
+        _refuse_zero(p)
     out = []
     for z in sets:
         lb, ub = z.bounds()
         lb = np.asarray(lb, dtype=np.float64).reshape(-1)
         ub = np.asarray(ub, dtype=np.float64).reshape(-1)
-        zlo, zhi = _range_of_power(lb, ub, p, _powers(lb, p), _powers(ub, p))
+        if base is None:
+            zlo, zhi = _range_of_power(lb, ub, p, _powers(lb, p), _powers(ub, p))
+        else:
+            zlo, zhi = _exponential_ends(base, lb, ub, 'zonotope')
         beyond = np.flatnonzero(~(np.isfinite(zlo) & np.isfinite(zhi)))
         if beyond.size:
             i = int(beyond[0])
@@ -636,14 +718,19 @@ def pow_box_exact(layer, sets: List, node: NodeInputs,
             UnsupportedError (a NotImplementedError) where it is an integer
             that float64 does not hold (an odd one above 2**53, for example).
     """
-    sets, p = _node_exponent(sets, node)
-    if p == 1:
-        return list(sets)
-    _refuse_zero(p)
+    base = _node_base(node)
+    if base is None:
+        sets, p = _node_exponent(sets, node)
+        if p == 1:
+            return list(sets)
+        _refuse_zero(p)
     out = []
     for b in sets:
         lo = np.asarray(b.lb, dtype=np.float64).flatten()
         hi = np.asarray(b.ub, dtype=np.float64).flatten()
-        zlo, zhi = _range_of_power(lo, hi, p, _powers(lo, p), _powers(hi, p))
+        if base is None:
+            zlo, zhi = _range_of_power(lo, hi, p, _powers(lo, p), _powers(hi, p))
+        else:
+            zlo, zhi = _range_of_exponential(base, lo, hi)
         out.append(Box._trusted(zlo.reshape(-1, 1), zhi.reshape(-1, 1)))
     return out

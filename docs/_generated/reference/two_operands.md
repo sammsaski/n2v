@@ -4,7 +4,7 @@
 | Add | two branches | approx | approx | approx | – | – |
 | Sub | one branch | exact, approx | approx | approx | – | – |
 | Sub | two branches | approx | approx | approx | – | – |
-| Mul | one branch | approx | approx | approx | – | – |
+| Mul | one branch | approx | approx | exact | – | – |
 | Mul | two branches | approx | approx | approx | – | – |
 | Div | one branch | approx | – | approx | – | – |
 | Div | two branches | approx | – | approx | – | – |

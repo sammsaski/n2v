@@ -66,8 +66,7 @@ def maxpool2d_star_exact(
         UnsupportedError: a set is not an ImageStar.
         ModelError: torch cannot apply the pool to the image (a padding of
             more than half the kernel, or no window that fits).
-        NotImplementedError: the pool has a dilation other than 1, or a
-            ceil mode that adds windows.
+        UnsupportedError: a window lies in the padding alone.
         ValueError: options.lp_solver names no solver.
 
     Soundness in floating point: windows are decided on bounds that hold
@@ -127,8 +126,7 @@ def maxpool2d_star_approx(
         UnsupportedError: a set is not an ImageStar.
         ModelError: torch cannot apply the pool to the image (a padding of
             more than half the kernel, or no window that fits).
-        NotImplementedError: the pool has a dilation other than 1, or a
-            ceil mode that adds windows.
+        UnsupportedError: a window lies in the padding alone.
         ValueError: a window that needs a new variable has no finite bounds
             (give the star a finite predicate box first,
             with_finite_predicate_box), or options.lp_solver names no
@@ -165,15 +163,15 @@ def _count_windows(out: List[ImageStar]) -> None:
 def _star_exact(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> List[ImageStar]:
     """The exact rule on one ImageStar: its pieces, one per choice of the
     largest entry in each contested window."""
-    pad_star, valid = _apply_padding_4d(layer, input_star)
-    V = pad_star.V
+    V = input_star.V
     c_in, n_cols = V.shape[2], V.shape[3]
-    h_out, w_out = _output_size(layer, pad_star)
+    windows = _windows(layer, *V.shape[:2])
+    h_out, w_out = len(windows), len(windows[0])
     V_out = np.zeros((h_out, w_out, c_in, n_cols))
-    radius = pad_star.rounding_radius
+    radius = input_star.rounding_radius
     radius_out = np.zeros((h_out, w_out, c_in))
-    lb_4d, ub_4d = _window_bounds_4d(pad_star, valid)
-    candidates = _window_candidates(layer, lb_4d, ub_4d, valid, h_out, w_out)
+    lb, ub = _entry_bounds(input_star)
+    candidates = _window_candidates(windows, lb, ub)
     candidates = {pos: _distinct_candidates(V, radius, pos[2], cands)
                   for pos, cands in candidates.items()}
 
@@ -194,17 +192,17 @@ def _star_exact(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> Li
 
     # Until a split, the predicate system is the input's.
     output_stars = [ImageStar._trusted(
-        V_out, pad_star.C, pad_star.d, pad_star.predicate_lb, pad_star.predicate_ub,
+        V_out, input_star.C, input_star.d, input_star.predicate_lb, input_star.predicate_ub,
         rounding_radius=radius_out)]
 
     if verbose and len(split_positions) > 0:
         logger.debug(f'There are splits at {len(split_positions)} local regions')
 
-    box_size = _predicate_box_size(pad_star)
+    box_size = _predicate_box_size(input_star)
     for pos in split_positions:
         new_stars = []
         for star in output_stars:
-            split_stars = _step_split_4d(star, pad_star, pos, candidates[pos], box_size)
+            split_stars = _step_split_4d(star, input_star, pos, candidates[pos], box_size)
             # n_split = branch operations = population growth (no-op when off)
             count("n_split", len(split_stars) - 1)
             new_stars.extend(split_stars)
@@ -220,14 +218,13 @@ def _star_exact(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> Li
 def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> ImageStar:
     """The approximate rule on one ImageStar: one new predicate variable per
     contested window, coupled to the window's entries by rows."""
-    pad_star, valid = _apply_padding_4d(layer, input_star)
-    V = pad_star.V
+    V = input_star.V
     c_in, n_cols = V.shape[2], V.shape[3]
     n_pred_orig = n_cols - 1
-    kernel_size, stride, _ = _pool_pairs(layer)
-    h_out, w_out = _output_size(layer, pad_star)
-    lb_4d, ub_4d = _window_bounds_4d(pad_star, valid)
-    candidates = _window_candidates(layer, lb_4d, ub_4d, valid, h_out, w_out)
+    windows = _windows(layer, *V.shape[:2])
+    h_out, w_out = len(windows), len(windows[0])
+    lb, ub = _entry_bounds(input_star)
+    candidates = _window_candidates(windows, lb, ub)
 
     new_pred_count = sum(1 for max_idx in candidates.values() if len(max_idx) > 1)
 
@@ -242,10 +239,10 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
 
     n_pred_new = n_pred_orig + new_pred_count
     V_out = np.zeros((h_out, w_out, c_in, n_pred_new + 1))
-    radius = pad_star.rounding_radius
+    radius = input_star.rounding_radius
     radius_out = np.zeros((h_out, w_out, c_in))
     # Without upper predicate bounds the bound of a new variable is a row.
-    bound_rows = pad_star.predicate_ub is None
+    bound_rows = input_star.predicate_ub is None
     C_rows, d_rows = [], []
     new_pred_lb = np.zeros((new_pred_count, 1))
     new_pred_ub = np.zeros((new_pred_count, 1))
@@ -262,8 +259,8 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
         # A new predicate variable y_t is the window's largest entry: the
         # output entry is y_t itself (center 0, coefficient 1), y_t lies in
         # [L, U], and y_t is at least every input entry x_p of the window.
-        start_h, start_w = i * stride[0], j * stride[1]
-        L, U = _get_local_bounds_4d(lb_4d, ub_4d, valid, start_h, start_w, kernel_size, k)
+        # It is at least every entry, so at least the largest lower bound.
+        L, U = (max(end[p][k] for p in windows[i][j]) for end in (lb, ub))
         if not (np.isfinite(L) and np.isfinite(U)):
             raise ValueError(
                 f"The window at row {i}, column {j}, channel {k} of the output of {layer} "
@@ -273,8 +270,7 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
         V_out[i, j, k, 1 + y] = 1.0
         # y_t is tied to the stored entries; the exact largest entry is
         # within the largest radius of the window's entries of theirs.
-        radius_out[i, j, k] = max(radius[p][k] for p in _get_local_points(start_h, start_w, kernel_size)
-                                  if valid[p])
+        radius_out[i, j, k] = max(radius[p][k] for p in windows[i][j])
         new_pred_lb[t] = L
         new_pred_ub[t] = U
         if bound_rows:
@@ -284,9 +280,7 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
             d_rows.append(U)
         # x_p - y_t <= 0, written V_p . a - y_t <= -c_p: only a negation, so
         # no number of the row is rounded.
-        for ph, pw in _get_local_points(start_h, start_w, kernel_size):
-            if not valid[ph, pw]:
-                continue
+        for ph, pw in windows[i][j]:
             row = np.zeros(n_pred_new)
             row[:n_pred_orig] = V[ph, pw, k, 1:]
             row[y] = -1.0
@@ -297,19 +291,19 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
     if new_pred_count == 0:
         # No window adds a variable or a row: the input's predicate system
         # stays.
-        return ImageStar._trusted(V_out, pad_star.C, pad_star.d, pad_star.predicate_lb,
-                                  pad_star.predicate_ub, rounding_radius=radius_out)
+        return ImageStar._trusted(V_out, input_star.C, input_star.d, input_star.predicate_lb,
+                                  input_star.predicate_ub, rounding_radius=radius_out)
     C_new = np.vstack(C_rows)
     d_new = np.array(d_rows, dtype=np.float64).reshape(-1, 1)
-    C_combined = np.vstack([np.hstack([pad_star.C, np.zeros((pad_star.C.shape[0], new_pred_count))]),
+    C_combined = np.vstack([np.hstack([input_star.C, np.zeros((input_star.C.shape[0], new_pred_count))]),
                             C_new])
-    C_combined = append_rows(C_combined, pad_star)
-    d_combined = np.vstack([pad_star.d, d_new])
+    C_combined = append_rows(C_combined, input_star)
+    d_combined = np.vstack([input_star.d, d_new])
     # Predicate bounds are stacked only where the input has them.
-    pred_lb_combined = (None if pad_star.predicate_lb is None
-                        else np.vstack([pad_star.predicate_lb, new_pred_lb]))
-    pred_ub_combined = (None if pad_star.predicate_ub is None
-                        else np.vstack([pad_star.predicate_ub, new_pred_ub]))
+    pred_lb_combined = (None if input_star.predicate_lb is None
+                        else np.vstack([input_star.predicate_lb, new_pred_lb]))
+    pred_ub_combined = (None if input_star.predicate_ub is None
+                        else np.vstack([input_star.predicate_ub, new_pred_ub]))
 
     return ImageStar._trusted(V_out, C_combined, d_combined, pred_lb_combined, pred_ub_combined,
                               rounding_radius=radius_out)
@@ -485,23 +479,11 @@ def _check_geometry(layer: nn.MaxPool2d, height: int, width: int) -> None:
 
 
 def _check_supported(layer: nn.MaxPool2d, height: int, width: int) -> None:
-    """The star paths build floor-mode windows from kernel size, stride and
-    padding only. A dilated pool, or a ceil-mode pool whose extra windows
-    change the output shape, has other windows, so it is refused instead of
-    reached as a different function. The pool must fit the image
-    (_check_geometry)."""
-    dilation = getattr(layer, 'dilation', 1)
-    dilation = (dilation, dilation) if isinstance(dilation, int) else tuple(dilation)
-    if dilation != (1, 1):
-        raise NotImplementedError(
-            f"MaxPool2d star reach supports dilation 1 (got {layer.dilation})")
-    if getattr(layer, 'ceil_mode', False):
-        kernel_size, stride, padding = _pool_pairs(layer)
-        for n, k, s, p in zip((height, width), kernel_size, stride, padding):
-            if _output_length(n, k, s, p, 1, True) != _output_length(n, k, s, p, 1, False):
-                raise NotImplementedError(
-                    "MaxPool2d star reach does not build the extra ceil_mode "
-                    "windows")
+    """Refuse a pool with a window that holds padding alone, whose largest
+    entry is -inf (dilation can place a window around a small image). The
+    pool must fit the image (_check_geometry)."""
+    if not all(points for row in _windows(layer, height, width) for points in row):
+        raise UnsupportedError(f"{layer} has a window that holds no entry of an image of size {height} x {width}")
 
 
 def _windows(layer: nn.MaxPool2d, height: int, width: int) -> List[List[List[Tuple[int, int]]]]:
@@ -521,87 +503,31 @@ def _windows(layer: nn.MaxPool2d, height: int, width: int) -> List[List[List[Tup
     return [[[(h, w) for h in r for w in c] for c in cols] for r in rows]
 
 
-def _apply_padding_4d(layer: nn.MaxPool2d, input_star: ImageStar):
-    """Pad an ImageStar with 4D V for the pooling windows.
-
-    Returns ``(padded_star, valid)``: ``valid`` is an ``(H, W)`` boolean mask
-    of the positions that hold input entries. MaxPool pads with -inf (torch
-    and ONNX), so a padding position is never a window's max. Its rows in
-    the padded star are zero only as placeholders; callers must keep them
-    out of the max candidates (see ``_window_bounds_4d``), or a window over
-    negative inputs would get a max of at least 0.
-    """
-    _, _, padding = _pool_pairs(layer)
-
-    h, w = input_star.V.shape[:2]
-    if padding == (0, 0):
-        return input_star, np.ones((h, w), dtype=bool)
-
-    # V is 4D: (H, W, C, nVar+1)
-    V = input_star.V
-    h, w, c, n_cols = V.shape
-    pad_h, pad_w = padding
-    h_pad = h + 2 * pad_h
-    w_pad = w + 2 * pad_w
-
-    V_pad = np.zeros((h_pad, w_pad, c, n_cols))
-    V_pad[pad_h:pad_h + h, pad_w:pad_w + w, :, :] = V
-    radius_pad = np.zeros((h_pad, w_pad, c))
-    radius_pad[pad_h:pad_h + h, pad_w:pad_w + w, :] = input_star.rounding_radius
-    valid = np.zeros((h_pad, w_pad), dtype=bool)
-    valid[pad_h:pad_h + h, pad_w:pad_w + w] = True
-
-    # The entries are copied, the predicate system is the input's: the
-    # radius goes with each entry.
-    return ImageStar._trusted(
-        V_pad, input_star.C, input_star.d, input_star.predicate_lb, input_star.predicate_ub,
-        rounding_radius=radius_pad), valid
+def _entry_bounds(star: ImageStar) -> Tuple[np.ndarray, np.ndarray]:
+    """The bounds ``(lb, ub)`` of the entries of an ImageStar, shaped
+    ``(H, W, C)``. They are the outward interval bounds over the predicate
+    box, or the LP enclosure of a star without one, widened by the rounding
+    radius, so they bound the exact set."""
+    ends = widened(*star._stored_estimate(), star.rounding_radius.reshape(-1))
+    lb, ub = (np.array(end, dtype=np.float64).reshape(star.V.shape[:3]) for end in ends)
+    return lb, ub
 
 
-def _window_bounds_4d(pad_star: ImageStar, valid: np.ndarray):
-    """Per-entry bounds ``(lb_4d, ub_4d)`` of a padded ImageStar, shaped
-    ``(H, W, C)``, with -inf at padding positions. The bounds are the
-    outward interval bounds over the predicate box, or the LP enclosure of a
-    star without one, widened by the rounding radius, so they bound the
-    exact set."""
-    h_in, w_in, c_in = pad_star.V.shape[:3]
-    lb, ub = widened(*pad_star._stored_estimate(), pad_star.rounding_radius.reshape(-1))
-    lb_4d = np.array(lb, dtype=np.float64).reshape(h_in, w_in, c_in)
-    ub_4d = np.array(ub, dtype=np.float64).reshape(h_in, w_in, c_in)
-    lb_4d[~valid] = -np.inf
-    ub_4d[~valid] = -np.inf
-    return lb_4d, ub_4d
-
-
-def _output_size(layer: nn.MaxPool2d, pad_star: ImageStar) -> Tuple[int, int]:
-    """The height and the width of the output: the number of windows of
-    the kernel, moved by the stride, that fit in the padded image."""
-    kernel_size, stride, _ = _pool_pairs(layer)
-    h_in, w_in = pad_star.V.shape[:2]
-    return ((h_in - kernel_size[0]) // stride[0] + 1,
-            (w_in - kernel_size[1]) // stride[1] + 1)
-
-
-def _window_candidates(layer: nn.MaxPool2d, lb_4d: np.ndarray, ub_4d: np.ndarray, valid: np.ndarray,
-                       h_out: int, w_out: int) -> Dict[Tuple[int, int, int], List[Tuple[int, int]]]:
-    """The entries that can be the largest in each window of the padded
-    star, from the bounds of its entries (_window_bounds_4d).
+def _window_candidates(windows: List[List[List[Tuple[int, int]]]], lb: np.ndarray, ub: np.ndarray,
+                       ) -> Dict[Tuple[int, int, int], List[Tuple[int, int]]]:
+    """The entries that can be the largest in each window (_windows), from
+    the bounds of the entries (_entry_bounds).
 
     Returns:
-        candidates[(i, j, k)] lists the positions (h, w) of the
-        padded image that can hold the largest entry of window (i, j) in
-        channel k (one position when it is decided), keyed in the order
-        channel, row, column.
+        candidates[(i, j, k)] lists the positions (h, w) of the image that
+        can hold the largest entry of window (i, j) in channel k (one
+        position when it is decided), keyed in the order channel, row,
+        column.
     """
-    kernel_size, stride, _ = _pool_pairs(layer)
-    c_in = lb_4d.shape[2]
-    candidates = {}
-    for k in range(c_in):
-        for i in range(h_out):
-            for j in range(w_out):
-                candidates[(i, j, k)] = _get_local_max_index_4d(
-                    lb_4d, ub_4d, valid, i * stride[0], j * stride[1], kernel_size, k)
-    return candidates
+    return {(i, j, k): [points[t] for t in _largest_candidates([lb[p][k] for p in points],
+                                                               [ub[p][k] for p in points])]
+            for k in range(lb.shape[2])
+            for i, row in enumerate(windows) for j, points in enumerate(row)}
 
 
 def _distinct_candidates(V: np.ndarray, radius: np.ndarray, channel: int,
@@ -622,41 +548,6 @@ def _distinct_candidates(V: np.ndarray, radius: np.ndarray, channel: int,
     return kept
 
 
-def _get_local_points(start_h: int, start_w: int, kernel_size: Tuple[int, int]) -> List[Tuple[int, int]]:
-    """Get all pixel indices in a pooling window."""
-    points = []
-    for i in range(kernel_size[0]):
-        for j in range(kernel_size[1]):
-            points.append((start_h + i, start_w + j))
-    return points
-
-
-def _get_local_max_index_4d(
-    lb_4d: np.ndarray,
-    ub_4d: np.ndarray,
-    valid: np.ndarray,
-    start_h: int, start_w: int,
-    kernel_size: Tuple[int, int],
-    channel: int
-) -> List[Tuple[int, int]]:
-    """
-    Find the pixel(s) with maximum value in a local pooling window.
-
-    Uses pre-computed 4D bounds arrays. Only the input positions of the
-    window (valid) are candidates: MaxPool pads with -inf, so a padding
-    position is never the largest entry, also where the bounds of every
-    pixel of the window are infinite. Every window holds an input position
-    (_check_geometry).
-
-    Returns:
-        List of (h, w) indices. If len == 1, unique max. If len > 1, uncertain.
-    """
-    points = [p for p in _get_local_points(start_h, start_w, kernel_size) if valid[p]]
-    lbs = [lb_4d[ph, pw, channel] for ph, pw in points]
-    ubs = [ub_4d[ph, pw, channel] for ph, pw in points]
-    return [points[i] for i in _largest_candidates(lbs, ubs)]
-
-
 def _largest_candidates(lbs: List[float], ubs: List[float]) -> List[int]:
     """The indices of the entries of a window that can be its largest, from
     the bounds of the entries: one index when the largest is decided."""
@@ -675,24 +566,6 @@ def _largest_candidates(lbs: List[float], ubs: List[float]) -> List[int]:
         # largest entry.
         return [max_lb_idx]
     return sorted(set(contenders) | {max_lb_idx})
-
-
-def _get_local_bounds_4d(
-    lb_4d: np.ndarray,
-    ub_4d: np.ndarray,
-    valid: np.ndarray,
-    start_h: int, start_w: int,
-    kernel_size: Tuple[int, int],
-    channel: int
-) -> Tuple[float, float]:
-    """Bounds ``(max(lbs), max(ubs))`` on the max over the input pixels in a
-    local pooling window (padding positions are skipped). The window max is
-    at least every pixel, so at least the largest lower bound."""
-    points = [p for p in _get_local_points(start_h, start_w, kernel_size) if valid[p]]
-    lbs = [lb_4d[ph, pw, channel] for ph, pw in points]
-    ubs = [ub_4d[ph, pw, channel] for ph, pw in points]
-
-    return max(lbs), max(ubs)
 
 
 def _predicate_box_size(star: ImageStar) -> np.ndarray:
@@ -735,7 +608,7 @@ def _step_split_4d(
 
     Args:
         current_star: Current output ImageStar being built (4D V)
-        original_star: Original padded input ImageStar (4D V)
+        original_star: Original input ImageStar (4D V)
         pos: (i, j, k) position in output where split occurs
         max_indices: List of (h, w) candidates for max pixel, at least two
         box_size: The bound on |a_j| of each predicate variable

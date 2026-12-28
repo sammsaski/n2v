@@ -9,15 +9,17 @@ What n2v loads from an ONNX file and what it reads from a VNN-LIB specification 
 | Step | What happens |
 |---|---|
 | The file | A path that does not exist raises FileNotFoundError. The ONNX checker checks the file. |
+| Repeated constants | An Identity node of a constant becomes a constant. torch writes one for the second of two equal weights. |
 | Refused nodes | A node that the converter would read as another operation than the file states is refused with UnsupportedError, which names the node. See [Refused nodes](#refused-nodes). |
 | Shape subgraphs | A subgraph that computes shapes (Shape, ConstantOfShape) is folded to constants, with the batch axis fixed to 1. |
 | Weights as nodes | Constant nodes that give the weights of a layer (Conv, ConvTranspose, Gemm and the normalization layers) become stored weights. |
 | Quantized constants | QuantizeLinear and DequantizeLinear nodes over constants are folded into the constants. |
+| Equal nodes | Some nodes are written in an equal form that has a rule: the padding of `auto_pad` for an image of fixed size, the axes of a ReduceSum that names none, Expand as a product with ones, `x * x` as `x` to the power 2, and a graph output that is a constant. |
 | Conversion | The graph becomes a PyTorch module by onnx2torch. Operators of opsets up to 25 whose definition changed only in the number types are read as in the older opset. A file with an operator version that the converter has no rule for is converted to opset 13 first. |
 | Input shape and type | The module keeps the input shape that the file declares (None for an open axis) and its number type, such as float32. A file with several inputs keeps neither. |
 | Comparison with onnxruntime | The module and onnxruntime run on 4 random inputs drawn from [-1, 1) in the declared shape and type, an open axis taken as 1. A largest difference above 1e-4, divided by the largest absolute output of onnxruntime where that exceeds 1, raises ModelError. An input that is not a floating tensor, or a file that onnxruntime cannot run, raises UnsupportedError. `check_onnxruntime=False` leaves this step out. |
 
-A reach run needs a network of one input and one output, and a graph of two inputs or two outputs is refused at the run. A float64 input and an open batch axis load and run. An input without a batch axis, such as `[5]` or `[3, 4]`, loads and runs too: the search for a counterexample then runs the network on one input at a time, which is slower.
+A reach run needs a network of one input and one output, and a graph of two inputs or two outputs is refused at the run. [`n2v.verify`](#n2v.verify) joins several inputs into one input vector and several outputs into one output vector when it gets the path of the ONNX file and a property that declares them. A float64 input and an open batch axis load and run. An input without a batch axis, such as `[5]` or `[3, 4]`, loads and runs too: the search for a counterexample then runs the network on one input at a time, which is slower.
 
 ## Refused nodes
 
@@ -34,7 +36,7 @@ A reach run needs a network of one input and one output, and a graph of two inpu
 | Pad (before opset 11) | A constant value other than 0. |
 | Pad (opset 18 or later) | The axes are given as an input. |
 | Gemm | `alpha` or `beta` other than 1 whose product with the stored weight or bias is not a float32 number. |
-| Graph outputs | An output that is a graph input or a constant. Outputs of a node of several outputs in another order than the node's. |
+| Graph outputs | An output that is a graph input or a constant. |
 
 ## Operators with a rule
 
@@ -59,7 +61,7 @@ These operators load, check_support lists them as layers without a rule, and a r
 | Version | Statements |
 |---|---|
 | 1.0 | `declare-const` of each input `X_i` and each output `Y_j` as `Real`, and `assert`. |
-| 2.0, 2.1 | `vnnlib-version`, `declare-network` with `declare-input` and `declare-output` (name, number type, shape) and `equal-to` or `isomorphic-to`, and `assert`. An entry is named by its index, as `X[0]`. |
+| 2.0, 2.1 | `vnnlib-version`, `declare-network` with `declare-input` and `declare-output` (name, number type, shape), `declare-hidden` (the same, and the name of the value in the ONNX file, in quotes) and `equal-to` or `isomorphic-to`, and `assert`. An entry is named by its index, as `X[0]`. |
 
 The [`n2v` command](../how-to/verification/verify-from-the-command-line.md) reads versions 2.0 and 2.1 with the official parser of the standard and is stricter: it takes the element type `real` only.
 
@@ -71,6 +73,8 @@ A file is read as version 2.0 when it holds a `vnnlib-version` or a `declare-net
 | `<=`, `<`, `>=`, `>`, `==`, `!=`, `and`, `or`, `+`, `-`, `*`, `/` | The comparisons, connectives and arithmetic that an assert can hold. |
 | A comparison of one input with a number | A bound of the input box. |
 | An `or` over inputs | One input region per case, up to 20000 regions. |
+| A hidden node | An output that follows the declared outputs. |
+| A comparison over several inputs, or over inputs and outputs | A row of the unsafe region. The output vector then ends with a copy of the inputs. |
 | A comparison over outputs | A row of the unsafe region $G y \le g$. An `or` over outputs, a choice between rows. |
 | A decimal compared with one name | The nearest float64 number. For a name of type `real`, and in a file of version 1.0, a proof takes the decimal rounded outward instead, so that an `UNSAT` holds for the decimal as it is written. |
 | Any other stored number | Computed in exact fractions and rounded outward, so that the stored set holds every point that the text accepts. |
@@ -81,12 +85,14 @@ Three kinds of specification are read:
 |---|---|---|
 | Linear | Linear comparisons over the inputs and outputs of one network | `Spec.from_vnnlib`, or `n2v.verify` with the path or the dict. |
 | Nonlinear | A product of two names, a division by a name, or `!=` on an output | Kept as expression trees, with `'format'` equal to `'nonlinear'`. `Spec.from_vnnlib` raises ValueError. Pass the dict or the path to `n2v.verify`. |
-| Relational | Several networks declared in one file (version 2.0) | `'format'` equal to `'relational'`. `n2v.verify` takes `model={name: model, ...}`, one model per declared network. |
+| Relational | Several networks declared in one file (version 2.0) | `'format'` equal to `'relational'`. `n2v.verify` takes `model={name: model, ...}`, one model per declared network. A network that is declared `equal-to` another one may be left out. |
+
+A property over several inputs, several outputs or hidden nodes, or with a comparison over several inputs or over inputs and outputs, needs the path of the ONNX file as the model of `n2v.verify`. The dict holds these tensors under `'tensors'`, and `load_onnx(path, tensors=...)` gives the network with one input and one output vector. The tensors must be of one floating number type. `result.counterexample.x` holds the declared inputs one after another and `result.counterexample.y` the declared outputs.
 
 Refused with VNNLibParseError, a ValueError:
 
 | Text | Message |
 |---|---|
-| A comparison that mixes inputs and outputs | a comparison over inputs and outputs is not supported |
+| A hidden node in a file of several networks | a hidden node is not supported in a property of several networks |
 | No assert that names an output | the unsafe set is empty because no assert names an output |
 | An input without a finite lower and upper bound | input 0 has no finite lower and upper bound in region 0 |

@@ -422,14 +422,21 @@ def verify_nonlinear_reach(reach_sets, input_set, result, *,
 
 def _torch_forward(model, input_shape):
     """The torch model as a batched forward `(N, d) -> (N, out)` in the
-    model's own number type, which its attribute `input_type` names."""
+    model's own number type, which its attribute `input_type` names. A model
+    that refuses a batch, such as a graph with a fixed Reshape, gets one
+    input at a time."""
     dtype = model_number_type(model)
 
     def forward(X):
         X = np.atleast_2d(np.asarray(X))
         batch = torch.as_tensor(X, dtype=dtype).reshape((X.shape[0],) + tuple(input_shape))
         with torch.no_grad():
-            return model(batch).detach().cpu().numpy().reshape(X.shape[0], -1)
+            try:
+                return model(batch).detach().cpu().numpy().reshape(X.shape[0], -1)
+            except Exception:  # noqa: BLE001 - whatever a module raises
+                if X.shape[0] == 1:
+                    raise
+                return np.concatenate([model(one[None]).detach().cpu().numpy().reshape(1, -1) for one in batch])
 
     forward.input_type = torch.zeros((), dtype=dtype).numpy().dtype.type
     return forward

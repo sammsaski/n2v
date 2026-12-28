@@ -12,6 +12,7 @@ trees and a property over two networks go to their own checks
 import copy
 import os
 import time
+from dataclasses import replace
 from typing import Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -33,6 +34,7 @@ from n2v.utils.falsify import falsify as search_box
 from n2v.utils.falsify import replayed
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.lpsolver import LPFailure
+from n2v.utils.model_loader import load_onnx
 from n2v.utils.model_preprocessing import model_number_type
 from n2v.utils.ns_certificate import require_gradual_underflow
 from n2v.utils.verify_nonlinear import (falsify_nonlinear, network_keeps_input_predicates,
@@ -67,6 +69,18 @@ def _property(spec):
     raise TypeError(
         f"spec must be a Spec, the path of a VNN-LIB file or what load_vnnlib returned, "
         f"got {type(spec).__name__}")
+
+
+def _with_tensors(model, tensors: Optional[dict]):
+    """The model that has the input and the output vector of a property over
+    several tensors (`load_onnx`), and the model as it is for None."""
+    if tensors is None:
+        return model
+    if not isinstance(model, (str, os.PathLike)):
+        raise ValueError(
+            "the property reads several inputs or outputs, hidden nodes, or inputs next to outputs, "
+            "by the names in the ONNX file. Pass the path of the ONNX file as model")
+    return NeuralNetwork(load_onnx(model, tensors=tensors))
 
 
 def _configs(methods) -> list:
@@ -333,6 +347,11 @@ class _Relational:
 
     def __init__(self, models, spec: dict, proof_box: str, counterexample_box: str, seed: int):
         names = [network['name'] for network in spec['networks']]
+        if isinstance(models, Mapping):
+            # A network that is declared equal to another one is that one.
+            equal = {network['name']: network['relation'][1] for network in spec['networks']
+                     if network['relation'] and network['relation'][0] == 'equal-to'}
+            models = {**{name: models[same] for name, same in equal.items() if same in models}, **models}
         if not isinstance(models, Mapping) or sorted(models) != sorted(names):
             given = sorted(models) if isinstance(models, Mapping) else type(models).__name__
             raise ValueError(
@@ -407,10 +426,13 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
     Args:
         model: A torch module, a NeuralNetwork or the path of an ONNX file.
             For a property over two networks, a mapping from each declared
-            name to its model. The network runs on inputs of the shape that
-            the NeuralNetwork or the ONNX file states, else of the shape
-            that a VNN-LIB 2 property declares where the network accepts
-            it, else on flat inputs.
+            name to its model; a network declared equal to another one may be
+            left out. For a property over several inputs, several outputs or
+            hidden nodes, or with a comparison between inputs, or an input and
+            an output, the path of the ONNX file. The network runs on inputs of
+            the shape that the NeuralNetwork or the ONNX file states, else of
+            the shape that a VNN-LIB 2 property declares where the network
+            accepts it, else on flat inputs.
         spec: A Spec, the path of a VNN-LIB file, or what `load_vnnlib`
             returned.
         methods: The methods, run in this order up to the first that
@@ -473,7 +495,10 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
     if isinstance(spec, (str, os.PathLike)):
         spec = load_vnnlib(os.fspath(spec))
     prop = _property(spec)
-    if isinstance(prop, Spec) or prop['format'] == 'nonlinear':
+    tensors = prop.tensors if isinstance(prop, Spec) else prop.get('tensors')
+    if tensors is not None:
+        model = _with_tensors(model, tensors)
+    elif isinstance(prop, Spec) or prop['format'] == 'nonlinear':
         model = _handle_for(model, _declared_shape(spec))
     if isinstance(prop, Spec):
         backend = _Linear(model, prop, proof_box, counterexample_box, seed)
@@ -492,6 +517,9 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         except NotImplementedError as error:
             outcome, note, found = 'unsupported', str(error), None
         stages.append(Stage(name, outcome, time.perf_counter() - began, note))
+        if found is not None and tensors is not None:
+            # Behind the outputs follow the hidden nodes and the inputs.
+            found = replace(found, y=np.asarray(found.y).reshape(-1)[:tensors['output_size']])
         if outcome in ('SAT', 'UNSAT'):
             return VerifyResult(outcome, found, f"{name}: {note}", time.perf_counter() - started,
                                 tuple(stages))

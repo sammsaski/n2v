@@ -765,22 +765,30 @@ def test_maxpool_padding_is_never_the_max():
     assert np.all(ys >= zlo.ravel() - 1e-12) and np.all(ys <= zhi.ravel() + 1e-12)
 
 
-@pytest.mark.parametrize('kw', [dict(ceil_mode=True), dict(dilation=2)])
-def test_maxpool_star_refuses_windows_it_does_not_build(kw):
-    """The star reach builds floor-mode windows from kernel, stride and
-    padding only; ceil_mode is accepted where it adds no window."""
+@pytest.mark.parametrize('kw', [dict(ceil_mode=True), dict(dilation=2), dict(ceil_mode=True, dilation=2)])
+@pytest.mark.parametrize('method', ['approx', 'exact'])
+def test_maxpool_star_builds_the_windows_of_ceil_mode_and_dilation(kw, method):
+    """Soundness test. The star rules once built floor-mode windows without
+    dilation only and refused the others. Each output entry's range now holds
+    the outputs of torch, and is no wider than the range of its window."""
     from n2v.nn.layer_ops import maxpool2d_reach
-    S = ImageStar.from_bounds(np.zeros((5, 5, 1)), np.ones((5, 5, 1)),
-                              shape=(5, 5, 1))
-    with pytest.raises(NotImplementedError):
-        maxpool2d_reach.maxpool2d_star_approx(nn.MaxPool2d(2, 2, **kw), [S],
-                                              NodeInputs(), RuleOptions())
-    if 'ceil_mode' in kw:
-        S4 = ImageStar.from_bounds(np.zeros((4, 4, 1)), np.ones((4, 4, 1)),
-                                   shape=(4, 4, 1))
-        out = maxpool2d_reach.maxpool2d_star_approx(nn.MaxPool2d(2, 2, **kw), [S4],
-                                                    NodeInputs(), RuleOptions())
-        assert (out[0].height, out[0].width) == (2, 2)
+    rng = np.random.default_rng(8)
+    lo = rng.uniform(-1, 1, (5, 5, 1))
+    hi = lo + 0.2 * (rng.uniform(size=lo.shape) < 0.2)
+    layer = nn.MaxPool2d(2, 2, **kw)
+    rule = getattr(maxpool2d_reach, f'maxpool2d_star_{method}')
+    out = rule(layer, [ImageStar.from_bounds(lo, hi, shape=(5, 5, 1))], NodeInputs(), RuleOptions())
+
+    def torch_pool(x):
+        return layer(torch.from_numpy(x.transpose(2, 0, 1)[None])).numpy()[0].transpose(1, 2, 0)
+    low = np.min([o.estimate_bounds()[0].ravel() for o in out], axis=0)
+    high = np.max([o.estimate_bounds()[1].ravel() for o in out], axis=0)
+    assert all((o.height, o.width) == torch_pool(lo).shape[:2] for o in out)
+    for _ in range(50):
+        y = torch_pool(rng.uniform(lo, hi)).ravel()
+        assert np.all(low - 1e-12 <= y) and np.all(y <= high + 1e-12)
+    # max is monotone: its range over a box runs from max(lo) to max(hi).
+    assert np.all(high <= torch_pool(hi).ravel() + 1e-6)
 
 
 def test_batchnorm_without_affine_or_running_stats():

@@ -63,6 +63,7 @@ logger = logging.getLogger("vnncomp_runner")
 
 # --- repo-relative imports -------------------------------------------------
 import n2v  # noqa: E402
+from n2v.errors import SpecError  # noqa: E402
 from n2v.nn import NeuralNetwork  # noqa: E402
 from n2v.utils import load_vnnlib, falsify  # noqa: E402
 from n2v.utils.falsify import FalsifyConfig  # noqa: E402
@@ -428,7 +429,8 @@ def _resolve_workers(workers):
 # Layer types whose only rule is an over-approximation: the arithmetic and the
 # joins of the graph walk, and the layers without an exact rule.
 _APPROX_ONLY_LAYERS = ("Add", "Sub", "Mul", "Div", "Concat", "MatMul", "Pow", "Softmax",
-                       "Sigmoid", "Tanh", "Sin", "Cos", "Round", "Floor", "Ceil")
+                       "Sigmoid", "Tanh", "Sin", "Cos", "Round", "Floor", "Ceil", "Compare", "Where", "KANLinear",
+                       "NeuralODE")
 
 
 def _reach_options(method, kwargs):
@@ -448,6 +450,11 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None):
     stages = []
     # The proofs of this runner cover the box that the checker reads (`_proof_box`).
     prop = load_vnnlib(vnnlib_path, outward=False)
+    tensors = prop.get("tensors")
+    if tensors is not None and (tensors["hidden"] or tensors["inputs_read"]):
+        # The rows then read more than the outputs of the network.
+        raise SpecError(f"{vnnlib_path}: this runner reads no hidden node and no comparison "
+                        f"over several inputs or over inputs and outputs")
 
     # Multimodal / multi-input specs (e.g. smart_turn: X1 [1,80,800] + X2
     # [1,3,32,112,112] -> a ~1.27M-dim joint input). The sound-reach path builds

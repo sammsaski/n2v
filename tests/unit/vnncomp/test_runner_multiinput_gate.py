@@ -18,6 +18,9 @@ from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
+from n2v.reachability.registry import RULES  # noqa: E402
+from n2v.sets import Star  # noqa: E402
+from n2v.sets.image_star import ImageStar  # noqa: E402
 from tests._oracles.membership import LP_TOL, hwc, uncovered  # noqa: E402
 from tests.cell_support import assert_covered, replay_onnx  # noqa: E402
 
@@ -44,6 +47,26 @@ def test_multi_input_gated_to_unknown_without_loading_model(monkeypatch):
     res = R.verify_instance("nonexistent.onnx", "spec.vnnlib", CAT)
     assert res["result"] == R.RESULT_UNKNOWN
     assert res.get("counterexample") is None
+
+
+@pytest.mark.parametrize("row", ["(<= H[0,0] 0.0)", "(<= Y[0,0] X[0,1])", "(<= (+ X[0,0] X[0,1]) 1.0)"])
+def test_a_property_that_reads_more_than_the_outputs_is_refused(tmp_path, monkeypatch, row):
+    """The runner checks the rows of a property on the outputs of the network.
+    Rows over a hidden node or over inputs have more columns, so it must refuse
+    them before it loads the network, and never read them as rows over outputs."""
+    def _boom(*a, **k):
+        raise AssertionError("load_onnx must not be called")
+    monkeypatch.setattr(R, "load_onnx", _boom)
+    spec = tmp_path / "p.vnnlib"
+    hidden = '(declare-hidden H float32 [1,2] "h")' if "H" in row else ""
+    spec.write_text(f"""(vnnlib-version <2.0>)
+(declare-network N (declare-input X float32 [1,2]) {hidden} (declare-output Y float32 [1,2]))
+(assert (and (>= X[0,0] 0.0) (<= X[0,0] 1.0) (>= X[0,1] 0.0) (<= X[0,1] 1.0)))
+(assert (<= Y[0,1] 5.0))
+(assert {row})
+""")
+    with pytest.raises(ValueError, match="this runner"):
+        R.verify_instance("nonexistent.onnx", str(spec), CAT)
 
 
 def test_single_input_not_gated(monkeypatch):
@@ -618,6 +641,16 @@ def test_the_reach_gets_each_methods_options_the_shape_and_the_prepass(
                     "input_shape": (2,), "bounds_prepass": "interval"}),
         ("exact", {"input_shape": (2,), "bounds_prepass": "interval",
                    "layer_methods": dict.fromkeys(R._APPROX_ONLY_LAYERS, "approx")})]
+
+
+@pytest.mark.parametrize("set_type", [Star, ImageStar])
+def test_an_exact_attempt_accepts_every_layer_that_has_only_a_relaxation(set_type):
+    """Reach refuses such a layer under exact until its type is named, so a
+    type that the runner does not name loses every exact attempt on a network
+    that holds one."""
+    words = {method: {word for word, sets, name in RULES if sets is set_type and name == method}
+             for method in ("approx", "exact")}
+    assert words["approx"] - words["exact"] <= set(R._APPROX_ONLY_LAYERS)
 
 
 def test_an_input_set_too_large_for_the_host_proves_nothing(

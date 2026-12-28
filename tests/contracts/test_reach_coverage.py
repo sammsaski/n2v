@@ -36,6 +36,7 @@ from onnx import TensorProto, helper
 from onnx2torch.node_converters.binary_math_operations import (
     OnnxBinaryMathOperation)
 from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.comparisons import OnnxCompare
 from onnx2torch.node_converters.concat import OnnxConcat
 from onnx2torch.node_converters.functions import OnnxFunction
 from onnx2torch.node_converters.gather import OnnxGather
@@ -51,6 +52,7 @@ from onnx2torch.node_converters.split import OnnxSplit13
 from onnx2torch.node_converters.squeeze import OnnxSqueezeStaticAxes
 from onnx2torch.node_converters.transpose import OnnxTranspose
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
+from onnx2torch.node_converters.where import OnnxWhere
 
 from n2v.errors import UnsupportedError
 from n2v.nn.kan import KANLinear
@@ -586,6 +588,8 @@ _SUPPORT = {
     "Div":             "EA EA E  E  EA -  -  -",
     "MatMul":          "EA -  EA -  A  E  E  -",
     "Pow":             "EA EA EA EA E  -  -  -",
+    "Compare":         "A  -  A  -  A  -  -  -",
+    "Where":           "A  -  A  -  A  -  -  -",
     "GCNConv":         "-  -  -  -  -  -  -  E",
     "SAGEConv":        "-  -  -  -  -  -  -  E",
     "GINEConv":        "-  -  -  -  -  -  -  A",
@@ -641,6 +645,13 @@ def _table_layer(word, set_class):
     if word == "Pow":
         return OnnxPow(), NodeInputs(operands=(np.array(1.0),),
                                      shapes=(shape,))
+    if word == "Compare":
+        return OnnxCompare("Greater"), NodeInputs(operands=(np.full(shape, 0.5),),
+                                                  shapes=(shape, shape))
+    if word == "Where":
+        return OnnxWhere(), NodeInputs(
+            operands=(np.arange(_TN).reshape(shape) % 2 == 0, np.ones(shape)),
+            position=1, shapes=(shape, shape, shape))
     if word == "Concat":
         return OnnxConcat(last), NodeInputs(
             operands=([_table_set(set_class)],), shapes=(shape, shape))

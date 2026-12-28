@@ -23,6 +23,17 @@ Both versions are read by the same code. The declarations give each name
 its place among the inputs or the outputs, and from there on the two
 versions do not differ.
 
+A version 2.0 network may declare several inputs and outputs, and the value
+of a node inside it by the node's name in the ONNX file::
+
+    (declare-hidden H float32 [1, 64] "relu_out")
+
+All of these are places in one input vector and one output vector: the
+declared outputs, then the hidden nodes. A comparison over several inputs, or
+over inputs and outputs, is a row over the output vector as well, which then
+ends with a copy of the inputs. The result says so under 'tensors', and
+`n2v.utils.onnx_tensors.join_tensors` gives a network that output.
+
 Meaning. The conjunction of all asserts describes the unsafe pairs: an
 input x with the output y of the network is a counterexample exactly when
 every assert holds. An assert is classified by the names it mentions,
@@ -55,6 +66,7 @@ ValueError.
 
 import math
 import re
+from decimal import Decimal
 from fractions import Fraction
 from itertools import product
 from typing import Dict, List, NamedTuple, Optional, Tuple
@@ -63,6 +75,10 @@ import numpy as np
 
 from n2v.errors import SpecError
 from n2v.sets.halfspace import HalfSpace
+
+# From this length on, a text is read in larger pieces: its statements, and an assert of one `or` of `and`s of
+# plain comparisons.
+_TABLE_FROM = 100_000
 
 _COMPARE = {"<=", "<", ">=", ">", "==", "!="}
 _ARITH = {"+", "-", "*", "/"}
@@ -99,14 +115,26 @@ def _strip_comments(text: str) -> str:
     return " ".join(line.split(";", 1)[0] for line in text.splitlines())
 
 
+def _outer_parentheses(text: str):
+    """The places of the parentheses that open or close a statement. All parentheses if the text is short, or if
+    they do not match, which the caller then reports."""
+    if len(text) >= _TABLE_FROM and text.isascii():
+        letters = np.frombuffer(text.encode(), dtype=np.uint8)
+        places = np.flatnonzero((letters == ord("(")) | (letters == ord(")")))
+        opens = letters[places] == ord("(")
+        depth = np.cumsum(np.where(opens, 1, -1))
+        if len(depth) and depth.min() == 0 and depth[-1] == 0:
+            return places[depth == opens].tolist()
+    return (match.start() for match in _PAREN.finditer(text))
+
+
 def _statements(text: str) -> List[Tuple[str, int, int]]:
     """The top-level statements of a text without comments, each as its
     first word and the span it covers. Text outside a statement and
     parentheses that do not match are refused."""
     spans = []
     depth, start, last = 0, 0, 0
-    for match in _PAREN.finditer(text):
-        position = match.start()
+    for position in _outer_parentheses(text):
         if text[position] == "(":
             if depth == 0:
                 if text[last:position].strip():
@@ -161,6 +189,10 @@ def _formulas(text: str, spans, translate=None) -> List:
         if head != "assert":
             continue
         sexpr = text[start:end]
+        table = _table(sexpr) if len(sexpr) >= _TABLE_FROM else None
+        if table is not None:
+            formulas.append(table)
+            continue
         if translate:
             for old, new in translate:
                 if old in sexpr:
@@ -173,6 +205,67 @@ def _formulas(text: str, spans, translate=None) -> List:
                 f"{len(tree) - 1}: {sexpr[:60]!r}")
         formulas.append(tree[1])
     return formulas
+
+
+_CELL = re.compile(r"\(\s*([<>]=)\s+([A-Za-z_][A-Za-z0-9_]*(?:\[[0-9,]+\])?)\s+"
+                   r"([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*\)", re.ASCII)
+_TABLE = re.compile(r"\(\s*assert\s*\(\s*or\s*(?:\(\s*and\s*(?:@\s*)+\)\s*)+\)\s*\)", re.ASCII)
+
+
+class _Table(NamedTuple):
+    """`(assert (or (and C ... C) ... (and C ... C)))` with comparisons C of one name with one number. A list of
+    regions has a million of them, and one expression tree for each takes many seconds."""
+    text: str
+    ops: List[str]
+    names: List[str]
+    numbers: List[str]
+    counts: List[int]                      # the comparisons in each `and`
+
+    def alternatives(self, names: "_Names"):
+        """What `_lower_linear` keeps of each `and`, its bounds and its output rows, and the kinds of the names.
+        None if a name or a number needs the reader of single comparisons, which has the words for it."""
+        places = {name: names.place(name) for name in dict.fromkeys(self.names)}
+        values = np.array([float(number) for number in self.numbers]) + 0.0
+        if None in places.values() or np.isinf(values).any():
+            return None
+        inside = np.array([places[name][0] == "in" for name in self.names])
+        index = np.array([places[name][1] for name in self.names])
+        upper = np.array([op == "<=" for op in self.ops])
+        real = {name: names.is_real(place) for name, place in places.items()}
+        _read_outward(values, self.numbers, [real[name] for name in self.names], upper, names)
+        ends = np.cumsum(self.counts)
+        rows: List[List[Row]] = [[] for _ in ends]
+        for j, row in zip(np.flatnonzero(~inside), np.searchsorted(ends, np.flatnonzero(~inside), side="right")):
+            sign = 1.0 if upper[j] else -1.0
+            rows[row].append(({int(index[j]): sign}, float(sign * values[j] + 0.0), False))
+        cuts = np.concatenate([[0], np.cumsum(inside)[ends - 1]])
+        index, upper, values = index[inside], upper[inside], values[inside]
+        bounds = [_Bounds(index[a:b], upper[a:b], values[a:b]) for a, b in zip(cuts[:-1], cuts[1:])]
+        return list(zip(bounds, rows)), {kind for kind, _ in places.values()}
+
+
+class _Bounds(NamedTuple):
+    """Bounds of inputs as arrays."""
+    index: np.ndarray
+    upper: np.ndarray
+    value: np.ndarray
+
+
+def _table(sexpr: str) -> Optional[_Table]:
+    """The assert as a table, None if it has another form."""
+    if "@" in sexpr:
+        return None
+    parts = _CELL.split(sexpr)
+    frame = "@".join(parts[0::4])
+    if not _TABLE.fullmatch(frame):
+        return None
+    counts = [run.count("@") for run in re.findall(r"@[@\s]*", frame)]
+    return _Table(sexpr, parts[1::4], parts[2::4], parts[3::4], counts)
+
+
+def _trees(formulas: List) -> List:
+    """The formulas, with every table as an expression tree."""
+    return [_read(formula.text)[1] if isinstance(formula, _Table) else formula for formula in formulas]
 
 
 # ---------------------------------------------------------------------------
@@ -194,16 +287,20 @@ class _Names:
     share one index space per kind, in the order of their declaration and
     row-major inside each tensor."""
 
-    def __init__(self, inputs=(), outputs=(), constants=None):
+    def __init__(self, inputs=(), outputs=(), constants=None, hidden=()):
         # inputs, outputs: (name, type, shape) in the order of declaration.
+        # hidden: the same, with the node's name in the ONNX file. Its places
+        # are those of outputs, after the declared outputs.
         self._tensors: Dict[str, Tuple[str, int, Tuple[int, ...]]] = {}
         self._constants: Dict[str, Tuple[str, int]] = dict(constants or {})
         self.input_tensors: List[Dict] = []
         self.output_tensors: List[Dict] = []
+        self.hidden_tensors: List[Dict] = []
         sizes = {"in": 0, "out": 0}
         for kind, declared, tensors in (("in", inputs, self.input_tensors),
-                                        ("out", outputs, self.output_tensors)):
-            for name, dtype, shape in declared:
+                                        ("out", outputs, self.output_tensors),
+                                        ("out", hidden, self.hidden_tensors)):
+            for name, dtype, shape, *node in declared:
                 if name in self._tensors:
                     raise VNNLibParseError(
                         f"the name {name!r} is declared twice")
@@ -211,16 +308,19 @@ class _Names:
                 self._tensors[name] = (kind, sizes[kind], shape)
                 tensors.append({"name": name, "shape": shape, "dtype": dtype,
                                 "offset": sizes[kind], "size": size})
+                if node:
+                    tensors[-1]["node"] = node[0]
                 sizes[kind] += size
         for kind, _ in self._constants.values():
             sizes[kind] += 1
+        self._hidden_size = sum(tensor["size"] for tensor in self.hidden_tensors)
         self.in_size = sizes["in"]
         self.out_size = sizes["out"]
         # Per kind and place: is the name a real number? A version 1.0 text
         # declares every name as Real.
         self._real: Dict[str, List[bool]] = {}
         for kind, tensors in (("in", self.input_tensors),
-                              ("out", self.output_tensors)):
+                              ("out", self.output_tensors + self.hidden_tensors)):
             self._real[kind] = [True] * sizes[kind] if constants else [
                 t["dtype"] == "real" for t in tensors for _ in range(t["size"])]
         self.outward = False     # read the decimals of real names outward
@@ -231,6 +331,17 @@ class _Names:
 
     def any_real(self) -> bool:
         return any(any(flags) for flags in self._real.values())
+
+    def tensors(self, inputs_read: bool = False) -> Optional[Dict]:
+        """What a network has to give besides one output for one input: its
+        declared tensors, and whether its inputs follow its outputs. None
+        for a property that needs no more."""
+        if not (inputs_read or self.hidden_tensors or len(self.input_tensors) > 1
+                or len(self.output_tensors) > 1):
+            return None
+        return {"inputs": self.input_tensors, "outputs": self.output_tensors,
+                "hidden": self.hidden_tensors, "inputs_read": inputs_read,
+                "output_size": self.out_size - self._hidden_size}
 
     def is_var(self, atom) -> bool:
         return self.place(atom) is not None
@@ -293,11 +404,22 @@ def _tensor_declaration(item) -> Tuple[str, str, Tuple[int, ...]]:
     return item[1], item[2], dims
 
 
+def _hidden_declaration(item) -> Tuple[str, str, Tuple[int, ...], str]:
+    """(name, type, shape, node) of one `declare-hidden`, whose last word is
+    the name in the ONNX file, in quotes."""
+    node = item[-1] if len(item) > 4 and isinstance(item[-1], str) else ""
+    if len(node) < 3 or node[0] != '"' or node[-1] != '"':
+        raise VNNLibParseError(
+            f"the declaration of a hidden node ends with its name in the ONNX "
+            f"file, in quotes: {item!r}")
+    return (*_tensor_declaration(item[:-1]), node[1:-1])
+
+
 def _network_declarations(text: str, spans):
     """The names of a version 2.0 text and its networks, each with its name,
     its declared relation to another network and its places in the joint
     input and output vectors."""
-    inputs, outputs, networks = [], [], []
+    inputs, outputs, hidden, networks = [], [], [], []
     for head, start, end in spans:
         if head != "declare-network":
             continue
@@ -311,6 +433,8 @@ def _network_declarations(text: str, spans):
                 own_inputs.append(_tensor_declaration(item))
             elif word == "declare-output":
                 own_outputs.append(_tensor_declaration(item))
+            elif word == "declare-hidden":
+                hidden.append(_hidden_declaration(item))
             elif word in ("equal-to", "isomorphic-to") and len(item) == 2:
                 relation = (word, item[1])
             else:
@@ -334,7 +458,10 @@ def _network_declarations(text: str, spans):
         raise VNNLibParseError("the text declares no network")
     if len({n["name"] for n in networks}) != len(networks):
         raise VNNLibParseError("two networks are declared under one name")
-    return _Names(inputs, outputs), networks
+    if hidden and len(networks) > 1:
+        raise VNNLibParseError(
+            "a hidden node is not supported in a property of several networks")
+    return _Names(inputs, outputs, hidden=hidden), networks
 
 
 def _constant_declarations(text: str, spans) -> _Names:
@@ -410,6 +537,27 @@ def _holds_rounded(formula) -> bool:
         return any(_holds_rounded(part) for part in formula)
     return bool(_NUMBER.match(formula)) \
         and Fraction(formula) != float(formula)
+
+
+def _read_outward(values: np.ndarray, texts, real, upper, names: "_Names") -> None:
+    """What `_with_number` does for one number, for many: `values` are the
+    float64 numbers of the decimals `texts`, each an upper or a lower limit of
+    a name. When the property is read outward, a limit of a real name that is
+    no float64 number moves up or down to the next one, in place. In the first
+    reading, `names.rounded` says that there is such a limit."""
+    for row, (value, text) in enumerate(zip(values.tolist(), texts)):
+        if not real[row]:
+            continue
+        exact = Decimal(text)                 # comparisons with a float are exact
+        if value == exact:
+            continue
+        if not names.outward:
+            names.rounded = True
+            return
+        if upper[row] and value < exact:
+            values[row] = math.nextafter(value, math.inf) + 0.0
+        elif not upper[row] and value > exact:
+            values[row] = math.nextafter(value, -math.inf) + 0.0
 
 
 def _is_float(value) -> bool:
@@ -609,6 +757,11 @@ def _apply_bounds(lb, ub, bounds):
     """Lay bounds over a box. A bound never widens the box: of two bounds
     on one end the tighter one stays, and an equality that contradicts an
     earlier bound leaves the lower end above the upper one."""
+    if isinstance(bounds, _Bounds):
+        index, upper, value = bounds
+        np.minimum.at(ub, index[upper], value[upper])
+        np.maximum.at(lb, index[~upper], value[~upper])
+        return
     for index, kind, value in bounds:
         if kind != "lower":
             ub[index] = min(ub[index], value)
@@ -669,6 +822,20 @@ def _halfspace(rows: List[Row], width: int) -> HalfSpace:
         g[r, 0] = rhs
         strict[r] = is_strict
     return HalfSpace(G, g, strict=strict if strict.any() else None)
+
+
+def _reads_inputs(comparison: _Comparison) -> bool:
+    """Is a comparison no bound of one input and no row over outputs?"""
+    return "in" in comparison.kinds and (
+        "out" in comparison.kinds or len(comparison.coeffs) > 1)
+
+
+def _over_the_copy(comparison: _Comparison, names: _Names) -> _Comparison:
+    """A comparison that reads inputs as one over outputs alone: input i is
+    the output `names.out_size + i`."""
+    return comparison._replace(kinds=frozenset({"out"}), coeffs={
+        ("out", index + (names.out_size if kind == "in" else 0)): value
+        for (kind, index), value in comparison.coeffs.items()})
 
 
 def _output_rows(comparison: _Comparison) -> List[Row]:
@@ -802,6 +969,49 @@ def _has_arithmetic(text: str) -> bool:
     return _has_operator_token(text, "+-*/")
 
 
+# From this number on, asserts of two plain bounds on one input are read together.
+_PLAIN_BOUNDS_FROM = 10000
+_PLAIN_BOUNDS = re.compile(
+    r"\(assert \(and \(>= ([A-Za-z_][A-Za-z0-9_]*)\[([\d,]+)\] ([-+.\deE]+)\) "
+    r"\(<= \1\[\2\] ([-+.\deE]+)\)\)\)")
+
+
+def _take_plain_bounds(text: str):
+    """The text without its asserts `(and (>= X[i] low) (<= X[i] high))`, and
+    these as (names, indices, lows, highs). An input of a million entries has
+    a million of them, and one expression tree for each takes a minute."""
+    found = _PLAIN_BOUNDS.findall(text)
+    if len(found) < _PLAIN_BOUNDS_FROM:
+        return text, None
+    return _PLAIN_BOUNDS.sub("", text), tuple(zip(*found))
+
+
+def _plain_box(plain, names: _Names):
+    """The box that plain bounds state: (lb, ub) over all inputs."""
+    lb, ub = np.full(names.in_size, -np.inf), np.full(names.in_size, np.inf)
+    tensors = {tensor["name"]: (tensor["offset"], tensor["shape"]) for tensor in names.input_tensors}
+    given = np.array(plain[0])
+    for name in np.unique(given):
+        if name not in tensors:
+            raise VNNLibParseError(f"{str(name)!r} is no declared input")
+        first, shape = tensors[name]
+        rows = np.flatnonzero(given == name)
+        indices = [plain[1][row] for row in rows]
+        if any(index.count(",") != len(shape) - 1 for index in indices):
+            raise VNNLibParseError(f"an index of {str(name)!r} does not have {len(shape)} parts")
+        parts = np.fromstring(",".join(indices), dtype=np.int64, sep=",").reshape(len(rows), len(shape))
+        if np.any(parts >= np.array(shape)):
+            raise VNNLibParseError(f"an index of {str(name)!r} is out of its shape {shape}")
+        entries = first + np.ravel_multi_index(tuple(parts.T), shape)
+        real = [names.is_real(("in", entry)) for entry in entries]
+        for end, texts, tighter in ((lb, plain[2], np.maximum), (ub, plain[3], np.minimum)):
+            texts = [texts[row] for row in rows]
+            values = np.array([_number(text) + 0.0 for text in texts])
+            _read_outward(values, texts, real, np.full(len(rows), end is ub), names)
+            tighter.at(end, entries, values)
+    return lb, ub
+
+
 def _keep_assertions_for_sat_checks(result: Dict, text: str, formulas: List,
                                     names: _Names) -> None:
     """Attach `result['assertions']` when the stored rows can accept a point
@@ -815,41 +1025,53 @@ def _keep_assertions_for_sat_checks(result: Dict, text: str, formulas: List,
 
     Without either, every comparison is between two names or a name and a
     number. Rounding is monotone, so a point on the stored row also passes
-    the checker's float32 comparison.
+    the checker's float32 comparison. For the same reason the plain bounds
+    that `_take_plain_bounds` read are not kept.
 
     A proof reads the stored rows only, so a property that is read outward
     keeps none."""
     if names.outward:
         return
     if _has_strict_comparison(text) or _has_arithmetic(text):
-        result["assertions"] = [_resolve_ast(f, names) for f in formulas]
+        result["assertions"] = [_resolve_ast(f, names) for f in _trees(formulas)]
 
 
 # ---------------------------------------------------------------------------
 # A linear property of one network
 # ---------------------------------------------------------------------------
 
-def _lower_linear(text: str, formulas: List, names: _Names) -> Dict:
+def _lower_linear(text: str, formulas: List, names: _Names, box=None) -> Dict:
     """The pairs of a linear property: every input box with its unsafe set.
 
     Each assert is put in disjunctive normal form and classified by the
     names it mentions. Comparisons over one input are bounds of the box,
-    comparisons over outputs are rows of the unsafe set. An assert with
+    comparisons over outputs are rows of the unsafe set. So are those over
+    several inputs or over inputs and outputs, with the inputs copied behind
+    the outputs. An assert with
     several alternatives over inputs gives one box per alternative, and
-    several such asserts give every combination."""
+    several such asserts give every combination. `box` holds bounds that were
+    read before."""
     base_lb = np.full(names.in_size, -np.inf, dtype=np.float64)
     base_ub = np.full(names.in_size, np.inf, dtype=np.float64)
+    if box is not None:
+        base_lb, base_ub = box
     rows: List[Row] = []            # the asserts over outputs with one alternative
     groups: List[List[HalfSpace]] = []   # an assert over outputs with several
     choices: List[List[Tuple[List[Bound], List[Row]]]] = []
     any_output = False
+    readings = [formula.alternatives(names) if isinstance(formula, _Table) else None for formula in formulas]
+    normal_forms = [() if reading else _dnf(*_trees([formula]), names) for reading, formula in zip(readings, formulas)]
+    inputs_read = any(_reads_inputs(comparison) for form in normal_forms
+                      for conjunction in form for comparison in conjunction)
+    width = names.out_size + (names.in_size if inputs_read else 0)
 
-    for formula in formulas:
-        alternatives = []
-        kinds = set()
-        for conjunction in _dnf(formula, names):
+    for reading, form in zip(readings, normal_forms):
+        alternatives, kinds = reading or ([], set())
+        for conjunction in form:
             bounds, own_rows = [], []
             for comparison in conjunction:
+                if _reads_inputs(comparison):
+                    comparison = _over_the_copy(comparison, names)
                 kind = comparison.kinds
                 if kind == {"out"}:
                     own_rows.extend(_output_rows(comparison))
@@ -857,19 +1079,15 @@ def _lower_linear(text: str, formulas: List, names: _Names) -> Dict:
                 elif kind == {"in"}:
                     bounds.extend(_input_bounds(comparison))
                     kinds.add("in")
-                elif not kind:
-                    raise VNNLibParseError("a comparison without a name")
                 else:
-                    raise VNNLibParseError(
-                        "a comparison over inputs and outputs is not "
-                        "supported")
+                    raise VNNLibParseError("a comparison without a name")
             alternatives.append((bounds, own_rows))
         any_output = any_output or "out" in kinds
         if len(alternatives) == 1:
             _apply_bounds(base_lb, base_ub, alternatives[0][0])
             rows.extend(alternatives[0][1])
         elif kinds == {"out"}:
-            groups.append([_halfspace(own_rows, names.out_size)
+            groups.append([_halfspace(own_rows, width)
                            for _, own_rows in alternatives])
         else:
             choices.append(alternatives)
@@ -897,7 +1115,7 @@ def _lower_linear(text: str, formulas: List, names: _Names) -> Dict:
             region_rows.extend(own_rows)
         prop = list(or_groups)
         if region_rows or not prop:
-            prop.insert(0, {"Hg": _halfspace(region_rows, names.out_size)})
+            prop.insert(0, {"Hg": _halfspace(region_rows, width)})
         pairs.append({"lb": lb, "ub": ub, "prop": prop})
 
     result = {"pairs": pairs}
@@ -911,6 +1129,8 @@ def _lower_linear(text: str, formulas: List, names: _Names) -> Dict:
     if names.input_tensors:
         result["input_tensors"] = names.input_tensors
         result["output_tensors"] = names.output_tensors
+    if names.tensors(inputs_read) is not None:
+        result["tensors"] = names.tensors(inputs_read)
     _keep_assertions_for_sat_checks(result, text, formulas, names)
     return result
 
@@ -966,7 +1186,9 @@ def _load_nonlinear(formulas: List, names: _Names) -> Dict:
         raise VNNLibParseError("the text holds no assert")
     if names.any_real() and any(map(_holds_rounded, formulas)):
         names.rounded = True
+    tensors = names.tensors()
     return {
+        **({} if tensors is None else {"tensors": tensors}),
         "format": "nonlinear",
         "assertions": assertions,
         "lb": lb, "ub": ub,
@@ -1093,7 +1315,11 @@ def read_property(text: str, outward: bool = True) -> Dict:
     `'assertions'`. `outward=False` leaves the key out and saves the second
     reading, for a caller that proves nothing or sets its own box."""
     text = _strip_comments(text)
+    whole = text
+    text, plain = _take_plain_bounds(text)
     spans = _statements(text)
+    if plain is not None and sum(head == "declare-network" for head, _, _ in spans) != 1:
+        text, plain, spans = whole, None, _statements(whole)
     if not spans:
         raise VNNLibParseError("the property text is empty")
     heads = {head for head, _, _ in spans}
@@ -1111,32 +1337,37 @@ def read_property(text: str, outward: bool = True) -> Dict:
                 f"a statement the reader does not know: {sorted(unknown)[0]!r}")
         names, networks = _constant_declarations(text, spans), []
         formulas = _formulas(text, spans, translate=_V1_WORDS)
-    result = _lower(text, formulas, names, networks)
+    result = _lower(text, formulas, names, networks, plain, whole)
     if outward and names.rounded:
         names.outward = True
-        _attach_outward(result, _lower(text, formulas, names, networks))
+        _attach_outward(result, _lower(text, formulas, names, networks, plain, whole))
     return result
 
 
-def _lower(text: str, formulas: List, names: _Names, networks: List) -> Dict:
+def _lower(text: str, formulas: List, names: _Names, networks: List, plain, whole: str) -> Dict:
     """The formulas in the form that holds them: linear, over several
-    networks, or expression trees."""
+    networks, or expression trees. `plain` holds the bounds that
+    `_take_plain_bounds` took out of the text `whole`, or None."""
     if len(networks) > 1:
         try:
-            return _load_relational(text, formulas, names, networks)
+            return _load_relational(text, _trees(formulas), names, networks)
         except _OutsideLinear as error:
             raise VNNLibParseError(
                 f"{error} is not supported in a property of several "
                 f"networks") from None
     try:
-        return _lower_linear(text, formulas, names)
+        return _lower_linear(text, formulas, names, plain and _plain_box(plain, names))
     except _OutsideLinear:
-        return _load_nonlinear(formulas, names)
+        if plain is not None:
+            formulas = _formulas(whole, _statements(whole))
+        return _load_nonlinear(_trees(formulas), names)
     except VNNLibParseError:
         # The linear form refuses the text. It is refused as a whole only
         # if no other assert puts it outside the linear form.
-        if _outside_linear(formulas, names):
-            return _load_nonlinear(formulas, names)
+        if _outside_linear(_trees(formulas), names):
+            if plain is not None:
+                formulas = _formulas(whole, _statements(whole))
+            return _load_nonlinear(_trees(formulas), names)
         raise
 
 

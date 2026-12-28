@@ -173,12 +173,16 @@ class Spec:
             stored rows can accept a point that the text rejects (see
             `n2v.utils.vnnlib2.evaluate_nonlinear`); None otherwise. A
             counterexample must satisfy them too.
+        tensors: The tensors that the property declares, when it needs more
+            of a network than one output for one input (see
+            `n2v.utils.load_vnnlib.load_vnnlib`); None otherwise.
 
     Raises:
         ValueError: No region, or regions over different numbers of inputs.
     """
     regions: Tuple[InputRegion, ...]
     assertions: Optional[list] = None
+    tensors: Optional[dict] = None
 
     def __post_init__(self):
         regions = tuple(self.regions)
@@ -217,7 +221,7 @@ class Spec:
         def region(pair):
             outward = pair.get('outward')
             return InputRegion(pair['lb'], pair['ub'], pair['prop'], None if outward is None else region(outward))
-        return cls(tuple(map(region, result['pairs'])), result.get('assertions'))
+        return cls(tuple(map(region, result['pairs'])), result.get('assertions'), result.get('tensors'))
 
 
 def in_unsafe_region(y, groups: List[List[HalfSpace]], tol: float = 0.0) -> bool:

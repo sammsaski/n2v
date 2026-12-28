@@ -85,6 +85,21 @@ for _name in ("Add", "Sub", "Mul", "Div"):
     form(_name, "two computed operands", FLAT, lambda opset, name=_name: (
         [node("Sigmoid", ["X"], ["s"]), node(name, ["X", "s"], ["Y"])], []))
 
+form("Expand", "a channel of one", [1, 1, 3], lambda opset: (
+    [node("Expand", ["X", "S"], ["Y"])], [ints("S", [1, 2, 3])]), 8)
+
+# Comparisons, and what reads them
+for _name, _first in (("Less", 7), ("Greater", 7), ("LessOrEqual", 12), ("GreaterOrEqual", 12)):
+    form(_name, "with a constant", FLAT, lambda opset, name=_name: (
+        [node(name, ["X", "K"], ["c"]), node("Cast", ["c"], ["Y"], to=TensorProto.FLOAT)],
+        [floats("K", weight(1, 6))]), _first)
+form("Equal", "of a rounded value", FLAT, lambda opset: (
+    [node("Round", ["X"], ["r"]), node("Equal", ["r", "K"], ["c"]), node("Cast", ["c"], ["Y"], to=TensorProto.FLOAT)],
+    [floats("K", [[0, 1, 0, -1, 0, 1]])]), 11)
+form("Where", "between two computed values", FLAT, lambda opset: (
+    [node("Less", ["X", "K"], ["c"]), node("Neg", ["X"], ["m"]), node("Where", ["c", "m", "X"], ["Y"])],
+    [floats("K", 0.25)]), 9)
+
 # Linear layers
 plain("Gemm", "weight and bias", FLAT, [floats("W", weight(6, 3)), floats("B", [0.5, 1, -1])])
 plain("MatMul", "flat", FLAT, [floats("W", weight(6, 3))])

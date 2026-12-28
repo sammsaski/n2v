@@ -44,6 +44,12 @@ def load_vnnlib(property_file: str, outward: bool = True) -> Dict:
           stored rows can accept a point that the text rejects (see
           `n2v.utils.vnnlib2.evaluate_nonlinear`)
 
+        - 'tensors': only for a property that needs more of a network than
+          one output for one input: its declared 'inputs', 'outputs' and
+          'hidden' nodes, 'inputs_read', whether the output rows end with a
+          copy of the inputs, and 'output_size', the number of entries of
+          the declared outputs (`n2v.utils.vnnlib2`)
+
         A property outside the linear form has 'format' equal to
         'nonlinear' and is stated by its 'assertions'. A property over
         several networks has 'format' equal to 'relational'. Both have

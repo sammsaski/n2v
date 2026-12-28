@@ -65,13 +65,14 @@ class TestOnnxCastPassthrough:
 
 @pytest.mark.parametrize("fixture,target", [
     ("simple_star", "INT64"), ("simple_image_star", "FLOAT16"),
-    ("simple_zono", "BOOL"), ("simple_image_zono", "UINT8"),
+    ("simple_zono", "COMPLEX64"), ("simple_image_zono", "UINT8"),
     ("simple_box", "INT32"), ("simple_hexatope", "INT8"),
     ("simple_octatope", "INT16")])
 def test_a_cast_that_changes_the_values_is_refused(request, fixture, target):
     """Unit test of the API (a refusal): a cast to a type other than float32
     and float64 rounds, truncates or saturates the values, so every Cast rule
-    refuses it with UnsupportedError naming the target type. One set type per
+    refuses it with UnsupportedError naming the target type. (A cast to bool
+    is a comparison: tests/soundness/test_soundness_comparisons.py.) One set type per
     rule, with a different target each."""
     layer = OnnxCast(int(getattr(TensorProto, target)))
     with pytest.raises(UnsupportedError, match=str(layer.torch_dtype)):
