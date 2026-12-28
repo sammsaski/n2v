@@ -16,6 +16,8 @@ benchmarks/
 └── vit_vnncomp2023/   a separate ViT study with its own README
 ```
 
+One script stands apart from the suite and needs no instances: `python benchmarks/cone_lp/run.py` times the bounds of graph, convolutional and dense networks with and without [cone linear programs](../docs/overview/cone-linear-programs.md), and compares every bound.
+
 ## What you need
 
 A checkout of the VNN-COMP benchmark repository (the folder that holds `benchmarks/<name>/<version>/instances.csv`). Name it with `--bench-root DIR` or the environment variable `N2V_BENCH_ROOT`. The instances are not part of this repository.
@@ -100,6 +102,10 @@ Read the times with care. They include the start of a Python process, about 4 se
 `python benchmarks/nncs/run.py` runs `n2v.nncs` on two control systems from NNV's examples, in under a minute and with no files beyond this repository. It does not use the driver above. The first table holds the verdict, the time and the final range of each setting, and counts the simulated runs outside the bounds, which must be 0. The second table compares the step of n2v, which keeps the state and the control over the same variables, with a box after every step and with a Minkowski sum.
 
 `python benchmarks/nncs/run_nonlinear.py` runs seven nonlinear plants from NNV's examples in the same way, in under a minute. It sets the widths of the sets beside the spread of simulated trajectories.
+
+## Perturbations of images
+
+`python benchmarks/perturbations/run.py` runs `n2v.perturbations` on the ten MNIST images and the two classifiers of the tutorial, ten perturbations each, in about a minute with 4 processes. It counts the verdicts and checks every proof on a fine grid of the parameter. The column "Wrong" must be 0.
 
 ## Neural ODEs
 

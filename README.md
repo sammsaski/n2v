@@ -111,7 +111,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **ImageStar / ImageZono**: Stars and zonotopes whose points are images (height, width, channels), for convolutional networks
 - **Hexatope / Octatope**: Affine images of sets cut out by difference constraints (hexatope) or by constraints with unit coefficients on at most two variables (octatope). Their bounds come from linear programs, and a minimum-cost flow solver is included as an experimental option that is not certified
 - **ProbabilisticBox**: A box of outputs with a conformal coverage statement. It is not a sound set
-- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks
+- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks. The bounds of graph and image stars are computed from [small linear programs](docs/overview/cone-linear-programs.md) that do not grow with the graph or the image
 
 ### Layer Support
 
@@ -140,6 +140,10 @@ The two probabilistic methods are also exposed as model-agnostic free functions 
 ### Control Systems
 
 `n2v.nncs` verifies a neural network in a loop with a plant, linear or given by a Python function, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
+
+### Perturbations of Images
+
+`n2v.perturbations` proves that a classifier keeps its answer for every angle of a rotation, every strength of a blur or every position of a patch, or returns the image that breaks it: `Rotation(image, (-10, 10)).verify(net, label=7)`. It covers rotation, translation, scaling, Gaussian and motion blur, brightness, contrast, gamma, haze, a mixture with any second image, and occlusion. The guide is [docs/how-to/verification/verify-a-perturbed-image.md](docs/how-to/verification/verify-a-perturbed-image.md).
 
 ### Falsification
 

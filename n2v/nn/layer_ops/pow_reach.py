@@ -71,6 +71,7 @@ from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
 from n2v.utils.ns_certificate import (_ETA, _SAFETY, _add_dir, _gamma, _mul_dir,
                                       _widen_relative, outward_center_radius,
                                       stored_row_slack)
+from n2v.utils.predicate_cone import append_rows
 
 # The relative part of the error bound of a computed power (module docstring).
 _POWER_ERROR = _SAFETY * _gamma(3)
@@ -463,7 +464,7 @@ def _pow_single_star(I: Star, p: int, lp_solver: str) -> Optional[Star]:
             r[n + j] = z_coef
             _append_row(rows, rhs, r, float(bound))
 
-    new_C = np.vstack(rows) if rows else np.zeros((0, n + m))
+    new_C = append_rows(np.vstack(rows) if rows else np.zeros((0, n + m)), I)
     new_d = np.vstack(rhs) if rhs else np.zeros((0, 1))
 
     if I.predicate_lb is not None:
