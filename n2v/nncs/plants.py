@@ -9,21 +9,12 @@ equation. Both keep the names they have in NNV.
 import abc
 import math
 import numbers
-from dataclasses import dataclass
 from typing import List, Tuple
 
 import numpy as np
 
-from n2v.nncs._matrix_exponential import exponential, multiply
-from n2v.errors import N2VError
-from n2v.sets import Box, Star
-from n2v.sets._rounding import abs_times, widened
-from n2v.utils.ns_certificate import _add_dir, _mul_dir
-
-
-class SetGrowthError(N2VError, ArithmeticError):
-    """No bounded set was found that holds the states of one step. The
-    states can escape to infinity, or the set is too large for the step."""
+from n2v.reachability.ode.flow import LinearFlow, Segment
+from n2v.sets import Star
 
 
 def _matrix(name: str, value) -> np.ndarray:
@@ -34,9 +25,9 @@ def _matrix(name: str, value) -> np.ndarray:
     return M
 
 
-def positive_time(value) -> float:
+def positive_time(name: str, value) -> float:
     if not (isinstance(value, numbers.Real) and 0.0 < value < math.inf):
-        raise ValueError(f"control_period must be a positive, finite time, got {value!r}")
+        raise ValueError(f"{name} must be a positive, finite time, got {value!r}")
     return float(value)
 
 
@@ -44,69 +35,6 @@ def positive_integer(name: str, value, least: int = 1) -> int:
     if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < least:
         raise ValueError(f"{name} must be an integer of at least {least}, got {value!r}")
     return int(value)
-
-
-def widen_star(star: Star, radius: np.ndarray) -> Star:
-    """The star, with `radius` added to its rounding radius."""
-    if not np.any(radius):
-        return star
-    return Star._trusted(star.V, star.C, star.d, star.predicate_lb, star.predicate_ub,
-                         rounding_radius=_add_dir(star.rounding_radius, radius, 1.0))
-
-
-@dataclass(frozen=True, eq=False)
-class Segment:
-    """The states of a continuous plant between two sample times.
-
-    Every state between `start_time` and `end_time` lies in the convex hull
-    of `start` and `end`, moved by at most `error` in each entry.
-
-    Attributes:
-        start: The states at the start.
-        end: The states at the end, over the same predicate variables.
-        error: How far a trajectory can leave the straight line between its
-            two ends, one number per state.
-        start_time: The time of the start.
-        end_time: The time of the end.
-        step: The control step that the segment belongs to, from 0.
-        substep: The number of the segment within the step, from 0.
-    """
-    start: Star
-    end: Star
-    error: np.ndarray
-    start_time: float
-    end_time: float
-    step: int
-    substep: int
-
-    def bounds(self, W=None) -> Tuple[np.ndarray, np.ndarray]:
-        """Bounds of the state, or of W x, over the segment.
-
-        Args:
-            W: One row per expression, one column per state; None for the
-                state itself.
-
-        Returns:
-            (lb, ub): two vectors.
-        """
-        ends = [star if W is None else star.affine_map(np.atleast_2d(np.asarray(W, dtype=np.float64)))
-                for star in (self.start, self.end)]
-        return self.hull(*(star.bounds() for star in ends), W)
-
-    def hull(self, start, end, W=None) -> Tuple[np.ndarray, np.ndarray]:
-        """`bounds` from the bounds (lb, ub) of the two ends."""
-        error = self.error
-        if W is not None:
-            error = abs_times(np.atleast_2d(np.asarray(W, dtype=np.float64)), error)
-        return widened(np.minimum(start[0], end[0]), np.maximum(start[1], end[1]), error)
-
-    def estimate_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
-        """Bounds of the state over the segment, without an LP."""
-        return self.hull(self.start.estimate_bounds(), self.end.estimate_bounds())
-
-    def to_star(self) -> Star:
-        """One star that holds every state of the segment."""
-        return self.start.convex_hull(self.end).minkowski_sum(Box(-self.error, self.error).to_star())
 
 
 class Plant(abc.ABC):
@@ -245,48 +173,16 @@ class LinearODE(_LinearPlant):
     """
 
     def __init__(self, A, B, c=None, C=None, *, control_period: float, substeps: int = 10) -> None:
-        super().__init__(A, B, c, C, positive_time(control_period))
+        super().__init__(A, B, c, C, positive_time("control_period", control_period))
         self.substeps = positive_integer("substeps", substeps)
-        n, m = self.B.shape
-        # (x, u, 1) solves a linear equation without input: u and 1 stay as they are.
-        M = np.zeros((n + m + 1, n + m + 1))
-        M[:n] = np.hstack([self.A, self.B, self.c[:, None]])
-        states = [exponential(M, self.control_period, self.substeps, i)
-                  for i in range(self.substeps + 1)]
-        # x''(t) = A x'(t) = A (A x(t) + B u + c), at the start of each part.
-        second = multiply((self.A, np.zeros((n, n))), (M[:n], np.zeros((n, n + m + 1))))
-        self._maps = [(mid[:n], rad[:n]) for mid, rad in states[1:]]
-        self._second = [multiply(second, state) for state in states[:-1]]
-        # x'' solves v' = A v, so within a part it grows by exp(|A| h) at most.
-        mid, rad = exponential(np.abs(self.A), self.control_period, self.substeps)
-        self._growth = _add_dir(np.abs(mid), rad, 1.0)
+        self._flow = LinearFlow(np.hstack([self.A, self.B, self.c[:, None]]), None, self.control_period, self.substeps)
 
     def trajectory(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
         z = np.hstack([x, u, np.ones((x.shape[0], 1))])
-        return np.stack([z @ mid.T for mid, _ in self._maps], axis=1)
+        return np.stack([z @ mid.T for mid, _ in self._flow.maps], axis=1)
 
     def reach_step(self, joint: Star, step: int) -> Tuple[Star, List[Segment]]:
-        lb, ub = joint.estimate_bounds()
-        size = np.append(np.maximum(np.abs(lb), np.abs(ub)), 1.0)
-
-        def image(mid, rad):
-            return widen_star(joint.affine_map(mid[:, :-1], mid[:, -1]), abs_times(rad, size))
-
-        # The square of the length of a part over 8. Every step is rounded up, so it is never 0.
-        length = _mul_dir(self.control_period / self.substeps, 1.0 + 2.0 ** -51, 1.0)
-        eighth = _mul_dir(_mul_dir(length, length, 1.0), 0.125, 1.0)
-        start = joint.affine_map(np.eye(self.num_states, joint.dim))
-        segments = []
-        for i in range(self.substeps):
-            end = image(*self._maps[i])
-            low, high = image(*self._second[i]).estimate_bounds()
-            bend = abs_times(self._growth, np.maximum(np.abs(low), np.abs(high)))
-            segments.append(Segment(
-                start, end, _mul_dir(eighth, bend, 1.0),
-                self.control_period * (step + i / self.substeps),
-                self.control_period * (step + (i + 1) / self.substeps), step, i))
-            start = end
-        return start, segments
+        return self._flow.reach(joint, step)
 
     def __repr__(self) -> str:
         return (f"LinearODE({self._sizes_text()}, control_period={self.control_period:g}, "

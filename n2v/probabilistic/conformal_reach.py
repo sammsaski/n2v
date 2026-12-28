@@ -26,6 +26,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from n2v.probabilistic._draws import check_dtype, draw_type, draw_uniform
 from n2v.probabilistic.conformal import conformal_inference
 from n2v.probabilistic.surrogates.naive import NaiveSurrogate
 from n2v.probabilistic.surrogates.clipping_block import (
@@ -33,6 +34,7 @@ from n2v.probabilistic.surrogates.clipping_block import (
 )
 from n2v.sets import Box
 from n2v.sets.probabilistic_box import ProbabilisticBox
+from n2v.utils.model_preprocessing import model_number_type
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,10 @@ class ConformalReachConfig:
         seed: Master RNG seed for sampling. ``None`` leaves NumPy global
             state untouched (caller may seed externally).
         verbose: Emit progress logs. Default ``False``.
+        dtype: Number type of the draws for a model that is a function,
+            ``'float32'`` or ``'float64'``. ``None`` (the default) means
+            float32. A PyTorch module always receives its own type. A box
+            that is too narrow for the type is refused.
     """
 
     surrogate: Literal['naive', 'clipping_block'] = 'clipping_block'
@@ -77,8 +83,10 @@ class ConformalReachConfig:
     batch_size: int = 100
     seed: Optional[int] = None
     verbose: bool = False
+    dtype: Optional[str] = None
 
     def __post_init__(self):
+        check_dtype(self.dtype, 'ConformalReachConfig')
         if self.ell is None:
             object.__setattr__(self, 'ell', self.m - 1)
         if self.training_samples is None:
@@ -170,7 +178,7 @@ def _module_as_numpy_callable(model: nn.Module) -> Callable:
                     target_device = next(model.buffers()).device
                 except StopIteration:
                     target_device = torch.device('cpu')
-            x_t = torch.as_tensor(x_np, dtype=torch.float32).to(target_device)
+            x_t = torch.as_tensor(x_np, dtype=model_number_type(model)).to(target_device)
             y_t = model(x_t)
             return y_t.detach().cpu().numpy()
     return fn
@@ -272,6 +280,7 @@ def conformal_reach(
     else:
         model_fn = model
 
+    dtype = draw_type(model, config.dtype)
     if config.seed is not None:
         np.random.seed(config.seed)
 
@@ -290,7 +299,7 @@ def conformal_reach(
         logger.info(
             f"Step 1: Generating {config.training_samples} training samples..."
         )
-    training_inputs = _sample_from_box(input_box, config.training_samples)
+    training_inputs = draw_uniform(input_box, config.training_samples, np.random, dtype)
     training_outputs = _batched_inference(model_fn, training_inputs,
                                           config.batch_size)
     output_dim = training_outputs.shape[1]
@@ -339,7 +348,7 @@ def conformal_reach(
     # ----- Step 4: calibration samples + outputs -----
     if config.verbose:
         logger.info(f"Step 4: Generating {config.m} calibration samples...")
-    calibration_inputs = _sample_from_box(input_box, config.m)
+    calibration_inputs = draw_uniform(input_box, config.m, np.random, dtype)
     calibration_outputs = _batched_inference(model_fn, calibration_inputs,
                                              config.batch_size)
     if pca is not None:
@@ -408,21 +417,12 @@ def conformal_reach(
     return result
 
 
-def _sample_from_box(box: Box, n_samples: int) -> np.ndarray:
-    """Sample uniformly from a Box. Returns ``(n_samples, dim)`` float32."""
-    lb = box.lb.flatten()
-    ub = box.ub.flatten()
-    dim = box.dim
-    samples = np.random.uniform(lb, ub, size=(n_samples, dim))
-    return samples.astype(np.float32)
-
-
 def _batched_inference(
     model: Callable,
     inputs: np.ndarray,
     batch_size: int,
 ) -> np.ndarray:
-    """Run model inference in batches. Flattens non-2D outputs.
+    """Run model inference in batches. Outputs are flattened to one row per input.
 
     Args:
         model: Numpy-callable model.
@@ -436,8 +436,9 @@ def _batched_inference(
     outputs = []
     for i in range(0, n, batch_size):
         batch = inputs[i:i + batch_size]
-        batch_output = model(batch)
-        if batch_output.ndim > 2:
-            batch_output = batch_output.reshape(batch_output.shape[0], -1)
-        outputs.append(batch_output)
+        batch_output = np.asarray(model(batch))
+        if len(batch) > 1 and batch_output.shape[:1] != (len(batch),):
+            raise ValueError(f"the model must return one output per input, got shape "
+                             f"{batch_output.shape} for {len(batch)} inputs")
+        outputs.append(batch_output.reshape(len(batch), -1))
     return np.vstack(outputs)
