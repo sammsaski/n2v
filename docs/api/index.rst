@@ -65,16 +65,16 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
 
       GraphNeuralNetwork and SubgraphResult of n2v.nn, the loaders of a model, and a property on the reach sets
 
+   .. grid-item-card:: Perturbations of images
+      :link: perturbations
+      :link-type: doc
+
+      Rotation, blur, light, haze and patches in n2v.perturbations, as image stars and with a verify of their own
    .. grid-item-card:: Kolmogorov-Arnold networks
       :link: kan
-      :link-type: doc
-
       KAN, KANLinear and verify_kan of n2v.nn, and the loaders of a KAN
-
    .. grid-item-card:: Neural barrier functions
       :link: cbf
-      :link-type: doc
-
       verify_cbf, ControlAffineSystem and the results of n2v.cbf
 
    .. grid-item-card:: Errors
@@ -117,6 +117,7 @@ The pages of the reference section beside this one hold the tables that are read
    settings
    loading
    graph-networks
+   perturbations
    kan
    cbf
    errors

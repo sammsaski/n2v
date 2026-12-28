@@ -103,6 +103,10 @@ Read the times with care. They include the start of a Python process, about 4 se
 
 `python benchmarks/nncs/run_nonlinear.py` runs seven nonlinear plants from NNV's examples in the same way, in under a minute. It sets the widths of the sets beside the spread of simulated trajectories.
 
+## Perturbations of images
+
+`python benchmarks/perturbations/run.py` runs `n2v.perturbations` on the ten MNIST images and the two classifiers of the tutorial, ten perturbations each, in about a minute with 4 processes. It counts the verdicts and checks every proof on a fine grid of the parameter. The column "Wrong" must be 0.
+
 ## Baselines
 
 `baselines/pre-redesign/` holds the smoke and the standard run of the library before the API redesign, at a 120 s cap. Its `run.json` files name the commit and the machine.

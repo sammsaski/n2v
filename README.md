@@ -141,6 +141,10 @@ The two probabilistic methods are also exposed as model-agnostic free functions 
 
 `n2v.nncs` verifies a neural network in a loop with a plant, linear or given by a Python function, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
 
+### Perturbations of Images
+
+`n2v.perturbations` proves that a classifier keeps its answer for every angle of a rotation, every strength of a blur or every position of a patch, or returns the image that breaks it: `Rotation(image, (-10, 10)).verify(net, label=7)`. It covers rotation, translation, scaling, Gaussian and motion blur, brightness, contrast, gamma, haze, a mixture with any second image, and occlusion. The guide is [docs/how-to/verification/verify-a-perturbed-image.md](docs/how-to/verification/verify-a-perturbed-image.md).
+
 ### Kolmogorov-Arnold Networks
 
 `n2v.verify` and `n2v.reach` take KANs like other networks. `n2v.nn.verify_kan(net, lb, ub, unsafe)` adds CROWN, alpha-CROWN and beta-CROWN bounds and an exact MILP. See [How to verify a Kolmogorov-Arnold network](docs/how-to/verification/verify-a-kan.md) and [examples/KAN](examples/KAN/).
