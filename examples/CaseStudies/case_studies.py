@@ -33,7 +33,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from n2v.probabilistic import clopper_pearson_upper, scenario_reach, scenario_verify
+from n2v.probabilistic import scenario_reach, scenario_verify
 from n2v.sets import Box, HalfSpace
 
 TAU = 0.01      # tolerated probability of a violation
@@ -57,12 +57,15 @@ class Row:
     """The result for one input at one noise level."""
     case: str
     noise: float
-    violations: int
-    scenario: float           # bound on the violation probability
-    clopper_pearson: float
-    certified: bool
+    verdict: str                        # 'SAT' if a draw violates the property
+    bound: float                        # on the violation probability
     seconds: float
     fresh_rate: Optional[float]         # violation rate on draws that were not used
+
+    @property
+    def certified(self) -> bool:
+        """Whether violations are as rare as tolerated, also when a draw is one."""
+        return self.bound <= TAU
 
 
 def certify(case, noise=None, n_inputs=None, n_samples=2000, fresh=0) -> List[Row]:
@@ -71,9 +74,9 @@ def certify(case, noise=None, n_inputs=None, n_samples=2000, fresh=0) -> List[Ro
     for eps in case.noise if noise is None else noise:
         for i, (x, violates) in enumerate(case.problems[:n_inputs]):
             t = time.time()
-            cert = scenario_verify(case.model, Box(x - eps, x + eps), violates,
-                                   n_samples=n_samples, batch_size=500, beta=BETA, tau=TAU,
-                                   seed=i)
+            result = scenario_verify(case.model, Box(x - eps, x + eps), violates,
+                                     n_samples=n_samples, batch_size=500, beta=BETA, tau=TAU,
+                                     seed=i)
             t = time.time() - t
             rate = None
             if fresh:
@@ -84,9 +87,7 @@ def certify(case, noise=None, n_inputs=None, n_samples=2000, fresh=0) -> List[Ro
                     draws = x + rng.uniform(-eps, eps, (size, x.size))
                     bad += np.count_nonzero(violates(case.model(draws.astype(np.float32))))
                 rate = bad / fresh
-            rows.append(Row(case.name, eps, cert.n_violations, cert.violation_bound,
-                            clopper_pearson_upper(cert.n_violations, n_samples, BETA),
-                            cert.certified, t, rate))
+            rows.append(Row(case.name, eps, result.verdict, result.epsilon_total, t, rate))
     return rows
 
 
@@ -329,8 +330,8 @@ def main():
                 star = sum(robust_by_star(case.network, x, c, eps)
                            for (x, _), c in zip(case.problems, case.labels))
             rows.append((name, eps, sum(q.certified for q in r), len(r),
-                         np.median([q.scenario for q in r]), np.mean([q.seconds for q in r]),
-                         sum(q.fresh_rate > q.scenario for q in r) if fresh else "n/a", star))
+                         np.median([q.bound for q in r]), np.mean([q.seconds for q in r]),
+                         sum(q.fresh_rate > q.bound for q in r) if fresh else "n/a", star))
         if case.output:
             for eps in case.noise:
                 lo, hi, bound = reach_interval(case, 0, eps, n)

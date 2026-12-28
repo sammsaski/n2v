@@ -29,9 +29,9 @@ def test_certificates_agree_with_fresh_draws(name):
     rows = cs.certify(case, noise=case.noise[:2], n_inputs=2, n_samples=2000, fresh=2000)
     assert len(rows) == 4
     for r in rows:
-        assert 0 < r.clopper_pearson <= r.scenario <= 1
-        assert r.fresh_rate <= r.clopper_pearson
-        assert r.certified == (r.scenario <= cs.TAU)
+        assert 0 < r.bound <= 1 and r.fresh_rate <= r.bound
+        assert r.certified == (r.bound <= cs.TAU)
+        assert r.certified or r.verdict != 'UNSAT'
     assert any(r.certified for r in rows)
 
 
@@ -45,7 +45,7 @@ def test_unperturbed_inputs_meet_the_property(name):
 def test_large_noise_is_not_certified():
     case = _case('vision')
     rows = cs.certify(case, noise=[3.0], n_inputs=2, n_samples=2000, fresh=0)
-    assert not any(r.certified for r in rows)
+    assert not any(r.certified for r in rows) and all(r.verdict == 'SAT' for r in rows)
     assert all(r.fresh_rate is None for r in rows)
 
 

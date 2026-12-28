@@ -4,8 +4,8 @@ Four networks, one call. Each study perturbs an input with uniform noise and use
 `scenario_verify` to bound the probability that a property fails:
 
 ```python
-cert = scenario_verify(model, Box(x - eps, x + eps), violates, n_samples=2000, tau=0.01)
-print(cert.get_guarantee_string())
+result = scenario_verify(model, Box(x - eps, x + eps), violates, n_samples=2000, tau=0.01)
+print(result.verdict, "bound", result.epsilon_total)
 ```
 
 | Case | Network | Input | Property under noise |
@@ -41,6 +41,10 @@ python examples/CaseStudies/case_studies.py       # or: case_studies.py depth --
 | `spiking` | 0.02 | 10/10 | 0.83% | 0.08 | 0 |  |
 | `spiking` | 0.1 | 8/10 | 0.83% | 0.07 | 0 |  |
 | `spiking` | 0.2 | 5/10 | 1.03% | 0.08 | 0 |  |
+
+"Certified" counts the inputs whose bound is at most the tolerance. A few draws may
+violate the property even then. The verdict is `SAT` in that case and comes with the
+input that was found.
 
 "Exceeded" counts certificates whose bound was exceeded by the violation rate on 2,000
 fresh draws. For `depth`, the script also prints an interval for the distance ahead from
