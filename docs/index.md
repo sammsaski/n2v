@@ -103,6 +103,7 @@ overview/from-sets-to-a-verdict
 overview/falsification
 overview/probabilistic-reachability
 overview/graph-neural-networks
+overview/control-systems
 overview/what-a-result-means
 ```
 
@@ -115,6 +116,7 @@ how-to/networks-and-specifications/index
 how-to/reachability/index
 how-to/verification/index
 how-to/probabilistic/index
+how-to/control-systems/index
 how-to/performance/index
 how-to/examples
 ```
