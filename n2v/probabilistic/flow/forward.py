@@ -19,8 +19,6 @@ BATCH_SIZE = 1000
 def forward_in_equal_batches(
     model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
     x: torch.Tensor,
-    *,
-    numpy_dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
     """The outputs of ``model`` for the rows of ``x``, in their order.
 
@@ -31,11 +29,10 @@ def forward_in_equal_batches(
         model: A PyTorch module, which runs on its own device, or a function from a
             NumPy array to a NumPy array.
         x: The samples, one per row.
-        numpy_dtype: The number type of the result for a function.
 
     Returns:
-        One row per sample: on the device of a module, or in ``numpy_dtype`` on the CPU
-        for a function. The rows share no memory with an array of the model.
+        One row per sample: on the device of a module, or in float32 on the CPU for
+        a function. The rows share no memory with an array of the model.
     """
     n = len(x)
     missing = -n % BATCH_SIZE
@@ -46,7 +43,7 @@ def forward_in_equal_batches(
         with torch.no_grad():
             outputs = [model(batch.clone()).clone() for batch in x.split(BATCH_SIZE)]
     else:
-        outputs = [torch.tensor(model(batch.detach().cpu().numpy().copy()), dtype=numpy_dtype)
+        outputs = [torch.tensor(model(batch.detach().cpu().numpy().copy()), dtype=torch.float32)
                    for batch in x.split(BATCH_SIZE)]
     return torch.cat(outputs)[:n]
 

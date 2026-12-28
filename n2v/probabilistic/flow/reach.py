@@ -35,7 +35,7 @@ from n2v.probabilistic._draws import check_width
 from n2v.probabilistic.flow.calibrate import calibrate
 from n2v.probabilistic.flow.forward import forward_in_equal_batches
 from n2v.probabilistic.flow.sampling import sample_box
-from n2v.probabilistic.flow.scores import FlowScore, PointScore
+from n2v.probabilistic.flow.scores import FlowScore
 from n2v.probabilistic.flow.sets import AffineTransform, ProbabilisticSet
 from n2v.probabilistic.flow.train import _train_flow, _train_flow_tight
 from n2v.sets import Box
@@ -199,14 +199,8 @@ def flow_reach(
           (``y_white = (y_raw - y_mean) / y_std``).
         - ``m``, ``ell``, ``epsilon``, ``dim``: calibration parameters.
 
-        A box that is a single point needs no flow. The model is
-        evaluated there, and the set is a small box around the output: the
-        score is the distance to it, and the threshold covers the rounding of
-        the model. ``affine_transform`` is ``None`` then.
-
     Raises:
-        ValueError: The input box is a single point and the output there is
-            not finite, or a side of the box is too narrow for float32 draws.
+        ValueError: A side of the box is too narrow for float32 draws.
 
     Note:
         The model gets the samples in batches of a fixed size, see
@@ -258,9 +252,6 @@ def flow_reach(
         )
     if config is None:
         config = FlowReachConfig(**kwargs)
-    point = np.float32(input_box.lb)
-    if np.array_equal(input_box.lb, input_box.ub):
-        return _reach_of_a_point(model, torch.from_numpy(point.reshape(1, -1)), config)
 
     flow_seed = (config.flow_seed
                  if config.flow_seed is not None else config.seed)
@@ -342,29 +333,4 @@ def flow_reach(
         epsilon=config.epsilon,
         dim=output_dim,
         affine_transform=transform,
-    )
-
-
-def _reach_of_a_point(
-    model: Union[Callable[[np.ndarray], np.ndarray], nn.Module],
-    x: torch.Tensor,
-    config: FlowReachConfig,
-) -> ProbabilisticSet:
-    """The set of :func:`flow_reach` for a box that holds only the point ``x``, one row.
-
-    The outputs differ by rounding alone, so there is no distribution to learn. The
-    score is the distance to one output, calibrated like the score of a flow.
-    """
-    center = forward_in_equal_batches(model, x, numpy_dtype=torch.float64)[0].cpu()
-    if not torch.isfinite(center).all():
-        raise ValueError("the input box is a single point, and the output there is not finite")
-    score_fn = PointScore(center)
-    outputs = forward_in_equal_batches(model, x.expand(config.m, -1), numpy_dtype=torch.float64).cpu()
-    return ProbabilisticSet(
-        score_fn=score_fn,
-        threshold=calibrate(score_fn(outputs), config.ell).item(),
-        m=config.m,
-        ell=config.ell,
-        epsilon=config.epsilon,
-        dim=len(center),
     )
