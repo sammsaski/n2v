@@ -42,11 +42,12 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from n2v.sets._rounding import abs_times
 from n2v.sets.star import Star
 from n2v.refine.types import LinearSpec, NeuronMeta, Witness
 from n2v.utils.lpsolver import (LPFailure, _solve_lp_careful,
                                 confirm_infeasible, solve_lp)
-from n2v.utils.ns_certificate import outward_spec_rows
+from n2v.utils.ns_certificate import _add_dir, outward_spec_rows
 
 
 def clip_to_raw_box(x: np.ndarray, input_star) -> np.ndarray:
@@ -184,7 +185,8 @@ def certified_prune_wave(stars: List[Star], spec: LinearSpec,
 
     For each spec row ``i``, a Neumaier-Shcherbina-certified *lower* bound on
     ``min_{alpha in P} G_i (c + V alpha)`` (the same NS-dual gradient engine as
-    ``bound_mode="dual_gpu"``) exceeding ``g_i`` proves every point of ``[[S]]``
+    ``bound_mode="dual_gpu"``) exceeding ``g_i + |G_i| r`` for the rounding
+    radius r proves every point of ``[[S]]``
     violates row ``i``, so the unsafe conjunction is unsatisfiable -> prune.
 
     Sound by construction (the certified bound is outward, so a prune implies
@@ -206,12 +208,17 @@ def certified_prune_wave(stars: List[Star], spec: LinearSpec,
 
     idxs, mats = [], []
     for i, S in enumerate(stars):
+        # If G (z + e) <= g and |e| <= r, the stored point z satisfies
+        # G z <= g + |G| r. Include this before rounding the pulled-back rows.
+        widened = g
+        if np.any(S.rounding_radius):
+            widened = _add_dir(g, abs_times(G, S.rounding_radius), 1.0)
         if S.num_generators == 0:
             # degenerate point: disjoint iff some unsafe row is violated at
             # it, decided on the outward-inflated rhs (the same rounding
             # discipline as the general path) so a point exactly on the
             # boundary is never pruned
-            _, rhs0 = outward_spec_rows(G, g, S.V)
+            _, rhs0 = outward_spec_rows(G, widened, S.V)
             out[i] = bool(np.any(rhs0 < 0.0))
             continue
         if S.predicate_lb is None or S.predicate_ub is None:
@@ -225,7 +232,7 @@ def certified_prune_wave(stars: List[Star], spec: LinearSpec,
         # Without it, touching cases (exact margin 0) were pruned as disjoint
         # (measured: prune_mode='dual_gpu' said UNSAT where 'exact' said
         # UNKNOWN on the same float data).
-        GV, rhs = outward_spec_rows(G, g, S.V, plb, pub)
+        GV, rhs = outward_spec_rows(G, widened, S.V, plb, pub)
         mats.append((S.C, S.d.flatten(), plb, pub, GV.T, rhs))
     if not idxs:
         return out
@@ -395,7 +402,7 @@ def is_true_counterexample(
     # (start_dim=1) forward correctly; squeeze the batch dim back off.
     with torch.no_grad():
         y = (
-            model(torch.as_tensor(x_in, dtype=torch.float64).unsqueeze(0))
+            model(torch.tensor(x_in, dtype=torch.float64).unsqueeze(0))
             .cpu()
             .numpy()
             .flatten()

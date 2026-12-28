@@ -820,10 +820,10 @@ def test_triangle_upper_row_holds_the_vertex_u_u_in_exact_arithmetic(g, c):
     x = 1. Every true output at the corners and on the quarter grid must be
     a member of the star in rationals with zero slack. The slope 3/4 is a
     float; 15/22 is not."""
-    net = nn.Sequential(nn.Linear(1, 2), nn.ReLU(), nn.Linear(2, 2)).double()
-    _set(net[0], [[g], [1.0]], [c, 2.0])
-    _set(net[2], np.eye(2), [0.0, 0.0])
-    out, meta = relaxed_reach(_box_star([-1.0], [1.0]), extract_layers(net))
+    # Supply the exact preactivation so affine rounding slack cannot
+    # mask an inward-rounded triangle row.
+    pre = Star([[c, g], [2.0, 1.0]], predicate_lb=[-1.0], predicate_ub=[1.0])
+    out, meta = relaxed_reach(pre, extract_layers(nn.ReLU()))
     if len(meta) != 1 or meta[0].u != g + c or meta[0].l != c - g:
         pytest.fail(f"setup: the crossing neuron's bounds are not exact: {meta}")
     member = R.Membership(R.star(out))
@@ -831,3 +831,15 @@ def test_triangle_upper_row_holds_the_vertex_u_u_in_exact_arithmetic(g, c):
         y = [max(Fraction(g) * Fraction(x) + Fraction(c), Fraction(0)),
              Fraction(x) + 2]
         assert member(y), f"the true output {[float(v) for v in y]} at x = {x} is outside"
+
+
+def test_relu_keeps_affine_roundoff_at_zero():
+    # (2**27 + 1)**2 rounds down by 1 before bias cancellation.
+    x = 2**27 + 1
+    net = nn.Sequential(nn.Linear(1, 1), nn.ReLU()).double().eval()
+    _set(net[0], [[x]], [1 - x*x])
+    star = _box_star([x], [x])
+    out, _ = relaxed_reach(star, extract_layers(net))
+    assert out.estimate_bounds()[1].item() >= 1
+    spec = LinearSpec([[-1.0]], [-0.5])
+    assert verify_refine(star, net, spec).status != Status.UNSAT

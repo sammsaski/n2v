@@ -52,14 +52,13 @@ from n2v.sets._rounding import widened
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
-from n2v.utils.ns_certificate import (_ETA, _SAFETY, _add_dir, _div_dir,
-                                      _gamma, _mul_dir)
+from n2v.utils.ns_certificate import _SAFETY, _add_dir, _div_dir, _gamma, _mul_dir
 
 # The assumed accuracy of np.exp for an argument of at most 0: a relative
 # error of eight units of 2**-53 for a normal result, and an absolute error
 # of two of the smallest subnormal number below the smallest normal number.
 _EXP_RELATIVE = 2.0 ** -50
-_EXP_SUBNORMAL = 2.0 * _ETA
+_EXP_SUBNORMAL = float(np.array([2], dtype=np.uint64).view(np.float64)[0])  # 2 * ns_certificate._ETA
 
 
 def _exp_up(z: np.ndarray) -> np.ndarray:

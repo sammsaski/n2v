@@ -27,6 +27,7 @@ import re
 import numpy as np
 
 from n2v.nn import crown_reach as cr
+from n2v.utils.ns_certificate import require_gradual_underflow
 
 # CIFAR-10 normalization baked OUTSIDE the ONNX (the ONNX input is the normalized
 # image). Used only by the convenience raw-image entry points (eps_box / norm_img);
@@ -341,7 +342,9 @@ def crown_margins(ops, lb, ub, C, offset=None, refine=True, refine_iters=2,
                   verbose=False):
     """LP-free CROWN lower bound of ``C @ logits - offset`` over the box [lb,ub].
     ``offset`` (per-row, default 0) lets the spec encode general half-spaces
-    ``G@Y > g`` (pass C=G, offset=g). Returns the per-row margin lower bounds."""
+    ``G@Y > g`` (pass C=G, offset=g). Returns the per-row margin lower bounds.
+    Raises ``N2VError`` while tiny numbers are flushed to zero."""
+    require_gradual_underflow()
     if offset is None:
         offset = np.zeros(C.shape[0])
     offset = np.asarray(offset, dtype=np.float64).reshape(-1)
