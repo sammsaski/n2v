@@ -105,8 +105,10 @@ _SAFETY = 4.0
 # Smallest positive subnormal binary64. With gradual underflow a product that
 # lands in the subnormal range carries an absolute error of at most half of
 # this on top of the relative ``u`` (sums carry none), so ``gamma_k`` alone
-# does not bound a sum of tiny products.
-_ETA = 2.0 ** -1074
+# does not bound a sum of tiny products. Made from its bits: Python computes
+# 2.0 ** -1074 when it compiles the file, and where tiny numbers are flushed
+# to zero at that moment, a 0 stays in the bytecode cache for later runs.
+_ETA = float(np.array([1], dtype=np.uint64).view(np.float64)[0])
 # A computed product of at least this magnitude did not underflow: the
 # smallest normal binary64 is 2^-1022.
 _UNDERFLOW_RANGE = 2.0 ** -1021

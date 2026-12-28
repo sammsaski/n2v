@@ -53,6 +53,7 @@ from onnx2torch.node_converters.transpose import OnnxTranspose
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
 
 from n2v.errors import UnsupportedError
+from n2v.nn.kan import KANLinear
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.reach import reach_pytorch_model
@@ -545,6 +546,8 @@ _SUPPORT = {
     "Sin":             "A  A  A  A  E  -  -  -",
     "Cos":             "A  A  A  A  E  -  -  -",
     "Softmax":         "A  -  A  -  A  -  -  -",
+    "KANLinear":       "A  -  A  -  A  -  -  -",
+    "PiecewiseLinearKAN": "EA -  A  -  A  -  -  -",
     "Conv2d":          "-  E  -  E  -  -  -  -",
     "Conv1d":          "E  -  E  -  A  -  -  -",
     "ConvTranspose2d": "-  E  -  E  -  -  -  -",
@@ -688,6 +691,8 @@ def _table_layer(word, set_class):
         "NeuralODE": lambda: NeuralODE(nn.Sequential(nn.Linear(_TN, 3), nn.Tanh(), nn.Linear(3, _TN)), time=0.01),
         "LinearNeuralODE": lambda: NeuralODE(nn.Linear(_TN, _TN)),
         "Softmax": lambda: nn.Softmax(dim=-1),
+        "KANLinear": lambda: KANLinear(_TN, 3),
+        "PiecewiseLinearKAN": lambda: KANLinear(_TN, 3, grid_size=2, spline_order=1, use_base=False),
         "Conv2d": lambda: nn.Conv2d(_TC, 2, 3, padding=1),
         "Conv1d": lambda: nn.Conv1d(_TC, 2, 3, padding=1),
         "ConvTranspose2d": lambda: nn.ConvTranspose2d(_TC, 2, 2),

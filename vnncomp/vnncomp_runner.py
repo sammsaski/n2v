@@ -444,7 +444,8 @@ def _reach_options(method, kwargs):
 def verify_instance(onnx_path, vnnlib_path, category, workers=None):
     t0 = time.time()
     stages = []
-    prop = load_vnnlib(vnnlib_path)
+    # The proofs of this runner cover the box that the checker reads (`_proof_box`).
+    prop = load_vnnlib(vnnlib_path, outward=False)
 
     # Multimodal / multi-input specs (e.g. smart_turn: X1 [1,80,800] + X2
     # [1,3,32,112,112] -> a ~1.27M-dim joint input). The sound-reach path builds
@@ -925,7 +926,7 @@ def verify_relational_instance(onnx_arg, vnnlib_arg, category):
             if tmp:
                 tmps.append(path)
             models[name] = path
-        spec = load_vnnlib(vnnlib_path)
+        spec = load_vnnlib(vnnlib_path, outward=False)
         if spec.get("format") != "relational":
             return _answer(RESULT_UNKNOWN, t0, [],
                            reason="a list of networks with a property of one network")

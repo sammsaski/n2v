@@ -3,11 +3,13 @@
 `verify` runs its methods in order. 'falsify' searches a counterexample and
 can answer SAT. 'approx' and 'exact' compute reach sets over the input
 region and can answer UNSAT. A property of one network in linear form is
-decided region by region. A property kept as expression trees and a
-property over two networks go to their own checks
+decided region by region, and there 'exact' can also answer SAT, with a
+point of its sets that the network confirmed. A property kept as expression
+trees and a property over two networks go to their own checks
 (`n2v.utils.verify_nonlinear`, `n2v.nn.relational`).
 """
 
+import copy
 import os
 import time
 from typing import Mapping, Optional, Sequence, Tuple, Union
@@ -18,19 +20,24 @@ import torch.nn as nn
 
 from n2v.errors import UnsupportedError
 from n2v.nn.neural_network import NeuralNetwork
-from n2v.nn.reach import ReachConfig, reach
+from n2v.nn.reach import ReachConfig, reach, sample_shape
 from n2v.nn.relational import falsify_relational, verify_relational
 from n2v.reachability.registry import RULES, layer_word
-from n2v.results import Counterexample, Stage, VerifyResult
+from n2v.refine.types import LinearSpec
+from n2v.refine.witness import violation_lp
+from n2v.results import Counterexample, ReachResult, Stage, VerifyResult
 from n2v.sets import ImageStar, Star
-from n2v.specs.types import Spec
+from n2v.specs.types import InputRegion, Spec, unsafe_groups
 from n2v.utils.falsify import FalsifyConfig
 from n2v.utils.falsify import falsify as search_box
+from n2v.utils.falsify import replayed
 from n2v.utils.load_vnnlib import load_vnnlib
+from n2v.utils.lpsolver import LPFailure
 from n2v.utils.model_preprocessing import model_number_type
+from n2v.utils.ns_certificate import require_gradual_underflow
 from n2v.utils.verify_nonlinear import (falsify_nonlinear, network_keeps_input_predicates,
                                         verify_nonlinear_reach)
-from n2v.utils.verify_specification import verify_specification
+from n2v.utils.verify_specification import distribute_and_of_or_of_and, verify_specification
 
 Method = Union[str, FalsifyConfig, ReachConfig]
 # What a method returns: the outcome, what it rests on, the counterexample of a SAT.
@@ -53,8 +60,6 @@ def _property(spec):
     """A Spec for a linear property of one network, and the dict of
     `load_vnnlib` for a property kept as expression trees or over two
     networks."""
-    if isinstance(spec, (str, os.PathLike)):
-        spec = load_vnnlib(os.fspath(spec))
     if isinstance(spec, Spec):
         return spec
     if isinstance(spec, dict):
@@ -94,32 +99,34 @@ def _input_type(model: nn.Module) -> type:
     return torch.zeros((), dtype=model_number_type(model)).numpy().dtype.type
 
 
-def _input_shape(net: NeuralNetwork, size: int) -> Tuple[int, ...]:
-    """The shape of one input of the model without the batch axis, for the
-    search, which feeds the model in batches: the input size of the handle,
-    else what an ONNX file declares after a first axis that is 1 or open,
-    else flat.
+def _declared_shape(spec, name: Optional[str] = None) -> Optional[Tuple[int, ...]]:
+    """The input shape that a property declares for its network (the network
+    `name` of a property over two networks), without a first axis of 1. None
+    where it declares none, a flat one, or several inputs."""
+    if not isinstance(spec, dict):
+        return None
+    tensors = spec.get('input_tensors') or []
+    if name is not None:
+        network = next(n for n in spec['networks'] if n['name'] == name)
+        end = network['input_offset'] + network['input_size']
+        tensors = [t for t in tensors if network['input_offset'] <= t['offset'] < end]
+    if len(tensors) != 1:
+        return None
+    first, *rest = tensors[0]['shape'] or (None,)
+    return tuple(rest) if first == 1 and len(rest) > 1 else None
 
-    Raises:
-        UnsupportedError: An ONNX file whose declared input has no first
-            axis of 1, or an open axis after it.
-        ValueError: An ONNX file that declares another number of entries
-            than the property.
-    """
-    if net.input_size is not None:
-        return tuple(net.input_size)
-    declared = getattr(net.model, 'meta', {}).get('onnx_input_shape')
-    if declared is None:
-        return (size,)
-    rest = tuple(declared[1:])
-    if len(declared) < 2 or declared[0] not in (None, 1) or None in rest:
-        raise UnsupportedError(
-            f"The search needs an input with a first axis of 1 and no open axis after it, and "
-            f"the ONNX file declares the input {tuple(declared)}")
-    if int(np.prod(rest)) != size:
-        raise ValueError(
-            f"the property has {size} inputs and the ONNX file declares the input {tuple(declared)}")
-    return rest
+
+def _handle_for(model, declared: Optional[Tuple[int, ...]]) -> NeuralNetwork:
+    """The handle of a model. Where neither the handle nor an ONNX file
+    states an input shape, it is the shape that the property declares, if
+    the model runs on it; a model that does not takes the flat input."""
+    net = _handle(model)
+    if declared is None or net.input_size is not None or getattr(net.model, 'meta', {}).get('onnx_input_shape'):
+        return net
+    try:
+        return NeuralNetwork(net.model, input_size=declared)
+    except ValueError:
+        return net
 
 
 def _proof_box(lb: np.ndarray, ub: np.ndarray, input_type: type, rule: str):
@@ -138,6 +145,19 @@ def _proof_box(lb: np.ndarray, ub: np.ndarray, input_type: type, rule: str):
         high = ub.astype(input_type).astype(np.float64)
     return (np.where(np.isfinite(low), np.minimum(lb, low), lb),
             np.where(np.isfinite(high), np.maximum(ub, high), ub))
+
+
+def _read_outward(result: dict) -> dict:
+    """What `load_vnnlib` returned for a property that is no Spec, with the
+    numbers that a proof has to read in place of the nearest float64 (the key
+    'outward'). The box holds the one of `result` too, which a caller may have
+    changed."""
+    outward = result.get('outward')
+    if outward is None:
+        return result
+    return {**result, **outward,
+            'lb': np.minimum(np.asarray(result['lb'], dtype=np.float64), outward['lb']),
+            'ub': np.maximum(np.asarray(result['ub'], dtype=np.float64), outward['ub'])}
 
 
 def _box_star(lb: np.ndarray, ub: np.ndarray) -> Star:
@@ -178,6 +198,14 @@ def _input_star(net: NeuralNetwork, lb: np.ndarray, ub: np.ndarray) -> Star:
     return ImageStar.from_bounds(lb.reshape(shape).transpose(1, 2, 0), ub.reshape(shape).transpose(1, 2, 0))
 
 
+def _input_at(input_set: Star, variables: np.ndarray) -> np.ndarray:
+    """The point of the input set at the given values of its variables, flat,
+    in the order of the model's input."""
+    if isinstance(input_set, ImageStar):
+        return input_set.evaluate(variables).transpose(2, 0, 1).reshape(-1)
+    return input_set.center.reshape(-1) + input_set.generators @ variables
+
+
 class _Linear:
     """A linear property of one network, decided region by region."""
 
@@ -187,16 +215,16 @@ class _Linear:
         self.proof_box = proof_box
         self.box = counterexample_box
         self.seed = seed
+        self.kept = None if spec.assertions is None else {'assertions': spec.assertions}
         self.open = list(range(len(spec.regions)))
 
     def search(self, config: FalsifyConfig) -> Outcome:
-        shape = _input_shape(self.net, self.spec.regions[0].lb.size)
-        kept = None if self.spec.assertions is None else {'assertions': self.spec.assertions}
+        shape = sample_shape(self.net.model, self.net.input_size, self.spec.regions[0].lb.size)
         for index in self.open:
             region = self.spec.regions[index]
             _, found = search_box(
                 self.net.model, region.lb.reshape(shape), region.ub.reshape(shape), region.prop,
-                method=config.method, seed=self.seed, box=self.box, assertions=kept,
+                method=config.method, seed=self.seed, box=self.box, assertions=self.kept,
                 **config.options())
             if found is not None:
                 return 'SAT', f"a counterexample in region {index}", Counterexample(*found, index)
@@ -205,15 +233,62 @@ class _Linear:
     def prove(self, config: ReachConfig) -> Outcome:
         input_type = _input_type(self.net.model)
         for index in list(self.open):
-            region = self.spec.regions[index]
+            region = self.spec.regions[index].proved
             lb, ub = _proof_box(region.lb, region.ub, input_type, self.proof_box)
-            sets = reach(self.net, _input_star(self.net, lb, ub), config.method, config=config)
+            input_set = _input_star(self.net, lb, ub)
+            sets = reach(self.net, input_set, config.method, config=config)
             if verify_specification(sets, region.prop).verdict == 'UNSAT':
                 self.open.remove(index)
+                continue
+            # An 'exact' run is not exact when `layer_methods` accepts an approximate rule.
+            if config.method == 'exact' and sets.exact:
+                found = self._confirmed(sets, input_set, self.spec.regions[index])
+                if found is not None:
+                    return 'SAT', f"a counterexample in region {index}", Counterexample(*found, index)
         total = len(self.spec.regions)
         if not self.open:
             return 'UNSAT', f"every region proved ({total})", None
         return 'UNKNOWN', f"{len(self.open)} of {total} regions not proved", None
+
+    def _confirmed(self, sets: ReachResult, input_set: Star,
+                   region: InputRegion) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """A counterexample `(x, y)` taken from the exact sets of a region, or
+        None.
+
+        The exact rules keep the variables of the input set as the first ones
+        of every output set (a rule can add thin bands behind them), so a point
+        of an output set names the input that is mapped to it. For each set and
+        each polytope of the unsafe region that it meets, the candidate is
+        the point farthest inside the polytope, which is the least likely to
+        be lost to the rounding of the network. A candidate counts only when
+        the network, run on it, confirms it. So a set whose variables are not
+        those of the input can lose a counterexample but not make one up.
+        """
+        try:
+            shape = sample_shape(self.net.model, self.net.input_size, region.lb.size)
+            polytopes = distribute_and_of_or_of_and(unsafe_groups(region.prop))[0]
+        except (UnsupportedError, ValueError):
+            return None         # no way to run the network on one input, or too many polytopes
+        inputs = input_set.num_generators
+        for reached in sets:
+            if verify_specification([reached], region.prop).verdict == 'UNSAT':
+                continue
+            star = reached.flatten_to_star() if isinstance(reached, ImageStar) else reached
+            if star.num_generators < inputs:
+                continue
+            for polytope in polytopes:
+                try:
+                    farthest = violation_lp(star, LinearSpec(polytope.G, polytope.g), include_Cd=True)
+                except LPFailure:
+                    continue    # not decided: no candidate from this pair
+                if farthest is None or farthest[1] > 0:
+                    continue
+                found = replayed(self.net.model, _input_at(input_set, farthest[0][:inputs]),
+                                 region.lb.reshape(shape), region.ub.reshape(shape), region.prop,
+                                 box=self.box, assertions=self.kept)
+                if found is not None:
+                    return found
+        return None
 
 
 class _Nonlinear:
@@ -229,22 +304,24 @@ class _Nonlinear:
         self.ub = np.asarray(result['ub'], dtype=np.float64).reshape(-1)
 
     def search(self, config: FalsifyConfig) -> Outcome:
-        shape = _input_shape(self.net, self.lb.size)
+        shape = sample_shape(self.net.model, self.net.input_size, self.lb.size)
         x = falsify_nonlinear(self.net.model, self.lb, self.ub, self.result, shape,
                               n_samples=config.n_samples, seed=self.seed, box=self.box)
         if x is None:
             return 'UNKNOWN', "no counterexample", None
         model = self.net.model
         with torch.no_grad():
-            fed = torch.as_tensor(x, dtype=model_number_type(model)).reshape(1, *shape)
+            fed = torch.tensor(x, dtype=model_number_type(model)).reshape(1, *shape)
             y = model(fed).detach().cpu().numpy().reshape(-1)
         return 'SAT', "a counterexample", Counterexample(x, y)
 
     def prove(self, config: ReachConfig) -> Outcome:
-        input_set = _box_star(*_proof_box(self.lb, self.ub, _input_type(self.net.model), self.proof_box))
+        result = _read_outward(self.result)
+        lb, ub = (np.asarray(result[end], dtype=np.float64).reshape(-1) for end in ('lb', 'ub'))
+        input_set = _box_star(*_proof_box(lb, ub, _input_type(self.net.model), self.proof_box))
         sets = reach(self.net, input_set, config.method, config=config)
         verdict = verify_nonlinear_reach(
-            sets, input_set, self.result,
+            sets, input_set, result,
             input_predicates_shared=network_keeps_input_predicates(self.net))
         if verdict == 'UNSAT':
             return verdict, "every reach set is free of the unsafe region", None
@@ -261,28 +338,64 @@ class _Relational:
             raise ValueError(
                 f"the property declares the networks {names} and model is {given}. Pass "
                 f"model={{{', '.join(f'{name!r}: ...' for name in names)}}}")
-        self.models = [_handle(models[name]).model for name in names]
+        self.nets = [_handle_for(models[name], _declared_shape(spec, name)) for name in names]
         self.spec = spec
         self.proof_box = proof_box
         self.box = counterexample_box
         self.seed = seed
 
     def search(self, config: FalsifyConfig) -> Outcome:
-        found = falsify_relational(*self.models, self.spec, n_samples=config.n_samples,
+        found = falsify_relational(*self.nets, self.spec, n_samples=config.n_samples,
                                    seed=self.seed, box=self.box)
         if found is None:
             return 'UNKNOWN', "no counterexample", None
         return 'SAT', "a counterexample", Counterexample(*found)
 
     def prove(self, config: ReachConfig) -> Outcome:
-        lb, ub = _proof_box(np.asarray(self.spec['lb'], dtype=np.float64),
-                            np.asarray(self.spec['ub'], dtype=np.float64),
-                            _input_type(self.models[0]), self.proof_box)
-        verdict = verify_relational(*self.models, dict(self.spec, lb=lb, ub=ub),
+        spec = _read_outward(self.spec)
+        lb, ub = _proof_box(np.asarray(spec['lb'], dtype=np.float64),
+                            np.asarray(spec['ub'], dtype=np.float64),
+                            _input_type(self.nets[0].model), self.proof_box)
+        verdict = verify_relational(*self.nets, dict(spec, lb=lb, ub=ub),
                                     method=config.method, config=config).verdict
         if verdict == 'UNSAT':
             return verdict, "the joint reach set is free of the unsafe set", None
         return verdict, "the joint reach set does not exclude the unsafe set", None
+
+
+class _SampleBySample(nn.Module):
+    """A network whose ONNX file declares an input without a batch axis, as a
+    function of a batch of flat inputs. The search feeds several inputs at
+    once. The first axis of this input is an axis of the data, so the
+    network runs on each input alone, in the shape `declared`."""
+
+    def __init__(self, model: nn.Module, declared: Tuple[int, ...]):
+        super().__init__()
+        self.model = model
+        self.declared = declared
+        self.meta = {'onnx_input_dtype': model.meta.get('onnx_input_dtype')}
+
+    def forward(self, batch: torch.Tensor):
+        if batch.shape[1] != int(np.prod(self.declared)):
+            raise ValueError(f"the property has {batch.shape[1]} inputs and the ONNX file declares "
+                             f"the input {self.declared}")
+        outputs = [self.model(x.reshape(self.declared)) for x in batch]
+        if not isinstance(outputs[0], torch.Tensor):
+            return outputs[0]           # several outputs, which the search refuses
+        return torch.stack([y.reshape(-1) for y in outputs])
+
+
+def _on_batches(backend):
+    """The backend for a search: its network takes a batch of inputs, also
+    where the ONNX file declares an input without a batch axis. The backend
+    itself keeps the loaded network, whose graph the proof reads."""
+    net = getattr(backend, 'net', None)
+    declared = None if net is None else getattr(net.model, 'meta', {}).get('onnx_input_shape')
+    if not declared or None in declared or net.input_size is not None or (declared[0] == 1 and len(declared) > 1):
+        return backend
+    searched = copy.copy(backend)
+    searched.net = NeuralNetwork(_SampleBySample(net.model, declared))
+    return searched
 
 
 def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify', 'approx'),
@@ -294,25 +407,35 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
     Args:
         model: A torch module, a NeuralNetwork or the path of an ONNX file.
             For a property over two networks, a mapping from each declared
-            name to its model.
+            name to its model. The network runs on inputs of the shape that
+            the NeuralNetwork or the ONNX file states, else of the shape
+            that a VNN-LIB 2 property declares where the network accepts
+            it, else on flat inputs.
         spec: A Spec, the path of a VNN-LIB file, or what `load_vnnlib`
             returned.
         methods: The methods, run in this order up to the first that
             decides. 'falsify' searches a counterexample and answers SAT or
             UNKNOWN. 'approx' and 'exact' compute reach sets and answer
-            UNSAT or UNKNOWN. Their input set is a star of the input region,
-            an ImageStar for a linear property of a network that has a
-            layer with a rule for an image star only, such as a convolution
-            or a pooling layer, and whose input has the three axes
-            (channels, height, width). A FalsifyConfig or a ReachConfig in
-            place of a name runs that method with its options. `verify` runs no
-            method that is not named. For a property kept as expression
-            trees and for a property over two networks the search draws
-            `n_samples` points and reads no other option of a FalsifyConfig.
+            UNSAT or UNKNOWN. For a linear property of one network, 'exact'
+            also answers SAT when every layer ran an exact rule and the
+            network confirms an input taken from the sets as a
+            counterexample. The input set of both is a star of the input
+            region, an ImageStar for a linear property of a network that
+            has a layer with a rule for an image star only, such as a
+            convolution or a pooling layer, and whose input has the three
+            axes (channels, height, width). A FalsifyConfig or a ReachConfig
+            in place of a name runs that method with its options. `verify`
+            runs no method that is not named. For a property kept as
+            expression trees and for a property over two networks the search
+            draws `n_samples` points and reads no other option of a
+            FalsifyConfig.
         proof_box: The box over which an UNSAT is proved. 'outer' (the
             default): each end of the box is moved to its rounding in the
             input type of the network where that lies outside the box.
-            'as_written': the box of the property.
+            'as_written': the box of the property. Under both, a decimal of
+            a VNN-LIB text over real numbers that is no float64 number is
+            first rounded outward, so the box holds every real number that
+            the text accepts.
         counterexample_box: The box in which a counterexample is accepted.
             'as_written' (the default): the point that is fed to the model
             lies in the box of the property. 'input_type': the ends of the
@@ -344,8 +467,14 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         raise ValueError(
             f"counterexample_box must be 'as_written' or 'input_type', got {counterexample_box!r}")
     configs = _configs(methods)
+    # Check before reading the property or rounding its box in this thread.
+    require_gradual_underflow()
     started = time.perf_counter()
+    if isinstance(spec, (str, os.PathLike)):
+        spec = load_vnnlib(os.fspath(spec))
     prop = _property(spec)
+    if isinstance(prop, Spec) or prop['format'] == 'nonlinear':
+        model = _handle_for(model, _declared_shape(spec))
     if isinstance(prop, Spec):
         backend = _Linear(model, prop, proof_box, counterexample_box, seed)
     elif prop['format'] == 'nonlinear':
@@ -359,7 +488,7 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         name = 'falsify' if searching else config.method
         began = time.perf_counter()
         try:
-            outcome, note, found = backend.search(config) if searching else backend.prove(config)
+            outcome, note, found = _on_batches(backend).search(config) if searching else backend.prove(config)
         except NotImplementedError as error:
             outcome, note, found = 'unsupported', str(error), None
         stages.append(Stage(name, outcome, time.perf_counter() - began, note))

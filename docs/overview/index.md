@@ -9,6 +9,8 @@ This part explains the method behind n2v. It covers what it means to verify a ne
 The pipeline of n2v. The network and the specification feed two paths. Below, the input region becomes an input set, a rule per layer maps it through the network, and the output sets $\hat{Y}$ are checked against the unsafe region $U$. Above, a search looks for an input whose output lies in $U$. The gray names under the boxes are the functions and classes of n2v for each step.
 ```
 
+[The map of n2v](tool-map.md) shows the whole tool in one figure, with a link from each part to its source file.
+
 ## The steps of a run
 
 **The network.** [`n2v.NeuralNetwork`](#n2v.NeuralNetwork) takes a PyTorch module or an ONNX file and represents it as a graph of layers. It prints the layers with its own reference for each, such as `ReLU_2`, and n2v uses these references everywhere a layer is named. The chapter [Neural networks](neural-networks.md) explains what a network is as a function and which networks n2v reads.
@@ -33,6 +35,10 @@ The pipeline of n2v. The network and the specification feed two paths. Below, th
 
 **Cone linear programs.** The bounds of a star are linear programs, and n2v keeps in each one only the variables that the query depends on. The chapter [Cone linear programs](cone-linear-programs.md) explains why the bounds stay the same.
 
+**Kolmogorov-Arnold networks.** A layer of such a network has a learned spline on every edge. n2v cuts the input set at the knots of the splines, or holds each spline between two lines. The chapter [Kolmogorov-Arnold networks](kolmogorov-arnold-networks.md) explains both.
+
+**Neural barrier functions.** A network can also be the proof that a controlled system stays safe, if it meets conditions on its value and its derivative. [`n2v.cbf.verify_cbf`](#n2v.cbf.verify_cbf) checks these conditions over a region of states. The chapter [Neural barrier functions](neural-barrier-functions.md) states them and explains the check.
+
 ## The chapters
 
 Read the chapters in this order, since each one builds on the ones before it.
@@ -50,6 +56,8 @@ Read the chapters in this order, since each one builds on the ones before it.
 | 9 | [Graph neural networks](graph-neural-networks.md) | The graph layers, the graph star, the rules of the layers, the reach set of one node, and specifications on a graph. |
 | 10 | [Control systems](control-systems.md) | A network in a loop with a linear or nonlinear plant, at the samples and between them. |
 | 11 | [Cone linear programs](cone-linear-programs.md) | How the bounds of a large graph or image are computed from small linear programs. |
-| 12 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
+| 12 | [Kolmogorov-Arnold networks](kolmogorov-arnold-networks.md) | Layers with splines on the edges, their certified bounds, and the methods built on them. |
+| 13 | [Neural barrier functions](neural-barrier-functions.md) | The conditions that make a network a proof of safety, and how they are bounded over a region. |
+| 14 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
 
 All chapters use one small network wherever an example fits. It is the tiny network of the [tutorial](../getting-started/tutorial/index.md), with two inputs, three hidden ReLU neurons and two outputs, on the input box $[-1, 1]^2$.

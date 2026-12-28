@@ -59,6 +59,7 @@ import warnings
 from fractions import Fraction
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 import pytest
 import torch
@@ -327,17 +328,8 @@ def _benchmark_vit(dtype, **widths):
 
 @pytest.mark.parametrize("case", [
     "dim32-heads2-float64",
-    pytest.param("float32", marks=known_bug(
-        19, "to_ops lowers a float32 ViT_BN with its BatchNorm scale and shift "
-            "computed in float32 (the model's affine()), so the operation list is "
-            "another network than the stored weights: logits off by about 1e-7, "
-            "and a margin that small can be certified on the wrong side")),
-    pytest.param("inner-width-not-dim", marks=known_bug(
-        23, "to_ops returns an operation list for a ViT_BN whose heads * "
-            "dim_head is not dim, whose head slices and concat assume the "
-            "embedding width; evaluating or bounding it crashes with numpy's "
-            "matmul ValueError instead of to_ops refusing the model",
-        raises=ValueError)),
+    "float32",
+    "inner-width-not-dim",
 ])
 def test_to_ops_computes_the_benchmark_class(case):
     """``to_ops`` on the benchmark's ``ViT_BN`` (its docstring names it), with
@@ -373,15 +365,8 @@ def test_to_ops_computes_the_benchmark_class(case):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("case", [
     "seven-weight-matmuls",
-    pytest.param("not-a-vit", marks=known_bug(
-        23, "load_vit_onnx on an ONNX file without the VNN-COMP ViT initializer "
-            "names crashes with KeyError '0.positions' instead of refusing it",
-        raises=KeyError)),
-    pytest.param("other-widths", marks=known_bug(
-        23, "load_vit_onnx on a ViT file whose widths are not 48/96 crashes with "
-            "a torch RuntimeError (a view of the class token, or the strict "
-            "load_state_dict) instead of refusing it",
-        raises=RuntimeError)),
+    "not-a-vit",
+    "other-widths",
 ])
 def test_load_vit_onnx_refuses_a_file_it_cannot_rebuild(tmp_path, case):
     """A file the loader cannot rebuild as the module's ``ViT_BN`` is refused
@@ -403,9 +388,6 @@ def test_load_vit_onnx_refuses_a_file_it_cannot_rebuild(tmp_path, case):
         vc.load_vit_onnx(str(path))
 
 
-@known_bug(23, "load_vit_onnx rebuilds a ViT file with four heads of 12 (inner "
-               "width 48) as three heads of 16 without a word, so the runner "
-               "verifies another network than the file (logits off by about 0.2)")
 def test_load_vit_onnx_with_another_head_count_refuses_or_computes_the_file(tmp_path):
     """The head count is not in the initializers (only in the graph's Reshape
     constants), so a file whose query, key and value widths are 48 but split
@@ -423,6 +405,98 @@ def test_load_vit_onnx_with_another_head_count_refuses_or_computes_the_file(tmp_
     y_ref = _replay(copy.deepcopy(net).double(), X)
     err = float(np.max(np.abs(_replay(model, X) - y_ref)))
     assert err <= _scale_pad(y_ref), f"|loaded - file| = {err:.3e}"
+
+
+# --------------------------------------------------------------------------- #
+#  Valid files and modules that differ from the exporter's                     #
+# --------------------------------------------------------------------------- #
+def _key_before_query(graph):
+    """The same network. The two MatMul nodes only change places."""
+    weights = {w.name for w in graph.initializer}
+    query, key = [n for n in graph.node if n.op_type == "MatMul" and n.input[1] in weights][:2]
+    place = list(graph.node).index(query)
+    graph.node.remove(key)
+    graph.node.insert(place, key)
+
+
+def _another_epsilon(graph):
+    norm = [n for n in graph.node if n.op_type == "BatchNormalization"][1]
+    next(a for a in norm.attribute if a.name == "epsilon").f = 0.5
+
+
+def _another_scale(graph):
+    """The scores of the second block are divided by another constant."""
+    softmax = [n for n in graph.node if n.op_type == "Softmax"][1]
+    divide = next(n for n in graph.node if n.output[0] == softmax.input[0])
+    constant = next(n for n in graph.node if n.output[0] == divide.input[1])
+    constant.attribute[0].t.CopyFrom(onnx.numpy_helper.from_array(np.float32(4.0001)))
+
+
+def _another_head(graph):
+    gemm = next(n for n in graph.node if n.op_type == "Gemm")
+    next(a for a in gemm.attribute if a.name == "alpha").f = 1.5
+
+
+@pytest.mark.parametrize("change,must_load", [
+    (_key_before_query, True), (_another_epsilon, True), (_another_scale, False), (_another_head, False)])
+def test_a_changed_file_is_rebuilt_as_it_is_or_refused(tmp_path, change, must_load):
+    """The rebuilt network and its operation list compute what onnxruntime
+    computes on the changed file, or the loader refuses the file."""
+    path = str(tmp_path / "vit.onnx")
+    _export(_reference_vit(16, 2, seed=5), path)
+    proto = onnx.load(path)
+    change(proto.graph)
+    onnx.checker.check_model(proto)
+    onnx.save(proto, path)
+    if not must_load:
+        with pytest.raises((ValueError, NotImplementedError)):
+            vc.load_vit_onnx(path)
+        return
+    model = vc.load_vit_onnx(path)
+    ops = vc.to_ops(model)
+    session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+    for x in _images(4, seed=8).astype(np.float32):
+        y = session.run(None, {"input": x[None]})[0][0]
+        slack = 1e-5 * (1.0 + np.max(np.abs(y)))
+        assert np.max(np.abs(_replay(model, x[None])[0] - y)) <= slack
+        assert np.max(np.abs(cr.eval_ops(ops, x.astype(np.float64).reshape(-1))[0] - y)) <= slack
+
+
+def test_the_weights_of_a_double_file_are_not_rounded(tmp_path):
+    """2^24 + 1 is no float32 number. The file is refused where onnxruntime
+    has no float64 convolution to compare it with."""
+    net = _reference_vit(16, 1, seed=5).double()
+    with torch.no_grad():
+        net[2][2].bias[0] = 2.0**24 + 1
+    path = tmp_path / "double.onnx"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        torch.onnx.export(net, torch.zeros(1, 3, 32, 32, dtype=torch.float64), str(path),
+                          opset_version=13, dynamo=False, input_names=["input"])
+    try:
+        model = vc.load_vit_onnx(path)
+    except NotImplementedError:
+        return
+    assert model.head.bias[0].item() == 2.0**24 + 1
+
+
+def test_to_ops_reads_the_attention_scale_of_every_block():
+    m = _benchmark_vit(torch.float64)
+    m.blocks[1].attn.scale = 0.75
+    ops = vc.to_ops(m)
+    X = _images(3, seed=5)
+    y_ref = _replay(m, X)
+    for x, y in zip(X, y_ref):
+        assert np.max(np.abs(cr.eval_ops(ops, x.reshape(-1))[0] - y)) <= _scale_pad(y)
+
+
+@pytest.mark.parametrize("change", [{"padding": 1}, {"stride": 8}, {"dilation": 2}, {"groups": 3}])
+def test_to_ops_refuses_another_patch_projection(change):
+    """The patch embedding reads each pixel once, in its own patch."""
+    m = _benchmark_vit(torch.float64)
+    m.projection = nn.Conv2d(3, m.dim, 16, **{"stride": 16, **change}).double()
+    with pytest.raises(NotImplementedError):
+        vc.to_ops(m)
 
 
 # --------------------------------------------------------------------------- #

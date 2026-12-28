@@ -42,19 +42,19 @@ If $\hat{Y}$ meets $U$, the two methods differ.
 
 With approximate sets, nothing is established. $\hat{Y}$ can hold points that no input reaches, and the common points with $U$ may all be such points. The specification may hold or fail. The verdict is `UNKNOWN`.
 
-With exact sets, the union of the sets is $Y$ in real arithmetic, so a common point with $U$ is the output of some input of $X$: a violating input exists in theory. n2v still answers `UNKNOWN` from this test. It reports `SAT` only together with a counterexample, a concrete input whose output the model itself, run on that input, places in $U$. The reach stages do not produce such an input. The falsification stage does (see [Falsification](falsification.md)). With `methods=('exact',)` alone, the specification of the running example below with $c = 2.0$ is answered `UNKNOWN`, although its exact sets meet the unsafe region.
+With exact sets, the union of the sets is $Y$ in real arithmetic, so a common point with $U$ is the output of some input of $X$: a violating input exists in theory. n2v reports `SAT` only together with a counterexample, a concrete input whose output the model itself, run on that input, places in $U$. The exact stage looks for one in its sets. The exact rules keep the variables of the input star as the first variables of every output star, so a point of an output set names the input that is mapped to it. For each set that meets $U$, a linear program finds the point that lies farthest inside $U$, and the model is run on its input. If the model confirms it, the verdict is `SAT`. Otherwise it stays `UNKNOWN`, for example when the sets only touch $U$ and the rounding of the model decides. The exact stage does this for a property in linear form of one network. For the other kinds of properties, a counterexample comes only from the falsification stage (see [Falsification](falsification.md)).
 
 | | The sets miss $U$ | The sets meet $U$ |
 |---|---|---|
 | Approximate sets | `UNSAT`: the specification holds | `UNKNOWN`: nothing is established |
-| Exact sets | `UNSAT`: the specification holds | `UNKNOWN`: a violating input exists in real arithmetic, and a counterexample comes from the falsification stage |
+| Exact sets | `UNSAT`: the specification holds | `SAT` when the model confirms an input taken from the sets, otherwise `UNKNOWN`: a violating input exists in real arithmetic, and the model confirmed none |
 
 ## The stages of n2v.verify
 
 [`n2v.verify`](#n2v.verify) verifies a specification by running stages, by default `methods=('falsify', 'approx')`, in order up to the first that decides:
 
 - `'falsify'` searches the input region for a counterexample and answers `SAT`, with the counterexample, or `UNKNOWN`.
-- `'approx'` and `'exact'` compute reachable sets with that method, test them against the unsafe region as above, and answer `UNSAT` or `UNKNOWN`. They start from a star built from the box of each input region. How this box treats floating-point numbers is described in [What a result means](what-a-result-means.md).
+- `'approx'` and `'exact'` compute reachable sets with that method, test them against the unsafe region as above, and answer `UNSAT` or `UNKNOWN`. The exact stage can also answer `SAT`, with the counterexample. They start from a star built from the box of each input region. How this box treats floating-point numbers is described in [What a result means](what-a-result-means.md).
 
 A [`FalsifyConfig`](#n2v.FalsifyConfig) or a [`ReachConfig`](#n2v.ReachConfig) in place of a name runs that stage with its options. `n2v.verify` runs no stage that is not named, so the exact method runs only when it is asked for.
 
@@ -89,7 +89,7 @@ The unsafe region $y_1 \ge c$ (red) against the approximate star (orange) and th
 
 - $c = 3.5$: the approximate star misses the unsafe region, so the `approx` stage proves the specification and the answer is `UNSAT`.
 - $c = 2.75$: the approximate star meets the unsafe region only through points that no input reaches, so the `approx` stage answers `UNKNOWN`, and with the default stages so does `n2v.verify`. Its reason reads: `no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved`. With the `exact` stage added, the six exact stars miss the region and the answer is `UNSAT`.
-- $c = 2.0$: the exact sets meet the unsafe region, so the specification fails. The `falsify` stage finds the input $x \approx (0.858, -0.868)$ with output $y \approx (2.150, -1.302)$, checks it on the model, and the answer is `SAT`.
+- $c = 2.0$: the exact sets meet the unsafe region, so the specification fails. The `falsify` stage finds the input $x \approx (0.858, -0.868)$ with output $y \approx (2.150, -1.302)$, checks it on the model, and the answer is `SAT`. With `methods="exact"` alone the answer is `SAT` as well: the exact sets lie farthest inside the unsafe region at output 1 equal to 2.5, the output of the corner $(1, -1)$.
 
 ## Where to go next
 

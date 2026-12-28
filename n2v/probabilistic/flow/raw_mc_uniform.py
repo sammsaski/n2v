@@ -143,9 +143,11 @@ def raw_mc_certify_spec(
     Per group we estimate the union mass with one pass of uniform MC
     and apply the same gate: certify the group iff no sample landed
     in U *and* ``pi_upper <= eps_2_target``. The spec is UNSAT iff at
-    least one group certifies (the spec's outermost OR).
+    least one group certifies (the spec's outermost OR). Every group is a
+    try of its own, so each gets an equal part of ``beta``.
     """
     dev = _resolve_device(device)
+    beta = beta / max(1, len(spec_groups))
 
     per_hs_results: list = []
     detected_any = False

@@ -239,6 +239,11 @@ def _resize_misread(node, attrs: dict, shape, constants: dict):
 
     ctm = text('coordinate_transformation_mode', 'half_pixel')
     nearest = text('nearest_mode', 'round_prefer_floor')
+    # Options of opsets 18 and 19.
+    if attrs.get('antialias', 0) or 'axes' in attrs or text('keep_aspect_ratio_policy', 'stretch') != 'stretch':
+        return "the converter does not read antialias, axes and keep_aspect_ratio_policy"
+    if ctm == 'half_pixel_symmetric' and text('mode', 'nearest') != 'nearest':
+        return "the converter does not read coordinate_transformation_mode 'half_pixel_symmetric'"
     if ctm == 'tf_crop_and_resize':
         return ("coordinate_transformation_mode 'tf_crop_and_resize' reads a region of "
                 "interest, which the converter does not build")
@@ -342,17 +347,18 @@ def _refuse_misread_nodes(onnx_model) -> None:
     for node in graph.node:
         op, attrs = node.op_type, _attributes(node)
         second = node.input[1] if len(node.input) > 1 else ''
+        reduced = list(attrs.get('axes', []))
         if op.startswith('Reduce') and op != 'ReduceSum' and opset >= 18 and second:
-            refuse(node, "the axes are given as an input, which the converter reads "
-                         "only for ReduceSum")
+            if second not in constants:
+                refuse(node, "the axes are computed by the graph; only constant axes are read")
+            reduced = constants[second].reshape(-1).tolist()
         if op == 'ReduceSum' and opset >= 13 and not attrs.get('keepdims', 1) \
                 and not attrs.get('noop_with_empty_axes', 0) \
                 and (not second or (second in constants and constants[second].size == 0)):
             refuse(node, "a reduction over every axis with keepdims=0 has no converter")
         if op in ('ReduceMax', 'ReduceMin', 'ReduceProd') and not attrs.get('keepdims', 1):
-            axes = list(attrs.get('axes', []))
-            if len(axes) > 1 and (min(axes) < 0 or axes != sorted(set(axes))):
-                refuse(node, f"axes {axes} with keepdims=0 are reduced in the wrong order "
+            if len(reduced) > 1 and (min(reduced) < 0 or reduced != sorted(set(reduced))):
+                refuse(node, f"axes {reduced} with keepdims=0 are reduced in the wrong order "
                              f"by the converter; list them non-negative and ascending")
         if op == 'AveragePool' and any(d != 1 for d in attrs.get('dilations', [])):
             refuse(node, "the converter does not read dilations")
@@ -379,6 +385,8 @@ def _refuse_misread_nodes(onnx_model) -> None:
                              f"{len(node.output)} equal outputs")
         if op == 'Pad' and opset < 11 and attrs.get('value', 0.0) != 0.0:
             refuse(node, "the converter does not read the constant 'value' of this opset")
+        if op == 'Pad' and len(node.input) > 3 and node.input[3]:
+            refuse(node, "the converter does not read the axes of a Pad; give pads for every axis")
         if op == 'Gemm':
             for name, position in (('alpha', 1), ('beta', 2)):
                 factor = attrs.get(name, 1.0)
@@ -485,6 +493,27 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
     return worst
 
 
+# The operators whose converters look for the weights (every input but the
+# first) among the initializers of the graph only.
+_WEIGHTED_OPS = frozenset({
+    'BatchNormalization', 'Conv', 'ConvTranspose', 'Gemm', 'InstanceNormalization', 'LayerNormalization'})
+
+
+def _weights_to_initializers(onnx_model) -> None:
+    """Turn the Constant nodes that give the weights of a layer into
+    initializers of the same name, in place. ONNX allows both forms, and the
+    function of the graph stays the same."""
+    graph = onnx_model.graph
+    weights = {name for node in graph.node if node.op_type in _WEIGHTED_OPS for name in node.input[1:]}
+    weights -= {value.name for value in graph.output}
+    for node in list(graph.node):
+        if node.op_type == 'Constant' and node.output[0] in weights and node.attribute[0].name == 'value':
+            tensor = graph.initializer.add()
+            tensor.CopyFrom(node.attribute[0].t)
+            tensor.name = node.output[0]
+            graph.node.remove(node)
+
+
 def load_onnx(
     onnx_path: Union[str, Path],
     check_onnxruntime: bool = True,
@@ -493,12 +522,12 @@ def load_onnx(
     Load an ONNX model and convert it to a PyTorch module in eval mode.
 
     The file is checked by onnx, refused when it holds a node the converter
-    is known to misread, and converted. Two steps change the graph before
+    is known to misread, and converted. Three steps change the graph before
     the conversion and leave its function as it is: a subgraph that
     computes shapes is folded to constants with the batch axis fixed to 1,
-    and quantize and dequantize nodes over constants are folded into
-    initializers. A file of an opset the converter has no rule for is
-    converted to opset 13 first.
+    the Constant nodes of weights become initializers, and quantize and
+    dequantize nodes over constants are folded into initializers. A file of
+    an opset the converter has no rule for is converted to opset 13 first.
 
     Args:
         onnx_path: Path to the ONNX file.
@@ -539,6 +568,7 @@ def load_onnx(
     # constant-fold away; onnx-simplifier does this. Gated on those ops
     # being present so ordinary models are untouched.
     onnx_model = _fold_shape_subgraph(onnx_model)
+    _weights_to_initializers(onnx_model)
 
     # QDQ-quantized models route int weights through DequantizeLinear before
     # Conv/Gemm/MatMul; those consumers need real initializers, so fold the

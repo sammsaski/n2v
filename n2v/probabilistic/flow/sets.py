@@ -26,15 +26,20 @@ applied during training.
 """
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Tuple, List, Optional
 
 import numpy as np
 import torch
 
 from n2v.probabilistic._draws import check_width
-from n2v.probabilistic.flow.scores import NonconformityScore
+from n2v.probabilistic.flow.scores import FlowScore, NonconformityScore
 from n2v.probabilistic.flow.calibrate import compute_guarantee
 from n2v.sets.halfspace import HalfSpace
+
+# Keeps the draws of estimate_coverage apart from those of flow_reach, which
+# uses the seed itself.
+_COVERAGE_STREAM = 0x636F7665
 
 
 @dataclass(frozen=True)
@@ -112,20 +117,22 @@ class AffineTransform:
         gives ``(G * std)·y_white <= g - G·mean``. Returns a new
         :class:`HalfSpace` carrying the transformed ``(G, g)`` pair.
 
-        The transformed halfspace describes the *same physical set* of
-        points as the input — just in the coordinates the flow operates
-        in. Disjointness with the calibrated conformal level set is
-        equivalent in either frame.
-
-        Soundness: this is an exact linear coordinate change, no
-        approximation. The whitening matrix ``diag(std)`` is full rank
-        (``std > 0`` by ``__post_init__``).
+        Compute each offset exactly before rounding upward so cancellation
+        cannot shrink the unsafe region. The scaled coefficients still
+        round to float64, so the transformed row is an outer bound only
+        when those products are exact.
         """
-        sigma = self.std
-        mu = self.mean
-        G_white = hs.G * sigma[None, :]                 # row-wise scale
-        g_white = hs.g.flatten() - hs.G @ mu             # shape (n_rows,)
-        return HalfSpace(G_white, g_white.reshape(-1, 1))
+        if hs.dim != self.dim:
+            raise ValueError("Halfspace and whitening dimensions differ")
+        g_white = []
+        for row, rhs in zip(hs.G, hs.g.ravel()):
+            offset = Fraction(rhs) - sum(Fraction(row[j]) * Fraction(self.mean[j])
+                                         for j in np.flatnonzero(row))
+            rounded = float(offset)
+            if Fraction(rounded) < offset:
+                rounded = np.nextafter(rounded, np.inf)
+            g_white.append(rounded)
+        return HalfSpace(hs.G * self.std, g_white, strict=hs.strict)
 
 
 class ProbabilisticSet:
@@ -189,6 +196,15 @@ class ProbabilisticSet:
         coverage, confidence = compute_guarantee(m, ell, epsilon)
         self.coverage = coverage
         self.confidence = confidence
+
+    @property
+    def flow_score(self) -> Optional[FlowScore]:
+        """The score when the set is a ball in the latent space of a flow, else None.
+
+        Only a :class:`FlowScore` itself is the latent norm. A score that is
+        derived from it, such as ``LogDetFlowScore``, has another threshold.
+        """
+        return self.score_fn if type(self.score_fn) is FlowScore else None
 
     def contains(self, y: torch.Tensor) -> torch.Tensor:
         """
@@ -337,14 +353,19 @@ class ProbabilisticSet:
             input_box: :class:`n2v.sets.Box` to sample inputs from
                 uniformly.
             n_test: Number of test samples. Default ``2000``.
-            seed: RNG seed for the sample. Default ``None`` (uses 0).
+            seed: RNG seed for the sample. Default ``None`` (uses 0). The
+                draws differ from those of ``flow_reach`` with the same
+                seed, so they are new to the set.
 
         Returns:
             Fraction (in ``[0, 1]``) of test samples whose output lies
             in the probabilistic set.
         """
-        import torch.nn as nn
+        from n2v.probabilistic.flow.forward import forward_in_equal_batches
         from n2v.probabilistic.flow.sampling import sample_box
+
+        stream = np.random.SeedSequence([(seed or 0) % 2**64, _COVERAGE_STREAM])
+        seed = int(stream.generate_state(1, np.uint64)[0] >> np.uint64(1))
 
         # Sample uniformly from input_box. ``Box`` stores lb/ub as
         # column vectors; flatten to 1-D for ``sample_box``.
@@ -356,20 +377,9 @@ class ProbabilisticSet:
                           seed=0 if seed is None else seed).float()
 
         # Forward through model (device-aware for nn.Module, numpy
-        # round-trip for arbitrary callable).
-        if isinstance(model, nn.Module):
-            with torch.no_grad():
-                try:
-                    target_device = next(model.parameters()).device
-                except StopIteration:
-                    try:
-                        target_device = next(model.buffers()).device
-                    except StopIteration:
-                        target_device = torch.device('cpu')
-                y_te = model(x_te.to(target_device))
-        else:
-            y_np = model(x_te.detach().cpu().numpy())
-            y_te = torch.as_tensor(y_np, dtype=torch.float32)
+        # round-trip for arbitrary callable), in batches of the size that
+        # the calibration outputs were computed in.
+        y_te = forward_in_equal_batches(model, x_te)
 
         # Bring into the set's coordinate frame.
         if self.affine_transform is not None:

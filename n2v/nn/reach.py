@@ -29,11 +29,13 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
+from n2v.nn.kan import KANLinear
 from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
                                          with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
 from n2v.utils.model_preprocessing import refuse_training_mode
+from n2v.utils.ns_certificate import require_gradual_underflow
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, PHASE
@@ -44,7 +46,7 @@ from n2v.probabilistic.scenario import ScenarioReachConfig, scenario_reach
 from n2v.reachability.layers._layout import entry_count
 from n2v.reachability.layers.reshape import TensorReshape
 from n2v.reachability.registry import RULES, layer_word
-from n2v.reachability.rule import NodeInputs, RuleOptions, check_relaxation
+from n2v.reachability.rule import NodeInputs, RuleOptions, check_kan_options, check_relaxation
 from n2v.results import LayerRecord, ProvenEmpty, ReachResult, RunRecord
 from n2v.utils.predicate_cone import append_rows
 
@@ -59,7 +61,8 @@ logger = logging.getLogger(__name__)
 
 # The fields of ReachConfig that are options of a run.
 _CONFIG_FIELDS = ('lp_solver', 'verbose', 'parallel', 'n_workers', 'relax_factor',
-                  'relax_method', 'solver', 'layer_methods', 'bounds_prepass')
+                  'relax_method', 'solver', 'layer_methods', 'bounds_prepass',
+                  'kan_split', 'kan_max_stars', 'kan_tighten')
 # The layer words whose node has several operands: every argument of the call
 # is a list of sets or a constant of the graph.
 _OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow')
@@ -191,8 +194,9 @@ def reach(model, input_set, method: str, *, config=None, input_shape: Optional[t
             ScenarioReachConfig for 'scenario', a
             FlowReachConfig for 'flow_matching'; None for the defaults.
         input_shape: The shape of the model's input without the batch
-            axis, for a flat input set in front of a layer that needs the
-            image shape. Left out, the input size of a NeuralNetwork is used.
+            axis, for a flat input set in front of a layer that reads the
+            shape. The probabilistic methods draw their samples in it. Left
+            out, the input size of a NeuralNetwork is used.
 
     Returns:
         A ReachResult for 'approx' and 'exact'; for a probabilistic
@@ -223,7 +227,7 @@ def reach(model, input_set, method: str, *, config=None, input_shape: Optional[t
             model = getattr(handle, 'graph', model)   # traced once by the handle
     options = {} if config is None else {'config': config}
     if method not in ('approx', 'exact'):
-        return reach_pytorch_model(model, input_set, method, **options)
+        return reach_pytorch_model(model, input_set, method, input_shape=input_shape, **options)
     record = RunRecord()
     started = time.perf_counter()
     sets = reach_pytorch_model(model, input_set, method, input_shape=input_shape,
@@ -278,6 +282,19 @@ class ReachConfig:
             the two layers solve no LP for a neuron whose side these bounds
             decide. 'none' (the default) runs no pass, 'interval' runs
             interval arithmetic, 'zonotope' runs a zonotope reach.
+        kan_split: KAN layers on a star under 'approx' only. True cuts the
+            star at the knots of the splines before the edges are relaxed:
+            more stars and a tighter union. None (the default) and False
+            keep one star.
+        kan_max_stars: KAN layers only: the largest number of stars that a
+            layer makes of one star. The exact rule stops with an error
+            when it is not enough; with kan_split the rest is relaxed
+            without cuts. None sets no limit for 'exact' and 4096 for
+            kan_split.
+        kan_tighten: KAN layers on a star under 'approx' only. True also
+            bounds each relaxed edge by its own range: tighter, with one
+            variable per edge. None (the default) does so for layers with
+            up to 256 relaxed edges.
 
     Example:
         >>> # Pass directly to .reach():
@@ -299,6 +316,9 @@ class ReachConfig:
     solver: Optional[str] = None
     layer_methods: Mapping[str, str] = field(default_factory=dict)
     bounds_prepass: str = 'none'
+    kan_split: Optional[bool] = None
+    kan_max_stars: Optional[int] = None
+    kan_tighten: Optional[bool] = None
 
     def __post_init__(self):
         if self.method not in ('exact', 'approx'):
@@ -307,6 +327,7 @@ class ReachConfig:
                 f"got {self.method!r}"
             )
         check_relaxation(self.relax_method, self.relax_factor)
+        check_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)
         for key, value in dict(self.layer_methods).items():
             if not isinstance(key, str) or value not in ('exact', 'approx'):
                 raise ValueError(
@@ -477,6 +498,9 @@ def reach_pytorch_model(
             f"{', '.join(repr(name) for name in _REACH_METHODS)}."
         )
 
+    if method in ('conformal', 'clopper_pearson', 'scenario', 'flow_matching'):
+        model = _on_flat_samples(model, kwargs.pop('input_shape', None), input_set)
+
     if method == 'flow_matching':
         # Flow-matching probabilistic reach: trains a flow on outputs
         # sampled from the input box, calibrates a conformal threshold,
@@ -527,6 +551,8 @@ def reach_pytorch_model(
         config = kwargs.pop('config', None)
         config = _validate_reach_config(method, config, **kwargs)
         return scenario_reach(model, input_set, config)
+
+    require_gradual_underflow()
 
     # Sound dispatch ('exact' / 'approx'): if the caller passed
     # ``config=ReachConfig(...)`` (the documented form), validate it and
@@ -590,10 +616,11 @@ class _Tracer(fx.Tracer):
     """Traces a network the way it is called here, with one input: every
     other parameter of its forward has its default. fx.symbolic_trace makes
     an input of each parameter, and a forward that tests ``mask is None``
-    then takes the branch with a mask. A NeuralODE is one layer of the graph."""
+    then takes the branch with a mask. A NeuralODE and a KANLinear are one
+    layer of the graph each."""
 
     def is_leaf_module(self, module: nn.Module, name: str) -> bool:
-        return isinstance(module, NeuralODE) or super().is_leaf_module(module, name)
+        return isinstance(module, (KANLinear, NeuralODE)) or super().is_leaf_module(module, name)
 
     def create_args_for_root(self, root_fn, is_module, concrete_args=None):
         fn, args = super().create_args_for_root(root_fn, is_module, concrete_args)
@@ -644,8 +671,10 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
     if isinstance(model, fx.GraphModule):
         return model
     try:
+        # torch traces through the outermost module, whatever its class.
+        root = nn.Sequential(model) if isinstance(model, KANLinear) else model
         tracer = _Tracer()
-        graph = tracer.trace(model)
+        graph = tracer.trace(root)
         return fx.GraphModule(tracer.root, graph, type(model).__name__)
     except Exception as e:
         raise TypeError(
@@ -1603,6 +1632,63 @@ class _ShapeRecorder(fx.Interpreter):
         return result
 
 
+def sample_shape(model: nn.Module, input_size: Optional[tuple], size: int) -> Tuple[int, ...]:
+    """The shape of one input of a model without the batch axis, for a run
+    on batches of inputs: `input_size` where it is given, else what an ONNX
+    file declares after a first axis that is 1 or open, else flat.
+
+    Raises:
+        UnsupportedError: An ONNX file whose declared input has no first
+            axis of 1, or an open axis after it.
+        ValueError: Another number of entries than `size`.
+    """
+    if input_size is not None:
+        shape = tuple(int(d) for d in input_size)
+        if int(np.prod(shape)) != size:
+            raise ValueError(f"the input size {shape} of the model has not the {size} entries of the input")
+        return shape
+    declared = getattr(model, 'meta', {}).get('onnx_input_shape')
+    if declared is None:
+        return (size,)
+    rest = tuple(declared[1:])
+    if len(declared) < 2 or declared[0] not in (None, 1) or None in rest:
+        raise UnsupportedError(
+            f"A run on batches needs an input with a first axis of 1 and no open axis after it, and "
+            f"the ONNX file declares the input {tuple(declared)}")
+    if int(np.prod(rest)) != size:
+        raise ValueError(
+            f"the input has {size} entries and the ONNX file declares the input {tuple(declared)}")
+    return rest
+
+
+class _OnFlatSamples(nn.Module):
+    """A model as a function of flat samples (N, n): each sample gets the
+    shape that the model reads, and its output comes back flat."""
+
+    def __init__(self, model: nn.Module, shape: Tuple[int, ...]):
+        super().__init__()
+        self.model, self.shape = model, shape
+        self.training = model.training
+
+    def forward(self, x):
+        y = self.model(x.reshape(x.shape[0], *self.shape))
+        if y.shape[0] != x.shape[0]:
+            raise UnsupportedError(
+                f"the model returns {y.shape[0]} outputs for a batch of {x.shape[0]} inputs, so it "
+                f"takes one input at a time; use batch_size=1 where the method has that option")
+        return y.reshape(y.shape[0], -1)
+
+
+def _on_flat_samples(model, input_shape: Optional[tuple], input_set):
+    """The model for a method that draws flat samples from a Box. A model
+    with one input axis, a callable that is no module, and an input set of
+    another type (which the method refuses) leave the model as it is."""
+    if not isinstance(model, nn.Module) or not isinstance(input_set, Box):
+        return model
+    shape = sample_shape(model, input_shape, input_set.dim)
+    return model if len(shape) == 1 else _OnFlatSamples(model, shape)
+
+
 def _declared_input_shape(declared: Tuple, input_set, input_shape) -> Tuple[int, ...]:
     """The shape of the tensor an input set stands for on a model loaded
     from ONNX: the shape the file declares. An open axis (None) takes the
@@ -1952,6 +2038,7 @@ def _layer_call_inputs(layer_kwargs: dict, shapes: Tuple = (),
                       dtype=layer_kwargs.get('network_dtype'))
     options = RuleOptions(**{name: layer_kwargs[name] for name in (
         'lp_solver', 'parallel', 'n_workers', 'relax_factor', 'relax_method', 'solver', 'verbose',
+        'kan_split', 'kan_max_stars', 'kan_tighten',
     ) if name in layer_kwargs})
     return node, options
 

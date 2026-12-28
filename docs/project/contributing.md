@@ -22,6 +22,7 @@ The `dev` extra adds pytest and the packages the tests need, among them highspy.
 | `n2v/nn/reach.py` | `n2v.reach`, `ReachConfig`, and the graph walk that maps sets through a traced model one node at a time |
 | `n2v/nn/neural_network.py` | `NeuralNetwork`: the wrapper of a model, its printed table of layers, and `NeuralNetwork.from_onnx` |
 | `n2v/_api/` | `n2v.verify`, `n2v.falsify` and `n2v.check_support` |
+| `n2v/cli/` | the `n2v` command. `capabilities.py` holds what `n2v supports` prints, and a new rule for an ONNX operator needs an entry there |
 | `n2v/reachability/registry.py` | `RULES`, the table of rules, and `layer_word`, which gives the word of a layer module (`'ReLU'`, `'Conv2d'`, ...) |
 | `n2v/reachability/rule.py` | what every rule receives, `NodeInputs` and `RuleOptions` |
 | `n2v/nn/layer_ops/dispatcher.py` | `reach_layer`: looks up the rule of one layer in `RULES` and applies it |
@@ -74,6 +75,7 @@ The tests are under `tests/`, grouped by what they check, with `contracts/` (the
 
 ```bash
 pytest                                               # the default tier
+pytest -n auto                                       # the same on every core
 pytest tests/soundness/test_soundness_relu_cells.py  # one file
 pytest -k "relu and exact"                           # the tests whose name matches
 pytest -m slow                                       # the slow tier

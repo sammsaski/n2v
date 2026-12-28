@@ -175,9 +175,10 @@ def check_witness(forward, x, lb, ub, groups=None, *, assertions=None,
             inside = (fed >= lb.astype(input_type)) & (fed <= ub.astype(input_type))
     if not np.all(inside):
         return None       # a NaN, or no value of the input type inside the box
-    y = np.asarray(forward(fed), dtype=np.float64).reshape(-1)
+    # Save the input before a forward that may change fed in place.
     if box == 'as_written':
         x = fed.astype(np.float64)
+    y = np.asarray(forward(fed), dtype=np.float64).reshape(-1)
     if not np.all(np.isfinite(y)):
         return None
     if groups is not None and not in_unsafe_region(y, groups):

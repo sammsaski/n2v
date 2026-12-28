@@ -127,6 +127,19 @@ SAT: falsify: a counterexample in region 0 (0.02 s)
 
 [How to search for a counterexample](search-for-a-counterexample.md) lists the attacks and their budget.
 
+Where the exact stage is affordable, it can find the counterexample as well. Its sets meet the unsafe region, and it takes the input from them:
+
+```python
+print(n2v.verify(model, near_corner, methods=(n2v.FalsifyConfig(method="random"), "approx", "exact")))
+```
+
+```text
+SAT: exact: a counterexample in region 0 (0.04 s)
+  falsify  UNKNOWN         0.01 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.01 s  1 of 1 regions not proved
+  exact    SAT             0.02 s  a counterexample in region 0
+```
+
 ## A stage that is unsupported
 
 A stage whose outcome is `'unsupported'` stopped at a refusal. A layer of the network has no rule for that method, and the note is the message of the refusal. [How to check support before a run](../reachability/check-support-before-a-run.md) lists the rule of each layer before a run, and the [troubleshooting page](../../reference/troubleshooting.md) gives the usual refusals with their fixes.

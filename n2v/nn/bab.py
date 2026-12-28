@@ -28,6 +28,8 @@ from typing import Callable, List, Optional, Sequence
 import numpy as np
 
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _lp_pad
+from n2v.utils.model_preprocessing import refuse_changed_forward
+from n2v.utils.ns_certificate import require_gradual_underflow
 from n2v.utils.verify_specification import verify_specification
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -146,6 +148,7 @@ def verify_bab(
         sensitivity_fn / branch: branching heuristic (see module docstring).
         max_nodes / timeout_s: budget; exhausting it yields UNKNOWN.
     """
+    require_gradual_underflow()
     bound_fn = bound_fn or _default_bound_fn
     clock = _clock or time.monotonic
     t0 = clock()
@@ -302,6 +305,9 @@ def verify_bab_relu(
     ``relax_factor`` must lie in (0, 1]: each node is bounded by one
     triangle-relaxed star, and 0 (exact ReLU splitting, one star per sign
     pattern) is what this search already does one neuron at a time.
+
+    Raises UnsupportedError for a model or a layer with a forward of its own or
+    a forward hook, because the search bounds the plain layers.
     """
     from n2v.sets import Star
     from n2v.utils.falsify import falsify as _falsify
@@ -309,10 +315,13 @@ def verify_bab_relu(
     if not 0.0 < relax_factor <= 1.0:
         raise ValueError(
             f"verify_bab_relu: relax_factor must be in (0, 1], got {relax_factor}")
+    require_gradual_underflow()
 
     clock = _clock or time.monotonic
     t0 = clock()
     layers = list(model)
+    for module in (model, *layers):
+        refuse_changed_forward(module)          # the search reads the layers only
     lb0 = np.asarray(lb, dtype=np.float64).reshape(-1)
     ub0 = np.asarray(ub, dtype=np.float64).reshape(-1)
     input_star = Star.from_bounds(lb0, ub0)
@@ -380,6 +389,7 @@ def verify_bab_model(
     Builds a ``reach_fn`` from ``NeuralNetwork(model).reach`` (default Star) and
     a ``falsify_fn`` from ``n2v.utils.falsify.falsify``, then calls
     :func:`verify_bab`. Layer-agnostic: works for any model n2v's reach handles.
+    ``lb`` and ``ub`` have the shape of one input of the model, which both use.
     """
     from n2v.nn.neural_network import NeuralNetwork
     from n2v.sets import Star
@@ -390,8 +400,9 @@ def verify_bab_model(
     fk = falsify_kwargs or {}
 
     def reach_fn(l, u):
+        shape = np.shape(l) if np.ndim(l) > 1 else None
         s = set_type.from_bounds(np.asarray(l).reshape(-1), np.asarray(u).reshape(-1))
-        return net.reach(s, method=reach_method)
+        return net.reach(s, method=reach_method, input_shape=shape)
 
     falsify_fn = None
     if falsify_method is not None:

@@ -17,6 +17,8 @@ The tests exist to fail when n2v is wrong. A test earns its place by naming a bu
 
 The graph neural network tests read trimmed IEEE power-flow checkpoints and NNV reference bounds from `fixtures/gnn/` (`fixtures/gnn/make_fixtures.py` says where they come from). The environment variable `N2V_GNN_CHECKPOINTS` names a directory of full checkpoints to test instead.
 
+The KAN tests use trained networks, queries and reference verdicts from `fixtures/kan/` (`fixtures/kan/make_fixtures.py` says where they come from). The tests that compare `convert_kan` with pykan run only where `pykan` is installed.
+
 A failing verdict path is a bug to fix, or a strict `xfail` naming the step of the plan that fixes it (`xfail_strict = true`: a fixed bug fails the test until its marker is removed). The markers are in `known_bugs.py`: `known_bug(step, defect)` for a defect a plan step fixes, `deferred_bug(number, defect)` for one the owner deferred. Every marked case belongs to a row of the defect registry, which states the defect, the cases that show it and the proposed fix; the change that fixes a defect removes its markers and updates its row. Each marker names the one exception the test may fail with today, so the marker absorbs the documented failure and nothing else; a precondition inside such a test uses `pytest.fail`, which the marker does not absorb, never `assert`.
 
 ## Tiers and markers
@@ -25,6 +27,7 @@ The default run takes about 35 minutes on one process with four threads:
 
 ```bash
 pytest                 # the default tier: everything not marked slow, gpu or corpus
+pytest -n auto         # the same on every core
 pytest -m slow         # long flow training, large Monte Carlo sweeps, the 300-sample softmax cell
 pytest -m gpu          # tests that need a CUDA device
 pytest -m corpus       # tests that need external data: the VNN-COMP corpus, reference checkouts
@@ -51,7 +54,7 @@ pytest --durations=50                                  # the slow end of the tie
 pytest -m slow tests/unit/probabilistic/flow           # one tier in one directory
 ```
 
-The default tier needs `onnx`, `onnxruntime` (pinned to the VNN-COMP grading version in `pyproject.toml`), `torch`, `cvxpy`, `highspy` and the `third_party/onnx2torch` editable install; a missing one fails the suite rather than skipping it. The optional gates that remain are for genuinely optional packages (`plotly`, `scikit-image`, `beartype`, the official `vnnlib` package).
+The default tier needs `onnx`, `onnxruntime` (pinned to the VNN-COMP grading version in `pyproject.toml`), `torch`, `cvxpy`, `highspy`, `vnnlib` and the `third_party/onnx2torch` editable install; a missing one fails the suite rather than skipping it. The optional gates that remain are for genuinely optional packages (`plotly`, `scikit-image`, `beartype`).
 
 ## Writing a test
 

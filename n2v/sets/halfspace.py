@@ -5,9 +5,12 @@ A HalfSpace represents the constraint: G @ x <= g
 where G is a matrix and g is a vector.
 """
 
+from fractions import Fraction
 from typing import Optional
 
 import numpy as np
+
+from n2v.utils.ns_certificate import rounded_sum_error
 
 
 class HalfSpace:
@@ -118,9 +121,27 @@ class HalfSpace:
         if m != 1:
             raise ValueError(f'Input vector x should have one column, got {m}')
 
-        value = (self.G @ x)[:, 0]
-        bound = self.g[:, 0] + tol
-        return bool(np.all(np.where(self.strict, value < bound, value <= bound)))
+        if not np.isfinite(x).all():
+            return False
+        if not np.isfinite(tol):
+            return bool(tol == np.inf)
+
+        # Decide by the sign of G x - g - tol only when rounding cannot
+        # change it. Overflow and cancellation can both hide the sign.
+        with np.errstate(over='ignore', invalid='ignore'):
+            residual = (self.G @ x - self.g - tol)[:, 0]
+            magnitude = (np.abs(self.G) @ np.abs(x) + np.abs(self.g) + abs(tol))[:, 0]
+            error = rounded_sum_error(magnitude, self.dim, self.dim + 2)
+        if np.any(residual > error):
+            return False
+        for i in np.flatnonzero(~(residual < -error)):
+            row = self.G[i]
+            value = sum(Fraction(float(row[j])) * Fraction(float(x[j, 0]))
+                        for j in np.flatnonzero(row))
+            bound = Fraction(float(self.g[i, 0])) + Fraction(float(tol))
+            if value > bound or (self.strict[i] and value == bound):
+                return False
+        return True
 
     def __repr__(self) -> str:
         """String representation of HalfSpace."""

@@ -33,7 +33,7 @@ import torch.nn.functional as F
 from onnx import TensorProto, helper, numpy_helper
 
 import n2v
-from n2v.nn import NeuralODE
+from n2v.nn import KANLinear, NeuralODE
 from n2v.reachability.registry import RULES
 
 warnings.filterwarnings("ignore")
@@ -50,7 +50,7 @@ GROUPS = (
     ("affine", ("Linear", "Conv1d", "Conv2d", "ConvTranspose2d", "BatchNorm", "AvgPool2d",
                        "GlobalAvgPool")),
     ("activations", ("ReLU", "LeakyReLU", "Sigmoid", "Tanh", "Sign", "Sin", "Cos", "Softmax",
-                     "LinearNeuralODE", "NeuralODE")),
+                     "LinearNeuralODE", "NeuralODE", "PiecewiseLinearKAN", "KANLinear")),
     ("pooling_and_image_layout", ("MaxPool2d", "Pad", "Upsample")),
     ("shape_and_selection", ("Flatten", "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Slice", "Gather",
                              "Split", "Concat", "Identity", "Dropout", "Cast")),
@@ -129,6 +129,9 @@ def pytorch_modules():
         ("n2v.nn.NeuralODE, nonlinear", torch_probe(NeuralODE(nn.Sequential(nn.Linear(4, 4), nn.Tanh(), nn.Linear(4, 4)), time=0.1), FLAT), "flat"),
         ("n2v.nn.NeuralODE, linear", torch_probe(NeuralODE(nn.Linear(4, 4)), FLAT), "flat"),
         ("nn.Softmax", torch_probe(nn.Softmax(dim=1), FLAT), "flat"),
+        ("n2v.nn.KANLinear, order 1 without base branch",
+         torch_probe(KANLinear(4, 3, grid_size=2, spline_order=1, use_base=False), FLAT), "flat"),
+        ("n2v.nn.KANLinear, any other", torch_probe(KANLinear(4, 3), FLAT), "flat"),
         ("nn.MaxPool2d", torch_probe(nn.MaxPool2d(2), IMAGE), "image"),
         ("nn.ZeroPad2d", torch_probe(nn.ZeroPad2d(1), IMAGE), "image"),
         ("nn.ConstantPad2d", torch_probe(nn.ConstantPad2d(1, 0.5), IMAGE), "image"),

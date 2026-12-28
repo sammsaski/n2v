@@ -26,6 +26,32 @@ isbn="978-3-032-32357-6"
 
 n2v implements methods from earlier work, among them the star set, the ImageStar and the tool NNV. The chapters of the [theory section](../overview/index.md) name the papers behind the methods they explain. Cite those papers for a method itself.
 
+For the conformal box, `n2v.conformal_reach`, cite:
+
+```bibtex
+@inproceedings{hashemi2025scaling,
+  author    = {Hashemi, Navid and Sasaki, Samuel and Oguz, Ipek and Ma, Meiyi and Johnson, Taylor T.},
+  title     = {Scaling Data-Driven Probabilistic Robustness Analysis for Semantic Segmentation Neural Networks},
+  booktitle = {Advances in Neural Information Processing Systems 38},
+  pages     = {56743--56770},
+  year      = {2025},
+  doi       = {10.52202/085713-1700}
+}
+```
+
+For the conformal flow set, `n2v.flow_reach`, cite:
+
+```bibtex
+@inproceedings{sasaki2026learning,
+  author    = {Sasaki, Samuel and Wooding, Ben and Johnson, Taylor T.},
+  title     = {Learning Reach-Set Geometry for Tighter Probabilistic Neural Network Verification},
+  booktitle = {Advances in Neural Information Processing Systems 39},
+  year      = {2026},
+  note      = {To appear},
+  url       = {https://openreview.net/forum?id=CENjUqCe8j}
+}
+```
+
 For the verification of graph neural networks, cite:
 
 ```bibtex

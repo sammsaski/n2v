@@ -47,9 +47,9 @@ The verdict is `UNSAT`. No input of the box has an unsafe output, so the specifi
 
 - `'falsify'` searches the input region for a counterexample. It answers `SAT`, with the input it found, or `UNKNOWN`. A search cannot prove a specification, so it never answers `UNSAT`.
 - `'approx'` computes reachable sets with the approximate method and checks whether they miss the unsafe region. The approximate sets hold every output of the region, so a miss proves the specification, and the stage answers `UNSAT`. A set that meets the unsafe region proves nothing, and the stage answers `UNKNOWN`.
-- `'exact'` does the same with the exact method. It also answers `UNSAT` or `UNKNOWN`, never `SAT`.
+- `'exact'` does the same with the exact method. Where its sets meet the unsafe region, it takes an input from them and runs the model on it. If the output is unsafe, the stage answers `SAT` with that input.
 
-So a `SAT` always comes with a concrete input found by the search, and an `UNSAT` always comes from a stage that computed sets. When no stage decides, the verdict is `UNKNOWN`. [From sets to a verdict](../../overview/from-sets-to-a-verdict.md) explains the check of a set against the unsafe region.
+So a `SAT` always comes with a concrete input that the model confirmed, and an `UNSAT` always comes from a stage that computed sets. When no stage decides, the verdict is `UNKNOWN`. [From sets to a verdict](../../overview/from-sets-to-a-verdict.md) explains the check of a set against the unsafe region.
 
 ## Read the result
 
@@ -135,6 +135,8 @@ print(result.verdict, "|", result.reason)
 ```text
 SAT | falsify: a counterexample in region 0
 ```
+
+The [`n2v` command](verify-from-the-command-line.md) does this from a shell for a VNN-LIB 2.0 or 2.1 query.
 
 `model` takes a PyTorch module, an [`n2v.NeuralNetwork`](#n2v.NeuralNetwork) or the path of an ONNX file. `spec` takes an [`n2v.Spec`](#n2v.Spec), the path of a VNN-LIB file, or what [`n2v.load_vnnlib`](#n2v.load_vnnlib) returned. [How to write a specification](../networks-and-specifications/write-a-specification.md) builds specifications in code and from files.
 

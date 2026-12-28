@@ -211,7 +211,6 @@ def test_v1_matches_neuralsat():
 
 @needs_corpus
 def test_v2_matches_official_vnnlib():
-    pytest.importorskip("vnnlib")
     _run_differential(
         _subset("2.0"),
         canon.parse_official,

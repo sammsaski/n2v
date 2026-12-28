@@ -34,7 +34,7 @@ def _prop(n_inputs):
 
 
 def test_multi_input_gated_to_unknown_without_loading_model(monkeypatch):
-    monkeypatch.setattr(R, "load_vnnlib", lambda p: _prop(2))
+    monkeypatch.setattr(R, "load_vnnlib", lambda p, outward: _prop(2))
 
     def _boom(*a, **k):
         raise AssertionError("load_onnx must NOT be called for a gated "
@@ -49,7 +49,7 @@ def test_multi_input_gated_to_unknown_without_loading_model(monkeypatch):
 def test_single_input_not_gated(monkeypatch):
     """One declared input tensor must NOT trip the gate; the runner proceeds to
     load the model (proven here by load_onnx being reached)."""
-    monkeypatch.setattr(R, "load_vnnlib", lambda p: _prop(1))
+    monkeypatch.setattr(R, "load_vnnlib", lambda p, outward: _prop(1))
 
     reached = {"loaded": False}
 

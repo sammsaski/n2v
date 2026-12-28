@@ -159,16 +159,17 @@ class _RecordingModule(nn.Module):
 
 
 def _batch(calls, n_rows, what):
-    """The one recorded call on n_rows inputs; fails the test if there is not
-    exactly one (the calibration size and the training size differ). It uses
-    pytest.fail, not assert, so that a strict expected-failure marker that
-    absorbs AssertionError does not absorb a broken setup."""
-    found = [c for c in calls if c[0].shape[0] == n_rows]
-    if len(found) != 1:
+    """The inputs and outputs of one sample. flow_reach passes the training, the
+    calibration and the test sample to the model in this order, each filled up to
+    whole batches with copies of its last input. The samples here fit into one
+    batch each. It uses pytest.fail, not assert, so that a strict expected-failure
+    marker that absorbs AssertionError does not absorb a broken setup."""
+    x, y = calls[["training", "calibration"].index(what)]
+    if n_rows > len(x) or not np.all(x[n_rows:] == x[n_rows - 1]):
         pytest.fail(
-            f"expected exactly one model call on {n_rows} inputs (the {what} "
-            f"sample); got calls on {[c[0].shape[0] for c in calls]}")
-    return found[0]
+            f"the model call for the {what} sample does not hold {n_rows} inputs "
+            f"and copies of the last one; got calls on {[len(c[0]) for c in calls]}")
+    return x[:n_rows], y[:n_rows]
 
 
 # --------------------------------------------------------------------------- #
@@ -605,10 +606,8 @@ def test_flow_reach_answers_for_a_model_with_a_constant_output():
     pset = flow_reach(model, Box(_LB, _UB), cfg)
     at = pset.affine_transform
     assert at.mean[1] == 3.0 and at.std[1] > 0, (at.mean, at.std)
-    x_ca = [c for c in calls if c.shape[0] == cfg.m]
-    if len(x_ca) != 1:
-        pytest.fail(f"expected one calibration call on {cfg.m} inputs")
-    y_ca = torch.tensor(model(x_ca[0]), dtype=torch.float32)
+    x_ca, _ = _batch([(x, x) for x in calls], cfg.m, "calibration")
+    y_ca = torch.tensor(model(x_ca), dtype=torch.float32)
     y_white = ((y_ca - torch.tensor(at.mean, dtype=torch.float32))
                / torch.tensor(at.std, dtype=torch.float32))
     held = int(pset.contains(y_white).sum())
@@ -637,16 +636,15 @@ def test_flow_reach_config_refuses_values_outside_their_range(field, value):
 def test_flow_reach_builds_its_config_from_keyword_arguments():
     """flow_reach(model, box, **kwargs) is FlowReachConfig(**kwargs): the set
     states the m, ell and epsilon passed as keywords, and the model sees the
-    n_train and m samples they ask for. The model refuses a batch of more
-    than 100 inputs other than the 2000-point diagnostic sample, so a
-    flow_reach that drops the keywords and runs the defaults (10000 training
+    n_train and m samples they ask for. The model refuses more calls than the
+    samples need (one batch each, two for the 2000-point diagnostic sample), so
+    a flow_reach that drops the keywords and runs the defaults (10000 training
     samples, 5000 epochs) fails at once instead of training for minutes."""
     calls = []
 
     def guarded(x):
-        assert x.shape[0] <= 100 or x.shape[0] == 2000, (
-            f"model called on {x.shape[0]} inputs")
-        calls.append(x.shape[0])
+        assert len(calls) < 4, "more model calls than the samples need"
+        calls.append(np.array(x, copy=True))
         return x.astype(np.float64) @ _W.T + _B
 
     kwargs = dict(m=24, ell=20, epsilon=0.125, n_train=40, flow_epochs=1,
@@ -654,7 +652,7 @@ def test_flow_reach_builds_its_config_from_keyword_arguments():
                   infer_steps=2, infer_solver="euler", seed=5)
     pset = flow_reach(guarded, Box(_LB, _UB), **kwargs)
     assert (pset.m, pset.ell, pset.epsilon) == (24, 20, 0.125)
-    assert sorted(c for c in calls if c != 2000) == [24, 40], calls
+    assert [len(np.unique(x, axis=0)) for x in calls[:2]] == [40, 24]
 
 
 def test_flow_reach_config_defaults_are_the_documented_ones():

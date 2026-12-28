@@ -319,8 +319,10 @@ def split_wave(
             clb, cub, empty = contracted[2 * j + c]
             if empty:
                 continue  # certified-infeasible phase region: free sound prune
-            child_input = Star(input_star.V, input_star.C, input_star.d,
-                               clb, cub)
+            child_input = Star._trusted(
+                input_star.V, input_star.C, input_star.d,
+                clb, cub,
+                rounding_radius=input_star.rounding_radius)
             entries.append((child_input, child_fixed))
             owners.append((idx, bound_mode))
     if not entries:

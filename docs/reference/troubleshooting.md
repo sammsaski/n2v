@@ -191,6 +191,16 @@ n2v.utils.vnnlib2.VNNLibParseError: prop.vnnlib: the unsafe set is empty because
 
 `VNNLibParseError` is a `ValueError`. [How to write a specification](../how-to/networks-and-specifications/write-a-specification.md) reads a specification from a file.
 
+### The `n2v` command refuses the element type of a query
+
+```text
+n2v: error: the query declares the element type float32, and n2v supports `real` only: its analysis is over the real numbers and does not model floating-point rounding. To ask for that analysis, declare the variables of the query as `real` (VNN-LIB 2.1, sections 3.5 and 6.3.2)
+```
+
+**Cause.** A query with `float32` variables asks about the rounded outputs of a float32 run. The sets of n2v hold the outputs over the real numbers, so an `unsat` of n2v would not answer that query.
+
+**Fix.** To verify the network over the real numbers, write `real` in place of `float32` in each `declare-input` and `declare-output`. The ONNX file stays as it is. [How to verify from the command line](../how-to/verification/verify-from-the-command-line.md) lists what else the command refuses.
+
 ## Settings
 
 ### An unknown solver name

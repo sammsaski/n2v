@@ -214,6 +214,6 @@ Related pages:
 
 - [Specifications](../../overview/specifications.md) in the theory section explains specifications, unsafe regions and the VNN-LIB format.
 - [From sets to a verdict](../../overview/from-sets-to-a-verdict.md) explains why the stages run in this order.
-- [How to load a network](../../how-to/networks-and-specifications/load-a-network.md), [How to write a specification](../../how-to/networks-and-specifications/write-a-specification.md), [How to verify a specification](../../how-to/verification/verify-a-specification.md) and [How to run in parallel](../../how-to/performance/run-in-parallel.md).
+- [How to load a network](../../how-to/networks-and-specifications/load-a-network.md), [How to write a specification](../../how-to/networks-and-specifications/write-a-specification.md), [How to verify a specification](../../how-to/verification/verify-a-specification.md), [How to verify from the command line](../../how-to/verification/verify-from-the-command-line.md) and [How to run in parallel](../../how-to/performance/run-in-parallel.md).
 - [ONNX and VNN-LIB support](../../reference/onnx-and-vnnlib-support.md) and [Troubleshooting](../../reference/troubleshooting.md), for a file that does not load.
 - The API entries of [`n2v.verify`](#n2v.verify), [`n2v.NeuralNetwork`](#n2v.NeuralNetwork), [`n2v.load_vnnlib`](#n2v.load_vnnlib), [`n2v.Spec`](#n2v.Spec) and [`n2v.ReachConfig`](#n2v.ReachConfig).
