@@ -21,6 +21,7 @@ import torch
 import torch.fx as fx
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils._pytree as pytree
 
 from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
@@ -28,6 +29,7 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
+from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
                                          with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
@@ -35,6 +37,7 @@ from n2v.utils.model_preprocessing import refuse_training_mode
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import region, PHASE
+from n2v.probabilistic.clopper_pearson import ClopperPearsonReachConfig, clopper_pearson_reach
 from n2v.probabilistic.conformal_reach import ConformalReachConfig, conformal_reach
 from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
 from n2v.reachability.layers._layout import entry_count
@@ -42,6 +45,7 @@ from n2v.reachability.layers.reshape import TensorReshape
 from n2v.reachability.registry import RULES, layer_word
 from n2v.reachability.rule import NodeInputs, RuleOptions, check_relaxation
 from n2v.results import LayerRecord, ProvenEmpty, ReachResult, RunRecord
+from n2v.utils.predicate_cone import append_rows
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +65,7 @@ _OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow')
 # The layer words whose rules return sets over the predicate variables of
 # their input: affine maps and selections of entries.
 _KEEPS_PREDICATES = frozenset({
-    'Linear', 'Conv1d', 'Conv2d', 'ConvTranspose2d', 'AvgPool2d', 'GlobalAvgPool', 'BatchNorm',
+    'Linear', 'LinearNeuralODE', 'Conv1d', 'Conv2d', 'ConvTranspose2d', 'AvgPool2d', 'GlobalAvgPool', 'BatchNorm',
     'Flatten', 'Reshape', 'Transpose', 'Squeeze', 'Unsqueeze', 'Slice', 'Gather', 'Split', 'Pad',
     'Upsample', 'Identity', 'Dropout', 'Cast', 'Neg', 'ReduceSum', 'ReduceMean',
     'Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat',
@@ -178,17 +182,20 @@ def reach(model, input_set, method: str, *, config=None, input_shape: Optional[t
             ImageZono, a Box, a Hexatope or an Octatope for the sound
             methods; a Box for the probabilistic ones.
         method: 'approx' or 'exact' for sets that hold every output;
-            'conformal' or 'flow_matching' for a probabilistic set.
+            'conformal', 'clopper_pearson' or 'flow_matching' for a
+            probabilistic set.
         config: The options of the run: a ReachConfig for 'approx' and
             'exact', a ConformalReachConfig for 'conformal', a
+            ClopperPearsonReachConfig for 'clopper_pearson', a
             FlowReachConfig for 'flow_matching'; None for the defaults.
         input_shape: The shape of the model's input without the batch
             axis, for a flat input set in front of a layer that needs the
             image shape. Left out, the input size of a NeuralNetwork is used.
 
     Returns:
-        A ReachResult for 'approx' and 'exact'; for 'conformal' and
-        'flow_matching' what `conformal_reach` and `flow_reach` return.
+        A ReachResult for 'approx' and 'exact'; for a probabilistic
+        method what `conformal_reach`, `clopper_pearson_reach` or
+        `flow_reach` returns.
 
     Raises:
         TypeError: The model is no torch module and no NeuralNetwork, the
@@ -228,8 +235,9 @@ class ReachConfig:
 
     Used with sound methods ``'exact'`` (Star-only) and ``'approx'``
     (Star, Box, Zono, Hexatope, Octatope). Probabilistic methods use
-    their own config classes: ``'flow_matching'`` -> ``FlowReachConfig``
-    and ``'conformal'`` -> ``ConformalReachConfig``.
+    their own config classes: ``'flow_matching'`` -> ``FlowReachConfig``,
+    ``'conformal'`` -> ``ConformalReachConfig`` and ``'clopper_pearson'`` ->
+    ``ClopperPearsonReachConfig``.
 
     Attributes:
         method: ``'exact'`` for exact star reachability with splitting
@@ -361,10 +369,13 @@ def _validate_reach_config(method, config, **kwargs):
         expected_cls = FlowReachConfig
     elif method == 'conformal':
         expected_cls = ConformalReachConfig
+    elif method == 'clopper_pearson':
+        expected_cls = ClopperPearsonReachConfig
     else:
         raise ValueError(
             f"unknown reach method: {method!r}. "
-            f"Known: 'exact', 'approx', 'flow_matching', 'conformal'."
+            f"Known: 'exact', 'approx', 'flow_matching', 'conformal', "
+            f"'clopper_pearson'."
         )
 
     if config is None:
@@ -405,7 +416,7 @@ FUNCTION_TO_MODULE_CLS: dict[type, type[nn.Module]] = {
 
 
 # Every method name that reach accepts.
-_REACH_METHODS = ('exact', 'approx', 'conformal', 'flow_matching')
+_REACH_METHODS = ('exact', 'approx', 'conformal', 'clopper_pearson', 'flow_matching')
 
 
 def reach_pytorch_model(
@@ -428,6 +439,8 @@ def reach_pytorch_model(
             - 'approx': Over-approximate reachability (all set types)
             - 'conformal': Probabilistic reachability by a surrogate and conformal
               calibration (Box only -> one ProbabilisticBox)
+            - 'clopper_pearson': Probabilistic reachability by the exact binomial bound on
+              a candidate box (Box only -> one ProbabilisticBox)
             - 'flow_matching': Probabilistic reachability by flow matching and conformal
               calibration (Box only -> one ProbabilisticSet)
         **kwargs: Method-specific arguments:
@@ -438,13 +451,13 @@ def reach_pytorch_model(
             - relax_factor: Relaxation factor for approx methods
             - relax_method: Relaxation strategy
 
-            For 'conformal' and 'flow_matching': the fields of
-            ConformalReachConfig or FlowReachConfig, as keywords or as one
-            ``config=`` object.
+            For the probabilistic methods: the fields of
+            ConformalReachConfig, ClopperPearsonReachConfig or
+            FlowReachConfig, as keywords or as one ``config=`` object.
 
     Returns:
         List of output sets of the input's type for 'exact' and 'approx';
-        one ProbabilisticBox for 'conformal'; one ProbabilisticSet for
+        one ProbabilisticBox for 'conformal' and 'clopper_pearson'; one ProbabilisticSet for
         'flow_matching'.
 
     Raises:
@@ -486,6 +499,17 @@ def reach_pytorch_model(
         config = kwargs.pop('config', None)
         config = _validate_reach_config(method, config, **kwargs)
         return conformal_reach(model, input_set, config)
+
+    if method == 'clopper_pearson':
+        # Candidate box certified by the exact binomial tail bound.
+        if not isinstance(input_set, Box):
+            raise TypeError(
+                f"method='clopper_pearson' requires Box input, "
+                f"got {type(input_set).__name__}"
+            )
+        config = kwargs.pop('config', None)
+        config = _validate_reach_config(method, config, **kwargs)
+        return clopper_pearson_reach(model, input_set, config)
 
     # Sound dispatch ('exact' / 'approx'): if the caller passed
     # ``config=ReachConfig(...)`` (the documented form), validate it and
@@ -545,18 +569,67 @@ def reach_pytorch_model(
     return output_sets if output_sets else ProvenEmpty()
 
 
+class _Tracer(fx.Tracer):
+    """Traces a network the way it is called here, with one input: every
+    other parameter of its forward has its default. fx.symbolic_trace makes
+    an input of each parameter, and a forward that tests ``mask is None``
+    then takes the branch with a mask. A NeuralODE is one layer of the graph."""
+
+    def is_leaf_module(self, module: nn.Module, name: str) -> bool:
+        return isinstance(module, NeuralODE) or super().is_leaf_module(module, name)
+
+    def create_args_for_root(self, root_fn, is_module, concrete_args=None):
+        fn, args = super().create_args_for_root(root_fn, is_module, concrete_args)
+        parameters = inspect.signature(root_fn).parameters
+        for k in range(2, len(args)):    # behind the network and its input
+            name = args[k].node.target
+            if name in parameters and parameters[name].default is not inspect.Parameter.empty:
+                self.graph.erase_node(args[k].node)
+                args[k] = parameters[name].default
+        return fn, args
+
+
+def _refuse_changed_call(model: nn.Module) -> None:
+    """Refuse a network whose call is more than the forward of its class. The
+    trace and the walk read that forward (or the graph of a GraphModule) and
+    would drop the rest. Hooks on inner modules are part of the trace, or
+    :func:`_check_layer` of the dispatcher refuses them.
+
+    Raises:
+        UnsupportedError: The network has a forward hook or pre-hook, a
+            forward on the instance, or a class with its own ``__call__``.
+    """
+    if model._forward_hooks or model._forward_pre_hooks:
+        what = "has a forward hook"
+    elif 'forward' in vars(model):
+        what = "carries a forward of its own on the instance"
+    elif not isinstance(model, fx.GraphModule) and type(model).__call__ is not nn.Module.__call__:
+        what = "defines its own __call__"
+    else:
+        return
+    raise UnsupportedError(
+        f"the network ({type(model).__name__}) {what}; reachability follows the forward of its "
+        f"class only, so move that computation into the forward")
+
+
 def trace_model(model: nn.Module) -> fx.GraphModule:
     """
     The model as a torch.fx graph: the model itself when it is a
-    GraphModule (a model loaded from ONNX is one), else its symbolic trace.
+    GraphModule (a model loaded from ONNX is one), else its symbolic trace
+    with the defaults of all parameters behind the input.
 
     Raises:
+        UnsupportedError: The network changes its own call, for example by a
+            forward hook, which the graph would not show.
         TypeError: torch.fx cannot trace the model.
     """
+    _refuse_changed_call(model)
     if isinstance(model, fx.GraphModule):
         return model
     try:
-        return fx.symbolic_trace(model)
+        tracer = _Tracer()
+        graph = tracer.trace(model)
+        return fx.GraphModule(tracer.root, graph, type(model).__name__)
     except Exception as e:
         raise TypeError(
             f"n2v requires models to be traceable by torch.fx. "
@@ -1461,12 +1534,12 @@ def _with_tag_variable(s: Union[Star, ImageStar], tag: float):
     if C.ndim != 2 or C.shape[1] != n:
         C = C.reshape(-1, n) if C.size else np.zeros((0, n))
     d = np.asarray(s.d, dtype=np.float64).reshape(-1, 1)
-    C = np.hstack([C, np.zeros((C.shape[0], 1))])
+    C = append_rows(np.hstack([C, np.zeros((C.shape[0], 1))]), s)
     plb, pub = s.predicate_lb, s.predicate_ub
     if plb is None or pub is None:
         rows = np.zeros((2, n + 1))
         rows[0, n], rows[1, n] = -1.0, 1.0
-        C = np.vstack([C, rows])
+        C = append_rows(np.vstack([C, rows]), s)
         d = np.vstack([d, [[0.0], [tag]]])
     if plb is not None:
         plb = np.vstack([np.asarray(plb, dtype=np.float64).reshape(-1, 1),
@@ -1493,10 +1566,21 @@ class _ShapeRecorder(fx.Interpreter):
         super().__init__(module)
         self.shapes: Dict[str, Tuple[int, ...]] = {}
         self.last_node: Optional[fx.Node] = None
+        # The first node that wrote into the value of an earlier node which
+        # is read again, and that earlier node.
+        self.overwrote: Optional[Tuple[fx.Node, fx.Node]] = None
 
     def run_node(self, n: fx.Node) -> Any:
         self.last_node = n
+        # torch counts the writes into a tensor, and all views of one memory
+        # share the counter. ``env`` holds the values that are still read.
+        read_again = [(node, t, t._version) for node, value in self.env.items()
+                      if node not in self.user_to_last_uses.get(n, ())
+                      for t in pytree.tree_leaves(value) if isinstance(t, torch.Tensor)]
         result = super().run_node(n)
+        if self.overwrote is None:
+            self.overwrote = next(((n, node) for node, t, version in read_again
+                                   if t._version != version), None)
         if isinstance(result, torch.Tensor):
             self.shapes[n.name] = tuple(int(x) for x in result.shape)
         return result
@@ -1553,7 +1637,12 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
     input set, and when the forward raises on every guess the result is {}
     (consumers then raise when they need a shape).
 
+    The same forward shows every write into a value that a later node still
+    reads, also one through a view of its memory.
+
     Raises:
+        UnsupportedError: Such a write. The walk would hand the later node
+            the set from before it.
         ValueError: An ``input_shape`` with another number of entries than
             the input set; on a model loaded from ONNX, an ``input_shape``
             or an input set that does not fit the input the file declares.
@@ -1569,7 +1658,7 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
             raise ValueError(
                 f"input_shape={given} has {int(np.prod(given))} entries and the input set has "
                 f"{entry_count(input_sets[0])}")
-    failure = None
+    failure = recorder = None
     try:
         # Candidate dummy shapes, tried in order. The batch-prefixed form is
         # tried first (the common case: ``input_shape`` is batch-stripped, so
@@ -1607,10 +1696,19 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
             except Exception as exc:  # noqa: BLE001 — try the next candidate shape
                 if failure is None:
                     failure = (recorder.last_node, exc)
+                recorder = None
                 continue
-            return recorder.shapes
+            break
     except Exception:  # noqa: BLE001 — absence is handled loudly downstream
         return {}
+    if recorder is not None:
+        if recorder.overwrote is not None:
+            writer, value = recorder.overwrote
+            raise UnsupportedError(
+                f"graph node {writer.name!r} changes the value of {value.name!r} in place, and a "
+                f"later node reads that value; reachability follows one value per node, so make "
+                f"the call out of place (inplace=False, no out=)")
+        return recorder.shapes
     if failure is not None and (declared_shape is not None or input_shape is not None):
         node, exc = failure
         shapes = " or ".join(str(tuple(shape)) for shape in candidates)
