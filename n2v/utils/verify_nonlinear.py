@@ -296,11 +296,12 @@ def network_keeps_input_predicates(network):
     (``input_predicates_shared=True``).
 
     Decided from the traced graph: every node must be the input, the output,
-    or a call to an ``nn.Linear``, ``nn.ReLU`` or ``nn.Identity`` module. Their
+    or an ``nn.Linear``, ``nn.ReLU`` or ``nn.Identity`` layer (``F.relu(x)`` is
+    a ReLU layer in the traced graph). Their
     star kernels only rewrite the basis ``V`` (affine map), add rows to
     ``C``/``d`` (exact ReLU split), append one predicate per unstable neuron
-    (ReLU relaxation) or return the set unchanged. Any other node (a function
-    call, a constant, another module type) returns False: a kernel such as
+    (ReLU relaxation) or return the set unchanged. Any other node (a call
+    without a layer, a constant, another layer type) returns False: a kernel such as
     softmax re-encodes its output with ``Star.fresh_from_bounds`` and mints
     fresh predicates in the prefix. ``network`` is an ``n2v.nn.NeuralNetwork`` or a
     ``torch.nn.Module``; an untraceable model returns False."""

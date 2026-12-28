@@ -80,22 +80,33 @@ def test_linear_softmax_reach_is_not_falsely_unsat():
 
 
 def test_network_keeps_input_predicates_allowlist():
-    """Only graphs made of Linear/ReLU/Identity modules share predicates;
-    a softmax module or any traced function call does not."""
+    """Only graphs made of Linear/ReLU/Identity layers share predicates. The
+    call F.relu(x) is a ReLU layer; a softmax, a sum of two branches and a
+    call without a layer do not share them."""
     assert network_keeps_input_predicates(
         NeuralNetwork(nn.Sequential(nn.Linear(2, 3), nn.ReLU(), nn.Linear(3, 1))))
     assert network_keeps_input_predicates(nn.Sequential(nn.Identity()))
     assert not network_keeps_input_predicates(NeuralNetwork(_linear_softmax()))
 
     class FunctionalReLU(nn.Module):
-        def __init__(self):
+        def __init__(self, function):
             super().__init__()
             self.fc = nn.Linear(2, 2)
+            self.function = function
 
         def forward(self, x):
-            return F.relu(self.fc(x))
+            return self.function(self.fc(x))
 
-    assert not network_keeps_input_predicates(FunctionalReLU())
+    for function in (F.relu, torch.relu_, lambda y: F.relu(y, inplace=True)):
+        assert network_keeps_input_predicates(FunctionalReLU(function))
+    for function in (torch.sigmoid, lambda y: F.softmax(y, dim=1), lambda y: y + F.relu(y), torch.exp):
+        assert not network_keeps_input_predicates(FunctionalReLU(function))
+
+    class WritesIntoTheInput(nn.Module):
+        def forward(self, x):
+            return F.relu(x, inplace=True)
+
+    assert not network_keeps_input_predicates(WritesIntoTheInput())
     assert not network_keeps_input_predicates(object())
 
     class ModelAttrSoftmax(nn.Module):
@@ -130,14 +141,24 @@ def test_shared_predicates_keep_joint_model_on_linear_relu():
     with torch.no_grad():
         lin.weight.fill_(1.0)
         lin.bias.zero_()
-    net = NeuralNetwork(nn.Sequential(lin, nn.ReLU()).eval())
-    iset = Star.from_bounds(np.array([0.5]), np.array([1.0]))
-    reach = net.reach(iset, method="approx", input_shape=(1,))
-    shared = network_keeps_input_predicates(net)
-    assert shared is True
-    assert verify_nonlinear_reach(
-        reach, iset, p, input_predicates_shared=shared) == "UNSAT"
-    assert verify_nonlinear_reach(reach, iset, p) == "UNKNOWN"
+
+    class Functional(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = lin
+
+        def forward(self, x):
+            return F.relu(self.lin(x))
+
+    for model in (nn.Sequential(lin, nn.ReLU()), Functional()):
+        net = NeuralNetwork(model.eval())
+        iset = Star.from_bounds(np.array([0.5]), np.array([1.0]))
+        reach = net.reach(iset, method="approx", input_shape=(1,))
+        shared = network_keeps_input_predicates(net)
+        assert shared is True
+        assert verify_nonlinear_reach(
+            reach, iset, p, input_predicates_shared=shared) == "UNSAT"
+        assert verify_nonlinear_reach(reach, iset, p) == "UNKNOWN"
 
 
 def test_prefix_bound_mismatch_falls_back_to_disjoint_model():

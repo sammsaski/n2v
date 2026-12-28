@@ -3011,9 +3011,8 @@ def test_a_constant_node_operand_is_read_as_its_value(tmp_path, kind, form):
 
 def test_leaky_relu_slope_given_by_position_in_a_built_graph():
     """A GraphModule built by hand (not traced) in which ``F.leaky_relu``
-    carries its slope 1/4 as a positional argument, the only way to reach
-    the positional branch of ``_function_node_to_module`` (torch.fx records
-    the slope as a keyword when it traces a forward). Exact method on a
+    carries its slope 1/4 as a positional argument (torch.fx records the
+    slope as a keyword when it traces a forward). Exact method on a
     Star with three predicate variables, both directions against the exact
     image in rationals. Catches the positional slope ignored (the default
     0.01) or read from the wrong position."""

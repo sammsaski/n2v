@@ -96,4 +96,5 @@ class TestTracing:
 
         assert str(NeuralNetwork(Residual())).count("KANLinear_1") >= 1
         graph = NeuralNetwork(Residual()).graph
-        assert [n.target for n in graph.graph.nodes if n.op == "call_module"] == ["kan", "fc"]
+        layers = [n.target for n in graph.graph.nodes if n.op == "call_module"]
+        assert layers[:2] == ["kan", "fc"] and len(layers) == 3      # the sum is a layer too

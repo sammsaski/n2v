@@ -67,7 +67,7 @@ An image set has rows of its own. Where the rule of the flat set also answers th
 5. Add the cell to the support table written out in `tests/contracts/test_reach_coverage.py`. The test `test_the_support_table_is_the_recorded_one` fails when a rule is added, dropped or filed under another method without that table changing with it.
 6. Add a soundness test under `tests/soundness/`, following the section "A soundness cell" of `tests/README.md`: the computed sets must contain the output of the model on sample points, checked against an oracle that is not n2v.
 
-A layer that reaches the walk as a torch function rather than a module is turned into a module by `_function_node_to_module` in `n2v/nn/reach.py`: the functions of the map `FUNCTION_TO_MODULE_CLS` (`torch.relu`, `F.relu`, `torch.sigmoid`, `torch.tanh`), `F.leaky_relu` and `torch.flatten`. A new function of this kind needs an entry there.
+A call of a torch function or of a tensor method becomes a layer when the model is traced. The table `_LAYERS` in `n2v/nn/function_calls.py` holds the layer of each function (`torch.add`, `F.relu`, `torch.cat`). A new function needs an entry there and a line in `tests/soundness/test_soundness_function_calls.py`.
 
 ## Tests
 

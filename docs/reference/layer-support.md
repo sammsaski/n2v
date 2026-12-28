@@ -152,7 +152,7 @@ Add, Sub, Mul, Div, MatMul and Concat nodes of an ONNX file where both operands 
 ```{include} ../_generated/reference/two_operands.md
 ```
 
-The sum, the difference and the concatenation are exact on stars whose operands share their predicate variables (one branch). Written in the forward of a PyTorch model, the same operations (`h + h`, `torch.relu(h) + h`, `torch.cat`) are refused by the run with a NotImplementedError.
+The sum, the difference and the concatenation are exact on stars whose operands share their predicate variables (one branch). The same operations written in the forward of a PyTorch model (`h + h`, `torch.relu(h) + h`, `torch.cat`) run the same rules.
 
 ## Rules that check_support names and the run refuses
 
@@ -170,17 +170,17 @@ The layer type that n2v reads for each PyTorch module:
 
 ### Calls inside a forward
 
-A function or method call inside `forward` is a node of the graph too. These calls ran, each on a Star with the method `'approx'`. "graph walk (approx)" is the name that the record of the run gives to a node that the walk answers itself:
+A function or method call inside `forward` is a node of the graph too. A call that has a layer with the same meaning becomes that layer when n2v traces the model: `x + y` is an Add, `torch.cat` a Concat. These calls ran, each on a Star with the method `'approx'`. "graph walk (approx)" is the name that the record of the run gives to a node that the walk answers itself:
 
 ```{include} ../_generated/reference/pytorch_calls.md
 ```
 
-check_support lists a call without a rule as "decided by the walk" and counts no gap for it. The run refuses many such calls. Examples:
+Every other call is a gap in the report of check_support, and the run refuses it. Examples:
 
 ```{include} ../_generated/reference/pytorch_calls_refused.md
 ```
 
-Where a module exists for the operation, such as `nn.Sigmoid()`, `nn.Softmax(dim=1)` or `nn.Linear`, the module has a rule. A layer of `nn.LeakyReLU` has the layer type LeakyReLU. The call `F.leaky_relu` has the printed type leaky_relu, which a `layer_methods` key LeakyReLU does not match.
+A call that writes into its input (`h += y`, `h.relu_()`, `F.relu(h, inplace=True)`) is the layer without the write, as long as no later call reads the memory it wrote into. n2v refuses it otherwise, and also when it writes into the input of the network or into a stored tensor. A call with an argument that the layer does not know, such as `alpha=2` above, is refused as well.
 
 The layer types of ONNX operators are on the page [ONNX and VNN-LIB support](onnx-and-vnnlib-support.md).
 

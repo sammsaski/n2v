@@ -41,7 +41,7 @@ The answer is no, because `Sigmoid_6` has only an approximate rule on an image s
 The printed report has three parts:
 
 - The first line: "every layer has a rule", or the number of layers without one.
-- One line per layer, in the order of the graph, with the layer reference, the method asked for that layer, and the name of the rule, `<layer>_<set>_<method>`. A gap reads `no rule`. A function or method call in the forward of the model, such as `x.view(...)` or `x.clone()`, reads `decided by the walk`: the report names no rule for it, and the run decides at that node. In measured runs a `view` ran `reshape_star_exact`, and a `clone` passed its sets on without a rule.
+- One line per layer, in the order of the graph, with the layer reference, the method asked for that layer, and the name of the rule, `<layer>_<set>_<method>`. A gap reads `no rule`. A sum, a `torch.cat` or an `F.relu` in the forward of the model is listed as the layer with the same meaning. A call such as `x.view(...)` or `x.clone()` reads `decided by the walk`: the report names no rule for it, and the run answers it, a `view` with `reshape_star_exact`, a `clone` by passing its sets on. Any other call is a gap.
 - One line per gap, starting with its reference, with the way around it where there is one.
 
 The same facts are attributes of the [`n2v.SupportReport`](#n2v.SupportReport):
@@ -103,7 +103,7 @@ True
 
 - `supported` does not say that a run ends in time. Under `'exact'` the number of stars can grow fast, and the report does not count them.
 - A rule can still refuse the sets that reach it.
-- The lines `decided by the walk` are not checked, and a run can stop at one of them. In measured runs, an indexing such as `x[:, :1]`, a method call such as `h.relu()`, and a sum or a concatenation of two branches written in the forward of a PyTorch model (`a + b`, `torch.cat`) were all listed as decided by the walk, and the run stopped at them with a `NotImplementedError`.
+- The lines `decided by the walk` are not checked. A run can stop at a `view` whose shape it cannot find. An in-place layer such as `nn.ReLU(inplace=True)` stops the run when a later layer reads the changed value, which the report does not say.
 - The method `'exact'` runs on a `Star` or an `ImageStar` only. For another set type the run refuses `'exact'` as a whole, also where the report lists exact rules. Ask for `method="approx"` there.
 - The report for `set_type=n2v.Star` or `set_type=n2v.Zono` lists, for an image layer, the rule of the image form of the set. A flat star or zonotope does not enter a convolution, so a network that starts with one needs an `ImageStar` or an `ImageZono` as its input set.
 

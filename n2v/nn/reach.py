@@ -29,6 +29,7 @@ from n2v.sets import Star, Zono, Box, Hexatope, ImplicitStar, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
+from n2v.nn.function_calls import InPlaceProxy, calls_as_layers, writes_in_place
 from n2v.nn.kan import KANLinear
 from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
@@ -145,6 +146,7 @@ def network_breakdown(graph_module: fx.GraphModule, input_shape: Optional[tuple]
     Returns:
         The table, one line per layer, under a line of column names.
     """
+    graph_module = _calls_as_layers(graph_module)
     references = layer_references(graph_module)
     declared = getattr(graph_module, 'meta', {}).get('onnx_input_shape')
     sizes = input_shape if input_shape is not None else (declared[1:] if declared else None)
@@ -440,18 +442,6 @@ def _validate_reach_config(method, config, **kwargs):
 
     return config
 
-# Maps torch functional ops to their nn.Module equivalents.
-#   Used by _function_node_to_module to convert call_function
-#   fx nodes into modules for the reachability dispatcher.
-FUNCTION_TO_MODULE_CLS: dict[type, type[nn.Module]] = {
-    F.relu: nn.ReLU,
-    torch.relu: nn.ReLU,
-    torch.sigmoid: nn.Sigmoid,
-    torch.tanh: nn.Tanh,
-    F.silu: nn.SiLU,
-}
-
-
 # Every method name that reach accepts.
 _REACH_METHODS = ('exact', 'approx', 'conformal', 'clopper_pearson', 'scenario', 'flow_matching')
 
@@ -630,7 +620,10 @@ class _Tracer(fx.Tracer):
     other parameter of its forward has its default. fx.symbolic_trace makes
     an input of each parameter, and a forward that tests ``mask is None``
     then takes the branch with a mask. A NeuralODE and a KANLinear are one
-    layer of the graph each."""
+    layer of the graph each. ``a += b`` stays an in-place call."""
+
+    def proxy(self, node: fx.Node) -> fx.Proxy:
+        return InPlaceProxy(node, self)
 
     def is_leaf_module(self, module: nn.Module, name: str) -> bool:
         return isinstance(module, (KANLinear, NeuralODE)) or super().is_leaf_module(module, name)
@@ -673,7 +666,14 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
     """
     The model as a torch.fx graph: the model itself when it is a
     GraphModule (a model loaded from ONNX is one), else its symbolic trace
-    with the defaults of all parameters behind the input.
+    with the defaults of all parameters behind the input. A call of a
+    function or of a tensor method that has a layer with the same meaning
+    (``a + b``, ``torch.cat``, ``x.softmax(-1)``) is that layer in the graph.
+
+    A GraphModule stands for the function it computes itself. The trace of
+    torch.fx.symbolic_trace writes ``a += b`` as ``a + b``, which is another
+    function when a second name of ``a`` is read later; this function records
+    the write, so give it the model and not that trace.
 
     Raises:
         UnsupportedError: The network changes its own call, for example by a
@@ -682,13 +682,13 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
     """
     _refuse_changed_call(model)
     if isinstance(model, fx.GraphModule):
-        return model
+        return _calls_as_layers(model)
     try:
         # torch traces through the outermost module, whatever its class.
         root = nn.Sequential(model) if isinstance(model, KANLinear) else model
         tracer = _Tracer()
         graph = tracer.trace(root)
-        return fx.GraphModule(tracer.root, graph, type(model).__name__)
+        traced = fx.GraphModule(tracer.root, graph, type(model).__name__)
     except Exception as e:
         raise TypeError(
             f"n2v requires models to be traceable by torch.fx. "
@@ -699,48 +699,12 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
             f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
             f"Tracing failed with: {e}"
         ) from e
+    return _calls_as_layers(traced)
 
 
-def _function_node_to_module(
-    node: fx.Node,
-) -> Optional[nn.Module]:
-    """Convert a call_function fx node to an nn.Module equivalent.
-
-    Args:
-        node: torch.fx.Node with op == 'call_function'.
-
-    Returns:
-        Equivalent nn.Module, or None if the function is not
-        a dispatchable activation or operation.
-    """
-    fn = node.target
-
-    if fn in FUNCTION_TO_MODULE_CLS:
-        return FUNCTION_TO_MODULE_CLS[fn]()
-
-    # Parameterized functions
-    if fn is F.leaky_relu:
-        slope = node.kwargs.get('negative_slope', 0.01)
-        if (len(node.args) > 1
-                and not isinstance(node.args[1], fx.Node)):
-            slope = node.args[1]
-        return nn.LeakyReLU(negative_slope=slope)
-
-    if fn is F.gelu:
-        return nn.GELU(approximate=node.kwargs.get('approximate', 'none'))
-
-    if fn is torch.flatten:
-        start_dim = node.kwargs.get('start_dim', 0)   # torch's default
-        end_dim = node.kwargs.get('end_dim', -1)
-        if (len(node.args) > 1
-                and not isinstance(node.args[1], fx.Node)):
-            start_dim = node.args[1]
-        if (len(node.args) > 2
-                and not isinstance(node.args[2], fx.Node)):
-            end_dim = node.args[2]
-        return nn.Flatten(start_dim=start_dim, end_dim=end_dim)
-
-    return None
+def _calls_as_layers(graph_module: fx.GraphModule) -> fx.GraphModule:
+    """The graph with a layer in the place of every call that has one."""
+    return calls_as_layers(graph_module, _constant_node_names(graph_module), _shape_value_names(graph_module))
 
 
 def _layer_type_word(graph_module: fx.GraphModule, node: fx.Node) -> str:
@@ -759,8 +723,6 @@ def _layer_type_word(graph_module: fx.GraphModule, node: fx.Node) -> str:
         name = type(module).__name__.removeprefix('Onnx')
         # The Softmax of the older opsets is a Softmax for the user.
         return 'Softmax' if name == 'SoftmaxV1V11' else name
-    if node.op == 'call_function' and node.target in FUNCTION_TO_MODULE_CLS:
-        return FUNCTION_TO_MODULE_CLS[node.target].__name__
     return node.target if isinstance(node.target, str) else getattr(
         node.target, '__name__', str(node.target))
 
@@ -774,7 +736,8 @@ def layer_references(graph_module: fx.GraphModule) -> Dict[str, Tuple[str, str]]
     layers are numbered in graph order, from 1, and the reference of a layer
     is the word of its type and its number: Linear_1, ReLU_2, Linear_3. The
     references are the keys of `ReachConfig.layer_methods`, and printing a
-    NeuralNetwork lists them.
+    NeuralNetwork lists them. A call that has a layer is numbered as that
+    layer, as in a run.
 
     Args:
         graph_module: The traced network.
@@ -783,6 +746,7 @@ def layer_references(graph_module: fx.GraphModule) -> Dict[str, Tuple[str, str]]
         The reference and the type word of each layer, by the name of its
         graph node, in graph order.
     """
+    graph_module = _calls_as_layers(graph_module)
     constants = _constant_node_names(graph_module)
     references = {}
     for node in graph_module.graph.nodes:
@@ -1165,12 +1129,14 @@ def _handle_graphmodule(
             node_values[node.name] = _SplitParts(output_sets) if word == 'Split' else output_sets
 
         elif node.op == 'call_function':
-            # No silent skips here either (see the call_module guard): a
-            # function node without a reach rule (operator.add, torch.cat,
-            # torch.clamp, ...) must raise, or its consumers would compute on
-            # the sets of whatever node ran before it.
+            # No silent skips here either (see the call_module guard): a call
+            # without a layer (see calls_as_layers) must raise, or its
+            # consumers would compute on the sets of whatever node ran
+            # before it.
             src_node = node.args[0] if node.args else node.kwargs.get('input')
-            if node.target is operator.getitem:
+            if _is_shape_arithmetic(node, shape_nodes):
+                shape_nodes.add(node.name)  # x.size(1) * x.size(2)
+            elif node.target is operator.getitem:
                 # A node with several outputs (a Split) stores one list of sets per output.
                 src_val = (node_values.get(src_node.name)
                            if isinstance(src_node, fx.Node) else None)
@@ -1202,33 +1168,14 @@ def _handle_graphmodule(
                 if input_sets_op is None:
                     continue  # constant subgraph
                 node_values[node.name] = input_sets_op
-            else:
-                # Try to convert function to module equivalent
-                equiv_module = _function_node_to_module(node)
-                if equiv_module is not None:
-                    input_sets_op = _resolve_set_input(
-                        src_node, node, node_values, const_names)
-                    if input_sets_op is None:
-                        continue  # constant subgraph
-
-                    if on_layer_input is not None:
-                        on_layer_input(node.name, equiv_module, input_sets_op)
-                    layer_node, layer_options = _layer_call_inputs(
-                        kwargs, bounds=layer_bounds.get(references[node.name][0]))
-                    output_sets = run_rule(
-                        equiv_module, input_sets_op,
-                        node_method, node=layer_node, options=layer_options,
-                    )
-                    node_values[node.name] = output_sets
-
-                elif node.name not in const_names:
-                    raise NotImplementedError(
-                        f"graph node {node.name!r} (call_function "
-                        f"{_fx_target_name(node.target)}) is not supported "
-                        f"by reachability")
+            elif node.name not in const_names:
+                raise NotImplementedError(
+                    f"graph node {node.name!r} (call_function "
+                    f"{_fx_target_name(node.target)}) is not supported "
+                    f"by reachability{_why_no_layer(node)}")
 
         elif node.op == 'call_method':
-            method_name = node.target  # e.g., 'flatten', 'view', 'reshape'
+            method_name = node.target  # e.g., 'view', 'reshape'
             first_arg = node.args[0] if node.args else None
 
             if method_name in ('size', 'dim') \
@@ -1237,13 +1184,12 @@ def _handle_graphmodule(
                 shape_nodes.add(node.name)  # x.size(), x.size(0), x.dim()
                 continue
             identity = _is_identity_method(node)
-            if not identity and method_name not in ('flatten', 'view',
-                                                    'reshape'):
+            if not identity and method_name not in ('view', 'reshape'):
                 if node.name in const_names:
                     continue
                 raise NotImplementedError(
                     f"graph node {node.name!r} (call_method "
-                    f"{method_name!r}) is not supported by reachability")
+                    f"{method_name!r}) is not supported by reachability{_why_no_layer(node)}")
 
             # Resolve input from first argument (the tensor/self)
             input_sets_op = _resolve_set_input(
@@ -1254,28 +1200,6 @@ def _handle_graphmodule(
             if identity:
                 # Copy, layout or float32/float64 cast: values unchanged.
                 node_values[node.name] = input_sets_op
-
-            elif method_name == 'flatten':
-                start_dim = (
-                    node.args[1]
-                    if len(node.args) > 1
-                    else node.kwargs.get('start_dim', 1)
-                )
-                end_dim = (
-                    node.args[2]
-                    if len(node.args) > 2
-                    else node.kwargs.get('end_dim', -1)
-                )
-                equiv_module = nn.Flatten(
-                    start_dim=start_dim, end_dim=end_dim,
-                )
-
-                layer_node, layer_options = _layer_call_inputs(kwargs)
-                output_sets = run_rule(
-                    equiv_module, input_sets_op,
-                    node_method, node=layer_node, options=layer_options,
-                )
-                node_values[node.name] = output_sets
 
             elif method_name in ('view', 'reshape'):
                 shape_args = node.args[1:]
@@ -1293,9 +1217,16 @@ def _handle_graphmodule(
                     target_shape = tuple(shape_args[0])
                 else:
                     target_shape = tuple(shape_args)
-                # Only the first entry may be a traced value
-                # (x.view(x.size(0), -1)). It is read from the tracked shape
-                # of this node, and is the batch axis of one otherwise.
+                # An entry that the forward computes from a shape
+                # (x.view(x.size(0), c * h)) is read from the tracked shape
+                # of this node. Without one only the first entry may be such
+                # a value, the batch axis of one.
+                tracked = node_shapes.get(node.name)
+                from_shapes = [v for v in target_shape if isinstance(v, fx.Node) and v.name in shape_nodes]
+                if from_shapes and tracked and len(tracked) == len(target_shape):
+                    target_shape = tuple(tracked[k] if v in from_shapes else v for k, v in enumerate(target_shape))
+                elif from_shapes and tracked and len(target_shape) == 1:
+                    target_shape = tuple(tracked)       # x.view(y.size())
                 kept = target_shape[1:] if len(target_shape) >= 2 \
                     else target_shape
                 if not all(isinstance(v, (int, np.integer)) for v in kept):
@@ -1303,7 +1234,6 @@ def _handle_graphmodule(
                         f"graph node {node.name!r} ({method_name}) has a "
                         f"non-constant target shape {target_shape}")
                 if not isinstance(target_shape[0], (int, np.integer)):
-                    tracked = node_shapes.get(node.name)
                     target_shape = (tracked[0] if tracked else 1, *kept)
                 layer_node, layer_options = _layer_call_inputs(
                     kwargs, constants={'shape': target_shape},
@@ -1377,13 +1307,17 @@ _DROPOUT_FUNCTIONS = {
 
 
 def _is_inference_identity_function(node: fx.Node) -> bool:
-    """Is ``node`` a dropout call whose training flag is literally False?
+    """Is ``node`` a dropout call (also the stochastic depth of torchvision)
+    whose training flag is literally False?
     With the flag True (or traced as a value) dropout is random, so the
     node is not treated as the identity."""
     try:
         spec = _DROPOUT_FUNCTIONS.get(node.target)
     except TypeError:  # unhashable target
         return False
+    if spec is None and getattr(node.target, '__name__', '') == 'stochastic_depth' \
+            and getattr(node.target, '__module__', '') == 'torchvision.ops.stochastic_depth':
+        spec = ('training', 3, True)
     if spec is None:
         return False
     key, pos, default = spec
@@ -1467,7 +1401,8 @@ def _constant_node_names(graph_module: fx.GraphModule) -> set:
 
 def _shape_value_names(graph_module: fx.GraphModule) -> set:
     """The names of the nodes whose value describes the shape of a tensor
-    (x.size(), x.dim(), x.shape and their items) and is no set."""
+    (x.size(), x.dim(), x.shape, their items, and numbers computed from
+    those with the operators of Python) and is no set."""
     shape_like = set()
     for n in graph_module.graph.nodes:
         if n.op == 'call_method' and n.target in ('size', 'dim'):
@@ -1479,7 +1414,51 @@ def _shape_value_names(graph_module: fx.GraphModule) -> set:
             elif (n.target is operator.getitem and isinstance(src, fx.Node)
                     and src.name in shape_like):
                 shape_like.add(n.name)
+            elif _is_shape_arithmetic(n, shape_like):
+                shape_like.add(n.name)
     return shape_like
+
+
+def _is_shape_arithmetic(node: fx.Node, shape_values: set) -> bool:
+    """Whether the call is an operator of Python on nothing but shape values
+    and numbers."""
+    return (getattr(node.target, '__module__', None) == '_operator' and bool(node.all_input_nodes)
+            and all(source.name in shape_values for source in node.all_input_nodes))
+
+
+def _why_no_layer(node: fx.Node) -> str:
+    """The end of the message about a call without a layer."""
+    if writes_in_place(node):
+        return ("; it writes into memory that a later node may read, into the input of the network or into a "
+                "stored tensor, so make the call out of place")
+    return "; an export of the network to ONNX may give a layer with a rule"
+
+
+def calls_without_rule(graph_module: fx.GraphModule) -> Dict[str, str]:
+    """
+    The function and method calls at which the walk stops, by the names of
+    their nodes, and what to do about each.
+
+    The walk answers a call that has a layer, a reshape, a call that returns
+    its input, and a read of the shape. It refuses every other call that
+    depends on the input.
+    """
+    constants, shape_values = _constant_node_names(graph_module), _shape_value_names(graph_module)
+    modules = dict(graph_module.named_modules())
+    refused = {}
+    for node in graph_module.graph.nodes:
+        if node.op not in ('call_function', 'call_method') or node.name in constants or node.name in shape_values:
+            continue
+        if node.op == 'call_method':
+            answered = _is_identity_method(node) or node.target in ('view', 'reshape')
+        elif node.target is operator.getitem:
+            source = node.args[0]
+            answered = source.op == 'call_module' and layer_word(modules[source.target]) == 'Split'
+        else:
+            answered = _is_inference_identity_function(node)
+        if not answered:
+            refused[node.name] = _why_no_layer(node)
+    return refused
 
 
 def _graph_joins_branches(graph_module: fx.GraphModule,
@@ -1872,11 +1851,8 @@ def _refuse_reads_after_inplace(graph_module: fx.GraphModule) -> None:
     for node in graph_module.graph.nodes:
         if node.op == 'call_module':
             inplace = getattr(modules.get(node.target), 'inplace', False) is True
-        elif node.op == 'call_function':
-            inplace = node.kwargs.get('inplace', False) is True
         else:
-            inplace = (node.op == 'call_method' and node.target.endswith('_')
-                       and not node.target.endswith('__'))
+            inplace = writes_in_place(node)
         source = node.args[0] if node.args else None
         if not inplace or not isinstance(source, fx.Node):
             continue

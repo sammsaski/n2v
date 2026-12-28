@@ -129,7 +129,7 @@ def _chain(model: nn.Module) -> list:
         return [model]
     raise UnsupportedError(
         f"The bounds pass walks a traced GraphModule, an nn.Sequential or a single layer; "
-        f"got {type(model).__name__}. Trace the model with torch.fx.symbolic_trace first")
+        f"got {type(model).__name__}. Trace the model with n2v.nn.reach.trace_model first")
 
 
 def _chain_reference(layer: nn.Module, position: int) -> str:
@@ -624,34 +624,6 @@ def _ibp_getitem(node, node_bounds, node_shapes):
     return lb.reshape(-1)[entries], ub.reshape(-1)[entries], None
 
 
-def _ibp_getitem(node, node_bounds, node_shapes):
-    """IBP through an index into a tensor: every output entry is one input
-    entry, found by indexing a tensor of the entry numbers the same way.
-
-    Returns (lb, ub, None), or None (no entry) when the source has no
-    bounds or no tracked shape, the index is computed by the graph, torch
-    refuses it, or the result has more than two axes, whose layout the pass
-    does not track.
-    """
-    source, index = node.args[0], node.args[1]
-    if getattr(source, 'name', None) not in node_bounds:
-        return None
-    lb, ub, _ = node_bounds[source.name]
-    computed = []
-    fx.node.map_arg(index, computed.append)
-    shape = node_shapes.get(source.name)
-    if computed or shape is None:
-        return None
-    try:
-        numbers = torch.arange(lb.size).reshape(tuple(int(v) for v in shape))[index]
-    except (IndexError, TypeError, RuntimeError, ValueError):
-        return None
-    if numbers.dim() > 2:
-        return None
-    entries = numbers.reshape(-1).numpy()
-    return lb.reshape(-1)[entries], ub.reshape(-1)[entries], None
-
-
 def _ibp_graphmodule(
     graph_module: Any,
     lb: np.ndarray,
@@ -678,9 +650,10 @@ def _ibp_graphmodule(
     """
     # Inside the function: n2v.nn.reach imports this module.
     from n2v.nn.reach import (
-        _constant_node_names, _function_node_to_module, _propagate_shapes, layer_references,
+        _constant_node_names, _propagate_shapes, layer_references, trace_model,
     )
 
+    graph_module = trace_model(graph_module)      # a call such as F.relu(x) is a layer there
     if node_shapes is None:
         node_shapes = _propagate_shapes(graph_module, [input_set], input_shape)
     named_modules = dict(graph_module.named_modules())
@@ -769,26 +742,10 @@ def _ibp_graphmodule(
                 node_bounds[node.name] = picked
                 node_trusted[node.name] = node_trusted.get(node.args[0].name, False)
 
-        elif node.op == 'call_function':
-            # Functional activations and torch.flatten, converted the way
-            # the reach converts them (it looks up the bounds of a
-            # functional activation too). Any other function gets no
-            # entry.
-            try:
-                equiv_module = _function_node_to_module(node)
-            except Exception:  # noqa: BLE001 - unhandled: no entry
-                equiv_module = None
-            if equiv_module is not None:
-                _propagate(node, equiv_module)
-
-        elif node.op == 'call_method':
-            # x.flatten() keeps the flat order, like nn.Flatten, and
-            # x.contiguous() only changes the memory layout. Other methods
-            # (view, reshape, size, ...) get no entry.
-            if node.target == 'flatten':
-                _propagate(node, nn.Flatten())
-            elif node.target == 'contiguous':
-                _propagate(node, nn.Identity())
+        elif node.op == 'call_method' and node.target == 'contiguous':
+            # Only the memory layout changes. The other calls that are no
+            # layer (view, reshape, size, ...) get no entry.
+            _propagate(node, nn.Identity())
 
         elif node.op == 'output':
             pass
@@ -978,8 +935,9 @@ def _zono_graphmodule(graph_module: Any, zono_set: Union[Zono, ImageZono],
     none (the reach computes its own).
     """
     # Inside the function: n2v.nn.reach imports this module.
-    from n2v.nn.reach import _handle_graphmodule, layer_references
+    from n2v.nn.reach import _handle_graphmodule, layer_references, trace_model
 
+    graph_module = trace_model(graph_module)      # a call such as F.relu(x) is a layer there
     references = layer_references(graph_module)
     layer_bounds = {}
 
