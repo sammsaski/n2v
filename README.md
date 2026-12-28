@@ -17,6 +17,7 @@ A click on the figure opens it in the documentation, where every part is a link 
 | Reachable sets, approximate | `n2v.reach(..., "approx")` | A set that contains every output of the input set | every layer with a rule, also Sigmoid, Tanh and Softmax |
 | Search, then proof | `n2v.verify` | `SAT`, `UNSAT` (proved for every input) or `UNKNOWN` | as above |
 | Conformal box | `n2v.conformal_reach` | The output of a random input is in the box with at least the stated probability, at the stated confidence. This is not a proof for every input | any model that can be called |
+| Binomial bound | `n2v.clopper_pearson_reach`, `n2v.clopper_pearson_verify` | The same kind of statement for a box, or for any yes or no property of the output, from the exact binomial distribution | any model that can be called |
 | Conformal flow set | `n2v.flow_reach` | The same statement for a learned set, which need not be convex | any model that can be called |
 
 n2v carries the star-set reachability of the MATLAB tool [NNV](https://github.com/verivital/nnv) to Python and builds on it:
@@ -26,6 +27,7 @@ n2v carries the star-set reachability of the MATLAB tool [NNV](https://github.co
 - **Bounds with checked arithmetic.** A bound from a linear program is recomputed from the multipliers of the solver and moved outward by a proven bound on the rounding error, so a proof does not rest on the tolerance of the solver.
 - **A record of every run.** The result names the rule that ran at every layer. A layer without a rule is refused by name, and n2v never falls back to a weaker method without saying so.
 - **Networks in a control loop.** `n2v.nncs` proves that no trajectory of a network with a linear or nonlinear plant enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. See [Control systems](docs/how-to/control-systems/).
+- **Perturbations of images.** `n2v.perturbations` proves that a classifier keeps its answer for every angle of a rotation, every strength of a blur or every position of a patch, or returns the image that breaks it. See [the guide](docs/how-to/verification/verify-a-perturbed-image.md).
 - **Networks beyond images and controllers.** Graph neural networks with node and edge features, convolutional networks, and ONNX graphs with operations of two operands.
 - **Eight set types** behind one interface, from boxes to stars, hexatopes and octatopes.
 
@@ -220,6 +222,7 @@ The site is <https://sammsaski.github.io/n2v/>. Its sources are in [docs/](docs/
 - **Affine and shape layers** (exact rules on a star): Linear, Conv1d, Conv2d, ConvTranspose2d, BatchNorm, AvgPool2d, GlobalAvgPool, Flatten, Pad, Upsample, Reshape, Transpose, Squeeze, Unsqueeze, Slice, Gather, Split, Neg, Cast, Identity, Dropout, ReduceSum, ReduceMean, and ReduceMax, ReduceMin, ReduceProd and ReduceLogSumExp over axes of size 1
 - **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
+- **Neural ODEs** (`n2v.nn.NeuralODE`): exact for linear dynamics, approximate for dynamics with Tanh or Sigmoid layers
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
 - **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 
