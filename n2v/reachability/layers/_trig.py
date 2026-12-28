@@ -49,6 +49,7 @@ from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
 from n2v.utils.ns_certificate import _ETA, _add_dir, _mul_dir, outward_center_radius, stored_row_slack
+from n2v.utils.predicate_cone import append_rows
 
 # float64(2 pi) lies below 2 pi, and rounding is monotone, so every interval
 # whose true width is at least 2 pi has a computed width of at least this.
@@ -254,7 +255,7 @@ def _one_star(trig: Trig, I: Star, lp_solver: Optional[str]) -> Optional[Star]:
         rows.append(block[stated])
         rhs.append(b[stated])
 
-    new_C = np.vstack(rows)
+    new_C = append_rows(np.vstack(rows), I)
     new_d = np.concatenate(rhs).reshape(-1, 1)
     new_plb = np.vstack([plb, z_lb.reshape(-1, 1)])
     new_pub = np.vstack([pub, z_ub.reshape(-1, 1)])

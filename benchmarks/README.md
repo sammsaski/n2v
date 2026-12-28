@@ -16,7 +16,7 @@ benchmarks/
 └── vit_vnncomp2023/   a separate ViT study with its own README
 ```
 
-One script stands apart from the suite and needs no instances: `python benchmarks/clopper_pearson/run.py` checks the Clopper-Pearson bounds on random networks and compares them with the conformal method, in about 20 seconds.
+Two scripts stand apart from the suite and need no instances. `python benchmarks/cone_lp/run.py` times the bounds of graph, convolutional and dense networks with and without [cone linear programs](../docs/overview/cone-linear-programs.md), and compares every bound. `python benchmarks/clopper_pearson/run.py` checks the Clopper-Pearson bounds on random networks and compares them with the conformal method, in about 20 seconds.
 
 ## What you need
 

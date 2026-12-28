@@ -12,6 +12,7 @@ from n2v.sets.base import (ReachableSet, affine_operands, float64_copy,
                            refuse_unordered_bounds)
 from n2v.sets.star import Star
 from n2v.utils.ns_certificate import outward_center_radius, outward_interval_bounds
+from n2v.utils.predicate_cone import box_rows
 
 
 class Zono(ReachableSet):
@@ -354,7 +355,7 @@ class Zono(ReachableSet):
 
         # Constraints: -1 <= alpha_i <= 1 for all generators
         # This gives: -alpha_i <= 1 and alpha_i <= 1
-        C = np.vstack([np.eye(n_gens), -np.eye(n_gens)])
+        C = box_rows(np.vstack([np.eye(n_gens), -np.eye(n_gens)]))
         d = np.ones((2 * n_gens, 1))
 
         pred_lb = -np.ones((n_gens, 1))
