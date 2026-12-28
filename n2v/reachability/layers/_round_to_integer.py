@@ -42,6 +42,7 @@ from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _outward_lp_ranges
 from n2v.utils.ns_certificate import _add_dir, outward_center_radius
+from n2v.utils.predicate_cone import append_rows
 
 
 def check_rounding_layer(layer, name: str, word: str) -> None:
@@ -204,7 +205,7 @@ def star_relaxation(sets: List, function: Callable, error: Tuple[float, float],
             blocks_C.append(np.array(rows))
             blocks_d.append(np.array(rhs).reshape(-1, 1))
 
-        new_C = np.vstack(blocks_C) if blocks_C else np.zeros((0, n + m))
+        new_C = append_rows(np.vstack(blocks_C) if blocks_C else np.zeros((0, n + m)), star)
         new_d = np.vstack(blocks_d) if blocks_d else np.zeros((0, 1))
 
         if star.predicate_lb is not None:

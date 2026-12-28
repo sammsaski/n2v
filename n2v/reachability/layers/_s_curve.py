@@ -28,6 +28,7 @@ from n2v.sets.image_zono import ImageZono
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
 from n2v.utils.ns_certificate import (_add_dir, _div_dir, _mul_dir, outward_center_radius,
                                       stored_row_slack)
+from n2v.utils.predicate_cone import append_rows
 
 Bounds = Callable[[np.ndarray], Tuple[np.ndarray, np.ndarray]]
 
@@ -197,7 +198,7 @@ def _relaxed_star(I: Star, curve: SCurve, lp_solver: str) -> Star:
 
     rows, rhs = _relaxation_rows(I, curve, ends, np.flatnonzero(relaxed), n + column,
                                  n + new.size)
-    C = np.vstack([np.hstack([I.C, np.zeros((I.C.shape[0], new.size))]), rows])
+    C = append_rows(np.vstack([np.hstack([I.C, np.zeros((I.C.shape[0], new.size))]), rows]), I)
     d = np.vstack([I.d, rhs.reshape(-1, 1)])
     lb = np.full((n, 1), -np.inf) if I.predicate_lb is None else I.predicate_lb
     ub = np.full((n, 1), np.inf) if I.predicate_ub is None else I.predicate_ub
