@@ -99,6 +99,8 @@ Read the times with care. They include the start of a Python process, about 4 se
 
 `python benchmarks/nncs/run.py` runs `n2v.nncs` on two control systems from NNV's examples, in under a minute and with no files beyond this repository. It does not use the driver above. The first table holds the verdict, the time and the final range of each setting, and counts the simulated runs outside the bounds, which must be 0. The second table compares the step of n2v, which keeps the state and the control over the same variables, with a box after every step and with a Minkowski sum.
 
+`python benchmarks/nncs/run_nonlinear.py` runs seven nonlinear plants from NNV's examples in the same way, in under a minute. It sets the widths of the sets beside the spread of simulated trajectories.
+
 ## Baselines
 
 `baselines/pre-redesign/` holds the smoke and the standard run of the library before the API redesign, at a 120 s cap. Its `run.json` files name the commit and the machine.
