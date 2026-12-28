@@ -108,7 +108,9 @@ The share is an estimate from samples, not the guarantee. Here it lies above the
 
 **What the callable receives.** The callable gets a float32 array with one input per row, in batches of `batch_size` rows (100 by default), and returns an array with one output per row. An output with more axes, such as an image, is flattened per row.
 
-**A PyTorch model.** `n2v.conformal_reach` also takes a PyTorch module and calls it on float32 tensors. [`n2v.reach`](#n2v.reach) runs the same computation under the method name `'conformal'`, with the same config, and takes a [`n2v.Box`](#n2v.Box) as input set:
+**A very narrow box.** The inputs are uniform numbers, rounded to the type the model computes in, as the model would round them itself. A draw at the edge can therefore lie outside the box by a rounding error. A box that holds fewer than 1024 numbers of that type along a side is refused, because rounding would move the draws to a few points, and the statement would say little about the box. In float32 that is a side of about 0.00006 around the value 0.9. Sides that are a single point are fine. For a narrower box, compute in double precision: pass `dtype='float64'` for a function that does so, or convert a PyTorch model with `model.double()`.
+
+**A PyTorch model.** `n2v.conformal_reach` also takes a PyTorch module and calls it on tensors of the module's own number type. [`n2v.reach`](#n2v.reach) runs the same computation under the method name `'conformal'`, with the same config, and takes a [`n2v.Box`](#n2v.Box) as input set:
 
 ```python
 import torch
@@ -136,6 +138,7 @@ upper [2.449 1.968]
 
 ## Where to go next
 
+- [How to certify a property from samples](certify-a-property-from-samples.md)
 - [How to choose the surrogate and the sample sizes](choose-the-surrogate-and-the-sample-sizes.md)
 - [Probabilistic reachability](../../overview/probabilistic-reachability.md) and [What a result means](../../overview/what-a-result-means.md) in the theory section
 - [`n2v.conformal_reach`](#n2v.conformal_reach), [`n2v.ConformalReachConfig`](#n2v.ConformalReachConfig), [`n2v.ProbabilisticBox`](#n2v.ProbabilisticBox), and the fields of `ConformalReachConfig` in [Settings](../../reference/settings.md)
