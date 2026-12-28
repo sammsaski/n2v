@@ -17,7 +17,7 @@ from n2v.errors import UnsupportedError
 from n2v.profiling import LAYER, count, is_enabled, region
 from n2v.reachability.registry import RULES, layer_word
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
+from n2v.sets import Box, GraphStar, Hexatope, ImplicitStar, Octatope, Star, Zono
 from n2v.sets.base import is_probabilistic
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -31,7 +31,7 @@ _METHODS = ('exact', 'approx')
 _TRAINING_WORDS = ('Dropout', 'BatchNorm')
 
 # The set classes of the table, with the name that a refusal gives the set.
-_SET_CLASSES = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope, GraphStar)
+_SET_CLASSES = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope, GraphStar, ImplicitStar)
 
 # The set classes whose predicate box reach_layer makes finite.
 _STAR_CLASSES = (Star, ImageStar, GraphStar)
@@ -48,6 +48,8 @@ def _set_nbytes(s) -> int:
         arrays = (s.lb, s.ub)
     elif isinstance(s, _STAR_CLASSES):
         arrays = (s.V, s.C, s.d, s.predicate_lb, s.predicate_ub)
+    elif isinstance(s, ImplicitStar):
+        arrays = ()        # its steps are shared by the sets of all layers
     else:
         arrays = (s.center, s.generators)
     return sum(a.nbytes for a in arrays if isinstance(a, np.ndarray))
@@ -66,7 +68,7 @@ def _table_class(input_sets: List) -> type:
         if not isinstance(item, _SET_CLASSES):
             raise TypeError(
                 f"Unsupported set type: {type(item).__name__}. "
-                f"Supported: Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope, GraphStar"
+                f"Supported: Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope, GraphStar, ImplicitStar"
             )
     set_class = type(input_sets[0])
     for position, item in enumerate(input_sets):
@@ -177,12 +179,13 @@ def reach_layer(
             network (GCNLayerSpec, SAGELayerSpec, GINELayerSpec,
             GlobalAddPoolSpec, GlobalMeanPoolSpec of n2v.utils.gnn_loader).
         input_sets: The input sets, all of one class (Star, ImageStar, Zono,
-            ImageZono, Box, Hexatope, Octatope or GraphStar).
+            ImageZono, Box, Hexatope, Octatope, GraphStar or ImplicitStar).
         method: 'exact' or 'approx'.
         node: What the node of the layer carries besides the sets: its
             other operands, its constants and plain arguments, the tracked
             tensor shapes and the bounds of its input. None means none.
-        options: The options of the rules. None means the defaults.
+        options: The options of the rules. None means the defaults. An
+            ImplicitStar always runs with smooth_method 'band'.
 
     Returns:
         The output sets.
@@ -215,6 +218,8 @@ def reach_layer(
     _check_layer(layer)
     node = NodeInputs() if node is None else node
     options = RuleOptions() if options is None else options
+    if set_class is ImplicitStar:
+        options = replace(options, smooth_method='band')       # the one relaxation it has rules for
 
     # Per-layer profiling region (a true no-op when profiling is disabled).
     with region(type(layer).__name__, LAYER, layer_type=type(layer).__name__):

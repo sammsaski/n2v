@@ -2,6 +2,7 @@
 Model loading utilities for PyTorch and ONNX models.
 """
 
+import inspect
 import itertools
 import math
 from collections import OrderedDict
@@ -17,7 +18,10 @@ from onnx import helper, numpy_helper, shape_inference, version_converter
 from onnx2torch import convert
 
 from n2v.errors import ModelError, UnsupportedError
+from n2v.utils.erf_gelu import fuse_erf_gelu
 from n2v.utils.onnx_resize import COORDINATE_RULES, NEAREST_RULES, is_block_copy
+from n2v.utils.rms_norm import fuse_rms_norm
+from n2v.utils.silu import fuse_silu
 
 # Registers QuantizeLinear/DequantizeLinear converters with onnx2torch (it
 # ships none), letting QDQ-quantized models convert. Import for side effect.
@@ -55,10 +59,16 @@ def _is_upgradeable_conversion_error(exc) -> bool:
     return any(m in str(exc) for m in _UPGRADEABLE_CONVERSION_ERRORS)
 
 
+def _domains(onnx_model) -> set:
+    """The operator sets that the nodes of the graph are from."""
+    return {node.domain or 'ai.onnx' for node in onnx_model.graph.node}
+
+
 def _simplify(onnx_model):
     """Constant-fold/simplify via onnx-simplifier with the batch axis of
     the first input fixed to 1. Returns the original model unchanged on any
-    failure of the simplifier.
+    failure of the simplifier, and where the result uses an operator set that
+    the model does not.
 
     Raises:
         UnsupportedError: The model reads the shape of its input and an
@@ -74,11 +84,16 @@ def _simplify(onnx_model):
             f"{inp.name!r} has a symbolic axis other than the batch axis; fix that axis in "
             f"the file")
     import onnxsim  # here, because it takes long to load and few models need it
+    # onnx-simplifier 0.9 merges the nodes of an attention block into one node
+    # of another operator set (com.microsoft Attention), which has no converter
+    # here. Older versions neither do this nor know the argument.
+    fusion = 'attention_fusion_backend'
+    options = {fusion: 'none'} if fusion in inspect.signature(onnxsim.simplify).parameters else {}
     try:
         shape = [d.dim_value if d.dim_value > 0 else 1 for d in dims]
         simplified, ok = onnxsim.simplify(
-            onnx_model, overwrite_input_shapes={inp.name: shape})
-        if ok:
+            onnx_model, overwrite_input_shapes={inp.name: shape}, **options)
+        if ok and _domains(simplified) <= _domains(onnx_model):
             return simplified
     except Exception:  # noqa: BLE001 — fall back to the original model
         pass
@@ -97,6 +112,34 @@ def _fold_shape_subgraph(onnx_model):
     if not ({n.op_type for n in simplified.graph.node} & _SHAPE_SUBGRAPH_OPS):
         return simplified
     return onnx_model
+
+
+def _fold_constant_identities(onnx_model) -> None:
+    """Replace every Identity of an initializer by an initializer of its own.
+
+    torch writes two equal tensors of a network once and gives the second
+    layer the first tensor through an Identity node. The converter takes that
+    for a computed value, not for the weight of the layer. The model is
+    changed in place. An Identity that gives a graph output stays.
+    """
+    graph = onnx_model.graph
+    constants = {i.name: i for i in graph.initializer}
+    outputs = {value.name for value in graph.output}
+    kept = []
+    for node in graph.node:
+        identity = node.op_type == 'Identity' and node.domain in ('', 'ai.onnx')
+        source = constants.get(node.input[0]) if identity else None
+        if source is None or node.output[0] in outputs:
+            kept.append(node)
+            continue
+        copy = graph.initializer.add()
+        copy.CopyFrom(source)
+        copy.name = node.output[0]
+        constants[copy.name] = copy
+    if len(kept) < len(graph.node):
+        nodes = [onnx.NodeProto.FromString(node.SerializeToString()) for node in kept]
+        del graph.node[:]
+        graph.node.extend(nodes)
 
 
 def _zeros_like_input(model: nn.Module, input_shape: tuple) -> torch.Tensor:
@@ -570,12 +613,14 @@ def load_onnx(
     Load an ONNX model and convert it to a PyTorch module in eval mode.
 
     The file is checked by onnx, refused when it holds a node the converter
-    is known to misread, and converted. Three steps change the graph before
-    the conversion and leave its function as it is: a subgraph that
-    computes shapes is folded to constants with the batch axis fixed to 1,
-    the Constant nodes of weights become initializers, and quantize and
-    dequantize nodes over constants are folded into initializers. A file of
-    an opset the converter has no rule for is converted to opset 13 first.
+    is known to misread, and converted. Four steps change the graph before
+    the conversion and leave its function as it is: an Identity of a constant
+    becomes a constant, a subgraph that computes shapes is folded to constants
+    with the batch axis fixed to 1, the Constant nodes of weights become
+    initializers, and quantize and dequantize nodes over constants are folded
+    into initializers. A file of an opset the converter has no rule for is
+    converted to opset 13 first. An RMSNorm or a GELU that the file spells out
+    node by node becomes one module (n2v.utils.rms_norm, n2v.utils.erf_gelu).
 
     Args:
         onnx_path: Path to the ONNX file.
@@ -609,6 +654,7 @@ def load_onnx(
     # Load ONNX model
     onnx_model = onnx.load(str(onnx_path))
     onnx.checker.check_model(onnx_model)
+    _fold_constant_identities(onnx_model)
     _refuse_misread_nodes(onnx_model)
     source = onnx_path
     if tensors is not None:
@@ -662,6 +708,7 @@ def load_onnx(
         # Constant-fold the upgraded graph first to remove those bare
         # Constants, then retry the conversion.
         pytorch_model = _convert(_simplify(upgraded))
+    pytorch_model = fuse_silu(fuse_erf_gelu(fuse_rms_norm(pytorch_model)))
     pytorch_model.eval()
     # The input shape the file declares, None for an open axis. The reach
     # reads it for the tensor an input set stands for.

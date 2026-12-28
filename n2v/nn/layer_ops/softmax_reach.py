@@ -50,6 +50,7 @@ import torch.nn as nn
 from onnx2torch.node_converters.activations import OnnxSoftmaxV1V11
 
 from n2v.errors import UnsupportedError
+from n2v.reachability.layers._band import softmax_band
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Star, Zono
 from n2v.sets._rounding import widened
@@ -305,9 +306,13 @@ def softmax_star_approx(
             `lp_solver` names is kept, any other is replaced by HiGHS) and
             pads the ranges outward. Either range is widened by the star's
             rounding radius. An unknown solver name is refused under both.
+            With `smooth_method` 'band' and finite logit ranges, the result
+            is the affine map around their middle plus a bound of the rest
+            (_band.softmax_band), over the variables of the star and new
+            ones, in place of the box.
 
     Returns:
-        One Star per input star, with the rounding radius 0.
+        One Star per input star. The box has the rounding radius 0.
 
     Raises:
         UnsupportedError: A set is not a Star (an image set among them).
@@ -331,7 +336,12 @@ def softmax_star_approx(
             lo, hi = star._stored_estimate()
         lo, hi = widened(lo, hi, star.rounding_radius)
         a_lb, a_ub = _bounds(lo, hi, shape, axis)
-        out.append(_adds_up_to_one(Star.fresh_from_bounds(a_lb, a_ub), shape, axis))
+        if options.smooth_method == 'band' and np.all(np.isfinite(lo) & np.isfinite(hi)):
+            tensor = (1, star.dim) if shape is None else tuple(shape)
+            out.append(softmax_band(star, tensor, _resolve_axis(axis, len(tensor)), lo, hi, a_lb, a_ub,
+                                    correlated_row_softmax_bounds))
+        else:
+            out.append(_adds_up_to_one(Star.fresh_from_bounds(a_lb, a_ub), shape, axis))
     return out
 
 

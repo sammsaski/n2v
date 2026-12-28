@@ -243,6 +243,18 @@ block-diagonal only over the appended tails) and is directly adaptable — it
 stacks states, the residual needs element-wise add. Where provenance can't be
 proven, fall back to the block-diagonal join (sound, looser).
 
+**Implemented** in `n2v/reachability/layers/_join.py` (`shared_system`), for Add,
+Sub, Mul and Div of two stars. Every node that adds predicate variables marks
+them with a tag that no other node has (`_tag_new_predicates` in
+`n2v/nn/reach.py`), and a rule that rebuilds a star from bounds starts it with
+such a tag (`Star.fresh_from_bounds`). This gives the structural comparison the
+provenance that the paragraphs above ask for. Two stars share variables where
+the systems are identical, where the whole system of one starts that of the
+other, or up to a common tag where the two systems on the variables up to it are
+identical. Anything else is joined block-diagonally. The cells are in
+`tests/soundness/test_soundness_shared_predicates.py`. Concat still shares
+identical systems only.
+
 ### 6.3 Other guardrails
 - A·V: assert `a_lb≥0` (and `a_ub≥a_lb`) on entry; the slope FP-clamp is then a
   no-op (so it can't hide an upstream softmax bug).

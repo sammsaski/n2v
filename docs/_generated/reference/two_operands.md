@@ -6,8 +6,8 @@
 | Sub | two branches | approx | approx | approx | – | – |
 | Mul | one branch | approx | approx | exact | – | – |
 | Mul | two branches | approx | approx | approx | – | – |
-| Div | one branch | approx | – | approx | – | – |
-| Div | two branches | approx | – | approx | – | – |
+| Div | one branch | approx | approx | approx | – | – |
+| Div | two branches | approx | approx | approx | – | – |
 | Concat | one branch | exact, approx | approx | approx | – | – |
 | Concat | two branches | approx | approx | approx | – | – |
 | MatMul | one branch | approx | approx | approx | – | – |

@@ -10,6 +10,7 @@ from n2v.sets.box import Box
 from n2v.sets.zono import Zono
 from n2v.sets.star import Star
 from n2v.sets.image_star import ImageStar
+from n2v.sets.implicit_star import ImplicitStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.halfspace import HalfSpace
 from n2v.sets.hexatope import Hexatope
@@ -23,6 +24,7 @@ __all__ = [
     "Zono",
     "Star",
     "ImageStar",
+    "ImplicitStar",
     "ImageZono",
     "HalfSpace",
     "Hexatope",

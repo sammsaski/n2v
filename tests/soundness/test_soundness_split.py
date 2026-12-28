@@ -774,17 +774,14 @@ def test_a_torch_model_that_splits_is_refused(kind, how):
 
 @pytest.mark.parametrize("kind", ["ImageStar", "Star"])
 @pytest.mark.parametrize("variant", ["even", "uneven"])
-def test_an_opset_18_split_refuses_or_holds_every_output(tmp_path, variant,
+def test_an_opset_18_split_holds_every_output(tmp_path, variant,
                                                          kind):
     """Opset 18 gives the number of outputs as the attribute ``num_outputs``
     and allows a last chunk shorter than the others (a height of 3 into two:
-    2 and 1). The vendored onnx2torch has no converter for it, so
-    ``load_onnx`` refuses today (NotImplementedError). The promise: a
-    refusal (NotImplementedError or ValueError), or every onnxruntime output
-    of both chunks (put back in reverse order) in a returned set. A converter
-    added later meets the uneven last chunk, which the image path's even
-    split [length // n] * n would drop: with the opset-13 module registered
-    for version 18 the uneven ImageStar case fails."""
+    2 and 1). The promise: every onnxruntime output of both chunks (put back
+    in reverse order) in a returned set. Catches the even split
+    [length // n] * n of the opset-13 module, which drops the last row of the
+    uneven case."""
     shape = [1, 2, 4, 3] if variant == "even" else [1, 2, 3, 3]
     nodes = [helper.make_node("Relu", ["X"], ["A"]),
              helper.make_node("Split", ["A"], ["P0", "P1"], axis=2,
@@ -797,11 +794,8 @@ def test_an_opset_18_split_refuses_or_holds_every_output(tmp_path, variant,
     input_set = _any_set(kind, lo, hi)
     outputs = replay_onnx(path, samples(lo, hi), shape)
     what = f"opset-18 Split, {variant}, {kind}"
-    try:
-        sets = reach_model(load_onnx(path), input_set, "approx", what,
-                           input_shape=tuple(shape[1:]))
-    except (NotImplementedError, ValueError):
-        return
+    sets = reach_model(load_onnx(path), input_set, "approx", what,
+                       input_shape=tuple(shape[1:]))
     assert_covered(sets, outputs, what, out_chw=tuple(shape[1:]))
 
 

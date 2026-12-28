@@ -15,7 +15,7 @@ from typing import Union
 
 import numpy as np
 
-from n2v.sets import Box, Star, Zono
+from n2v.sets import Box, ImplicitStar, Star, Zono
 from n2v.sets._rounding import radius_after_scaling
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -109,13 +109,14 @@ def scaled_box(box: Box, factor: np.ndarray, offset: np.ndarray, es: np.ndarray,
     return Box._trusted(lo.reshape(-1, 1), hi.reshape(-1, 1))
 
 
-def scale_shift(s: Union[Star, Zono, Box], factor: np.ndarray, offset: np.ndarray,
-                es: np.ndarray = None, et: np.ndarray = None) -> Union[Star, Zono, Box]:
+def scale_shift(s: Union[Star, Zono, Box, ImplicitStar], factor: np.ndarray, offset: np.ndarray,
+                es: np.ndarray = None, et: np.ndarray = None) -> Union[Star, Zono, Box, ImplicitStar]:
     """
     The image of one set under x -> s x + t, entry by entry.
 
     Args:
-        s: A Star, a Zono, a Box, an ImageStar or an ImageZono.
+        s: A Star, a Zono, a Box, an ImplicitStar, an ImageStar or an
+            ImageZono.
         factor: The float64 scale of every entry, in the set's stored order
             (height, width, channel for an image set).
         offset: The float64 shift of every entry, in the same order.
@@ -133,6 +134,9 @@ def scale_shift(s: Union[Star, Zono, Box], factor: np.ndarray, offset: np.ndarra
     offset = np.asarray(offset, dtype=np.float64).reshape(-1)
     es = np.zeros_like(factor) if es is None else np.asarray(es, dtype=np.float64).reshape(-1)
     et = np.zeros_like(factor) if et is None else np.asarray(et, dtype=np.float64).reshape(-1)
+    if isinstance(s, ImplicitStar):
+        refuse_overflow(factor, offset)
+        return s.scaled(factor, offset, es, et)
     if isinstance(s, ImageStar):
         flat = scaled_star(s.to_star(), factor, offset, es, et)
         return ImageStar._from_star(flat, s.height, s.width, s.num_channels)

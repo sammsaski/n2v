@@ -5,6 +5,8 @@
 | `torch.sigmoid(x)` | Sigmoid | `sigmoid_star_approx` |
 | `torch.tanh(x)` | Tanh | `tanh_star_approx` |
 | `F.leaky_relu(x, 0.1)` | leaky_relu | `leakyrelu_star_approx` |
+| `F.gelu(x)` | gelu | `gelu_star_approx` |
+| `F.silu(x)` | SiLU | `silu_star_approx` |
 | `torch.flatten(x, 1)` | flatten | `flatten_star_exact` |
 | `x.flatten(1)` | flatten | `flatten_star_exact` |
 | `x.view(x.size(0), -1)` | view | `reshape_star_exact` |

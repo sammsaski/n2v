@@ -100,7 +100,7 @@ UNSAT: exact: every region proved (1) (0.29 s)
   exact    UNSAT           0.02 s  every region proved (1)
 ```
 
-`methods` takes the names `'falsify'`, `'approx'` and `'exact'` in any order, one name alone (`methods="exact"`), or option objects in place of names. A [`n2v.FalsifyConfig`](#n2v.FalsifyConfig) runs the search with its options, and a [`n2v.ReachConfig`](#n2v.ReachConfig) runs a reach stage with its options. `n2v.verify` runs no stage that is not named.
+`methods` takes the names `'falsify'`, `'approx'`, `'exact'` and `'backward'` in any order, one name alone (`methods="exact"`), or option objects in place of names. A [`n2v.FalsifyConfig`](#n2v.FalsifyConfig) runs the search with its options, and a [`n2v.ReachConfig`](#n2v.ReachConfig) runs a reach stage with its options. `n2v.verify` runs no stage that is not named.
 
 ```python
 stages = (
@@ -110,6 +110,8 @@ stages = (
 )
 print(n2v.verify(model, spec, methods=stages))
 ```
+
+For a transformer, add `'backward'`. The approximate sets of a softmax, a normalization or a product of two sets lose how their entries depend on the input. The stage `'backward'` keeps this dependence: it bounds each linear function of the property by a pass from the output back to the input ([Reachability, layer by layer](../../overview/reachability.md)). It has no options, takes linear properties of one network, and answers `UNSAT` or `UNKNOWN`. A network with a layer that it has no rule for, such as a LeakyReLU, is recorded as `unsupported`, and the next stage runs.
 
 ```text
 UNSAT: exact: every region proved (1) (0.06 s)

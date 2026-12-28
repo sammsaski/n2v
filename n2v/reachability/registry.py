@@ -17,9 +17,10 @@ from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
 import torch
 import torch.nn as nn
-from onnx2torch.node_converters.activations import OnnxSoftmaxV1V11
+from onnx2torch.node_converters.activations import OnnxErf, OnnxSoftmaxV1V11
 from onnx2torch.node_converters.binary_math_operations import OnnxBinaryMathOperation
 from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.clip import OnnxClip
 from onnx2torch.node_converters.comparisons import OnnxCompare
 from onnx2torch.node_converters.concat import OnnxConcat
 from onnx2torch.node_converters.dropout import OnnxDropoutDynamic
@@ -33,7 +34,9 @@ from onnx2torch.node_converters.global_average_pool import (
 )
 from onnx2torch.node_converters.matmul import OnnxMatMul
 from onnx2torch.node_converters.neg import OnnxNeg
-from onnx2torch.node_converters.pow import OnnxPow
+from onnx2torch.node_converters.pow import OnnxPow, OnnxSqrt
+from onnx2torch.node_converters.layer_norm import OnnxLayerNorm
+from onnx2torch.node_converters.reciprocal import OnnxReciprocal
 from onnx2torch.node_converters.reduce import OnnxReduceStaticAxes, OnnxReduceSumStaticAxes
 from onnx2torch.node_converters.reshape import OnnxReshape
 from onnx2torch.node_converters.resize import OnnxResize
@@ -114,6 +117,26 @@ from n2v.nn.layer_ops.sign_reach import sign_box_approx, sign_star_approx, sign_
 from n2v.nn.layer_ops.softmax_reach import softmax_box_approx, softmax_star_approx, softmax_zono_approx
 from n2v.nn.layer_ops.tanh_reach import tanh_box_exact, tanh_star_approx, tanh_zono_approx
 from n2v.nn.layer_ops.upsample_reach import upsample_star_exact, upsample_zono_exact
+from n2v.reachability.layers._implicit import (
+    linear_implicit_exact,
+    matmul_implicit_approx,
+    neg_implicit_exact,
+    reduce_mean_implicit_exact,
+    reduce_sum_implicit_exact,
+    relu_implicit_approx,
+    softmax_implicit_approx,
+)
+from n2v.reachability.layers._implicit_image import (
+    avgpool2d_implicit_exact,
+    batchnorm_implicit_exact,
+    conv1d_implicit_exact,
+    conv2d_implicit_exact,
+    conv_transpose2d_implicit_exact,
+    global_avgpool_implicit_exact,
+    maxpool2d_implicit_approx,
+    pad_implicit_exact,
+    upsample_implicit_exact,
+)
 from n2v.reachability.layers.add import (
     add_box_approx,
     add_box_exact,
@@ -132,6 +155,7 @@ from n2v.reachability.layers.cast import (
     cast_zono_exact,
 )
 from n2v.reachability.layers.ceil import ceil_box_approx, ceil_star_approx, ceil_zono_approx
+from n2v.reachability.layers.clip import clip_box_exact, clip_star_approx, clip_zono_approx
 from n2v.reachability.layers.compare import compare_box_approx, compare_star_approx, compare_zono_approx
 from n2v.reachability.layers.concat import (
     concat_box_approx,
@@ -145,6 +169,7 @@ from n2v.reachability.layers.div import (
     div_box_exact,
     div_star_approx,
     div_star_exact,
+    div_zono_approx,
     div_zono_exact,
 )
 from n2v.reachability.layers.dropout import (
@@ -154,8 +179,10 @@ from n2v.reachability.layers.dropout import (
     dropout_star_exact,
     dropout_zono_exact,
 )
+from n2v.reachability.layers.erf import erf_box_approx, erf_star_approx, erf_zono_approx
 from n2v.reachability.layers.floor import floor_box_approx, floor_star_approx, floor_zono_approx
 from n2v.reachability.layers.gather import gather_box_exact, gather_star_exact, gather_zono_exact
+from n2v.reachability.layers.gelu import gelu_box_approx, gelu_star_approx, gelu_zono_approx
 from n2v.reachability.layers.identity import (
     identity_box_exact,
     identity_hexatope_exact,
@@ -180,6 +207,19 @@ from n2v.reachability.layers.neg import (
     neg_octatope_exact,
     neg_star_exact,
     neg_zono_exact,
+)
+from n2v.reachability.layers.layer_norm import (
+    layer_norm_box_approx,
+    layer_norm_star_approx,
+    layer_norm_zono_approx,
+    rms_norm_box_approx,
+    rms_norm_star_approx,
+    rms_norm_zono_approx,
+)
+from n2v.reachability.layers.reciprocal import (
+    reciprocal_box_exact,
+    reciprocal_star_approx,
+    reciprocal_zono_approx,
 )
 from n2v.reachability.layers.neural_ode import (
     linear_neural_ode_box_approx,
@@ -207,9 +247,11 @@ from n2v.reachability.layers.reshape import (
     reshape_star_exact,
     reshape_zono_exact,
 )
+from n2v.reachability.layers.silu import silu_box_approx, silu_star_approx, silu_zono_approx
 from n2v.reachability.layers.sin import sin_box_exact, sin_star_approx, sin_zono_approx
 from n2v.reachability.layers.slice import slice_box_exact, slice_star_exact, slice_zono_exact
 from n2v.reachability.layers.split import split_box_exact, split_star_exact, split_zono_exact
+from n2v.reachability.layers.sqrt import sqrt_box_exact, sqrt_star_approx, sqrt_zono_approx
 from n2v.reachability.layers.squeeze import (
     squeeze_box_exact,
     squeeze_hexatope_exact,
@@ -238,10 +280,11 @@ from n2v.reachability.layers.unsqueeze import (
 from n2v.reachability.layers.where import where_box_approx, where_star_approx, where_zono_approx
 from n2v.nn.kan import KANLinear
 from n2v.nn.neural_ode import NeuralODE
-from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
+from n2v.sets import Box, GraphStar, Hexatope, ImplicitStar, Octatope, Star, Zono
 from n2v.utils import onnx_modules
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.utils.erf_gelu import ErfGELU
 from n2v.utils.gnn_loader import (
     GCNLayerSpec,
     GINELayerSpec,
@@ -249,6 +292,7 @@ from n2v.utils.gnn_loader import (
     GlobalMeanPoolSpec,
     SAGELayerSpec,
 )
+from n2v.utils.rms_norm import RMSNorm
 
 # The function that an OnnxFunction module wraps, and the word of the layer.
 _FUNCTION_WORDS = (
@@ -305,6 +349,22 @@ def layer_word(layer) -> Optional[str]:
         return 'Tanh'
     if isinstance(layer, NeuralODE):
         return 'LinearNeuralODE' if layer.is_linear else 'NeuralODE'
+    if isinstance(layer, (nn.GELU, ErfGELU)):
+        return 'GELU'
+    if isinstance(layer, nn.SiLU):
+        return 'SiLU'
+    if isinstance(layer, OnnxErf):
+        return 'Erf'
+    if isinstance(layer, OnnxSqrt):
+        return 'Sqrt'
+    if isinstance(layer, OnnxReciprocal):
+        return 'Reciprocal'
+    if isinstance(layer, (nn.LayerNorm, OnnxLayerNorm)):
+        return 'LayerNorm'
+    if isinstance(layer, RMSNorm):
+        return 'RMSNorm'
+    if isinstance(layer, (OnnxClip, nn.Hardtanh)):          # nn.ReLU6 is a Hardtanh
+        return 'Clip'
     if isinstance(layer, OnnxFunction):
         function = getattr(layer, 'function', None)
         for known, word in _FUNCTION_WORDS:
@@ -436,6 +496,54 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('NeuralODE', Star, 'approx'): neural_ode_star_approx,
     ('NeuralODE', Zono, 'approx'): neural_ode_zono_approx,
     ('NeuralODE', Box, 'approx'): neural_ode_box_approx,
+
+    ('GELU', Star, 'approx'): gelu_star_approx,
+    ('GELU', ImageStar, 'approx'): gelu_star_approx,
+    ('GELU', Zono, 'approx'): gelu_zono_approx,
+    ('GELU', ImageZono, 'approx'): gelu_zono_approx,
+    ('GELU', Box, 'approx'): gelu_box_approx,
+
+    ('SiLU', Star, 'approx'): silu_star_approx,
+    ('SiLU', ImageStar, 'approx'): silu_star_approx,
+    ('SiLU', Zono, 'approx'): silu_zono_approx,
+    ('SiLU', ImageZono, 'approx'): silu_zono_approx,
+    ('SiLU', Box, 'approx'): silu_box_approx,
+
+    ('Erf', Star, 'approx'): erf_star_approx,
+    ('Erf', ImageStar, 'approx'): erf_star_approx,
+    ('Erf', Zono, 'approx'): erf_zono_approx,
+    ('Erf', ImageZono, 'approx'): erf_zono_approx,
+    ('Erf', Box, 'approx'): erf_box_approx,
+
+    ('Sqrt', Star, 'approx'): sqrt_star_approx,
+    ('Sqrt', ImageStar, 'approx'): sqrt_star_approx,
+    ('Sqrt', Zono, 'approx'): sqrt_zono_approx,
+    ('Sqrt', ImageZono, 'approx'): sqrt_zono_approx,
+    ('Sqrt', Box, 'exact'): sqrt_box_exact,
+
+    ('LayerNorm', Star, 'approx'): layer_norm_star_approx,
+    ('LayerNorm', ImageStar, 'approx'): layer_norm_star_approx,
+    ('LayerNorm', Zono, 'approx'): layer_norm_zono_approx,
+    ('LayerNorm', ImageZono, 'approx'): layer_norm_zono_approx,
+    ('LayerNorm', Box, 'approx'): layer_norm_box_approx,
+
+    ('RMSNorm', Star, 'approx'): rms_norm_star_approx,
+    ('RMSNorm', ImageStar, 'approx'): rms_norm_star_approx,
+    ('RMSNorm', Zono, 'approx'): rms_norm_zono_approx,
+    ('RMSNorm', ImageZono, 'approx'): rms_norm_zono_approx,
+    ('RMSNorm', Box, 'approx'): rms_norm_box_approx,
+
+    ('Reciprocal', Star, 'approx'): reciprocal_star_approx,
+    ('Reciprocal', ImageStar, 'approx'): reciprocal_star_approx,
+    ('Reciprocal', Zono, 'approx'): reciprocal_zono_approx,
+    ('Reciprocal', ImageZono, 'approx'): reciprocal_zono_approx,
+    ('Reciprocal', Box, 'exact'): reciprocal_box_exact,
+
+    ('Clip', Star, 'approx'): clip_star_approx,
+    ('Clip', ImageStar, 'approx'): clip_star_approx,
+    ('Clip', Zono, 'approx'): clip_zono_approx,
+    ('Clip', ImageZono, 'approx'): clip_zono_approx,
+    ('Clip', Box, 'exact'): clip_box_exact,
 
     ('Sin', Star, 'approx'): sin_star_approx,
     ('Sin', ImageStar, 'approx'): sin_star_approx,
@@ -683,7 +791,9 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Div', ImageStar, 'exact'): div_star_exact,
     ('Div', ImageStar, 'approx'): div_star_approx,
     ('Div', Zono, 'exact'): div_zono_exact,
+    ('Div', Zono, 'approx'): div_zono_approx,
     ('Div', ImageZono, 'exact'): div_zono_exact,
+    ('Div', ImageZono, 'approx'): div_zono_approx,
     ('Div', Box, 'exact'): div_box_exact,
     ('Div', Box, 'approx'): div_box_approx,
 
@@ -718,7 +828,35 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('GINEConv', GraphStar, 'approx'): gine_star_approx,
     ('GlobalAddPool', GraphStar, 'exact'): global_add_pool_star_exact,
     ('GlobalMeanPool', GraphStar, 'exact'): global_mean_pool_star_exact,
+
+    ('Linear', ImplicitStar, 'exact'): linear_implicit_exact,
+    ('MatMul', ImplicitStar, 'approx'): matmul_implicit_approx,
+    ('Softmax', ImplicitStar, 'approx'): softmax_implicit_approx,
+    ('ReLU', ImplicitStar, 'approx'): relu_implicit_approx,
+    ('Neg', ImplicitStar, 'exact'): neg_implicit_exact,
+    ('ReduceSum', ImplicitStar, 'exact'): reduce_sum_implicit_exact,
+    ('ReduceMean', ImplicitStar, 'exact'): reduce_mean_implicit_exact,
+    ('Conv2d', ImplicitStar, 'exact'): conv2d_implicit_exact,
+    ('Conv1d', ImplicitStar, 'exact'): conv1d_implicit_exact,
+    ('ConvTranspose2d', ImplicitStar, 'exact'): conv_transpose2d_implicit_exact,
+    ('MaxPool2d', ImplicitStar, 'approx'): maxpool2d_implicit_approx,
+    ('AvgPool2d', ImplicitStar, 'exact'): avgpool2d_implicit_exact,
+    ('GlobalAvgPool', ImplicitStar, 'exact'): global_avgpool_implicit_exact,
+    ('BatchNorm', ImplicitStar, 'exact'): batchnorm_implicit_exact,
+    ('Pad', ImplicitStar, 'exact'): pad_implicit_exact,
+    ('Upsample', ImplicitStar, 'exact'): upsample_implicit_exact,
 }
+
+# These rules of a Star select, scale and add entries or call the functions of
+# _band.py, which take an ImplicitStar as well (n2v.reachability.layers._implicit).
+_SHARED_WITH_IMPLICIT_STAR = (
+    'Sigmoid', 'Tanh', 'GELU', 'SiLU', 'Erf', 'Clip', 'LayerNorm', 'RMSNorm',
+    'Flatten', 'Reshape', 'Transpose', 'Squeeze', 'Unsqueeze', 'Slice', 'Gather', 'Split', 'Concat',
+    'Identity', 'Cast', 'Dropout', 'Add', 'Sub', 'Mul', 'Div',
+)
+RULES.update({(_word, ImplicitStar, 'approx' if (_word, Star, 'approx') in RULES else 'exact'):
+              RULES[(_word, Star, 'approx' if (_word, Star, 'approx') in RULES else 'exact')]
+              for _word in _SHARED_WITH_IMPLICIT_STAR})
 
 
 class SupportedCell(NamedTuple):

@@ -7,7 +7,8 @@ Translated from MATLAB NNV TanSig.m (multiStepTanSig_NoSplit).
 Tanh is smooth and not piecewise linear, so a Star or a Zono has no exact
 image under it. The rules for those sets are the ones Tanh shares with
 Sigmoid (n2v.reachability.layers._s_curve); this file states the function
-as they read it, TANH.
+as they read it, TANH. Under smooth_method 'band' a Star goes through the
+curve rule of n2v.reachability.layers._curve instead.
 
 Accuracy assumed: numpy's tanh is accurate to a few units in the last
 place, not correctly rounded: within the relative error that
@@ -20,6 +21,8 @@ import numpy as np
 
 from n2v.config import resolve_lp_solver
 from n2v.nn.layer_ops._profiling import record_layer_neurons
+from n2v.nn.layer_ops.sigmoid_reach import sigmoid_curvature
+from n2v.reachability.layers._curve import SmoothFunction, curve_star
 from n2v.reachability.layers._s_curve import SCurve, s_curve_box, s_curve_star, s_curve_zono
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Star, Zono
@@ -57,6 +60,12 @@ def _slope(x: np.ndarray):
 TANH = SCurve(value=_tanh, enclosure=_enclosure, slope=_slope,
               at_zero=0.0, slope_at_zero=1.0, low=-1.0, high=1.0)
 
+# The same function for the rules of _curve.py, which the band reads. With
+# tanh(x) = 2 sigmoid(2 x) - 1, tanh''(x) = 8 sigmoid''(2 x).
+_SMOOTH = SmoothFunction(value=_tanh, enclosure=_enclosure,
+                         curvature=lambda p, q: 8.0 * sigmoid_curvature(2.0 * p, 2.0 * q),
+                         steepness=1.0, low=-1.0, high=1.0, increasing=True)
+
 
 def tanh_star_approx(
     layer,
@@ -74,7 +83,8 @@ def tanh_star_approx(
         sets: The input Stars; an ImageStar comes back as an ImageStar of
             its shape.
         node: Not read.
-        options: Only `lp_solver` is read: the solver of the LPs that give
+        options: `smooth_method` and, with 'band', `ranges` are read as in
+            _band.py. `lp_solver` is the solver of the LPs that give
             the range of each entry, None for the solver of the settings. A
             name that is not a solver is refused before any set is read, and
             a solver that is not a HiGHS method is replaced by HiGHS for
@@ -96,6 +106,8 @@ def tanh_star_approx(
     lp_solver = resolve_lp_solver(options.lp_solver)
     # Profiler: static neuron count, once per layer (no-op when disabled)
     record_layer_neurons(sets)
+    if options.smooth_method == 'band':
+        return [curve_star(star, _SMOOTH, lp_solver, options) for star in sets]
     return [s_curve_star(star, TANH, lp_solver) for star in sets]
 
 

@@ -3,9 +3,12 @@ The predicate systems of two or more stars, compared and joined.
 
 A node that reads the sets of two nodes (a sum, a product, a concatenation)
 needs both operands over one vector of predicate variables. Two stars on one
-predicate system share their variables. Two stars on different systems are
-put side by side, each on its own variables, which holds every pair of points
-and drops what ties the operands together.
+predicate system share their variables. So do a star and a star computed from
+it, whose system starts with that of the first, and two stars computed from
+one star by different nodes, whose systems start with the same variables
+(shared_system). Any other two stars are put side by side, each on its own
+variables, which holds every pair of points and drops what ties the operands
+together.
 """
 
 from typing import List, Optional, Tuple
@@ -14,7 +17,8 @@ import numpy as np
 
 from n2v.sets import Star
 from n2v.sets.image_star import ImageStar
-from n2v.utils.predicate_cone import stack_blocks
+from n2v.sets.star import is_predicate_tag
+from n2v.utils.predicate_cone import stack_after_start, stack_blocks
 
 
 def same_predicate_system(sa, sb) -> bool:
@@ -55,6 +59,118 @@ def same_predicate_system(sa, sb) -> bool:
                 np.asarray(pb, dtype=np.float64)):
             return False
     return True
+
+
+def _system_arrays(s: Star) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(C, d, lb, ub) of the shapes (m, n), (m,), (n,), (n,), with infinite
+    ends for a missing side of the predicate box."""
+    n = int(s.num_generators)
+    d = np.asarray(s.d, dtype=np.float64).reshape(-1)
+    ends = [np.full(n, fill) if end is None else np.asarray(end, dtype=np.float64).reshape(-1)
+            for end, fill in ((s.predicate_lb, -np.inf), (s.predicate_ub, np.inf))]
+    return np.asarray(s.C, dtype=np.float64).reshape(d.size, n), d, ends[0], ends[1]
+
+
+def _starts_with(long: Tuple[np.ndarray, ...], short: Tuple[np.ndarray, ...]) -> bool:
+    """Are the first rows and variables of one system the whole other one?
+    The later variables must not enter those rows. A system without rows is
+    no such start: only its box would identify it, and boxes of new variables
+    often agree (compare n2v.nn.reach._lineage_groups)."""
+    (C, d, lb, ub), (C0, d0, lb0, ub0) = long, short
+    m, n = C0.shape
+    return (0 < m <= d.size and n <= lb.size
+            and np.array_equal(lb[:n], lb0) and np.array_equal(ub[:n], ub0)
+            and np.array_equal(d[:m], d0) and np.array_equal(C[:m, :n], C0)
+            and not np.any(C[:m, n:]))
+
+
+def _shared_start(a: Tuple[np.ndarray, ...], b: Tuple[np.ndarray, ...]) -> int:
+    """The number of leading variables that two systems share, 0 for none.
+
+    They share the first k where variable k is the same tag in both and the
+    two systems on the first k variables alone, their box and every row
+    without a later variable, are identical. A tag marks the end of the
+    variables that one node of the graph introduced
+    (n2v.nn.reach._tag_new_predicates), so these are two identical systems
+    from one node, which same_predicate_system reads as the same variables."""
+    (Ca, da, la, ua), (Cb, db, lb, ub) = a, b
+    n = min(la.size, lb.size)
+    differ = np.flatnonzero((la[:n] != lb[:n]) | (ua[:n] != ub[:n]))
+    n = int(differ[0]) if differ.size else n
+    tags = [i for i in np.flatnonzero((la[:n] == 0.0) & (ua[:n] >= 1.0) & (ua[:n] < 2.0))
+            if is_predicate_tag(float(ua[i]))]
+    for k in reversed([int(i) + 1 for i in tags]):
+        rows_a, rows_b = ~np.any(Ca[:, k:], axis=1), ~np.any(Cb[:, k:], axis=1)
+        if np.array_equal(Ca[rows_a, :k], Cb[rows_b, :k]) and np.array_equal(da[rows_a], db[rows_b]):
+            return k
+    return 0
+
+
+def _on(star: Star, V: np.ndarray, system: Tuple) -> Star:
+    return Star._trusted(V, *system, rounding_radius=star.rounding_radius)
+
+
+def shared_system(sa: Star, sb: Star) -> Optional[Tuple[Star, Star]]:
+    """The two stars over one predicate system that keeps every variable
+    they share once, or None where they share none.
+
+    - Identical systems (same_predicate_system): the stars as they are.
+    - The whole system of one star starts that of the other: a star and a
+      star computed from it, which appended variables and rows. Both are read
+      over the longer system. A residual connection x + f(x) is of this kind.
+    - Both systems start with the same tagged variables (_shared_start): two
+      stars computed from one star by different nodes. The joint system holds
+      the shared variables, the other variables of sa, those of sb, and every
+      row of both once.
+
+    An input gives values to the variables of both stars that satisfy every
+    row of both, and the shared variables have one value, so the pair of its
+    two images is held.
+
+    As with same_predicate_system, variables are identified by their system
+    alone. In a graph reach that is right, because every node that adds
+    variables marks them with a tag. Two stars of two separate reaches carry
+    no such mark: if they start from equal input sets, they are read as two
+    images of ONE input. A caller who means two inputs has to give one of
+    them variables of its own (Star.fresh_from_bounds). The tags of another
+    process are not recognized (is_predicate_tag), so two stars from worker
+    processes can fall back to the side-by-side system, which is sound.
+    """
+    if same_predicate_system(sa, sb):
+        return sa, sb
+    a, b = _system_arrays(sa), _system_arrays(sb)
+    n1, n2 = sa.num_generators, sb.num_generators
+    if _starts_with(b, a):
+        host = (sb.C, sb.d, sb.predicate_lb, sb.predicate_ub)
+        return _on(sa, np.hstack([sa.V, np.zeros((sa.dim, n2 - n1))]), host), sb
+    if _starts_with(a, b):
+        host = (sa.C, sa.d, sa.predicate_lb, sa.predicate_ub)
+        return sa, _on(sb, np.hstack([sb.V, np.zeros((sb.dim, n1 - n2))]), host)
+    k = _shared_start(a, b)
+    if k == 0:
+        return None
+    (Ca, da, la, ua), (Cb, db, lb, ub) = a, b
+    own = np.any(Cb[:, k:], axis=1)         # the other rows of sb are rows of sa
+    C = np.vstack([np.hstack([Ca, np.zeros((da.size, n2 - k))]),
+                   np.hstack([Cb[own, :k], np.zeros((np.count_nonzero(own), n1 - k)), Cb[own, k:]])])
+    C = stack_after_start(C, sa.C, sb.C, own, k)
+    joint = (C, np.concatenate([da, db[own]]).reshape(-1, 1),
+             np.concatenate([la, lb[k:]]).reshape(-1, 1), np.concatenate([ua, ub[k:]]).reshape(-1, 1))
+    return (_on(sa, np.hstack([sa.V, np.zeros((sa.dim, n2 - k))]), joint),
+            _on(sb, np.hstack([sb.V[:, :1 + k], np.zeros((sb.dim, n1 - k)), sb.V[:, 1 + k:]]), joint))
+
+
+def over_one_system(sa: Star, sb: Star) -> Tuple[Star, Star]:
+    """The two stars over one predicate system: shared_system, or the two
+    systems side by side (block_system), which holds every pair of points of
+    the two stars."""
+    shared = shared_system(sa, sb)
+    if shared is not None:
+        return shared
+    joint = block_system([sa, sb])
+    n1, n2 = sa.num_generators, sb.num_generators
+    return (_on(sa, np.hstack([sa.V, np.zeros((sa.dim, n2))]), joint),
+            _on(sb, np.hstack([sb.V[:, :1], np.zeros((sb.dim, n1)), sb.V[:, 1:]]), joint))
 
 
 def block_system(stars: List) -> Tuple[

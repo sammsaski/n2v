@@ -6,9 +6,11 @@ point ``reach_pytorch_model``.
 What the cells cover. The constant on the right of the data (``x @ W``) and on
 the left (``W @ x``); data with one row or column, with several rows or
 columns, and with a leading axis (of length one, and of length two: one
-matrix per head, a known defect marked once); a constant with one axis (ONNX
-promotes it to a row or a column and drops that axis again) and a constant
-with three axes whose leading axis has length one. Every form runs under
+matrix per head); a constant with one axis (ONNX promotes it to a row or a
+column and drops that axis again), a constant with three axes whose leading
+axis has length one, and constants that hold a matrix of their own per
+leading index (the queries of a decoder, split into heads): the data with the
+same leading axis, without it, and with another one that broadcasts. Every form runs under
 ``approx`` on a Star with a binding constraint row that is not a box row;
 the forms that differ in the set-type branch (each side, square, several
 rows) also run on Box, Zono, Hexatope and Octatope, and under ``exact`` on
@@ -21,8 +23,8 @@ float32 number, on a box eight times the usual one, on every set type; a Box
 with non-dyadic data (outward rounding); the model reached without a tensor
 shape; a torch model that spells the product (refused today); and
 ``reach_layer`` handed the MatMul module (refused). Refusals: a constant with
-three axes whose leading axis is longer than one, an image set fed to MatMul,
-and an input set of the wrong size. The handler reads no option
+one matrix per leading index without the tensor shape of the data, an image
+set fed to MatMul, and an input set of the wrong size. The handler reads no option
 (``lp_solver``, relaxation, pre-computed bounds), so none is varied.
 
 Oracles, neither of them n2v. (1) The exact image in rationals
@@ -60,8 +62,10 @@ import torch.nn as nn
 from onnx import helper
 from onnx2torch.node_converters.matmul import OnnxMatMul
 
+from n2v.nn.layer_ops.bilinear_matmul_reach import matmul_star_exact
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import reach_pytorch_model
+from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star
 from n2v.utils.model_loader import load_onnx
 from tests._oracles import rational
@@ -88,6 +92,9 @@ _W23 = np.array([[0.5, -2.0, 1.0],
 _W22 = np.array([[1.0, -0.5],
                  [0.75, 0.25]], dtype=np.float32)
 _V3 = np.array([0.5, -1.0, 0.25], dtype=np.float32)
+# One matrix per leading index, no two alike.
+_W232 = np.stack([_W32, [[-0.25, 1.0], [0.5, -1.5], [2.0, 0.75]]]).astype(np.float32)
+_W223 = np.stack([_W23, [[-1.0, 0.25, 0.75], [1.5, -0.5, 2.0]]]).astype(np.float32)
 
 # name: (data shape, constant, side of the constant, output shape)
 _FORMS = {
@@ -103,6 +110,17 @@ _FORMS = {
     "w(3)@x(3,2)": ((3, 2), _V3, "left", (2,)),
     "W(1,2,3)@x(3,2)": ((3, 2), _W23[None], "left", (1, 2, 2)),
     "W(2,3)@x(1,2,3,1)": ((1, 2, 3, 1), _W23, "left", (1, 2, 2, 1)),
+    # one matrix per leading index of the constant
+    "x(2,1,3)@W(2,3,2)": ((2, 1, 3), _W232, "right", (2, 1, 2)),
+    "x(2,3)@W(2,3,2)": ((2, 3), _W232, "right", (2, 2, 2)),
+    "x(3)@W(2,3,2)": ((3,), _W232, "right", (2, 2)),
+    "x(1,2,1,3)@W(2,1,3,2)": ((1, 2, 1, 3), _W232[:, None], "right", (2, 2, 1, 2)),
+    "x(2,1,1,3)@W(2,3,2)": ((2, 1, 1, 3), _W232, "right", (2, 2, 1, 2)),
+    "W(2,2,3)@x(2,3,1)": ((2, 3, 1), _W223, "left", (2, 2, 1)),
+    "W(2,2,3)@x(3,2)": ((3, 2), _W223, "left", (2, 2, 2)),
+    "W(2,2,3)@x(3)": ((3,), _W223, "left", (2, 2)),
+    "W(2,1,2,3)@x(1,2,3,1)": ((1, 2, 3, 1), _W223[:, None], "left", (2, 2, 2, 1)),
+    "W(2,2,3)@x(2,1,3,1)": ((2, 1, 3, 1), _W223, "left", (2, 2, 2, 1)),
     # four-entry forms for the exact ReLU split (few pieces, cheap oracle)
     "x(2,2)@W(2,3)": ((2, 2), _W23, "right", (2, 3)),
     "W(3,2)@x(2,2)": ((2, 2), _W32, "left", (3, 2)),
@@ -114,11 +132,12 @@ _ONE_MATMUL = [name for name in _FORMS
                if name not in ("x(2,2)@W(2,3)", "W(3,2)@x(2,2)")]
 # The forms every set-type branch runs: the constant on each side, square
 # and not symmetric (a dropped transpose changes the values) and with several
-# rows or columns (the Kronecker expansion). The other forms differ only in
-# code that runs before the set-type branch (1-D and 3-D constants, a leading
-# axis of the data), so they run on the constrained Star alone.
+# rows or columns (the Kronecker expansion), and one matrix per leading index.
+# The other forms differ only in code that runs before the set-type branch
+# (1-D and 3-D constants, a leading axis of the data), so they run on the
+# constrained Star alone.
 _BRANCH_FORMS = ("x(1,3)@W(3,3)", "x(2,3)@W(3,2)", "W(3,3)@x(3,1)",
-                 "W(2,3)@x(3,2)")
+                 "W(2,3)@x(3,2)", "W(2,2,3)@x(2,3,1)")
 
 
 def _form_params(names):
@@ -345,14 +364,16 @@ def _matmul_model(tmp_path, name):
 def test_constant_matmul_holds_the_exact_image(tmp_path, form, kind):
     """MatMul with a constant operand under approx on a box with all three
     sign regimes and a zero-width entry (or a Star cut by a binding row).
-    Every form runs on the constrained Star; the four branch forms run on
-    the Box, Zono, Hexatope and Octatope too (``_BRANCH_FORMS``).
+    Every form runs on the constrained Star; the branch forms run on the
+    Box, Zono, Hexatope and Octatope too (``_BRANCH_FORMS``).
 
     Catches: the transpose of the weight dropped on either side (a square
     non-symmetric W on the left and on the right, a non-square W on the
     right), the Kronecker factors in the wrong order for data with several
     rows or columns or a head axis (a layout error), a 1-D constant promoted
-    to the wrong side, a leading axis of length one not removed, a Box mapped
+    to the wrong side, a leading axis of length one not removed, one matrix
+    of a constant used for every leading index, matrices paired with the
+    wrong part of the data where the leading axes broadcast, a Box mapped
     through its two corners only (mixed-sign weights), the Hexatope and
     Octatope branch handing the wrong matrix to their linear rule, and a
     wrong row of the Star (the cut row binds, so a bounding-box check would
@@ -373,11 +394,12 @@ def test_constant_matmul_holds_the_exact_image(tmp_path, form, kind):
 # exact on a Star: the image in both directions                                 #
 # --------------------------------------------------------------------------- #
 # The handler has no branch of its own for ``exact``; these forms run the
-# constant on each side with one and with several rows or columns. The 1-D
-# constant and the head axis differ only before the set-type branch and run
-# under approx (``test_constant_matmul_holds_the_exact_image``).
+# constant on each side with one and with several rows or columns, and one
+# matrix per leading index. The 1-D constant and the head axis differ only
+# before the set-type branch and run under approx
+# (``test_constant_matmul_holds_the_exact_image``).
 _EXACT_FORMS = ["x(1,3)@W(3,3)", "x(2,3)@W(3,2)", "W(3,3)@x(3,1)",
-                "W(2,3)@x(3,2)"]
+                "W(2,3)@x(3,2)", "x(2,1,3)@W(2,3,2)", "W(2,2,3)@x(3)"]
 
 
 @pytest.mark.parametrize("kind", ["Star", "Star-row"])
@@ -705,21 +727,32 @@ def test_reach_layer_refuses_the_matmul_module(kind):
 # --------------------------------------------------------------------------- #
 # Refusals                                                                      #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("kind", ["Star"])
-@pytest.mark.parametrize("side", ["right", "left"])
-def test_constant_with_a_long_leading_axis_is_refused(tmp_path, kind, side):
-    """A constant of shape (2, 3, 3) broadcasts a different matrix per
-    leading index; the handler has no rule for it and must refuse rather
-    than answer with one of the matrices. The check runs before the
-    set-type branch, so one set type stands for all."""
-    const = np.stack([_W33, _W33[::-1]]).astype(np.float32)
-    inputs = ["W", "X"] if side == "left" else ["X", "W"]
-    path = save_onnx(tmp_path, [helper.make_node("MatMul", inputs, ["Y"])],
-                     (3, 3), (2, 3, 3), {"W": const}, name="matmul3d")
-    lo, hi = flat_box(9, seed=6)
-    with pytest.raises(NotImplementedError):
-        reach_pytorch_model(load_onnx(path), flat_set(kind, lo, hi),
-                            method="approx", input_shape=(3, 3))
+@pytest.mark.parametrize("form", ["x(2,1,3)@W(2,3,2)", "x(2,3)@W(2,3,2)",
+                                  "W(2,2,3)@x(2,3,1)", "W(2,2,3)@x(3,2)"])
+def test_one_matrix_per_leading_index_needs_the_shape_of_the_data(form):
+    """Six entries of data can be one matrix that every matrix of the
+    constant multiplies, or one matrix for each. Without the tensor shape the
+    rule cannot tell and refuses with ``NotImplementedError``. The check runs
+    before the set-type branch, so one set type stands for all."""
+    x_shape, const, side, _ = _FORMS[form]
+    lo, hi = flat_box(int(np.prod(x_shape)), seed=6)
+    node = NodeInputs(operands=(const,), position=int(side == "left"))
+    with pytest.raises(NotImplementedError, match="shape"):
+        matmul_star_exact(OnnxMatMul(), [flat_set("Star", lo, hi)], node, RuleOptions())
+
+
+@pytest.mark.parametrize("const,side,x_shape", [
+    (_W232, "right", (3, 1, 2)), (_W232, "right", (3, 1, 3)),
+    (_W223, "left", (2, 2, 1)), (_W223, "left", (3, 3, 1)),
+    (_W223, "left", (2, 3, 2))])
+def test_one_matrix_per_leading_index_that_does_not_fit_is_refused(const, side, x_shape):
+    """Matrix axes that do not fit, leading axes that do not broadcast (three
+    against two), and a tracked shape with another number of entries than the
+    set are refused with ``ValueError``."""
+    lo, hi = flat_box(6 if x_shape == (2, 3, 2) else int(np.prod(x_shape)), seed=6)
+    node = NodeInputs(operands=(const,), position=int(side == "left"), shapes=(x_shape,))
+    with pytest.raises(ValueError):
+        matmul_star_exact(OnnxMatMul(), [flat_set("Star", lo, hi)], node, RuleOptions())
 
 
 @pytest.mark.parametrize("kind,method", [

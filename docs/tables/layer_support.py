@@ -49,8 +49,10 @@ HEADERS = {n2v.Star: "Star, ImageStar", n2v.Zono: "Zono, ImageZono", n2v.Box: "B
 GROUPS = (
     ("affine", ("Linear", "Conv1d", "Conv2d", "ConvTranspose2d", "BatchNorm", "AvgPool2d",
                        "GlobalAvgPool")),
-    ("activations", ("ReLU", "LeakyReLU", "Sigmoid", "Tanh", "Sign", "Sin", "Cos", "Softmax",
-                     "LinearNeuralODE", "NeuralODE", "PiecewiseLinearKAN", "KANLinear")),
+    ("activations", ("ReLU", "LeakyReLU", "Sigmoid", "Tanh", "GELU", "SiLU", "Erf", "Clip", "Sign", "Sin", "Cos",
+                     "Sqrt", "Reciprocal", "Softmax", "LinearNeuralODE", "NeuralODE", "PiecewiseLinearKAN",
+                     "KANLinear")),
+    ("normalization", ("LayerNorm", "RMSNorm")),
     ("pooling_and_image_layout", ("MaxPool2d", "Pad", "Upsample")),
     ("shape_and_selection", ("Flatten", "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Slice", "Gather",
                              "Split", "Concat", "Identity", "Dropout", "Cast")),
@@ -129,6 +131,11 @@ def pytorch_modules():
         ("nn.Tanh", torch_probe(nn.Tanh(), FLAT), "flat"),
         ("n2v.nn.NeuralODE, nonlinear", torch_probe(NeuralODE(nn.Sequential(nn.Linear(4, 4), nn.Tanh(), nn.Linear(4, 4)), time=0.1), FLAT), "flat"),
         ("n2v.nn.NeuralODE, linear", torch_probe(NeuralODE(nn.Linear(4, 4)), FLAT), "flat"),
+        ("nn.GELU", torch_probe(nn.GELU(), FLAT), "flat"),
+        ("nn.SiLU", torch_probe(nn.SiLU(), FLAT), "flat"),
+        ("nn.ReLU6", torch_probe(nn.ReLU6(), FLAT), "flat"),
+        ("nn.Hardtanh", torch_probe(nn.Hardtanh(), FLAT), "flat"),
+        ("nn.LayerNorm", torch_probe(nn.LayerNorm(4), FLAT), "flat"),
         ("nn.Softmax", torch_probe(nn.Softmax(dim=1), FLAT), "flat"),
         ("n2v.nn.KANLinear, order 1 without base branch",
          torch_probe(KANLinear(4, 3, grid_size=2, spline_order=1, use_base=False), FLAT), "flat"),
@@ -157,7 +164,7 @@ def onnx_operators(folder):
 
     unary = [(op, node(op, ["X"], ["Y"])) for op in
              ("Relu", "Sigmoid", "Tanh", "Sign", "Sin", "Cos", "Neg", "Round", "Floor", "Ceil", "Identity",
-              "Dropout")]
+              "Dropout", "Erf", "Sqrt", "Reciprocal")]
     probes = [
         flat("Gemm", [node("Gemm", ["X", "W", "B"], ["Y"], transB=1)], (1, 3),
              [floats("W", rng.normal(size=(3, 4))), floats("B", rng.normal(size=3))]),
@@ -210,6 +217,19 @@ def onnx_operators(folder):
         probes.append(flat(op, [node(op, ["X", "K"], ["B"]), node("Cast", ["B"], ["Y"], to=TensorProto.FLOAT)],
                            (1, 4), [floats("K", [1, 2, 3, 4])]))
     probes += [flat(op, [unary_node], (1, 4)) for op, unary_node in unary]
+    probes += [
+        flat("Clip", [node("Clip", ["X", "lo", "hi"], ["Y"])], (1, 4), [floats("lo", 0.0), floats("hi", 1.0)]),
+        flat("LayerNormalization", [node("LayerNormalization", ["X", "s", "b"], ["Y"], axis=-1)], (1, 4),
+             [floats("s", np.ones(4)), floats("b", np.zeros(4))], opset=17),
+        flat("Pow, ReduceMean, Add, Sqrt, Div of an RMSNorm",
+             [node("Pow", ["X", "two"], ["s"]), node("ReduceMean", ["s"], ["m"], axes=[-1], keepdims=1),
+              node("Add", ["m", "eps"], ["a"]), node("Sqrt", ["a"], ["r"]), node("Div", ["X", "r"], ["Y"])],
+             (1, 4), [floats("two", 2.0), floats("eps", 1e-5)]),
+        flat("Div, Erf, Add, Mul, Mul of a GELU",
+             [node("Div", ["X", "root"], ["t"]), node("Erf", ["t"], ["e"]), node("Add", ["e", "one"], ["b"]),
+              node("Mul", ["X", "b"], ["p"]), node("Mul", ["p", "half"], ["Y"])],
+             (1, 4), [floats("root", 2.0 ** 0.5), floats("one", 1.0), floats("half", 0.5)]),
+    ]
     return probes
 
 
@@ -219,15 +239,12 @@ def onnx_operators_without_rule(folder):
         return name, onnx_probe(folder, name, nodes, [1, 4], list(out_shape), constants, opset)
 
     probes = [flat(op, [node(op, ["X"], ["Y"])]) for op in
-              ("Abs", "Exp", "Log", "Sqrt", "Erf", "Elu", "Softplus", "HardSigmoid")]
+              ("Abs", "Exp", "Log", "Elu", "Softplus", "HardSigmoid")]
     probes += [
         flat("LogSoftmax", [node("LogSoftmax", ["X"], ["Y"], axis=1)]),
-        flat("Clip", [node("Clip", ["X", "lo", "hi"], ["Y"])], constants=[floats("lo", 0.0), floats("hi", 1.0)]),
         flat("Max", [node("Max", ["X", "K"], ["Y"])], constants=[floats("K", np.zeros(4))]),
         flat("Min", [node("Min", ["X", "K"], ["Y"])], constants=[floats("K", np.zeros(4))]),
         flat("Tile", [node("Tile", ["X", "S"], ["Y"])], (1, 8), [ints("S", [1, 2])]),
-        flat("LayerNormalization", [node("LayerNormalization", ["X", "s", "b"], ["Y"], axis=-1)],
-             constants=[floats("s", np.ones(4)), floats("b", np.zeros(4))], opset=17),
         flat("QuantizeLinear, DequantizeLinear",
              [node("QuantizeLinear", ["X", "sc", "zp"], ["Q"]), node("DequantizeLinear", ["Q", "sc", "zp"], ["Y"])],
              constants=[floats("sc", 0.1), numpy_helper.from_array(np.asarray(0, dtype=np.uint8), "zp")]),
@@ -277,6 +294,8 @@ ANSWERED_CALLS = (
     ("torch.sigmoid(x)", lambda x: torch.sigmoid(x)),
     ("torch.tanh(x)", lambda x: torch.tanh(x)),
     ("F.leaky_relu(x, 0.1)", lambda x: F.leaky_relu(x, 0.1)),
+    ("F.gelu(x)", lambda x: F.gelu(x)),
+    ("F.silu(x)", lambda x: F.silu(x)),
     ("torch.flatten(x, 1)", lambda x: torch.flatten(x, 1)),
     ("x.flatten(1)", lambda x: x.flatten(1)),
     ("x.view(x.size(0), -1)", lambda x: x.view(x.size(0), -1)),
@@ -391,6 +410,10 @@ def first_line(error):
 # The tables
 # ---------------------------------------------------------------------------
 
+# The range of the input where it is not [-1, 1]: these functions have no value at some of its points.
+RANGE = {"Sqrt": (1.0, 2.0), "Reciprocal": (1.0, 2.0)}
+
+
 def layer_cells(probes):
     """For each layer type, its cells by set type: (exact rule, approx rule), from check_support and confirmed by
     a run. Probes of one layer type must agree."""
@@ -401,7 +424,8 @@ def layer_cells(probes):
         for set_type in SET_TYPES:
             pair = []
             for method in ("exact", "approx"):
-                named, done = support(net, set_type, method), ran(net, set_type, method, form)
+                named = support(net, set_type, method)
+                done = ran(net, set_type, method, form, *RANGE.get(word, (-1.0, 1.0)))
                 if named != done:
                     raise SystemExit(f"{label} on a {set_type.__name__}, method {method}: check_support names "
                                      f"{named}, the run ran {done}")

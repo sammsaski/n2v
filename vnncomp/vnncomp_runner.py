@@ -429,7 +429,8 @@ def _resolve_workers(workers):
 # Layer types whose only rule is an over-approximation: the arithmetic and the
 # joins of the graph walk, and the layers without an exact rule.
 _APPROX_ONLY_LAYERS = ("Add", "Sub", "Mul", "Div", "Concat", "MatMul", "Pow", "Softmax",
-                       "Sigmoid", "Tanh", "Sin", "Cos", "Round", "Floor", "Ceil", "Compare", "Where", "KANLinear",
+                       "Sigmoid", "Tanh", "GELU", "SiLU", "Erf", "Sin", "Cos", "Round", "Floor", "Ceil",
+                       "Clip", "Sqrt", "Reciprocal", "LayerNorm", "RMSNorm", "Compare", "Where", "KANLinear",
                        "NeuralODE")
 
 

@@ -1925,8 +1925,9 @@ def test_require_gradual_underflow_refuses_a_process_that_flushes_tiny_numbers()
     assert seen["during"] is not None and "flush" in seen["during"], seen
 
 
-# Prints the bits of the smallest numbers that the bounds add. "flush"
-# switches the mode on before n2v is imported.
+# Prints the bits of the smallest numbers that the bounds add, and whether
+# erf keeps an error at the smallest positive input. "flush" switches the
+# mode on before n2v is imported.
 _SMALLEST = r"""
 import sys
 import torch
@@ -1935,9 +1936,12 @@ if sys.argv[1] == "flush" and not torch.set_flush_denormal(True):
     raise SystemExit
 import numpy as np
 from n2v.nn.layer_ops import softmax_reach
+from n2v.reachability.layers.erf import ERF
 from n2v.utils import ns_certificate
 torch.set_flush_denormal(False)
 print(*np.array([ns_certificate._ETA, softmax_reach._EXP_SUBNORMAL]).view(np.uint64))
+low, high = ERF.enclosure(np.array([1], dtype=np.uint64).view(np.float64))
+print(bool(low[0] < high[0]))
 """
 
 
@@ -1954,7 +1958,7 @@ def test_the_smallest_numbers_survive_an_import_that_flushes_tiny_numbers(tmp_pa
         assert done.returncode == 0, done.stderr
         if done.stdout.startswith("no such mode"):
             pytest.skip("this processor has no flush-to-zero mode to switch on")
-        assert done.stdout.split() == ["1", "2"], (mode, done.stdout)
+        assert done.stdout.split() == ["1", "2", "True"], (mode, done.stdout)
 
 
 

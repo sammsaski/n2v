@@ -19,11 +19,11 @@ from typing import Any, List, Optional, Tuple
 import numpy as np
 
 from n2v.errors import UnsupportedError
-from n2v.reachability.layers._join import same_predicate_system
+from n2v.reachability.layers._join import same_predicate_system, shared_system
 from n2v.reachability.layers._layout import in_stored_order, select_entries
 from n2v.reachability.layers._scale_shift import scale_shift
 from n2v.reachability.rule import NodeInputs
-from n2v.sets import Box, Hexatope, Octatope, Star, Zono
+from n2v.sets import Box, Hexatope, ImplicitStar, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.ns_certificate import _add_dir, _div_dir, _mul_dir
@@ -221,7 +221,7 @@ def shift_sets(sets: List, bias: np.ndarray) -> List:
                     f"{type(s).__name__} of dim {s.dim}")
             output_sets.append(s.affine_map(
                 np.eye(s.dim), np.broadcast_to(shift, (s.dim,)).copy()))
-        elif isinstance(s, (Star, Zono, ImageStar, ImageZono)):
+        elif isinstance(s, (Star, Zono, ImageStar, ImageZono, ImplicitStar)):
             shift = in_stored_order(s, bias)
             output_sets.append(scale_shift(s, np.ones_like(shift), shift))
         elif isinstance(s, Box):
@@ -263,7 +263,7 @@ def scale_sets(input_sets: List, scale: np.ndarray,
     """
     output_sets = []
     for s in input_sets:
-        if isinstance(s, (Star, Zono, ImageStar, ImageZono)):
+        if isinstance(s, (Star, Zono, ImageStar, ImageZono, ImplicitStar)):
             factor = in_stored_order(s, scale)
             es = None if scale_error is None else in_stored_order(s, scale_error)
             output_sets.append(scale_shift(s, factor, np.zeros_like(factor), es))
@@ -336,20 +336,23 @@ def negated(s):
     return Zono._trusted(-s.center, -s.generators, rounding_radius=s.rounding_radius)
 
 
-def sum_of_stars(sa: Star, sb: Star, shared: bool) -> Star:
+def sum_of_stars(sa: Star, sb: Star) -> Star:
     """
     The sum of two flat stars.
 
-    On one predicate system (shared) the sum is exact: the two centers and
-    the generators of each variable are added. A float64 sum is off its real
-    value by at most 2**-53 times its own size, so the rounding of row i is
-    at most 2**-53 times the term magnitude of the result, which goes into
-    the rounding radius beside the radii of both operands. On two systems
-    the result is the Minkowski sum over both sets of variables, which holds
-    every sum but drops what ties the operands together.
+    Two stars that share predicate variables (shared_system) are read over
+    one system, where the sum is exact: the two centers and the generators of
+    each variable are added. A float64 sum is off its real value by at most
+    2**-53 times its own size, so the rounding of row i is at most 2**-53
+    times the term magnitude of the result, which goes into the rounding
+    radius beside the radii of both operands. Two stars that share none give
+    the Minkowski sum over both sets of variables, which holds every sum but
+    drops what ties the operands together.
     """
-    if not shared:
+    shared = shared_system(sa, sb)
+    if shared is None:
         return sa.minkowski_sum(sb)
+    sa, sb = shared
     with np.errstate(over='ignore', invalid='ignore'):
         V = sa.V + sb.V
     if not np.all(np.isfinite(V)):
@@ -368,9 +371,9 @@ def sum_sets(sets: List, others: List, subtract: bool, exact: bool, word: str) -
     The sum or the difference of two lists of computed sets, piece k of the
     one with piece k of the other.
 
-    Two stars on one predicate system (same_predicate_system: branches that
-    only applied affine layers to a common ancestor) are added exactly,
-    generator by generator. Two stars on different systems, and two
+    Two stars that share predicate variables (_join.shared_system: branches
+    computed from a common ancestor, or one operand computed from the other)
+    are added generator by generator. Two stars that share none, and two
     zonotopes, give the Minkowski sum, which holds every sum and drops what
     ties the operands together. Two Boxes are added end by end, rounded
     outward. The rounding of every float64 sum goes into the rounding radius
@@ -394,6 +397,9 @@ def sum_sets(sets: List, others: List, subtract: bool, exact: bool, word: str) -
     output_sets = []
     for sa, sb in zip(sets, others):
         sa, sb = coerce_set_types(sa, sb)
+        if isinstance(sa, ImplicitStar) and isinstance(sb, ImplicitStar):
+            output_sets.append(sa.plus(sb, -1.0 if subtract else 1.0))
+            continue
         both = (type(sa), type(sb))
         if not (both in ((Box, Box), (ImageStar, ImageStar), (ImageZono, ImageZono))
                 or (isinstance(sa, Star) and isinstance(sb, Star))
@@ -412,13 +418,11 @@ def sum_sets(sets: List, others: List, subtract: bool, exact: bool, word: str) -
             else:
                 out = Box(_add_dir(sa.lb, sb.lb, -1.0), _add_dir(sa.ub, sb.ub, 1.0))
         elif isinstance(sa, ImageStar) and isinstance(sb, ImageStar):
-            shared = same_predicate_system(sa, sb)
             other = negated(sb) if subtract else sb
-            out = ImageStar._from_star(sum_of_stars(sa.to_star(), other.to_star(), shared), 
+            out = ImageStar._from_star(sum_of_stars(sa.to_star(), other.to_star()),
                 sa.height, sa.width, sa.num_channels)
         elif isinstance(sa, Star) and isinstance(sb, Star):
-            shared = same_predicate_system(sa, sb)
-            out = sum_of_stars(sa, negated(sb) if subtract else sb, shared)
+            out = sum_of_stars(sa, negated(sb) if subtract else sb)
         elif isinstance(sa, ImageZono) and isinstance(sb, ImageZono):
             other = negated(sb) if subtract else sb
             out = ImageZono._from_zono(sa.to_zono().minkowski_sum(other.to_zono()), 

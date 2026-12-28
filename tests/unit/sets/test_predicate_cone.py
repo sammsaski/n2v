@@ -11,12 +11,15 @@ import torch.nn as nn
 import n2v
 from n2v.nn import NeuralNetwork
 from n2v.nn.layer_ops.relu_reach import relu_star_approx
+from n2v.nn.reach import _with_tag_variable
+from n2v.reachability.layers._join import shared_system
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import GraphStar, ImageStar, Star
+from n2v.sets.star import fresh_predicate_tag
 from n2v.utils import lpsolver
 from n2v.utils import predicate_cone as pc
 from n2v.utils.lpsolver import solve_lp_batch
-from n2v.utils.predicate_cone import ConstraintMatrix, append_rows, stack_blocks
+from n2v.utils.predicate_cone import ConstraintMatrix, append_rows, stack_after_start, stack_blocks
 
 TOL = 1e-6
 
@@ -71,6 +74,22 @@ class TestConstraintMatrix:
         C = np.zeros((3, 5))
         C[:2, :2], C[2:, 2:] = a, b
         assert stack_blocks(C, [(a, 0), (b, 2)]).owner.tolist() == [0, 1, 4]
+
+    def test_two_systems_with_the_same_start(self):
+        """Rows of the start appear once, and the own variables of the second system move behind those of the first."""
+        first = ConstraintMatrix(np.eye(4), [0, 1, 2, 3])
+        second = ConstraintMatrix(np.array([[1., 0, 0, 0], [0, 1, 0, 0], [0, 1, 1, 0], [0, 0, 0, 1], [0, 0, 1, 1]]),
+                                  [0, 1, 2, 3, -1])
+        own = np.any(np.asarray(second)[:, 2:], axis=1)
+        C = np.zeros((7, 6))
+        C[:4, :4], C[4:, :2], C[4:, 4:] = first, second[own, :2], second[own, 2:]
+        assert stack_after_start(C, first, second, own, 2).owner.tolist() == [0, 1, 2, 3, 4, 5, -1]
+
+    def test_two_systems_of_which_one_has_no_owners(self):
+        first, second = ConstraintMatrix(np.eye(3), [0, 1, 2]), np.eye(3)
+        own = np.array([False, False, True])
+        C = np.eye(4)
+        assert stack_after_start(C, first, second, own, 2).owner.tolist() == [0, 1, 2, -1]
 
     def test_any_other_operation_drops_the_owners(self):
         C = ConstraintMatrix(np.eye(3), [0, 1, 2])
@@ -277,6 +296,26 @@ class TestSolverUse:
             assert pc._usable(s.C, s.d, s.predicate_lb, s.predicate_ub) is None
             np.testing.assert_allclose(cone, s.bounds(), atol=TOL)
         assert pc._usable(s.C, s.d, s.predicate_lb, s.predicate_ub) is not None
+
+
+class TestTwoBranches:
+    """Two stars that start from one star and add ReLUs of their own keep the owners of their rows when a join puts
+    them over one system."""
+
+    @pytest.mark.parametrize("seed", range(3))
+    def test_ranges_over_the_joint_system(self, seed):
+        rng, n = np.random.default_rng(seed), 40
+
+        def layer(star):                                      # what a node of a graph with joins gives
+            W = rng.normal(size=(n, n)) * (np.eye(n) + np.roll(np.eye(n), 1, 1))
+            return _with_tag_variable(relax(relu_star_approx, nn.ReLU(), star.affine_map(W)), fresh_predicate_tag())
+        start = layer(Star.from_bounds(-np.ones(n), np.ones(n)))
+        a, b = shared_system(layer(start), layer(start))
+        assert a.num_generators < 5 * n, "the common variables are there twice"
+        for V in (a.V + b.V, a.V - b.V, np.vstack([a.V, b.V])):
+            star = Star(V, a.C, a.d, a.predicate_lb, a.predicate_ub)
+            assert_same_ranges(star)
+            assert pc.cones_of(star.C).cone(np.flatnonzero(V[0, 1:])).size < star.num_generators / 2
 
 
 class TestSoundness:

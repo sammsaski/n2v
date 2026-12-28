@@ -12,6 +12,7 @@ from typing import List, Optional, Union
 
 import numpy as np
 
+from n2v.reachability.layers._band import entry_product_band, finite_ranges
 from n2v.reachability.layers._elementwise import (
     coerce_set_types,
     constant_per_entry,
@@ -22,7 +23,7 @@ from n2v.reachability.layers._elementwise import (
 )
 from n2v.reachability.layers._mccormick import mccormick_product
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets import Box, Star, Zono
+from n2v.sets import Box, ImplicitStar, Star, Zono
 from n2v.sets.image_zono import ImageZono
 from n2v.utils.ns_certificate import _mul_dir
 
@@ -59,7 +60,8 @@ def product_of_zonos(a: Union[Zono, ImageZono], b: Union[Zono, ImageZono]) -> Un
     return Zono.from_bounds(lo, hi)
 
 
-def product_sets(sets: List, others: List, lp_solver: Optional[str] = None) -> List:
+def product_sets(sets: List, others: List, lp_solver: Optional[str] = None,
+                 options: Optional[RuleOptions] = None) -> List:
     """
     The product of two lists of computed sets, piece k of the one with piece
     k of the other.
@@ -70,6 +72,8 @@ def product_sets(sets: List, others: List, lp_solver: Optional[str] = None) -> L
         lp_solver: LP solver for the operand ranges of the McCormick product
             of two stars (a solver outside the HiGHS family is replaced by
             HiGHS).
+        options: With smooth_method 'band', two stars with finite ranges are
+            multiplied by _band.entry_product_band. None for the default.
 
     Returns:
         One set per pair.
@@ -84,8 +88,15 @@ def product_sets(sets: List, others: List, lp_solver: Optional[str] = None) -> L
             output_sets.append(product_of_boxes(sa, sb))
         elif isinstance(sa, (Zono, ImageZono)) and isinstance(sb, (Zono, ImageZono)):
             output_sets.append(product_of_zonos(sa, sb))
+        elif isinstance(sa, ImplicitStar) and isinstance(sb, ImplicitStar):
+            output_sets.append(entry_product_band(sa, sb, (*finite_ranges(sa, options), *finite_ranges(sb, options))))
         elif isinstance(sa, Star) and isinstance(sb, Star):
-            output_sets.append(mccormick_product(sa, sb, lp_solver))
+            band = options is not None and options.smooth_method == 'band' and sa.dim == sb.dim
+            ranges = [finite_ranges(s, options) for s in (sa, sb)] if band else [None]
+            if any(r is None for r in ranges):
+                output_sets.append(mccormick_product(sa, sb, lp_solver))
+            else:
+                output_sets.append(entry_product_band(sa, sb, (*ranges[0], *ranges[1])))
         else:
             raise NotImplementedError(
                 f"Element-wise mul not supported for "
@@ -99,7 +110,7 @@ def _mul(layer, sets: List, node: NodeInputs, options: RuleOptions, exact: bool)
         if exact:
             refuse_exact_of_two_sets('Mul', "the product")
         sets, other = expand_operands(layer, sets, other, node)
-        return product_sets(sets, other, options.lp_solver)
+        return product_sets(sets, other, options.lp_solver, options)
     sets, value = constant_per_entry(layer, sets, node)
     return scale_sets(sets, value)
 

@@ -27,7 +27,7 @@ from n2v.errors import UnsupportedError
 from n2v.reachability.layers._join import join_star_systems, same_predicate_system
 from n2v.reachability.layers._layout import image_tensor_axis, select_entries
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets import Box, Star, Zono
+from n2v.sets import Box, ImplicitStar, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 
@@ -50,6 +50,8 @@ def point_set_like(template: Any, const_flat: np.ndarray) -> Any:
         return Zono(const_flat.reshape(-1, 1), np.zeros((const_flat.size, 0)))
     if isinstance(template, Box):
         return Box(const_flat.copy(), const_flat.copy())
+    if isinstance(template, ImplicitStar):
+        return ImplicitStar.combined([], const_flat)
     raise NotImplementedError(
         f"Concat with a constant operand is not supported for set type "
         f"{type(template).__name__}")
@@ -76,6 +78,8 @@ def concat_pieces(pieces: List, axis: int, exact: bool = False) -> Any:
         UnsupportedError: With exact, pieces on different predicate systems.
     """
     first = pieces[0]
+    if all(isinstance(s, ImplicitStar) for s in pieces):
+        return ImplicitStar.stacked(pieces)
     kinds = sorted({type(s).__name__ for s in pieces})
     if len(kinds) > 1:
         raise NotImplementedError(

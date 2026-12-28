@@ -250,15 +250,18 @@ _FLAT_LAYOUTS = {
 
 def _refused(kind, op, expanding, constant_first):
     """The cells the library refuses by design (``NotImplementedError``):
-    division by a computed set; Mul and Div, and the negation that Sub(K, X)
-    needs, on a Hexatope or Octatope (no scaling rule); a broadcast that adds
+    Mul and Div, and the negation that Sub(K, X) needs, on a Hexatope or Octatope (no scaling rule); a broadcast that adds
     entries to a Hexatope or Octatope (no row selection)."""
-    if constant_first and op == "Div":
-        return True
     if kind in ("Hexatope", "Octatope"):
         return (op in ("Mul", "Div") or (constant_first and op == "Sub")
                 or expanding)
     return False
+
+
+def _away_from_zero(lo, hi):
+    """The box with every interval that holds 0 moved to start at 1/4."""
+    shift = np.where((lo <= 0) & (hi >= 0), 0.25 - lo, 0.0)
+    return lo + shift, hi + shift
 
 
 def _flat_cell(tmp_path, kind, op, in_shape, k_shape, constant_first=False,
@@ -274,6 +277,8 @@ def _flat_cell(tmp_path, kind, op, in_shape, k_shape, constant_first=False,
                      in_shape, out_shape, inits={"K": k})
     n = int(np.prod(in_shape))
     lo, hi = flat_box(n, seed=seed, zero_width=n >= 4)
+    if constant_first and op == "Div":
+        lo, hi = _away_from_zero(lo, hi)
     what = (f"{op}({'K, X' if constant_first else 'X, K'}) with K of shape "
             f"{tuple(k_shape)} on a {kind} of tensor shape {tuple(in_shape)}")
     model = load_onnx(path)
@@ -336,17 +341,50 @@ def test_constant_on_a_flat_set_holds_the_exact_image(tmp_path, kind, op,
 @pytest.mark.parametrize("kind, op", [
     (kind, op) for kind in FLAT_KINDS for op in OPS
     if (kind in ("Box", "Star", "Zono") and op != "Div")
-    or (kind == "Star" and op == "Div")
     or (kind in ("Hexatope", "Octatope") and op == "Sub")])
 def test_constant_first_operand_on_a_flat_set(tmp_path, kind, op):
-    """K op X: Add and Mul commute, Sub(K, X) is -X + K (the negation is a
-    scaling by -1, so a Hexatope or Octatope refuses it), and Div(K, X), a
-    division by a computed set, is refused before the set type is looked at
-    (one cell). Catches a mirrored Sub evaluated as X - K, a mirrored node
-    whose operands are not swapped back, and a division by a set that
-    answers."""
+    """K op X: Add and Mul commute, and Sub(K, X) is -X + K (the negation is
+    a scaling by -1, so a Hexatope or Octatope refuses it). Catches a
+    mirrored Sub evaluated as X - K, and a mirrored node whose operands are
+    not swapped back."""
     _flat_cell(tmp_path, kind, op, (1, 2, 3), (3,), constant_first=True,
                seed=3)
+
+
+@pytest.mark.parametrize("kind, layout", [
+    (kind, layout) for kind in ("Star", "Zono", "Box")
+    for layout in sorted(_FLAT_LAYOUTS)] + [("Hexatope", "full"), ("Octatope", "full")])
+def test_a_constant_over_a_flat_set(tmp_path, kind, layout):
+    """K / X on a box with positive and negative intervals away from 0. The
+    quotient is not affine, so the corners and the replayed samples are
+    points of the image and no proof of the whole; the proof for 1 / x is in
+    ``test_soundness_curves.py``, and what is left is the scaling by K.
+    Catches X / K, a K laid out along another axis, and the lines of 1 / x
+    kept in order where K is negative. A Hexatope and an Octatope have no
+    rule and must refuse."""
+    in_shape, k_shape = _FLAT_LAYOUTS[layout]
+    _flat_cell(tmp_path, kind, "Div", in_shape, k_shape, constant_first=True, seed=3)
+
+
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
+def test_a_constant_over_a_set_that_reaches_zero_is_refused(tmp_path, kind):
+    """One entry ranges over [-1/2, 1/2]: the image has no bound. Catches an
+    answer there."""
+    path = save_onnx(tmp_path, [helper.make_node("Div", ["K", "X"], ["Y"])], (1, 3), (1, 3),
+                     inits={"K": np.float32([1.0, -2.0, 0.5])})
+    lo, hi = np.array([0.5, -0.5, -2.0]), np.array([1.0, 0.5, -1.0])
+    with pytest.raises(NotImplementedError, match="holds 0"):
+        _reach(load_onnx(path), flat_set(kind, lo, hi), "approx", f"K / X on a {kind}",
+               input_shape=(3,))
+
+
+def test_the_exact_method_refuses_a_constant_over_a_star(tmp_path):
+    """The enclosure of 1 / x is not the exact image."""
+    path = save_onnx(tmp_path, [helper.make_node("Div", ["K", "X"], ["Y"])], (1, 2), (1, 2),
+                     inits={"K": np.float32([1.0, -2.0])})
+    with pytest.raises(NotImplementedError, match="exact method"):
+        _reach(load_onnx(path), flat_set("Star", np.array([0.5, 1.0]), np.array([1.0, 2.0])),
+               "exact", "K / X, exact", input_shape=(2,))
 
 
 
@@ -382,6 +420,8 @@ def _image_cell(tmp_path, kind, op, k_shape, chw=_IMAGE,
     path = save_onnx(tmp_path, [helper.make_node(op, inputs, ["Y"])], shape,
                      shape, inits={"K": k})
     lo, hi = pixel_box(channels, height, width, seed=seed + 1)
+    if constant_first and op == "Div":
+        lo, hi = _away_from_zero(lo, hi)
     if kind == "Star":
         input_set, options = flat_set("Star", lo, hi), {"input_shape": chw}
     else:
@@ -424,11 +464,19 @@ def test_constant_first_operand_on_an_image_set(tmp_path, kind, op):
     branch of the image scaling) before the layout-aware translation.
     Catches a mirrored Sub evaluated as X - K on an image set, and a
     negation that scales the image wrongly. The swap of a mirrored Add or Mul
-    and the refusal of Div(K, X) are done before the set type is looked at
-    (flat cells above)."""
+    is done before the set type is looked at (flat cells above)."""
     channels, _, _ = _IMAGE
     _image_cell(tmp_path, kind, op, (1, channels, 1, 1), constant_first=True,
                 seed=2)
+
+
+@pytest.mark.parametrize("layout", sorted(_IMAGE_LAYOUTS))
+@pytest.mark.parametrize("kind", ("Star",) + IMAGE_KINDS)
+def test_a_constant_over_an_image_set(tmp_path, kind, layout):
+    """K / X on a (2, 3, 5) image away from 0. Catches the enclosure of 1 / x
+    returned in tensor order for an image stored as (H, W, C), or K applied
+    in the other of the two orders."""
+    _image_cell(tmp_path, kind, "Div", _IMAGE_LAYOUTS[layout], constant_first=True, seed=2)
 
 
 

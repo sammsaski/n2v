@@ -359,6 +359,62 @@ def test_a_shape_subgraph_is_folded_away_and_the_model_is_reached(
     assert_covered(sets, [w[0].reshape(-1) for w in want], case)
 
 
+def _repeated_constant_files():
+    """Files as the exporter of torch writes a network with two equal
+    tensors: one initializer, and an Identity node for the second use."""
+    W = np.float32([[1, -2, 0.5], [0, 3, -1], [0.25, 1, 2]])
+    norm = dict(axis=-1, epsilon=1e-5)
+    return {
+        "layer-norm": dict(
+            nodes=[helper.make_node("Identity", ["s"], ["s2"]),
+                   helper.make_node("Identity", ["b"], ["b2"]),
+                   helper.make_node("LayerNormalization", ["X", "s", "b"], ["n"], **norm),
+                   helper.make_node("MatMul", ["n", "W"], ["h"]),
+                   helper.make_node("LayerNormalization", ["h", "s2", "b2"], ["Y"], **norm)],
+            inits={"s": np.float32([1, 0.5, 2]), "b": np.float32([0, 1, -1]), "W": W}),
+        "gemm-through-two": dict(
+            nodes=[helper.make_node("Identity", ["W"], ["W2"]),
+                   helper.make_node("Identity", ["W2"], ["W3"]),
+                   helper.make_node("Gemm", ["X", "W"], ["h"]),
+                   helper.make_node("Gemm", ["h", "W3"], ["Y"])],
+            inits={"W": W}),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_repeated_constant_files()))
+def test_a_constant_that_passes_an_identity_is_read_as_a_constant(tmp_path, case):
+    """A layer whose weight is the Identity of an initializer loads with that
+    weight, agrees with onnxruntime, and a Star reach answers and holds 128
+    onnxruntime outputs. Catches an Identity left in the graph: the layer then
+    takes its weight as a second input, and the reach refuses it."""
+    spec = _repeated_constant_files()[case]
+    path = _save(tmp_path, spec["nodes"], [("X", [2, 3])], [("Y", [2, 3])],
+                 spec["inits"], opset=17)
+    module = load_onnx(path)
+    assert "OnnxCopyIdentity" not in _module_classes(module)
+    lo, hi = flat_box(6, seed=3)
+    points = [p.reshape(2, 3) for p in samples(lo, hi)]
+    session = _session(path)
+    want = [_ort(path, [p], session) for p in points]
+    for p, w in zip(points[:16], want[:16]):
+        _assert_same(_run(module, [p], torch.float64), w, case, tol=1e-5)
+    star = Star.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
+    sets = NeuralNetwork(module).reach(star, method="approx")
+    assert sets, f"{case}: the reach returned no sets"
+    assert_covered(sets, [w[0].reshape(-1) for w in want], case, tol=1e-5)
+
+
+def test_a_graph_output_that_is_the_identity_of_a_constant_keeps_its_node(tmp_path):
+    """The Identity of an initializer that is a graph output stays: without
+    the node the output would be a constant, which the load refuses."""
+    path = _save(tmp_path, [helper.make_node("Relu", ["X"], ["Y"]),
+                            helper.make_node("Identity", ["c"], ["Z"])],
+                 [("X", [1, 3])], [("Y", [1, 3]), ("Z", [2])],
+                 {"c": np.float32([1, -2])})
+    x = np.float32([[1, -2, 0.5]])
+    _assert_same(_run(load_onnx(path), [x]), _ort(path, [x]), "outputs")
+
+
 @pytest.mark.parametrize("length", [
     pytest.param(4, id="fixed-length-4"),
     pytest.param("L", id="symbolic-length-fed-4"),

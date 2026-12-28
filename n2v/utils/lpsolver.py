@@ -609,10 +609,30 @@ _ENTRY_LOST = (
     "them)")
 
 
+def _iteration_limit(rows: int, n: int, presolve: bool) -> int:
+    """The simplex iterations one solve may take.
+
+    With the lowered threshold, the simplex of HiGHS was measured to cycle:
+    on a star of 1109 rows and 393 variables whose entries go down to 3e-12
+    (a product inside a transformer block), 3 of 128 objectives were not
+    solved after 400,000 iterations. With presolve off all 128 took under
+    1,000 each, but a larger star of the same network had one that was not
+    solved with presolve off either. A solve with presolve on that reaches
+    the limit is repeated with presolve off; one with presolve off gets four
+    times the iterations, and at its limit it is undecided: the LP has no
+    optimum for the caller, who has a sound answer for that. The limit
+    counts iterations and not seconds, so a run can be repeated.
+    """
+    limit = 5_000 + 10 * (rows + n)
+    return limit if presolve else 4 * limit
+
+
 def _highs_model(n: int, system: _Scaled, presolve: bool = True):
     """A highspy model of the rows and the box of ``system``, without an
     objective. Every highspy model of this module is built here."""
     h = _new_highs(presolve=presolve)
+    rows = 0 if system.A is None else system.A.shape[0]
+    h.setOptionValue("simplex_iteration_limit", _iteration_limit(rows, n, presolve))
     h.addVars(n, system.lb, system.ub)
     if system.A is not None:
         _add_le_rows(h, system.A, system.b)
@@ -1097,7 +1117,9 @@ def _optima_highspy(
     n: int,
 ) -> List[_Optimum]:
     """The optima of a batch on the direct highspy route: one model, and one
-    solve per objective that changes only the cost vector."""
+    solve per objective that changes only the cost vector. After a solve
+    that reaches the iteration limit the rest of the batch runs on a model
+    with presolve off."""
     A, b = _rows_or_none(A, b)
     lb, ub = _bound_or_none(lb), _bound_or_none(ub)
     system = _scaled_system(n, A, b, None, None, lb, ub,
@@ -1106,12 +1128,16 @@ def _optima_highspy(
         return _one_by_one(
             lambda f, do_min: _solve_lp_highspy(f, A, b, lb, ub, do_min),
             objectives, minimize_flags)
-    h = _highs_model(n, system)
+    h, presolve = _highs_model(n, system), True
 
     optima: List[_Optimum] = []
     certify = []    # optima to push outward (see _outward_optima)
     for k, (f, do_min) in enumerate(zip(objectives, minimize_flags)):
         model_status = _run_highs(h, n, f, do_min)
+        if presolve and model_status == highspy.HighsModelStatus.kIterationLimit:
+            # The next objectives would cycle on these rows as well.
+            h, presolve = _highs_model(n, system, presolve=False), False
+            model_status = _run_highs(h, n, f, do_min)
         if model_status == highspy.HighsModelStatus.kOptimal:
             y = _highs_row_multipliers(h, system.row_scale, do_min)
             if y is not None or A is None:
@@ -1122,6 +1148,10 @@ def _optima_highspy(
             optima.append((None, 'infeasible', False))
         elif model_status == highspy.HighsModelStatus.kUnbounded:
             optima.append((None, 'unbounded', False))
+        elif not presolve:
+            # Undecided with presolve off as well: the retry is this solve.
+            logger.debug("objective %d of a batch gave no answer: %s", k, model_status.name)
+            optima.append((None, 'failed', False))
         else:
             # Not decided: retry with presolve off (see _HIGHS_DECIDED). Its
             # optimum is already pushed outward, so it is not certified again.

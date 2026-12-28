@@ -236,35 +236,57 @@ class TestLinearReach:
                 NodeInputs(), RuleOptions())
 
     @pytest.mark.parametrize("kind", sorted(_FLAT_RULES))
-    @pytest.mark.parametrize("shape,features,refused", [
-        # torch cannot apply the layer
-        pytest.param((1, 2, 4), (8, 3), True, id="shape(1,2,4)-Linear(8,3)"),
-        # applied to each of two rows
-        pytest.param((1, 2, 4), (4, 3), True, id="shape(1,2,4)-Linear(4,3)"),
+    @pytest.mark.parametrize("shape,features", [
+        pytest.param((1, 2, 4), (4, 3), id="shape(1,2,4)-Linear(4,3)"),
         # two rows, no batch axis
-        pytest.param((2, 4), (4, 3), True, id="shape(2,4)-Linear(4,3)"),
+        pytest.param((2, 4), (4, 3), id="shape(2,4)-Linear(4,3)"),
+        pytest.param((2, 2, 2), (2, 5), id="shape(2,2,2)-Linear(2,5)"),
         # one row: the map of the whole set
-        pytest.param((1, 8), (8, 3), False, id="shape(1,8)-Linear(8,3)"),
+        pytest.param((1, 8), (8, 3), id="shape(1,8)-Linear(8,3)"),
+        # not the shape of this set, so not read
+        pytest.param((1, 2, 5), (8, 3), id="shape(1,2,5)-Linear(8,3)"),
     ])
-    def test_linear_rule_reads_the_tracked_shape(self, kind, shape, features,
-                                                 refused):
-        """API unit test (a refusal and a shape): each Linear rule called
-        directly with a flat set of 8 entries and the tracked shape of its
-        tensor in node.shapes. A shape with more than one row over the last
-        axis raises UnsupportedError: torch applies the layer to each row,
-        or cannot apply it at all, and no rule maps row by row. A shape with
-        one row is mapped as one vector, to a set of out_features entries.
-        Catches a rule that ignores the shape (it answers Linear(8, 3) or
-        raises the set's ValueError for Linear(4, 3)) and one that counts
-        the rows without the first axis (it answers the (2, 4) shape)."""
+    @pytest.mark.parametrize("bias", [True, False], ids=["bias", "no bias"])
+    def test_linear_rule_maps_every_row_of_the_tracked_shape(self, kind, shape, features, bias):
+        """Soundness and exactness: each Linear rule called directly with a
+        box of 8 entries, every one with an interval of its own, and the
+        tracked shape of its tensor in node.shapes. torch applies the layer
+        to every row over the last axis, so the range of output i of row r is
+        W[i] c_r + b[i] -+ |W[i]| h_r, with c_r and h_r the middle and the
+        half width of the row, computed here row by row. Every rule gives
+        that range for a box, to 1e-6 where LPs find it, and the ranges hold
+        torch's own values at 200 points of the box. Catches a rule that ignores the shape, that
+        takes the rows for columns, or that adds the bias to the first row
+        only."""
+        torch.manual_seed(0)
+        cls, rule = _FLAT_RULES[kind]
+        lo, hi = np.arange(8.0) - 3.0, np.arange(8.0) - 2.0 + 0.25 * np.arange(8.0)
+        ends = lo.reshape(-1, 1), hi.reshape(-1, 1)
+        input_set = cls(*ends) if cls is Box else cls.from_bounds(*ends)
+        layer = nn.Linear(*features, bias=bias).double()
+        (output,) = rule(layer, [input_set], NodeInputs(shapes=(shape,)), RuleOptions())
+        W = layer.weight.detach().numpy()
+        b = layer.bias.detach().numpy() if bias else np.zeros(features[1])
+        middle, half = ((hi + lo) / 2).reshape(-1, features[0]), ((hi - lo) / 2).reshape(-1, features[0])
+        centers = np.concatenate([W @ row + b for row in middle])
+        widths = np.concatenate([np.abs(W) @ row for row in half])
+        assert type(output) is cls and output.dim == centers.size
+        low, high = (np.asarray(end).reshape(-1) for end in output.bounds())
+        np.testing.assert_allclose(low, centers - widths, atol=1e-12 if cls is Box else 1e-6)
+        np.testing.assert_allclose(high, centers + widths, atol=1e-12 if cls is Box else 1e-6)
+        points = np.random.default_rng(0).uniform(lo, hi, (200, 8))
+        values = layer(torch.from_numpy(points).reshape(200, -1, features[0])).detach().numpy()
+        values = values.reshape(200, -1)
+        assert np.all(values >= low - 1e-6) and np.all(values <= high + 1e-6)
+
+    @pytest.mark.parametrize("kind", sorted(_FLAT_RULES))
+    def test_linear_rule_refuses_rows_of_another_length(self, kind):
+        """API unit test (a refusal): the tracked shape (1, 2, 4) under
+        Linear(8, 3), which torch cannot apply, raises UnsupportedError.
+        Catches a rule that ignores the shape and answers for the flat vector
+        of 8 entries."""
         cls, rule = _FLAT_RULES[kind]
         lo, hi = -np.ones((8, 1)), np.ones((8, 1))
         input_set = cls(lo, hi) if cls is Box else cls.from_bounds(lo, hi)
-        layer = nn.Linear(*features)
-        node = NodeInputs(shapes=(shape,))
-        if refused:
-            with pytest.raises(UnsupportedError):
-                rule(layer, [input_set], node, RuleOptions())
-        else:
-            (output,) = rule(layer, [input_set], node, RuleOptions())
-            assert type(output) is cls and output.dim == features[1]
+        with pytest.raises(UnsupportedError, match="torch cannot apply it"):
+            rule(nn.Linear(8, 3), [input_set], NodeInputs(shapes=((1, 2, 4),)), RuleOptions())
