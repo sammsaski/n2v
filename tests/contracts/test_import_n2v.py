@@ -19,17 +19,19 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
 
-# Imports n2v, then prints one JSON line with the top-level modules that the
-# import loaded, in load order.
+# Imports n2v, then prints one JSON line with the modules that the import
+# loaded, in load order. A module below the second level counts as its parent:
+# scipy.optimize is listed on its own, because it installs warning filters
+# that a plain ``import scipy`` does not.
 _IMPORT = r'''
 import json, sys
 before = set(sys.modules)
 import n2v
 loaded = []
 for name in sys.modules:
-    top = name.partition(".")[0]
-    if name not in before and top != "n2v" and top not in loaded:
-        loaded.append(top)
+    short = ".".join(name.split(".")[:2])
+    if name not in before and short.split(".")[0] != "n2v" and short not in loaded:
+        loaded.append(short)
 print(json.dumps({"loaded": loaded}))
 '''
 
@@ -143,7 +145,7 @@ def test_import_n2v_changes_no_process_state(fresh_import):
 
 # Libraries that few calls need and that take long to load. Together they
 # take about as long as torch, and every run of a script pays for them.
-_LOADED_ON_DEMAND = ("torchvision", "torch._dynamo", "cvxpy", "onnxsim", "scipy.stats")
+_LOADED_ON_DEMAND = ("torchvision", "torch._dynamo", "cvxpy", "onnxsim", "scipy.stats", "torchdiffeq")
 
 _ON_DEMAND = r'''
 import json, sys
@@ -157,3 +159,41 @@ def test_import_n2v_leaves_rarely_used_libraries_out():
     done = _run(_ON_DEMAND, json.dumps(_LOADED_ON_DEMAND))
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.splitlines()[-1]) == []
+
+
+# Uses n2v on a machine without torchdiffeq: a proof with star sets, then the
+# method that needs the package.
+_WITHOUT_THE_SOLVER = r'''
+import sys
+
+
+class Absent:
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] == "torchdiffeq":
+            raise ModuleNotFoundError("No module named 'torchdiffeq'", name="torchdiffeq")
+
+
+sys.meta_path.insert(0, Absent())
+import numpy as np
+import torch
+import torch.nn as nn
+import n2v
+from n2v.probabilistic.flow.ode import FlowODE
+
+net = nn.Sequential(nn.Linear(2, 2), nn.ReLU()).eval()
+out = n2v.reach(net, n2v.Star.from_bounds(-np.ones(2), np.ones(2)), "exact")
+assert len(out) >= 1
+try:
+    FlowODE(nn.Identity()).forward(torch.zeros(1, 2))
+except ImportError as error:
+    print(error.name)
+'''
+
+
+def test_n2v_works_without_the_solver_of_the_flow_method():
+    """torchdiffeq serves the flow method alone. A program that never uses
+    this method runs without the package, and the method itself names the
+    missing package."""
+    done = _run(_WITHOUT_THE_SOLVER)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["torchdiffeq"]

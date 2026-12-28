@@ -34,7 +34,8 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
-from torchdiffeq import odeint
+
+from n2v.probabilistic.flow.ode import odeint
 
 
 def exact_trace(v_func, t_batch: Tensor, x: Tensor) -> Tensor:
