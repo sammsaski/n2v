@@ -203,11 +203,15 @@ def _relational_join(Yf, Yg, S, shared_f, shared_g):
         [Yf.rounding_radius, Yg.rounding_radius]))
 
 
+def _handle(model) -> NeuralNetwork:
+    return model if isinstance(model, NeuralNetwork) else NeuralNetwork(model)
+
+
 def _reach_star(model, network, S, method, kwargs):
     """The one output Star of a network on its slice of the joint input
     star, or the ProvenEmpty of the reach."""
     start, size = network['input_offset'], network['input_size']
-    sets = NeuralNetwork(model).reach(_slice_star(S, start, start + size), method=method, **kwargs)
+    sets = _handle(model).reach(_slice_star(S, start, start + size), method=method, **kwargs)
     if isinstance(sets, ProvenEmpty):
         return sets
     if len(sets) != 1 or type(sets[0]) is not Star:
@@ -221,7 +225,8 @@ def _reach_star(model, network, S, method, kwargs):
 
 def relational_reach(model_f, model_g, spec, method='approx', **kwargs):
     """The joint output Star [Y_f; Y_g] over the coupled input, or a
-    ProvenEmpty where no input satisfies the box and the coupling.
+    ProvenEmpty where no input satisfies the box and the coupling. A model
+    is a torch module or a NeuralNetwork, whose input size is used.
 
     Raises:
         UnsupportedError: The property declares other than two networks, or
@@ -311,16 +316,20 @@ def _coupling_holds(coupling, x) -> bool:
     return True
 
 
-def _fed_shape(model, network):
+def _fed_shape(handle, network):
     """The shape in which one input of a network is fed to its model: the
-    shape an ONNX file declares, an open axis as 1, else one row.
+    input size of the handle after a first axis of 1, else the shape an ONNX
+    file declares, an open axis as 1, else one row.
 
     Raises:
-        ValueError: The file declares another number of entries than the
+        ValueError: The model declares another number of entries than the
             property.
     """
     size = network['input_size']
-    declared = getattr(model, 'meta', {}).get('onnx_input_shape')
+    if handle.input_size is not None:
+        declared = (1, *handle.input_size)
+    else:
+        declared = getattr(handle.model, 'meta', {}).get('onnx_input_shape')
     if declared is None:
         return (1, size)
     shape = tuple(1 if d is None else int(d) for d in declared)
@@ -340,7 +349,8 @@ def falsify_relational(model_f, model_g, spec, n_samples=500, seed=42,
     two models in their own number type. It is returned only when
     `check_witness` accepts it under the box rule `box` and the point that
     was fed satisfies every coupling row in exact arithmetic. Returns
-    `(x_joint, y_joint)`, else None.
+    `(x_joint, y_joint)`, else None. A model is a torch module or a
+    NeuralNetwork, whose input size is used.
 
     Raises:
         UnsupportedError: The property declares other than two networks, or
@@ -355,6 +365,8 @@ def falsify_relational(model_f, model_g, spec, n_samples=500, seed=42,
     plb = S.predicate_lb.flatten()
     pub = S.predicate_ub.flatten()
     nf, ng = net_f['input_size'], net_g['input_size']
+    handle_f, handle_g = _handle(model_f), _handle(model_g)
+    model_f, model_g = handle_f.model, handle_g.model
     dtype = model_number_type(model_f)
     if model_number_type(model_g) != dtype:
         raise UnsupportedError(
@@ -365,7 +377,7 @@ def falsify_relational(model_f, model_g, spec, n_samples=500, seed=42,
     kept = spec if spec.get('assertions') is not None else None
     coupling = spec.get('input_coupling')
 
-    shape_f, shape_g = _fed_shape(model_f, net_f), _fed_shape(model_g, net_g)
+    shape_f, shape_g = _fed_shape(handle_f, net_f), _fed_shape(handle_g, net_g)
 
     def forward(fed):
         with torch.no_grad():

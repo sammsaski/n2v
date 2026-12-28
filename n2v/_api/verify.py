@@ -19,7 +19,7 @@ import torch.nn as nn
 
 from n2v.errors import UnsupportedError
 from n2v.nn.neural_network import NeuralNetwork
-from n2v.nn.reach import ReachConfig, reach
+from n2v.nn.reach import ReachConfig, reach, sample_shape
 from n2v.nn.relational import falsify_relational, verify_relational
 from n2v.reachability.registry import RULES, layer_word
 from n2v.refine.types import LinearSpec
@@ -59,8 +59,6 @@ def _property(spec):
     """A Spec for a linear property of one network, and the dict of
     `load_vnnlib` for a property kept as expression trees or over two
     networks."""
-    if isinstance(spec, (str, os.PathLike)):
-        spec = load_vnnlib(os.fspath(spec))
     if isinstance(spec, Spec):
         return spec
     if isinstance(spec, dict):
@@ -100,32 +98,34 @@ def _input_type(model: nn.Module) -> type:
     return torch.zeros((), dtype=model_number_type(model)).numpy().dtype.type
 
 
-def _input_shape(net: NeuralNetwork, size: int) -> Tuple[int, ...]:
-    """The shape of one input of the model without the batch axis, for the
-    search, which feeds the model in batches: the input size of the handle,
-    else what an ONNX file declares after a first axis that is 1 or open,
-    else flat.
+def _declared_shape(spec, name: Optional[str] = None) -> Optional[Tuple[int, ...]]:
+    """The input shape that a property declares for its network (the network
+    `name` of a property over two networks), without a first axis of 1. None
+    where it declares none, a flat one, or several inputs."""
+    if not isinstance(spec, dict):
+        return None
+    tensors = spec.get('input_tensors') or []
+    if name is not None:
+        network = next(n for n in spec['networks'] if n['name'] == name)
+        end = network['input_offset'] + network['input_size']
+        tensors = [t for t in tensors if network['input_offset'] <= t['offset'] < end]
+    if len(tensors) != 1:
+        return None
+    first, *rest = tensors[0]['shape'] or (None,)
+    return tuple(rest) if first == 1 and len(rest) > 1 else None
 
-    Raises:
-        UnsupportedError: An ONNX file whose declared input has no first
-            axis of 1, or an open axis after it.
-        ValueError: An ONNX file that declares another number of entries
-            than the property.
-    """
-    if net.input_size is not None:
-        return tuple(net.input_size)
-    declared = getattr(net.model, 'meta', {}).get('onnx_input_shape')
-    if declared is None:
-        return (size,)
-    rest = tuple(declared[1:])
-    if len(declared) < 2 or declared[0] not in (None, 1) or None in rest:
-        raise UnsupportedError(
-            f"The search needs an input with a first axis of 1 and no open axis after it, and "
-            f"the ONNX file declares the input {tuple(declared)}")
-    if int(np.prod(rest)) != size:
-        raise ValueError(
-            f"the property has {size} inputs and the ONNX file declares the input {tuple(declared)}")
-    return rest
+
+def _handle_for(model, declared: Optional[Tuple[int, ...]]) -> NeuralNetwork:
+    """The handle of a model. Where neither the handle nor an ONNX file
+    states an input shape, it is the shape that the property declares, if
+    the model runs on it; a model that does not takes the flat input."""
+    net = _handle(model)
+    if declared is None or net.input_size is not None or getattr(net.model, 'meta', {}).get('onnx_input_shape'):
+        return net
+    try:
+        return NeuralNetwork(net.model, input_size=declared)
+    except ValueError:
+        return net
 
 
 def _proof_box(lb: np.ndarray, ub: np.ndarray, input_type: type, rule: str):
@@ -218,7 +218,7 @@ class _Linear:
         self.open = list(range(len(spec.regions)))
 
     def search(self, config: FalsifyConfig) -> Outcome:
-        shape = _input_shape(self.net, self.spec.regions[0].lb.size)
+        shape = sample_shape(self.net.model, self.net.input_size, self.spec.regions[0].lb.size)
         for index in self.open:
             region = self.spec.regions[index]
             _, found = search_box(
@@ -264,7 +264,7 @@ class _Linear:
         those of the input can lose a counterexample but not make one up.
         """
         try:
-            shape = _input_shape(self.net, region.lb.size)
+            shape = sample_shape(self.net.model, self.net.input_size, region.lb.size)
             polytopes = distribute_and_of_or_of_and(unsafe_groups(region.prop))[0]
         except (UnsupportedError, ValueError):
             return None         # no way to run the network on one input, or too many polytopes
@@ -303,7 +303,7 @@ class _Nonlinear:
         self.ub = np.asarray(result['ub'], dtype=np.float64).reshape(-1)
 
     def search(self, config: FalsifyConfig) -> Outcome:
-        shape = _input_shape(self.net, self.lb.size)
+        shape = sample_shape(self.net.model, self.net.input_size, self.lb.size)
         x = falsify_nonlinear(self.net.model, self.lb, self.ub, self.result, shape,
                               n_samples=config.n_samples, seed=self.seed, box=self.box)
         if x is None:
@@ -337,14 +337,14 @@ class _Relational:
             raise ValueError(
                 f"the property declares the networks {names} and model is {given}. Pass "
                 f"model={{{', '.join(f'{name!r}: ...' for name in names)}}}")
-        self.models = [_handle(models[name]).model for name in names]
+        self.nets = [_handle_for(models[name], _declared_shape(spec, name)) for name in names]
         self.spec = spec
         self.proof_box = proof_box
         self.box = counterexample_box
         self.seed = seed
 
     def search(self, config: FalsifyConfig) -> Outcome:
-        found = falsify_relational(*self.models, self.spec, n_samples=config.n_samples,
+        found = falsify_relational(*self.nets, self.spec, n_samples=config.n_samples,
                                    seed=self.seed, box=self.box)
         if found is None:
             return 'UNKNOWN', "no counterexample", None
@@ -354,8 +354,8 @@ class _Relational:
         spec = _read_outward(self.spec)
         lb, ub = _proof_box(np.asarray(spec['lb'], dtype=np.float64),
                             np.asarray(spec['ub'], dtype=np.float64),
-                            _input_type(self.models[0]), self.proof_box)
-        verdict = verify_relational(*self.models, dict(spec, lb=lb, ub=ub),
+                            _input_type(self.nets[0].model), self.proof_box)
+        verdict = verify_relational(*self.nets, dict(spec, lb=lb, ub=ub),
                                     method=config.method, config=config).verdict
         if verdict == 'UNSAT':
             return verdict, "the joint reach set is free of the unsafe set", None
@@ -371,7 +371,10 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
     Args:
         model: A torch module, a NeuralNetwork or the path of an ONNX file.
             For a property over two networks, a mapping from each declared
-            name to its model.
+            name to its model. The network runs on inputs of the shape that
+            the NeuralNetwork or the ONNX file states, else of the shape
+            that a VNN-LIB 2 property declares where the network accepts
+            it, else on flat inputs.
         spec: A Spec, the path of a VNN-LIB file, or what `load_vnnlib`
             returned.
         methods: The methods, run in this order up to the first that
@@ -431,7 +434,11 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
     # Check before reading the property or rounding its box in this thread.
     require_gradual_underflow()
     started = time.perf_counter()
+    if isinstance(spec, (str, os.PathLike)):
+        spec = load_vnnlib(os.fspath(spec))
     prop = _property(spec)
+    if isinstance(prop, Spec) or prop['format'] == 'nonlinear':
+        model = _handle_for(model, _declared_shape(spec))
     if isinstance(prop, Spec):
         backend = _Linear(model, prop, proof_box, counterexample_box, seed)
     elif prop['format'] == 'nonlinear':
