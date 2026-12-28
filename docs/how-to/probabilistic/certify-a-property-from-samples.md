@@ -155,6 +155,7 @@ Both methods called the model 9000 times here (the Clopper-Pearson method builds
 
 ## Where to go next
 
+- [`examples/CaseStudies`](https://github.com/sammsaski/n2v/tree/main/examples/CaseStudies) certifies a classifier, a speech detector, a depth network and a spiking network under noise.
 - [The Clopper-Pearson bound](../../overview/probabilistic-reachability.md#the-clopper-pearson-bound) and [the scenario approach](../../overview/probabilistic-reachability.md#the-scenario-approach) explain why the bounds hold, and the first also how to bound a strict and a loose version of a property from one sample.
 - [`n2v.clopper_pearson_verify`](#n2v.clopper_pearson_verify), [`n2v.ClopperPearsonConfig`](#n2v.ClopperPearsonConfig), [`n2v.clopper_pearson_reach`](#n2v.clopper_pearson_reach) and [`n2v.ClopperPearsonReachConfig`](#n2v.ClopperPearsonReachConfig)
 - [`n2v.scenario_reach`](#n2v.scenario_reach) and [`n2v.scenario_verify`](#n2v.scenario_verify)
