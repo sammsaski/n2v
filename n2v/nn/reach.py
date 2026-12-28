@@ -21,6 +21,7 @@ import torch
 import torch.fx as fx
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils._pytree as pytree
 
 from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
@@ -545,18 +546,64 @@ def reach_pytorch_model(
     return output_sets if output_sets else ProvenEmpty()
 
 
+class _Tracer(fx.Tracer):
+    """Traces a network the way it is called here, with one input: every
+    other parameter of its forward has its default. fx.symbolic_trace makes
+    an input of each parameter, and a forward that tests ``mask is None``
+    then takes the branch with a mask."""
+
+    def create_args_for_root(self, root_fn, is_module, concrete_args=None):
+        fn, args = super().create_args_for_root(root_fn, is_module, concrete_args)
+        parameters = inspect.signature(root_fn).parameters
+        for k in range(2, len(args)):    # behind the network and its input
+            name = args[k].node.target
+            if name in parameters and parameters[name].default is not inspect.Parameter.empty:
+                self.graph.erase_node(args[k].node)
+                args[k] = parameters[name].default
+        return fn, args
+
+
+def _refuse_changed_call(model: nn.Module) -> None:
+    """Refuse a network whose call is more than the forward of its class. The
+    trace and the walk read that forward (or the graph of a GraphModule) and
+    would drop the rest. Hooks on inner modules are part of the trace, or
+    :func:`_check_layer` of the dispatcher refuses them.
+
+    Raises:
+        UnsupportedError: The network has a forward hook or pre-hook, a
+            forward on the instance, or a class with its own ``__call__``.
+    """
+    if model._forward_hooks or model._forward_pre_hooks:
+        what = "has a forward hook"
+    elif 'forward' in vars(model):
+        what = "carries a forward of its own on the instance"
+    elif not isinstance(model, fx.GraphModule) and type(model).__call__ is not nn.Module.__call__:
+        what = "defines its own __call__"
+    else:
+        return
+    raise UnsupportedError(
+        f"the network ({type(model).__name__}) {what}; reachability follows the forward of its "
+        f"class only, so move that computation into the forward")
+
+
 def trace_model(model: nn.Module) -> fx.GraphModule:
     """
     The model as a torch.fx graph: the model itself when it is a
-    GraphModule (a model loaded from ONNX is one), else its symbolic trace.
+    GraphModule (a model loaded from ONNX is one), else its symbolic trace
+    with the defaults of all parameters behind the input.
 
     Raises:
+        UnsupportedError: The network changes its own call, for example by a
+            forward hook, which the graph would not show.
         TypeError: torch.fx cannot trace the model.
     """
+    _refuse_changed_call(model)
     if isinstance(model, fx.GraphModule):
         return model
     try:
-        return fx.symbolic_trace(model)
+        tracer = _Tracer()
+        graph = tracer.trace(model)
+        return fx.GraphModule(tracer.root, graph, type(model).__name__)
     except Exception as e:
         raise TypeError(
             f"n2v requires models to be traceable by torch.fx. "
@@ -1493,10 +1540,21 @@ class _ShapeRecorder(fx.Interpreter):
         super().__init__(module)
         self.shapes: Dict[str, Tuple[int, ...]] = {}
         self.last_node: Optional[fx.Node] = None
+        # The first node that wrote into the value of an earlier node which
+        # is read again, and that earlier node.
+        self.overwrote: Optional[Tuple[fx.Node, fx.Node]] = None
 
     def run_node(self, n: fx.Node) -> Any:
         self.last_node = n
+        # torch counts the writes into a tensor, and all views of one memory
+        # share the counter. ``env`` holds the values that are still read.
+        read_again = [(node, t, t._version) for node, value in self.env.items()
+                      if node not in self.user_to_last_uses.get(n, ())
+                      for t in pytree.tree_leaves(value) if isinstance(t, torch.Tensor)]
         result = super().run_node(n)
+        if self.overwrote is None:
+            self.overwrote = next(((n, node) for node, t, version in read_again
+                                   if t._version != version), None)
         if isinstance(result, torch.Tensor):
             self.shapes[n.name] = tuple(int(x) for x in result.shape)
         return result
@@ -1553,7 +1611,12 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
     input set, and when the forward raises on every guess the result is {}
     (consumers then raise when they need a shape).
 
+    The same forward shows every write into a value that a later node still
+    reads, also one through a view of its memory.
+
     Raises:
+        UnsupportedError: Such a write. The walk would hand the later node
+            the set from before it.
         ValueError: An ``input_shape`` with another number of entries than
             the input set; on a model loaded from ONNX, an ``input_shape``
             or an input set that does not fit the input the file declares.
@@ -1569,7 +1632,7 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
             raise ValueError(
                 f"input_shape={given} has {int(np.prod(given))} entries and the input set has "
                 f"{entry_count(input_sets[0])}")
-    failure = None
+    failure = recorder = None
     try:
         # Candidate dummy shapes, tried in order. The batch-prefixed form is
         # tried first (the common case: ``input_shape`` is batch-stripped, so
@@ -1607,10 +1670,19 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
             except Exception as exc:  # noqa: BLE001 — try the next candidate shape
                 if failure is None:
                     failure = (recorder.last_node, exc)
+                recorder = None
                 continue
-            return recorder.shapes
+            break
     except Exception:  # noqa: BLE001 — absence is handled loudly downstream
         return {}
+    if recorder is not None:
+        if recorder.overwrote is not None:
+            writer, value = recorder.overwrote
+            raise UnsupportedError(
+                f"graph node {writer.name!r} changes the value of {value.name!r} in place, and a "
+                f"later node reads that value; reachability follows one value per node, so make "
+                f"the call out of place (inplace=False, no out=)")
+        return recorder.shapes
     if failure is not None and (declared_shape is not None or input_shape is not None):
         node, exc = failure
         shapes = " or ".join(str(tuple(shape)) for shape in candidates)
