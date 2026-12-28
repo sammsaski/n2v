@@ -48,6 +48,8 @@ n2v = "n2v.cli.vnnlib_cli:main"
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=3.0.0",
+    # runs the tests on several cores: pytest -n auto
+    "pytest-xdist>=3.2.0",
     "onnxscript>=0.1.0",
     # highspy backs the certified LP paths; without it every certificate test
     # used to skip in CI.
