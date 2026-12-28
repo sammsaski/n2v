@@ -18,6 +18,7 @@ A click on the figure opens it in the documentation, where every part is a link 
 | Search, then proof | `n2v.verify` | `SAT`, `UNSAT` (proved for every input) or `UNKNOWN` | as above |
 | Conformal box | `n2v.conformal_reach` | The output of a random input is in the box with at least the stated probability, at the stated confidence. This is not a proof for every input | any model that can be called |
 | Binomial bound | `n2v.clopper_pearson_reach`, `n2v.clopper_pearson_verify` | The same kind of statement for a box, or for any yes or no property of the output, from the exact binomial distribution | any model that can be called |
+| Scenario box | `n2v.scenario_reach`, `n2v.scenario_verify` | The same kind of statement for the smallest box around all samples, from the scenario approach | any model that can be called |
 | Conformal flow set | `n2v.flow_reach` | The same statement for a learned set, which need not be convex | any model that can be called |
 
 n2v carries the star-set reachability of the MATLAB tool [NNV](https://github.com/verivital/nnv) to Python and builds on it:

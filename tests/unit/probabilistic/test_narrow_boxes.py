@@ -14,7 +14,8 @@ import torch.nn as nn
 
 import n2v
 from n2v.probabilistic import (ClopperPearsonConfig, clopper_pearson_reach, clopper_pearson_upper,
-                               clopper_pearson_verify, conformal_reach)
+                               clopper_pearson_verify, conformal_reach, scenario_reach, scenario_upper,
+                               scenario_verify)
 from n2v.probabilistic._draws import MIN_NUMBERS_PER_SIDE, check_width, draw_uniform
 from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
 from n2v.sets import Box, HalfSpace
@@ -26,6 +27,7 @@ NARROW = [(0.1, 0.1 + 1e-9, 0.1 + 0.999e-9, 0.999),
 METHODS = {
     'verify': lambda model, box, **kw: clopper_pearson_verify(model, box, _below(0.0), **kw),
     'reach': clopper_pearson_reach,
+    'scenario': scenario_reach,
     'conformal': lambda model, box, **kw: conformal_reach(model, box, m=200, epsilon=0.05, **kw),
 }
 
@@ -38,9 +40,9 @@ def _below(threshold):
     return HalfSpace(np.array([[1.0]]), np.array([[threshold]]))
 
 
-def _assert_rate(result, rate, n, tol, beta=1e-6):
+def _assert_rate(result, rate, n, tol, beta=1e-6, bound=clopper_pearson_upper):
     """The bound of the result is the one for a share of violating draws within `tol` of `rate`."""
-    low, high = (clopper_pearson_upper(int(np.clip(share * n, 0, n)), n, beta) for share in (rate - tol, rate + tol))
+    low, high = (bound(int(np.clip(share * n, 0, n)), n, beta) for share in (rate - tol, rate + tol))
     assert result.n_samples_used == n and low <= result.epsilon_total <= high
 
 
@@ -114,6 +116,17 @@ class TestRoundingIsNotHidden:
         assert cert.verdict == 'UNKNOWN' and cert.counterexample_x is None
         assert cert.epsilon_total > clopper_pearson_upper(0, 1000, 1e-6)
 
+    def test_scenario_methods_count_them_too(self):
+        box, lb, rate = _box_that_rounding_leaves()
+
+        def low(x):                                   # 1 when an input lies below its lower end
+            return (x.astype(np.float64) < lb).any(axis=1, keepdims=True).astype(np.float32)
+
+        cert = scenario_verify(low, box, lambda y: y[:, 0] > 0, n_samples=20_000, seed=0)
+        _assert_rate(cert, rate, 20_000, 0.01, bound=scenario_upper)
+        assert cert.epsilon_total >= rate and cert.verdict == 'UNKNOWN'
+        assert scenario_reach(low, box, n_samples=1000, seed=0).ub.item() == 1
+
     @pytest.mark.parametrize('method', ['conformal', 'flow'])
     def test_calibration_inputs_are_not_moved(self, method):
         box, lb, rate = _box_that_rounding_leaves()
@@ -124,7 +137,8 @@ class TestRoundingIsNotHidden:
             return np.asarray(x)[:, :2]
 
         if method == 'conformal':
-            conformal_reach(model, box, m=20_000, training_samples=100, seed=0, batch_size=20_000)
+            conformal_reach(model, box, m=20_000, training_samples=100, surrogate='naive', seed=0,
+                            batch_size=20_000)
         else:
             flow_reach(model, box, FlowReachConfig(
                 epsilon=0.1, n_train=64, m=20_000, flow_epochs=1, flow_config='base', flow_coupling='none',
@@ -155,7 +169,7 @@ class TestMethods:
         _assert_rate(cert, rate, 100_000, 0.005)
         assert cert.epsilon_total >= rate
 
-    @pytest.mark.parametrize('method', ['reach', 'conformal'])
+    @pytest.mark.parametrize('method', ['reach', 'scenario', 'conformal'])
     def test_float64_set_holds_the_share_it_claims(self, method):
         lb, ub = NARROW[0][:2]
         pbox = METHODS[method](_identity, _box(lb, ub), seed=0, dtype='float64')
@@ -202,6 +216,6 @@ class TestMethods:
         assert cert.counterexample_x.dtype == np.float32
 
     def test_n2v_reach_refuses_them(self):
-        for method in ('conformal', 'clopper_pearson'):
+        for method in ('conformal', 'clopper_pearson', 'scenario'):
             with pytest.raises(ValueError, match='float32'):
                 n2v.reach(nn.Identity().eval(), _box(0.1, 0.1 + 1e-9), method=method)

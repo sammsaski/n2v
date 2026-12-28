@@ -54,6 +54,27 @@ Clopper-Pearson certificates
 
 .. autofunction:: n2v.probabilistic.audited_violation_bound
 
+Scenario approach
+-----------------
+
+.. autofunction:: n2v.scenario_reach
+
+.. autoclass:: n2v.ScenarioReachConfig
+   :no-members:
+   :no-show-inheritance:
+
+.. autofunction:: n2v.scenario_verify
+
+.. autoclass:: n2v.ScenarioConfig
+   :no-members:
+   :no-show-inheritance:
+
+.. autofunction:: n2v.probabilistic.scenario_upper
+
+.. autofunction:: n2v.probabilistic.scenario_max_violations
+
+.. autofunction:: n2v.probabilistic.scenario_min_samples
+
 Flow-matching reachability
 --------------------------
 
