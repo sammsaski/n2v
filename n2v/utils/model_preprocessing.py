@@ -60,6 +60,36 @@ def refuse_training_mode(model: nn.Module) -> None:
             f"compute another function than their rules model. Call model.eval() first")
 
 
+def refuse_changed_forward(module: nn.Module) -> None:
+    """Refuses a module that computes another function than its class stands
+    for: a subclass whose forward is not the forward of the class it derives
+    from; a module that carries a forward on the instance; a module with a
+    forward hook or a forward pre-hook, or with torch's global hooks set.
+
+    Code that reads the layers of a network calls this on every layer and
+    on every container, because a hook or a forward of a container changes
+    the function too."""
+    cls = type(module)
+    forwards = [k for k in cls.__mro__ if k is not nn.Module and 'forward' in vars(k)]
+    if len(forwards) > 1:
+        stock = forwards[-1].forward
+        base = next(k for k in cls.__mro__ if getattr(k, 'forward', None) is stock)
+        raise UnsupportedError(
+            f"{cls.__name__} is a subclass of {base.__name__} that defines its own forward; "
+            f"the rule of {base.__name__} models the forward of {base.__name__} only")
+    if 'forward' in vars(module):
+        raise UnsupportedError(
+            f"this {cls.__name__} carries a forward of its own on the instance; "
+            f"the rule of {cls.__name__} models the forward of the class only")
+    if nn.modules.module._global_forward_hooks or nn.modules.module._global_forward_pre_hooks:
+        raise UnsupportedError(
+            "torch's global forward hooks are set; they change the function of every layer, "
+            "which no rule models")
+    if module._forward_pre_hooks or module._forward_hooks:
+        raise UnsupportedError(
+            f"{cls.__name__} has a forward hook; the rule models the layer without it")
+
+
 def _is_softmax_module(module: nn.Module) -> bool:
     """
     Check whether a module is a plain (non-log) softmax activation.

@@ -2,7 +2,7 @@
 
 Python toolbox for neural network verification.
 
-This toolbox verifies specifications of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference. It supports PyTorch models and ONNX networks.
+This toolbox verifies specifications of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference and exact binomial bounds. It supports PyTorch models and ONNX networks.
 
 ## Related Tools and Software
 
@@ -92,8 +92,8 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 | Document | Description |
 |----------|-------------|
 | [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and four extended tutorials |
-| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, what a result means |
-| [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability and performance |
+| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, graph neural networks, control systems, what a result means |
+| [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability, control systems and performance |
 | [docs/reference/](docs/reference/) | Layer support, ONNX and VNN-LIB support, settings, glossary, troubleshooting |
 | [docs/api/](docs/api/) | The API reference |
 | [docs/project/](docs/project/) | The benchmark suite and the competition entry, how to contribute, and how to cite n2v |
@@ -111,13 +111,14 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **ImageStar / ImageZono**: Stars and zonotopes whose points are images (height, width, channels), for convolutional networks
 - **Hexatope / Octatope**: Affine images of sets cut out by difference constraints (hexatope) or by constraints with unit coefficients on at most two variables (octatope). Their bounds come from linear programs, and a minimum-cost flow solver is included as an experimental option that is not certified
 - **ProbabilisticBox**: A box of outputs with a conformal coverage statement. It is not a sound set
-- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks
+- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks. The bounds of graph and image stars are computed from [small linear programs](docs/overview/cone-linear-programs.md) that do not grow with the graph or the image
 
 ### Layer Support
 
 - **Affine and shape layers** (exact rules on a star): Linear, Conv1d, Conv2d, ConvTranspose2d, BatchNorm, AvgPool2d, GlobalAvgPool, Flatten, Pad, Upsample, Reshape, Transpose, Squeeze, Unsqueeze, Slice, Gather, Split, Neg, Cast, Identity, Dropout, ReduceSum, ReduceMean, and ReduceMax, ReduceMin, ReduceProd and ReduceLogSumExp over axes of size 1
 - **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
+- **Neural ODEs** (`n2v.nn.NeuralODE`): exact for linear dynamics, approximate for dynamics with Tanh or Sigmoid layers
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
 - **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 
@@ -130,11 +131,20 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 | `exact` | Exact in real arithmetic | Splits a star where a ReLU or another piecewise-linear layer changes its linear piece, for Star and ImageStar only |
 | `approx` | Sound (over-approximate) | Relaxations that contain the outputs, such as the triangle of ReLU and bounds of the S-shaped Sigmoid and Tanh, for every set type |
 | `conformal` | Probabilistic coverage with confidence, not sound | Surrogate-based conformal inference, model-agnostic |
+| `clopper_pearson` | Probabilistic coverage with confidence, not sound | Exact binomial bound on a box, or on any yes or no property (`n2v.clopper_pearson_verify`), model-agnostic |
 | `flow_matching` | Probabilistic coverage with confidence, not sound | Flow-matching + conformal calibration, model-agnostic |
 
 `exact` refuses a network with a layer that has no exact rule and names the layer. `ReachConfig(layer_methods={...})` sets the method of single layers, and the result then says that it is an over-approximation. `n2v.check_support(model)` lists the rule of every layer without a run.
 
-The two probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
+The three probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.clopper_pearson_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
+
+### Control Systems
+
+`n2v.nncs` verifies a neural network in a loop with a plant, linear or given by a Python function, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
+
+### Perturbations of Images
+
+`n2v.perturbations` proves that a classifier keeps its answer for every angle of a rotation, every strength of a blur or every position of a patch, or returns the image that breaks it: `Rotation(image, (-10, 10)).verify(net, label=7)`. It covers rotation, translation, scaling, Gaussian and motion blur, brightness, contrast, gamma, haze, a mixture with any second image, and occlusion. The guide is [docs/how-to/verification/verify-a-perturbed-image.md](docs/how-to/verification/verify-a-perturbed-image.md).
 
 ### Falsification
 

@@ -45,7 +45,6 @@ from tests._oracles import rational
 from tests.cell_support import (assert_covered, constrained_star, flat_box,
                                 flat_set, replay_onnx, replay_torch, samples,
                                 save_onnx)
-from tests.known_bugs import known_bug
 
 
 def _unit_star(n=1):
@@ -921,10 +920,7 @@ def _batchnorm_dropout_net_function(x):
 
 @pytest.mark.parametrize("dtype", [
     pytest.param(torch.float32, id="float32"),
-    pytest.param(torch.float64, id="float64", marks=known_bug(
-        13, "conformal_reach feeds an nn.Module float32 inputs whatever its "
-            "dtype, so the conformal reach of a float64 model fails with "
-            "'mat1 and mat2 must have the same dtype'", raises=RuntimeError)),
+    pytest.param(torch.float64, id="float64"),
 ])
 def test_conformal_reach_through_a_handle_covers_the_function_of_the_model(dtype):
     """`reach(method='conformal')` through a handle covers the function of
@@ -1189,13 +1185,13 @@ def test_layers_are_traced_once_and_repr_never_traces(monkeypatch):
     traces, a reach or a print that traces the model again, and a
     GraphModule traced again."""
     traced = []
-    real_trace = torch.fx.symbolic_trace
+    real_trace = torch.fx.Tracer.trace
 
-    def counting_trace(module, *args, **kwargs):
+    def counting_trace(tracer, module, *args, **kwargs):
         traced.append(type(module).__name__)
-        return real_trace(module, *args, **kwargs)
+        return real_trace(tracer, module, *args, **kwargs)
 
-    monkeypatch.setattr(torch.fx, "symbolic_trace", counting_trace)
+    monkeypatch.setattr(torch.fx.Tracer, "trace", counting_trace)
     model = nn.Sequential(_affine(_W1, _B1, torch.float32), nn.ReLU(),
                           _affine([[1.0, -0.5]], None, torch.float32))
     net = NeuralNetwork(model, input_size=(2,))      # output size (1,)
@@ -1211,7 +1207,7 @@ def test_layers_are_traced_once_and_repr_never_traces(monkeypatch):
               method="approx")
     assert str(net).startswith("NeuralNetwork: 3 layers")
     assert traced == ["Sequential"]
-    graph_net = NeuralNetwork(real_trace(model))
+    graph_net = NeuralNetwork(torch.fx.GraphModule(model, real_trace(torch.fx.Tracer(), model)))
     assert len(graph_net.layers) == 3 and traced == ["Sequential"]
 
 

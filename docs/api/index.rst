@@ -41,6 +41,12 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
 
       conformal_reach, ConformalReachConfig, ProbabilisticBox, flow_reach, FlowReachConfig, ProbabilisticSet
 
+   .. grid-item-card:: Control systems
+      :link: control-systems
+      :link-type: doc
+
+      n2v.nncs: NNCS, the four plants, and the results of a closed loop
+
    .. grid-item-card:: Settings
       :link: settings
       :link-type: doc
@@ -58,6 +64,12 @@ Every name of `n2v.__all__` has an entry on one of these pages, under its public
       :link-type: doc
 
       GraphNeuralNetwork and SubgraphResult of n2v.nn, the loaders of a model, and a property on the reach sets
+
+   .. grid-item-card:: Perturbations of images
+      :link: perturbations
+      :link-type: doc
+
+      Rotation, blur, light, haze and patches in n2v.perturbations, as image stars and with a verify of their own
 
    .. grid-item-card:: Errors
       :link: errors
@@ -95,9 +107,11 @@ The pages of the reference section beside this one hold the tables that are read
    properties
    sets
    probabilistic
+   control-systems
    settings
    loading
    graph-networks
+   perturbations
    errors
    layer-rules
    helpers

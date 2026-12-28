@@ -75,6 +75,7 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | LeakyReLU (`nn.LeakyReLU`) | 2-way split | Modified triangle | Interval over-approx | Elementwise | -- |
 | Sigmoid (`nn.Sigmoid`) | -- (approx only) | Tangent/secant S-curve | Interval over-approx | Monotone | -- |
 | Tanh (`nn.Tanh`) | -- (approx only) | S-curve (shared w/ sigmoid) | Interval over-approx | Monotone | -- |
+| Neural ODE (`n2v.nn.NeuralODE`) | Matrix exponential (linear dynamics) | Linearization per substep | As Star | Bounds of the star | -- |
 | Sign | 2-way split | Parallelogram relaxation | Interval over-approx | Elementwise | -- |
 | MaxPool2D (`nn.MaxPool2d`) | Split + LP candidates | New predicate variables | Bounds over-approx | -- | -- |
 
@@ -85,7 +86,10 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | `exact` | Sound and complete | Star splitting at nonlinear layers |
 | `approx` | Sound (over-approximate) | Triangle/S-curve relaxation, no splitting |
 | `conformal` | Coverage with confidence | Calibrated conformal reach via `conformal_reach` / `ConformalReachConfig` |
+| `clopper_pearson` | Coverage with confidence | Exact binomial bound via `clopper_pearson_reach`; `clopper_pearson_verify` checks a property directly and returns a counterexample if a draw is one |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
+| `n2v.nncs.NNCS` | Sound; exact at the samples for linear plants and piecewise linear networks with `exact` | Closed loops of a neural network and a plant, over a number of control steps and at every time between them |
+| `n2v.perturbations` | Sound (over-approximate) | One class for every value of a rotation, a blur, a change of light or another perturbation with one parameter, or for a patch at every position |
 
 ### Falsification
 
@@ -105,6 +109,7 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | Direct HiGHS API (highspy) | Batch LP solving via `solve_lp_batch()`; builds HiGHS model once for all objectives. Install: `pip install n2v[highs]` |
 | HiGHS | Default solver (`'highs'`), called through scipy and highspy |
 | Dimension-level batching | `bounds()` batches all min/max LPs into a single `solve_lp_batch()` call |
+| Cone LPs | Each star query is solved over the predicate variables it depends on, with the same bounds; see `docs/overview/cone-linear-programs.md` |
 | Parallel LP solving | Multi-worker via ThreadPoolExecutor; `n2v.set_parallel(True, n_workers=N)` |
 | Bounds pre-pass | `bounds_prepass='zonotope'` or `'interval'` of a `ReachConfig`: bounds on the input of every ReLU and LeakyReLU, so that no LP is solved for a neuron they decide |
 | 4D ImageStar ops | Conv2D and pooling applied directly to 4D tensors without flattening |

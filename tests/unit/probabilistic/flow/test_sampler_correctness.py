@@ -111,6 +111,17 @@ class TestSampleBox:
         assert (x >= lb.numpy() - 1e-6).all()
         assert (x <= ub.numpy() + 1e-6).all()
 
+    def test_draws_near_an_end_are_not_moved(self):
+        """The arithmetic is done in float64, so rounding to float32 is the
+        only error. Catches a sampler that pushes draws into the box."""
+        from n2v.probabilistic.flow.sampling import sample_box
+        spacing = float(np.spacing(np.float32(1)))
+        lb = torch.full((1000,), 1 + spacing / 4, dtype=torch.float64)
+        x = sample_box(lb, lb + 1024 * spacing, n_samples=2000, seed=0)
+        assert x.dtype == torch.float64 and (x >= lb).all() and (x <= lb + 1024 * spacing).all()
+        below = (x.float().double() < lb).double().mean().item()
+        assert abs(below - 1 / 4096) < 5e-5
+
     def test_determinism(self):
         from n2v.probabilistic.flow.sampling import sample_box
         lb = torch.tensor([-1.0, -1.0])
