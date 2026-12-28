@@ -142,6 +142,17 @@ def _correlated_row_softmax(s_lo, s_hi):
     return np.clip(a_lb, 0, 1), np.clip(a_ub, 0, 1)
 
 
+def _reciprocal_range(l, u):
+    """Ends of 1/t over t in [l, u], entry by entry. There is no positive floor
+    under l: it would cut off values that are reached (the sum of the
+    exponentials of an attention row is below 1e-12 where every score is below
+    about -28). An end that is not bounded, or a range that reaches below 0,
+    gives an infinite end."""
+    with np.errstate(divide="ignore", over="ignore"):
+        low = np.where(l >= 0, np.minimum(1.0 / u, np.finfo(np.float64).max), -np.inf)
+        return low, np.where(l > 0, 1.0 / l, np.inf)
+
+
 def forward_ibp(ops, lb, ub, ov=None):
     """Sound per-op interval bounds over the input box [lb,ub]. ``ov`` (optional)
     is a per-op list of [lo,hi] (n,2) overrides intersected after each op -- the
@@ -181,8 +192,7 @@ def forward_ibp(ops, lb, ub, ov=None):
         elif t == "exp":
             cl[k] = np.exp(cl[op["in"]]); cu[k] = np.exp(cu[op["in"]])
         elif t == "reciprocal":
-            lo = np.maximum(cl[op["in"]], 1e-12)        # T = sum exp > 0 (FP floor)
-            cl[k] = 1.0 / cu[op["in"]]; cu[k] = 1.0 / lo
+            cl[k], cu[k] = _reciprocal_range(cl[op["in"]], cu[op["in"]])
         elif t == "eprod":
             El = cl[op["in"][0]]; Eu = cu[op["in"][0]]
             Rl = cl[op["in"][1]]; Ru = cu[op["in"][1]]
@@ -367,13 +377,24 @@ def backward_crown(ops, lb, ub, cl, cu, C, alpha=None, mmaps=None, battn=None,
             addco(op["in"], Lp * cast(slo)[None, :] + Ln * cast(sup)[None, :])
             bL = bL + Lp @ cast(ilo) + Ln @ cast(iup)
         elif t == "reciprocal":
-            l = np.maximum(cl[op["in"]], 1e-12); u = np.maximum(cu[op["in"]], 1e-12)
-            m = 0.5 * (l + u)
-            slo = -1.0 / (m * m); ilo = 2.0 / m
-            sup = -1.0 / (l * u); iup = 1.0 / l - sup * l
+            l = cl[op["in"]]; u = cu[op["in"]]
+            low, high = _reciprocal_range(l, u)
+            # Tangent at the midpoint and chord. Where m*m or l*u would leave the
+            # range of float64, the ends of the range are used instead.
+            ok = (l > 1e-150) & (u < 1e150)
+            ls = np.where(ok, l, 1.0); us = np.where(ok, u, 1.0); m = 0.5 * (ls + us)
+            slo = np.where(ok, -1.0 / (m * m), 0.0); ilo = np.where(ok, 2.0 / m, low)
+            sup = np.where(ok, -1.0 / (ls * us), 0.0)
+            iup = np.where(ok, 1.0 / ls - sup * ls, high)
             Lp = _pos(L); Ln = _neg(L)
             addco(op["in"], Lp * cast(slo)[None, :] + Ln * cast(sup)[None, :])
-            bL = bL + Lp @ cast(ilo) + Ln @ cast(iup)
+            no_low = np.isinf(ilo); no_high = np.isinf(iup)
+            bL = bL + Lp @ cast(np.where(no_low, 0.0, ilo)) + Ln @ cast(np.where(no_high, 0.0, iup))
+            if no_low.any() or no_high.any():
+                # Only the rows that read an open end lose their bound.
+                reads = Lp @ cast(no_low.astype(np.float64)) - Ln @ cast(no_high.astype(np.float64))
+                reads = reads.detach().numpy() if tensor else reads
+                bL = bL - cast(np.where(reads > 0, np.inf, 0.0))
         elif t == "eprod":
             El = cl[op["in"][0]]; Eu = cu[op["in"][0]]
             Rl = cl[op["in"][1]]; Ru = cu[op["in"][1]]
