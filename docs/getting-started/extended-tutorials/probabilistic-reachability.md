@@ -41,12 +41,12 @@ The conformal method only calls the model on inputs drawn at random from the inp
 The input set of the conformal method is a `Box`. `n2v.reach` refuses a star for this method. The options travel in a `ConformalReachConfig`. The call does the following:
 
 1. It draws `training_samples` inputs uniformly from the box (by default $m/2$, here 500), runs the model on them and fits a surrogate to their outputs. With the default surrogate `'clipping_block'`, the box around the training outputs is the starting box.
-2. It draws $m$ fresh calibration inputs (here 1000), runs the model on them and measures how far each calibration output lies from what the surrogate predicts for it. Each output gets one score, which is its largest distance over the output entries, each entry divided by a scale of its own.
+2. It draws $m$ fresh calibration inputs (here 1000), runs the model on them and measures how far each calibration output lies from what the surrogate predicts for it. Each output gets one score, which is its largest distance over the output entries, each entry divided by a scale of its own. The scales come from `scale_samples` further inputs (by default $m/10$, here 100), so they do not depend on the calibration inputs.
 3. It takes the $\ell$-th smallest score as the threshold ($\ell = m - 1$ by default) and widens the starting box by the threshold, scaled per entry.
 
 The `seed` fixes the draws, so every run of the script gives the same box. [Probabilistic reachability](../../overview/probabilistic-reachability.md) in the theory section gives the mathematics of each step.
 
-The defaults are $m = 8000$ and the miscoverage level $\varepsilon = 0.001$, which the next section explains, with the `'clipping_block'` surrogate. The `'clipping_block'` surrogate solves one linear program per calibration sample, so the tutorial uses $m = 1000$ and $\varepsilon = 0.01$ to stay short.
+The defaults are $m = 8000$ and the miscoverage level $\varepsilon = 0.001$, which the next section explains, with the `'clipping_block'` surrogate. The `'clipping_block'` surrogate solves one linear program per calibration sample and per sample for the scales, so the tutorial uses $m = 1000$ and $\varepsilon = 0.01$ to stay short.
 
 ## Reading the probabilistic box
 

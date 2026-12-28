@@ -763,10 +763,11 @@ class TestConformalReachWithPCARouteSoundness:
         result = conformal_reach(model, Box(np.array([-2.0, 0.5]), np.array([3.0, 4.0])), surrogate=surrogate,
                                  m=self.M, ell=self.M, training_samples=self.T, pca_components=2, batch_size=1000,
                                  epsilon=0.1, seed=5)
-        if [c.shape[0] for c in model.calls] != [self.T, self.M]:
-            pytest.fail(f"expected one training call of {self.T} rows and one calibration call of {self.M} rows, got "
-                        f"{[c.shape for c in model.calls]}")
-        training, calibration = model.calls
+        scales = [self.M // 10] if surrogate == "clipping_block" else []
+        if [c.shape[0] for c in model.calls] != [self.T, *scales, self.M]:
+            pytest.fail(f"expected one training call of {self.T} rows, {scales} rows for the scales and one calibration "
+                        f"call of {self.M} rows, got {[c.shape for c in model.calls]}")
+        training, calibration = model.calls[0], model.calls[-1]
         lb = np.asarray(result.lb, dtype=float).ravel()
         ub = np.asarray(result.ub, dtype=float).ravel()
         spread = np.linalg.norm(training - training.mean(axis=0), axis=1).sum()

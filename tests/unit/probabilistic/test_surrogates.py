@@ -1029,10 +1029,12 @@ class TestConformalReachRouteSoundness:
         model = _RecordingModel()
         result = conformal_reach(model, Box(np.array([-2.0, 0.5]), np.array([3.0, 4.0])), surrogate=surrogate,
                                  m=self.M, ell=self.M, training_samples=self.T, batch_size=1000, epsilon=0.1, seed=3)
-        if [c.shape[0] for c in model.calls] != [self.T, self.M]:
-            pytest.fail(f"expected one training call of {self.T} rows and one calibration call of {self.M} rows, got "
-                        f"{[c.shape for c in model.calls]}")
-        return np.asarray(result.lb, dtype=float).ravel(), np.asarray(result.ub, dtype=float).ravel(), model.calls
+        scales = [self.M // 10] if surrogate == "clipping_block" else []
+        if [c.shape[0] for c in model.calls] != [self.T, *scales, self.M]:
+            pytest.fail(f"expected one training call of {self.T} rows, {scales} rows for the scales and one calibration "
+                        f"call of {self.M} rows, got {[c.shape for c in model.calls]}")
+        return (np.asarray(result.lb, dtype=float).ravel(), np.asarray(result.ub, dtype=float).ravel(),
+                (model.calls[0], model.calls[-1]))
 
     def test_clipping_block_box_holds_the_hull_box_and_every_calibration_output(self):
         """The box of conformal_reach(surrogate='clipping_block', ell=m) holds the bounding box of the training outputs

@@ -11,6 +11,7 @@ This guide sets the fields of [`n2v.ConformalReachConfig`](#n2v.ConformalReachCo
 | `epsilon` | 0.001 | The miscoverage level, in $(0, 1)$. The coverage is $1 - \varepsilon$. It changes the statement, not the box. |
 | `surrogate` | `'clipping_block'` | `'naive'` or `'clipping_block'`, the model of typical outputs that the box is built around |
 | `training_samples` | `m // 2` | The number of samples the surrogate is fitted on |
+| `scale_samples` | `m // 10` | The number of samples from which the clipping block takes the scale of the error in each output. The naive surrogate draws none. |
 | `pca_components` | `None` | With a number below the output dimension, the outputs are reduced to that many principal directions before the surrogate is fitted |
 | `batch_size` | 100 | The number of inputs per call of the model. It does not change the result. |
 | `seed` | `None` | The seed of the sampling. It sets NumPy's global random state. `None` leaves that state as it is. |
@@ -73,8 +74,8 @@ run(surrogate="naive", m=1000, epsilon=0.01)
 ```
 
 ```text
-{'surrogate': 'naive', 'm': 1000, 'epsilon': 0.001}: lower [-1.67  -1.564], upper [2.384 1.929], confidence 0.2642
-{'surrogate': 'naive', 'm': 1000, 'epsilon': 0.01}: lower [-1.67  -1.564], upper [2.384 1.929], confidence 0.9995
+{'surrogate': 'naive', 'm': 1000, 'epsilon': 0.001}: lower [-1.67  -1.572], upper [2.384 1.938], confidence 0.2642
+{'surrogate': 'naive', 'm': 1000, 'epsilon': 0.01}: lower [-1.67  -1.572], upper [2.384 1.938], confidence 0.9995
 ```
 
 With 1000 samples, the claim "99.9 percent of the outputs" holds with confidence 0.26 only, and the weaker claim "99 percent" with confidence 0.9995. Fix the coverage you need first, then choose `m` for the confidence.
@@ -91,18 +92,18 @@ run(surrogate="clipping_block", m=2000, training_samples=1000)
 ```
 
 ```text
-{'surrogate': 'naive', 'm': 2000}: lower [-1.722 -1.5  ], upper [2.411 1.956], confidence 0.5941
-{'surrogate': 'clipping_block', 'm': 2000, 'training_samples': 100}: lower [-1.621 -1.86 ], upper [2.726 2.085], confidence 0.5941
-{'surrogate': 'clipping_block', 'm': 2000, 'training_samples': 300}: lower [-1.45  -1.551], upper [2.457 2.01 ], confidence 0.5941
-{'surrogate': 'clipping_block', 'm': 2000, 'training_samples': 1000}: lower [-1.459 -1.528], upper [2.445 1.987], confidence 0.5941
+{'surrogate': 'naive', 'm': 2000}: lower [-1.722 -1.497], upper [2.411 1.953], confidence 0.5941
+{'surrogate': 'clipping_block', 'm': 2000, 'training_samples': 100}: lower [-1.611 -1.851], upper [2.716 2.076], confidence 0.5941
+{'surrogate': 'clipping_block', 'm': 2000, 'training_samples': 300}: lower [-1.455 -1.556], upper [2.462 2.015], confidence 0.5941
+{'surrogate': 'clipping_block', 'm': 2000, 'training_samples': 1000}: lower [-1.454 -1.523], upper [2.44  1.982], confidence 0.5941
 ```
 
 What the runs show:
 
 - The naive surrogate costs almost nothing beyond the calls of the model. Its box can be wider than the reachable set on one side and stop short on another. Output 1 goes down to about $-1.72$, where the reachable set stops at $-1.5$, and up to about 2.41, where the reachable set reaches 2.5.
-- The clipping block solves one linear program per calibration sample over all training outputs, in 4 worker processes, so its cost grows with `m` times `training_samples`. With `pca_components` set it also solves one per training sample. With few training samples the hull covers little, many outputs score above 0, and the box is wide. With more training samples the box is close to the reachable set.
-- With the default fields (`m=8000`, 4000 training samples, the clipping block) a run solves 8000 linear programs, each over 4000 weights. Set `training_samples` explicitly for a cheaper run.
-- For the naive surrogate, the training samples give the mean and enter the scale of each entry, which is the largest deviation of that entry over the training and the calibration outputs together. They cost only calls of the model.
+- The clipping block solves one linear program per calibration sample and per sample for the scales over all training outputs, in 4 worker processes, so its cost grows with `m` times `training_samples`. With few training samples the hull covers little, many outputs score above 0, and the box is wide. With more training samples the box is close to the reachable set.
+- With the default fields (`m=8000`, 4000 training samples, the clipping block) a run solves 8800 linear programs, each over 4000 weights. Set `training_samples` explicitly for a cheaper run.
+- For the naive surrogate, the training samples give the mean and enter the scale of each entry, which is the largest deviation of that entry over the training outputs. With few of them the scales fit the entries less well, and the box is wider. They cost only calls of the model.
 
 ## Choose the rank
 
@@ -114,9 +115,9 @@ for ell in (7999, 7995, 7990):
 ```
 
 ```text
-{'surrogate': 'naive', 'm': 8000, 'ell': 7999}: lower [-1.781 -1.572], upper [2.449 1.968], confidence 0.9970
-{'surrogate': 'naive', 'm': 8000, 'ell': 7995}: lower [-1.753 -1.548], upper [2.421 1.944], confidence 0.8089
-{'surrogate': 'naive', 'm': 8000, 'ell': 7990}: lower [-1.733 -1.532], upper [2.402 1.928], confidence 0.1840
+{'surrogate': 'naive', 'm': 8000, 'ell': 7999}: lower [-1.77  -1.572], upper [2.439 1.968], confidence 0.9970
+{'surrogate': 'naive', 'm': 8000, 'ell': 7995}: lower [-1.745 -1.55 ], upper [2.413 1.947], confidence 0.8089
+{'surrogate': 'naive', 'm': 8000, 'ell': 7990}: lower [-1.728 -1.536], upper [2.396 1.932], confidence 0.1840
 ```
 
 The default $\ell = m - 1$ is the second largest score.
@@ -142,13 +143,13 @@ for components in (None, 3):
 ```
 
 ```text
-pca_components=None: mean width 3.050
-pca_components=3: mean width 4.374
+pca_components=None: mean width 3.097
+pca_components=3: mean width 5.499
 ```
 
 Here the reduction made each linear program smaller and the box wider. The box of the reduced outputs is mapped back to the 100 outputs by interval arithmetic, which encloses the mapped box in a larger one. Use the reduction when the clipping block is too slow on a model with many outputs.
 
-On a model with many outputs, check the share of fresh outputs that a box holds, as [How to bound a black-box model](bound-a-black-box-model.md#check-the-coverage-with-fresh-samples) does. The example script `examples/probabilistic/surrogates_and_pca.py` measures it on a network with 100 outputs, with `m=1000` and `epsilon=0.01`. In one run, the box of the naive surrogate held 0.9556 of 20000 fresh outputs, below its stated coverage of 0.99, and the boxes of the clipping block held 0.9977 and more.
+To check a box, measure the share of fresh outputs that it holds, as [How to bound a black-box model](bound-a-black-box-model.md#check-the-coverage-with-fresh-samples) does. The example script `examples/probabilistic/surrogates_and_pca.py` measures it on a network with 100 outputs, with `m=1000` and `epsilon=0.01`. In one run, the box of the naive surrogate held 0.9984 of 20000 fresh outputs, above its stated coverage of 0.99, and the boxes of the clipping block held all of them.
 
 ## Where to go next
 
