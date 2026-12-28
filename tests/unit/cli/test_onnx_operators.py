@@ -22,7 +22,8 @@ pytestmark = [pytest.mark.filterwarnings("ignore::UserWarning:onnx2torch"),
 FIRST_OPSET, LAST_OPSET = map(int, CAPABILITIES["onnx-opset-versions"])
 
 # The layers with a rule that stand for no claimed operator.
-GRAPH_LAYERS = {"GCNConv", "SAGEConv", "GINEConv", "GlobalAddPool", "GlobalMeanPool"}      # not from an ONNX file
+PYTORCH_ONLY = {"GCNConv", "SAGEConv", "GINEConv", "GlobalAddPool", "GlobalMeanPool",      # not from an ONNX file
+                "NeuralODE", "LinearNeuralODE"}
 ONE_ENTRY_ONLY = {"ReduceMax", "ReduceMin", "ReduceProd", "ReduceLogSumExp"}               # over axes of size 1
 
 FLAT, SEQUENCE, IMAGE = [1, 6], [1, 2, 3], [1, 2, 3, 4]       # several channels, and height is not width
@@ -209,4 +210,8 @@ def test_every_layer_type_with_a_rule_is_claimed_or_excluded(tmp_path):
     for _, _, shape, graph, first, last in FORMS:
         path, _ = write(tmp_path, graph, shape, min(max(13, first), last))
         seen |= {word for _, word, _, _ in n2v.check_support(n2v.NeuralNetwork.from_onnx(path)).layers}
-    assert rules - seen == GRAPH_LAYERS | ONE_ENTRY_ONLY
+    excluded = PYTORCH_ONLY | ONE_ENTRY_ONLY
+    new, stale = sorted(rules - seen - excluded), sorted(excluded - (rules - seen))
+    assert not new, (f"{new} have a rule and no operator that `n2v supports` names. For a layer that an ONNX file can "
+                     f"hold, add the operator to CAPABILITIES and a form to FORMS, else add it to PYTORCH_ONLY")
+    assert not stale, f"{stale} are excluded and have no rule any more, or a form in FORMS"
