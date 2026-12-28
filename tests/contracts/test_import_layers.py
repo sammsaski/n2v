@@ -42,7 +42,7 @@ RANK = {
     "reachability": 7,
     "verification": 8,
     "nn": 8.5,
-    "refine": 9, "probabilistic": 9, "nncs": 9,
+    "refine": 9, "probabilistic": 9, "nncs": 9, "perturbations": 9,
     "top": 10, "_api": 10,
     "cli": 11,
 }
@@ -95,6 +95,7 @@ MOVES = {
     "n2v.nncs": "nncs",
     "n2v.refine": "refine",
     "n2v.probabilistic": "probabilistic",
+    "n2v.perturbations": "perturbations",
     "n2v.probabilistic.flow.star_viz": "sets",   # -> sets/plot.py
 }
 
