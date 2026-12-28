@@ -126,17 +126,36 @@ coverage 0.98318 confidence 0.999999
 
 The conformal method takes the coverage from you and widens the box. This method takes the confidence from you and reports the coverage that the box reached. `margin=0.1` widens the box by 10 percent of its width on each side, which raises the coverage. `n2v.reach(model, box, 'clopper_pearson')` runs the same computation on a PyTorch module.
 
+## Certify a box with every draw
+
+[`n2v.scenario_reach`](#n2v.scenario_reach) returns the smallest box around all samples and certifies it with the same samples, by the scenario approach. No draws are held out:
+
+```python
+pbox = n2v.scenario_reach(model, box, n_samples=9000, beta=1e-6, seed=0)
+lower, upper = pbox.bounds()
+print("lower", np.round(lower, 3), "upper", np.round(upper, 3))
+print("coverage", round(pbox.coverage, 5), "confidence", round(pbox.confidence, 7))
+```
+
+```text
+lower [-1.487 -1.497] upper [2.444 1.972]
+coverage 0.99699 confidence 0.999999
+```
+
+Both methods called the model 9000 times here (the Clopper-Pearson method builds its box from 1000 draws by default). With few outputs the scenario approach certifies a higher coverage. Its bound grows with the number of outputs. With many outputs, or when a wider box is acceptable, use `n2v.clopper_pearson_reach` with a `margin`. `n2v.reach(model, box, 'scenario')` runs the same computation on a PyTorch module, and [`n2v.scenario_verify`](#n2v.scenario_verify) takes the arguments of `n2v.clopper_pearson_verify`.
+
 ## What the certificate needs
 
 - **Independent draws from the distribution you care about.** The certificate says nothing about another distribution or about the worst input. For a statement about every input, see [How to verify a specification](../verification/verify-a-specification.md).
 - **A box that is wide enough for the number type.** A box with fewer than 1024 numbers of the model's type along a side is refused, and so is one with an infinite side. [A very narrow box](bound-a-black-box-model.md#variations) says what to do then.
 - **Draws as the model receives them.** They are rounded to the number type of the model, which can move one out of the box by half the distance between two numbers of the type. Such a draw counts toward the bound, but it is never reported as a counterexample.
 - **A property fixed before the draws.** Do not choose the property, or the box, by looking at the draws that certify it.
-- **An outcome that depends on its own draw alone.** A PyTorch module in training mode is refused. n2v also evaluates a few draws again one at a time, and stops with an error if an outcome changes with the batch.
+- **An outcome that depends on its own draw alone.** A PyTorch module in training mode is refused. n2v also evaluates a few draws again one at a time, and stops with an error if an outcome changes with the batch. `n2v.scenario_reach` also stops when the output of an input run alone leaves the box, which happens for a single point or a very narrow box. Pass `batch_size=1` then, and run the model on one input at a time.
 - **One certificate per claim.** To certify $K$ properties together at level $\beta$, pass `beta / K` to each. The same holds for $K$ attempts with new seeds.
 
 ## Where to go next
 
-- [The Clopper-Pearson bound](../../overview/probabilistic-reachability.md#the-clopper-pearson-bound) explains why the bound holds, and how to bound a strict and a loose version of a property from one sample.
+- [The Clopper-Pearson bound](../../overview/probabilistic-reachability.md#the-clopper-pearson-bound) and [the scenario approach](../../overview/probabilistic-reachability.md#the-scenario-approach) explain why the bounds hold, and the first also how to bound a strict and a loose version of a property from one sample.
 - [`n2v.clopper_pearson_verify`](#n2v.clopper_pearson_verify), [`n2v.ClopperPearsonConfig`](#n2v.ClopperPearsonConfig), [`n2v.clopper_pearson_reach`](#n2v.clopper_pearson_reach) and [`n2v.ClopperPearsonReachConfig`](#n2v.ClopperPearsonReachConfig)
-- `benchmarks/clopper_pearson/run.py` checks the bound on random networks and compares the boxes with those of the conformal method.
+- [`n2v.scenario_reach`](#n2v.scenario_reach) and [`n2v.scenario_verify`](#n2v.scenario_verify)
+- `benchmarks/scenario/run.py` compares the two bounds. `benchmarks/clopper_pearson/run.py` checks the bound on random networks and compares the boxes with those of the conformal method.
