@@ -37,16 +37,14 @@ class TestGetConfig:
     def test_cora_set_model(self):
         cfg = get_config('cora_2024', onnx_path='mnist-set.onnx')
         methods = cfg['reach_methods']
-        assert len(methods) == 2
-        assert methods[0] == ('approx', {'relax_factor': 0.5, 'relax_method': 'area'})
-        assert methods[1] == ('approx', {})
+        assert methods == [
+            ('split', {}), ('approx', {'relax_factor': 0.5, 'relax_method': 'area'}), ('approx', {})]
         assert cfg['n_rand'] == 100
 
     def test_cora_other_model(self):
         cfg = get_config('cora_2024', onnx_path='mnist-point.onnx')
         methods = cfg['reach_methods']
-        assert len(methods) == 1
-        assert methods[0] == ('approx', {'relax_factor': 0.7, 'relax_method': 'area'})
+        assert methods == [('split', {}), ('approx', {'relax_factor': 0.7, 'relax_method': 'area'})]
 
     def test_cgan_non_transformer(self):
         cfg = get_config('cgan_2023', onnx_path='cGAN_imgSz32_nCh_1.onnx')
@@ -72,10 +70,10 @@ class TestGetConfig:
         cfg = get_config('dist_shift_2023')
         assert cfg['reach_methods'] == [('exact', {})]
 
-    def test_malbeware_exact_only(self):
-        """NNV overwrite bug: only exact-star runs."""
+    def test_malbeware_split_then_exact(self):
+        """Of the star methods only the exact one runs (NNV overwrite bug)."""
         cfg = get_config('malbeware')
-        assert cfg['reach_methods'] == [('exact', {})]
+        assert cfg['reach_methods'] == [('split', {}), ('exact', {})]
 
     def test_tllverify_relax_then_approx(self):
         cfg = get_config('tllverifybench_2023')
@@ -85,7 +83,7 @@ class TestGetConfig:
 
     def test_relusplitter_relax_area_1(self):
         cfg = get_config('relusplitter')
-        assert cfg['reach_methods'] == [('approx', {'relax_factor': 1.0, 'relax_method': 'area'})]
+        assert cfg['reach_methods'] == [('split', {}), ('approx', {'relax_factor': 1.0, 'relax_method': 'area'})]
 
     def test_unknown_benchmark_gets_default(self):
         cfg = get_config('nonexistent_benchmark_2099')
@@ -181,7 +179,7 @@ class TestGetConfig:
             # whose only sound reach option was dropped). The runner's Stage-2
             # loop simply skips an empty list -> unknown.
             for method, kwargs in cfg['reach_methods']:
-                assert method in ('exact', 'approx'), \
+                assert method in ('exact', 'approx', 'split', 'forward'), \
                     f"{category} has invalid method: {method}"
                 assert isinstance(kwargs, dict)
 
@@ -264,15 +262,16 @@ def test_every_configured_falsifier_knob_reaches_an_attack_that_reads_it():
 
 
 def test_every_configured_reach_option_is_one_the_relaxation_reads():
-    """Every resolved reach method is a sound one (approx or exact), and its
-    options are a relax factor in (0, 1] and a relax method the ReLU
+    """Every resolved reach method is a sound one (approx, exact, or split
+    without options), and the options are a relax factor in (0, 1] and a relax method the ReLU
     relaxation reads ('area', 'range' or 'bound', in
     ``n2v/nn/layer_ops/relu_reach.py``). The reach accepts unknown keywords
     and unknown relax methods silently (registry REACH-3), so a misspelt
     option would change nothing without this check."""
     for name, cfg in _resolved():
         for method, kwargs in cfg['reach_methods']:
-            assert method in ('approx', 'exact'), (name, method)
+            assert method in ('approx', 'exact', 'split', 'forward'), (name, method)
+            assert method not in ('split', 'forward') or not kwargs, name
             assert set(kwargs) <= {'relax_factor', 'relax_method'}, name
             if 'relax_method' in kwargs:
                 assert kwargs['relax_method'] in ('area', 'range', 'bound'), \

@@ -107,11 +107,13 @@ def _box_asserts(name, n, index=lambda i: f"0,{i}"):
 
 @pytest.fixture
 def runner_env(monkeypatch):
-    """Falsification only (no reach methods). The runner's global
+    """Falsification only (no reach methods, no input splits). The runner's global
     ``set_parallel``/``set_lp_solver`` calls run for real: the runner restores
     the configuration on exit and the suite-wide fixture fails any leak."""
     monkeypatch.setattr(R, "get_config", lambda *a, **k: {
         "reach_methods": [], "n_rand": 64, "falsify_method": "random+pgd"})
+    monkeypatch.setattr(R, "linear_relu_chain", lambda *a: None)
+    monkeypatch.setattr(R, "_graph_of", lambda *a: None)
 
 
 def _blocks(witness):

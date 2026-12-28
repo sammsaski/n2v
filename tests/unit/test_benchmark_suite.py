@@ -509,6 +509,6 @@ def test_a_run_through_the_real_runner_decides_and_checks_a_witness(tmp_path):
     assert by_spec["vnnlib/reached.vnnlib"]["witness_ok"] == "yes"
     assert by_spec["vnnlib/safe.vnnlib"]["result"] == "unsat"
     assert by_spec["vnnlib/reached.vnnlib"]["decided_by"] == "falsify"
-    assert by_spec["vnnlib/safe.vnnlib"]["decided_by"] == "approx"
+    assert by_spec["vnnlib/safe.vnnlib"]["decided_by"] == "input splits"
     assert len(os.listdir(os.path.join(out, "counterexamples"))) == 1
     assert compare.main([out]) == 0

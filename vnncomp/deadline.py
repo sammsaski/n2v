@@ -66,6 +66,7 @@ def supervise(argv):
     """
     started = time.monotonic()
     args, log_file = arguments(argv)
+    args = [arg for arg in args if not arg.startswith("--")]
     try:
         results_file, timeout = args[3], float(args[4])
     except (IndexError, ValueError):

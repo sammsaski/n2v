@@ -51,7 +51,7 @@ A selection depends only on the seed and each benchmark's name, so adding a benc
   | `timeout` | the time limit of this run, in seconds |
   | `result` | `sat`, `unsat`, `unknown`, `timeout` or `error` |
   | `seconds` | wall time of the instance's process, start-up included |
-  | `decided_by`, `reason` | the method of the stage that decided (`falsify`, `approx`, `exact`, `crown`; empty when none did), and one line of reason |
+  | `decided_by`, `reason` | the method of the stage that decided (`falsify`, `input splits`, `approx`, `exact`, `crown`; empty when none did), and one line of reason |
   | `witness_ok`, `witness_note` | the check of a `sat` witness, see below |
   | `config` | hash of the benchmark's entry in `vnncomp/benchmark_configs.py`; `run.json` holds the entry |
   | `n2v_commit`, `dirty` | the commit of the n2v tree and whether it had uncommitted changes |

@@ -303,7 +303,7 @@ def _sample_coupled(spec, plb, pub, rng):
     return x
 
 
-def _coupling_holds(coupling, x) -> bool:
+def coupling_holds(coupling, x) -> bool:
     """Whether the point satisfies every coupling row (a strict row
     strictly), decided in exact arithmetic."""
     if coupling is None:
@@ -394,7 +394,7 @@ def falsify_relational(model_f, model_g, spec, n_samples=500, seed=42,
             continue
         checked = check_witness(forward, x, spec['lb'], spec['ub'], groups,
                                 assertions=kept, input_type=np_type, box=box)
-        if checked is not None and _coupling_holds(coupling, checked[0].astype(np_type)):
+        if checked is not None and coupling_holds(coupling, checked[0].astype(np_type)):
             return checked
     return None
 

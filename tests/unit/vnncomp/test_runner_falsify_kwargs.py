@@ -120,6 +120,9 @@ def _spec_v1(path, regions, outputs=(), n_out=1):
 
 def _config(monkeypatch, n_rand=100, method="random", kwargs=None,
             reach=()):
+    """The settings of a run. The input splits are off, so the search alone decides."""
+    monkeypatch.setattr(R, "linear_relu_chain", lambda *a: None)
+    monkeypatch.setattr(R, "_graph_of", lambda *a: None)
     monkeypatch.setattr(R, "get_config", lambda *a, **k: {
         "reach_methods": list(reach), "n_rand": n_rand,
         "falsify_method": method, "falsify_kwargs": dict(kwargs or {})})

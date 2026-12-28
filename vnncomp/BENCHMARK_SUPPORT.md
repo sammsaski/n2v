@@ -30,14 +30,13 @@ indicate per-benchmark tuning, not a hard limitation.
 ## Summary
 
 - **Specs: 34/34 parse** (VNNLIB 1.0, 2.0, relational, nonlinear).
-- **Models: 33/34 load** (only smart_turn fails — quantized transformer).
+- **Models: 34/34 load.**
   vggnet16 downloaded + loads (opset shim); vit loads (shape-fold
   shim).
 - **Sound reach: ~29 benchmarks clear** (incl. both relational). The
   remaining are either perf/tuning (collins, traffic_signs, ml4acopf
   300_ieee f64) or **fundamental frontiers that load+forward but whose
-  sound reach needs new machinery** (vggnet16 scale, vit attention,
-  cctsdb discrete control flow).
+  sound reach needs new machinery** (vggnet16 scale, vit attention).
 
 ## Tier 1 — fully working (spec ✓, load ✓, sound reach ✓) — 27
 
@@ -68,23 +67,23 @@ indicate per-benchmark tuning, not a hard limitation.
 | test | |
 | tinyimagenet_2024 | |
 | tllverifybench_2023 | |
-| traffic_signs_recognition_2023 | Sign+Softmax; full-eps *sound verification* is perf-bound (>900 s) |
+| traffic_signs_recognition_2023 | Sign+Softmax; counterexamples by gradients with a replaced slope for Sign; full-eps *sound verification* is perf-bound (>900 s) |
 | yolo_2023 | |
 
 ## Tier 1b — relational (two-network) — supported — 2
 
 | Benchmark | Verdict path | Note |
 |---|---|---|
-| isomorphic_acasxu_2026 | sound joint reach | UNSAT (instance specs use a contradictory `and` — upstream and/or bug — so the unsafe region is empty) |
+| isomorphic_acasxu_2026 | splits of the shared inputs, with bounds of the difference of the two networks (`n2v/refine/pair.py`) | UNSAT and SAT |
 | monotonic_acasxu_2026 | falsify (SAT) / sound joint reach | SAT with a genuine coupled counterexample |
 
 Relational engine: self-composition over the coupled joint input with a
 prefix-aligned predicate join (`n2v/nn/relational.py`), wired into the
-runner. Sound (joint reach encloses the true `[f(x_f); g(x_g)]`). Note:
-the product relaxation relaxes f and g independently, so it cannot prove
-properties that need a *tight* cross-network difference (e.g. exact
-equivalence) — those stay UNKNOWN unless falsified. A precision limit,
-not a soundness one.
+runner. Sound (joint reach encloses the true `[f(x_f); g(x_g)]`). The joint reach
+relaxes f and g independently. For two chains of Linear and ReLU layers of
+the same widths, the splits bound the difference g - f as a variable of its
+own, so they also prove that two networks are close. A counterexample is
+written with the tensors of both networks and replayed in both files.
 
 ## Tier 2 — partial: first instance works, some models do not — 2
 
@@ -97,15 +96,14 @@ not a soundness one.
 
 | Benchmark | Load | Reach | Blocker |
 |---|---|---|---|
-| smart_turn_multimodal_2026 | ✗ | — | **extended-track, future work** — fully QDQ-quantized transformer (199 DequantizeLinear + 119 activation-path QuantizeLinear + Erf/Sqrt/Exp); needs converters + quantize round-relaxation + nonlinear ops + transformer-scale perf. Not currently supported. |
+| smart_turn_multimodal_2026 | ✓ | — | counterexamples only: gradients of the network without its 8-bit rounding (`n2v/utils/dequantized.py`), over both input tensors. ONNX Runtime calculates other outputs on a processor without VNNI instructions, so a counterexample has to hold with and without its graph optimization. A proof needs a relaxation of the rounding and an input set over two tensors. |
 | vggnet16_2022 | ✓ | scale | model downloaded (setup.sh) + **loads** (opset-8→13 upgrade shim; forward matches ort to 9.5e-7). All ops supported (Conv/Relu/MaxPool/Gemm/Flatten/Dropout). Full sound reach is **scalability-bound** — 224×224×3 = 150k-dim input + millions of ReLU neurons; needs the perf phase (IBP-bound ReLU, sparse input sets), not an op gap. |
-| cctsdb_yolo_2023 | ✓ | frontier | **loads + forwards** (so falsification can find SAT). Sound reach blocked by the YOLO detection head's **discrete / data-dependent ops** (`ArgMax`, `ScatterND`, `Where`, `Equal`) — beyond sound set-based reach — plus piecewise-linear `Clip`/`Max`/`Min`/`Expand`. Frontier, not an op gap. |
+| cctsdb_yolo_2023 | ✓ | all cases | **proofs and counterexamples**: the network reads the position of the patch, its only free inputs, as whole numbers, so the runner calculates every case (`n2v/utils/whole_inputs.py`). A reach set stays blocked by discrete / data-dependent ops (`ArgMax`, `ScatterND`, `Where`, `Equal`). |
 | vit_2023 | ✓ | frontier | **loads** now (shape-fold shim folds away `Shape`/`ConstantOfShape`; forward matches ort 9.5e-7); affine ops supported. Sound reach **infeasible with star sets** — attention has 6 `set@set` (bilinear) MatMuls; a McCormick relaxation explodes to ~80k+ predicates. Transformer-verification frontier, not an op gap. |
 
 ## Remaining work to "everything end-to-end"
 
-Every benchmark that *can* load now loads (33/34; only smart_turn is
-load-blocked). The remaining gaps split into:
+Every benchmark loads. The remaining gaps split into:
 
 1. **Perf / tuning** — fit the supported-but-slow benchmarks into the
    competition budget: collins_aerospace, traffic_signs (full-eps sound
@@ -117,9 +115,7 @@ load-blocked). The remaining gaps split into:
      needs IBP-bound ReLU + sparse/zonotope input sets.
    - **vit** — bilinear self-attention (`set@set` MatMul); needs a
      dedicated attention relaxation.
-   - **cctsdb_yolo** — discrete detection-head control flow
-     (`ArgMax`/`ScatterND`/`Where`/`Equal`).
-3. **Extended track** — smart_turn (quantized transformer).
+3. **Extended track** — proofs for smart_turn (quantized transformer).
 
 Note: ml4acopf 300_ieee is **not** a conversion bug — float32
 ill-conditioning; the float64 sound reach handles it correctly.
