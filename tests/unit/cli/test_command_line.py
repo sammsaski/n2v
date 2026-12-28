@@ -116,7 +116,7 @@ def test_every_failure_is_an_error(run, stub, message):
 def _alive(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):    # gone before the open, or before the read
         return False
 
 
