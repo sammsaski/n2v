@@ -30,6 +30,7 @@ from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
 from n2v.nn.kan import KANLinear
+from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
                                          with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
@@ -66,7 +67,7 @@ _OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow')
 # The layer words whose rules return sets over the predicate variables of
 # their input: affine maps and selections of entries.
 _KEEPS_PREDICATES = frozenset({
-    'Linear', 'Conv1d', 'Conv2d', 'ConvTranspose2d', 'AvgPool2d', 'GlobalAvgPool', 'BatchNorm',
+    'Linear', 'LinearNeuralODE', 'Conv1d', 'Conv2d', 'ConvTranspose2d', 'AvgPool2d', 'GlobalAvgPool', 'BatchNorm',
     'Flatten', 'Reshape', 'Transpose', 'Squeeze', 'Unsqueeze', 'Slice', 'Gather', 'Split', 'Pad',
     'Upsample', 'Identity', 'Dropout', 'Cast', 'Neg', 'ReduceSum', 'ReduceMean',
     'Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat',
@@ -591,10 +592,11 @@ class _Tracer(fx.Tracer):
     """Traces a network the way it is called here, with one input: every
     other parameter of its forward has its default. fx.symbolic_trace makes
     an input of each parameter, and a forward that tests ``mask is None``
-    then takes the branch with a mask. A KANLinear is one layer of the graph."""
+    then takes the branch with a mask. A NeuralODE and a KANLinear are one
+    layer of the graph each."""
 
     def is_leaf_module(self, module: nn.Module, name: str) -> bool:
-        return isinstance(module, KANLinear) or super().is_leaf_module(module, name)
+        return isinstance(module, (KANLinear, NeuralODE)) or super().is_leaf_module(module, name)
 
     def create_args_for_root(self, root_fn, is_module, concrete_args=None):
         fn, args = super().create_args_for_root(root_fn, is_module, concrete_args)

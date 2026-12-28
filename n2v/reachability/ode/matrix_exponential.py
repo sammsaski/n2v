@@ -14,7 +14,7 @@ radii of its operands.
 """
 
 import math
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -48,7 +48,8 @@ def multiply(X: Pair, Y: Pair) -> Pair:
     return Xm @ Ym, _add_dir(rounding, spread, 1.0)
 
 
-def exponential(M: np.ndarray, period: float, parts: int = 1, multiple: int = 1) -> Pair:
+def exponential(M: np.ndarray, period: float, parts: int = 1, multiple: int = 1,
+                spread: Optional[np.ndarray] = None) -> Pair:
     """An enclosure of exp(M t) for t = period * multiple / parts.
 
     The time is given as a quotient because a sample time such as a third of
@@ -59,6 +60,8 @@ def exponential(M: np.ndarray, period: float, parts: int = 1, multiple: int = 1)
         period: A finite number, not negative.
         parts: An integer of at least 1.
         multiple: An integer, not negative.
+        spread: How far each entry of the true matrix may be from that of M;
+            None for M itself.
 
     Returns:
         (mid, rad): two matrices. Each entry of exp(M t) is within the entry
@@ -72,11 +75,13 @@ def exponential(M: np.ndarray, period: float, parts: int = 1, multiple: int = 1)
         # t takes two rounded operations and its product with M a third.
         X = M * (period * multiple / parts)
         X_rad = np.where(M == 0.0, 0.0, _add_dir(_mul_dir(np.abs(X), 4.0 * _ULP, 1.0), 4.0 * _TINY, 1.0))
-        norm = float(np.max(np.sum(np.abs(X), axis=1), initial=0.0)) * (1.0 + 1e-10)
+        if spread is not None:
+            X_rad = _add_dir(X_rad, spread * (period * multiple / parts) * (1.0 + 1e-10), 1.0)
+        norm = float(np.max(np.sum(np.abs(X) + X_rad, axis=1), initial=0.0)) * (1.0 + 1e-10)
         halvings = max(0, math.ceil(math.log2(norm)) + 1) if 0.0 < norm < math.inf else 0
         scale = 2.0 ** -halvings
         # A power of two changes no digit, except where the result underflows.
-        X = (X * scale, _add_dir(X_rad * scale, np.where(M == 0.0, 0.0, 2.0 * _TINY), 1.0))
+        X = (X * scale, _add_dir(X_rad * scale, np.where((M == 0.0) & (X_rad == 0.0), 0.0, 2.0 * _TINY), 1.0))
 
         identity = np.eye(n)
         P: Pair = (identity, np.zeros((n, n)))

@@ -55,6 +55,7 @@ from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
 from n2v.errors import UnsupportedError
 from n2v.nn.kan import KANLinear
 from n2v.nn.layer_ops.dispatcher import reach_layer
+from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.reach import reach_pytorch_model
 from n2v.reachability.registry import RULES, support_table
 from n2v.reachability.rule import NodeInputs
@@ -540,6 +541,8 @@ _SUPPORT = {
     "LeakyReLU":       "EA EA A  A  E  -  -  -",
     "Sigmoid":         "A  A  A  A  E  -  -  -",
     "Tanh":            "A  A  A  A  E  -  -  -",
+    "NeuralODE":       "A  -  A  -  A  -  -  -",
+    "LinearNeuralODE": "E  -  E  -  A  -  -  -",
     "Sin":             "A  A  A  A  E  -  -  -",
     "Cos":             "A  A  A  A  E  -  -  -",
     "Softmax":         "A  -  A  -  A  -  -  -",
@@ -685,6 +688,8 @@ def _table_layer(word, set_class):
         "LeakyReLU": lambda: nn.LeakyReLU(0.25),
         "Sigmoid": nn.Sigmoid,
         "Tanh": nn.Tanh,
+        "NeuralODE": lambda: NeuralODE(nn.Sequential(nn.Linear(_TN, 3), nn.Tanh(), nn.Linear(3, _TN)), time=0.01),
+        "LinearNeuralODE": lambda: NeuralODE(nn.Linear(_TN, _TN)),
         "Softmax": lambda: nn.Softmax(dim=-1),
         "KANLinear": lambda: KANLinear(_TN, 3),
         "PiecewiseLinearKAN": lambda: KANLinear(_TN, 3, grid_size=2, spline_order=1, use_base=False),

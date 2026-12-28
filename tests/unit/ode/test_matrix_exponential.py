@@ -9,7 +9,7 @@ import mpmath
 import numpy as np
 import pytest
 
-from n2v.nncs._matrix_exponential import exponential
+from n2v.reachability.ode.matrix_exponential import exponential
 
 
 def _exact(M, numerator, denominator):
