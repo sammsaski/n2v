@@ -42,7 +42,7 @@ RANK = {
     "reachability": 7,
     "verification": 8,
     "nn": 8.5,
-    "refine": 9, "probabilistic": 9,
+    "refine": 9, "probabilistic": 9, "nncs": 9,
     "top": 10, "_api": 10,
     "cli": 11,
 }
@@ -64,6 +64,7 @@ MOVES = {
     "n2v.utils.lpsolver": "_numerics",
     "n2v.utils.lpsolver_gpu": "_numerics",
     "n2v.utils.ns_certificate": "_numerics",
+    "n2v.utils.predicate_cone": "_numerics",
     "n2v.sets._rounding": "_numerics",        # the rounding rules; moves to the numerics package with them
     "n2v.utils.load_vnnlib": "specs",
     "n2v.utils.vnnlib2": "specs",
@@ -91,6 +92,7 @@ MOVES = {
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path
     "n2v.nn.relational": "verification",
+    "n2v.nncs": "nncs",
     "n2v.refine": "refine",
     "n2v.probabilistic": "probabilistic",
     "n2v.probabilistic.flow.star_viz": "sets",   # -> sets/plot.py

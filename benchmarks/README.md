@@ -12,8 +12,11 @@ benchmarks/
 ├── manifests/    smoke.csv (27 fixed instances) and standard.csv (3 per benchmark, seed 0)
 ├── baselines/    stored runs to compare with
 ├── reference/    vnncomp2025.csv, the answers of the 2025 field, and build.py, which derives such a file
+├── nncs/         closed loops of a network and a plant: run.py prints two tables, see below
 └── vit_vnncomp2023/   a separate ViT study with its own README
 ```
+
+One script stands apart from the suite and needs no instances: `python benchmarks/cone_lp/run.py` times the bounds of graph, convolutional and dense networks with and without [cone linear programs](../docs/overview/cone-linear-programs.md), and compares every bound.
 
 ## What you need
 
@@ -93,6 +96,12 @@ python benchmarks/plot.py benchmarks/runs/standard --reference benchmarks/refere
 `plot.py` writes `plots/cactus_overall.png`, one `plots/cactus_<benchmark>.png` per benchmark with a solved instance, `SUMMARY.md` and `summary.csv` into the run folder, or into `--out`. An instance counts as solved when the run decided it, its witness was not rejected and the reference does not hold the other answer. With `--reference-times TOOLS_DIR` the plots and the table also show the tools of that folder on the instances of the run. Their times were measured on the machines of the competition, so they compare orders of magnitude and not seconds.
 
 Read the times with care. They include the start of a Python process, about 4 seconds, and they move by several percent from run to run on a busy machine. An instance that sits close to its time limit can change between `unknown` and `timeout` with no change in the code.
+
+## Closed loops
+
+`python benchmarks/nncs/run.py` runs `n2v.nncs` on two control systems from NNV's examples, in under a minute and with no files beyond this repository. It does not use the driver above. The first table holds the verdict, the time and the final range of each setting, and counts the simulated runs outside the bounds, which must be 0. The second table compares the step of n2v, which keeps the state and the control over the same variables, with a box after every step and with a Minkowski sum.
+
+`python benchmarks/nncs/run_nonlinear.py` runs seven nonlinear plants from NNV's examples in the same way, in under a minute. It sets the widths of the sets beside the spread of simulated trajectories.
 
 ## Baselines
 

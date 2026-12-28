@@ -92,8 +92,8 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 | Document | Description |
 |----------|-------------|
 | [docs/getting-started/](docs/getting-started/) | What n2v is, installation, the quickstart, a tutorial in four steps and four extended tutorials |
-| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, what a result means |
-| [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability and performance |
+| [docs/overview/](docs/overview/) | The theory behind n2v, with chapters on set representations, reachability layer by layer, verdicts, falsification, probabilistic reachability, graph neural networks, control systems, what a result means |
+| [docs/how-to/](docs/how-to/) | Guides that answer one question each, grouped by networks and specifications, reachability, verification, probabilistic reachability, control systems and performance |
 | [docs/reference/](docs/reference/) | Layer support, ONNX and VNN-LIB support, settings, glossary, troubleshooting |
 | [docs/api/](docs/api/) | The API reference |
 | [docs/project/](docs/project/) | The benchmark suite and the competition entry, how to contribute, and how to cite n2v |
@@ -111,7 +111,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **ImageStar / ImageZono**: Stars and zonotopes whose points are images (height, width, channels), for convolutional networks
 - **Hexatope / Octatope**: Affine images of sets cut out by difference constraints (hexatope) or by constraints with unit coefficients on at most two variables (octatope). Their bounds come from linear programs, and a minimum-cost flow solver is included as an experimental option that is not certified
 - **ProbabilisticBox**: A box of outputs with a conformal coverage statement. It is not a sound set
-- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks
+- **GraphStar**: A star over the node feature matrix of a graph, for graph neural networks. The bounds of graph and image stars are computed from [small linear programs](docs/overview/cone-linear-programs.md) that do not grow with the graph or the image
 
 ### Layer Support
 
@@ -135,6 +135,10 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 `exact` refuses a network with a layer that has no exact rule and names the layer. `ReachConfig(layer_methods={...})` sets the method of single layers, and the result then says that it is an over-approximation. `n2v.check_support(model)` lists the rule of every layer without a run.
 
 The two probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
+
+### Control Systems
+
+`n2v.nncs` verifies a neural network in a loop with a plant, linear or given by a Python function, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
 
 ### Falsification
 

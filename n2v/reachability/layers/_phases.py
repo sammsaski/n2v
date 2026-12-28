@@ -16,6 +16,7 @@ import numpy as np
 
 from n2v.sets import Star
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _exact_dual_bound, _lp_pad
+from n2v.utils.predicate_cone import append_rows
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +203,7 @@ def phase_sliver_star(I: Star, index: int, row_scale: float, width: float) -> St
     new_V[index, :-1] = row_scale * new_V[index, :-1]
     new_V[index, -1] = 1.0
 
-    new_C = np.hstack([I.C, np.zeros((I.C.shape[0], 1))])
+    new_C = append_rows(np.hstack([I.C, np.zeros((I.C.shape[0], 1))]), I)
     new_d = I.d
     if I.predicate_lb is not None and I.predicate_ub is not None:
         new_pred_lb = np.vstack([I.predicate_lb, [[t_lb]]])
@@ -212,7 +213,7 @@ def phase_sliver_star(I: Star, index: int, row_scale: float, width: float) -> St
         rows = np.zeros((2, I.num_generators + 1))
         rows[0, -1] = -1.0
         rows[1, -1] = 1.0
-        new_C = np.vstack([new_C, rows])
+        new_C = append_rows(np.vstack([new_C, rows]), I)
         new_d = np.vstack([I.d, [[-t_lb], [t_ub]]])
         new_pred_lb = new_pred_ub = None
 
@@ -240,7 +241,7 @@ def thin_neuron_side(I: Star, index: int, xmin: float, xmax: float,
                                     (-1, xmax - pad_hi <= 0, -row, c)):
         if raw_on_side:
             # the other side: row * alpha <= -c (x <= 0) or >= -c (x >= 0)
-            other = Star(I.V, np.vstack([I.C, a]), np.vstack([I.d, [[b]]]),
+            other = Star(I.V, append_rows(np.vstack([I.C, a]), I), np.vstack([I.d, [[b]]]),
                          I.predicate_lb, I.predicate_ub)
             if _certified_empty(other, solver):
                 return side
