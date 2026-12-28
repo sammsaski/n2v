@@ -142,6 +142,10 @@ The four probabilistic methods are also exposed as model-agnostic free functions
 
 `n2v.nncs` verifies a neural network in a loop with a plant, linear or given by a Python function, in continuous or discrete time. `NNCS(controller, plant).verify(initial, unsafe, steps)` proves that no trajectory enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. The guide is [docs/how-to/control-systems/](docs/how-to/control-systems/).
 
+### Perturbations of Images
+
+`n2v.perturbations` proves that a classifier keeps its answer for every angle of a rotation, every strength of a blur or every position of a patch, or returns the image that breaks it: `Rotation(image, (-10, 10)).verify(net, label=7)`. It covers rotation, translation, scaling, Gaussian and motion blur, brightness, contrast, gamma, haze, a mixture with any second image, and occlusion. The guide is [docs/how-to/verification/verify-a-perturbed-image.md](docs/how-to/verification/verify-a-perturbed-image.md).
+
 ### Falsification
 
 Counterexample search by random sampling, the gradient attacks PGD and APGD, and the Square attack, alone or in the chains that `FalsifyConfig` accepts, such as `'random+pgd'`, the default. `n2v.verify` runs it by default before the reach methods, to find property violations cheaply, and `n2v.falsify` runs it alone.

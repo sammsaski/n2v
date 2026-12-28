@@ -89,6 +89,7 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | `scenario` | Coverage with confidence | Scenario-approach bound via `scenario_reach`, no held-out draws; `scenario_verify` checks a property like `clopper_pearson_verify` |
 | `flow_matching` | Coverage with confidence | Flow-matching probabilistic reach via `flow_reach` / `FlowReachConfig` |
 | `n2v.nncs.NNCS` | Sound; exact at the samples for linear plants and piecewise linear networks with `exact` | Closed loops of a neural network and a plant, over a number of control steps and at every time between them |
+| `n2v.perturbations` | Sound (over-approximate) | One class for every value of a rotation, a blur, a change of light or another perturbation with one parameter, or for a patch at every position |
 
 ### Falsification
 
