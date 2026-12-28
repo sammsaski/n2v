@@ -39,7 +39,7 @@ UNSAT: no reachable state of 30 steps is unsafe (0.86 s)
 
 | Verdict | Meaning |
 |---|---|
-| `UNSAT` | No trajectory enters the unsafe set within the steps. For a `LinearODE` this includes the times between the samples. |
+| `UNSAT` | No trajectory enters the unsafe set within the steps. For a plant in continuous time this includes the times between the samples. |
 | `SAT` | A simulated trajectory is unsafe. It is in `result.counterexample`, and `result.time` is the time at which it is unsafe. |
 | `UNKNOWN` | Neither was shown. `result.time` is the first time at which the sets could not be separated from the unsafe set. |
 
@@ -76,8 +76,10 @@ position + speed: [0.038] to [0.052]
 |---|---|---|
 | [`LinearODE`](#n2v.nncs.LinearODE) | $x' = Ax + Bu + c$, and the control period | at every time |
 | [`DLinearODE`](#n2v.nncs.DLinearODE) | $x_{k+1} = Ax_k + Bu_k + c$ | at the samples |
+| [`NonlinearODE`](#n2v.nncs.NonlinearODE) | $x' = f(x, u)$ as a Python function, and the control period | at every time |
+| [`DNonlinearODE`](#n2v.nncs.DNonlinearODE) | $x_{k+1} = f(x_k, u_k)$ as a Python function | at the samples |
 
-Both take an output matrix `C` for a controller that sees $y = Cx$ and not the state. The control is held between two samples.
+The guide [How to verify a nonlinear plant](verify-a-nonlinear-plant.md) covers the last two. All four take an output matrix `C` for a controller that sees $y = Cx$ and not the state. The control is held between two samples.
 
 ## Match the input of the network
 
@@ -95,16 +97,19 @@ The controller is a torch module, an [`n2v.NeuralNetwork`](#n2v.NeuralNetwork) o
 |---|---|
 | `LinearODE(A, B, C, D, controlPeriod, numReachSteps)` | `LinearODE(A, B, C=C, control_period=..., substeps=...)` |
 | `DLinearODE(A, B, C, D, Ts)` | `DLinearODE(A, B, C=C)` |
-| `LinearNNCS`, `DLinearNNCS` | `NNCS` for both plants |
+| `NonLinearODE(dim, nI, @dynamics, reachTimeStep, controlPeriod, C)` | `NonlinearODE(dynamics, dim, nI, C, control_period=..., substeps=...)` |
+| `DNonLinearODE(dim, nI, @dynamics, Ts, C)` | `DNonlinearODE(dynamics, dim, nI, C)` |
+| `LinearNNCS`, `DLinearNNCS`, `NNCS`, `DNonlinearNNCS` | `NNCS` for every plant |
 | `feedbackMap = [0; 1]` | `delays=(0, 1)` |
 | `reachPRM.init_set`, `.ref_input`, `.numSteps`, `.reachMethod` | the arguments of `reach` |
 | `verify(reachPRM, unsafeRegion)` | `verify(initial, unsafe, steps)` |
 | the control of the first step is 0 | the network gives the control of the first step too |
 
-`D` has no counterpart, because the loops of NNV do not use it. A constant term that NNV needs an extra state for goes into `c`. Nonlinear and hybrid plants are not supported yet.
+`D` has no counterpart, because the loops of NNV do not use it. A constant term that NNV needs an extra state for goes into `c`. NNV hands nonlinear plants to the toolbox CORA, and n2v has its own method for them. Hybrid plants are not supported yet.
 
 ## See also
 
 - [Control systems](../../overview/control-systems.md) explains the method and what each verdict rests on.
 - [examples/control/cruise_control.py](https://github.com/sammsaski/n2v/blob/main/examples/control/cruise_control.py) verifies an adaptive cruise control with an ONNX controller and draws the sets.
+- [How to verify a nonlinear plant](verify-a-nonlinear-plant.md)
 - [How to handle a long run](handle-a-long-run.md)

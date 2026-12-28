@@ -10,7 +10,7 @@ The guides are grouped by the stage of a run that the question belongs to, in th
 | [Reachability](reachability/index.md) | [How to choose a set type and a method](reachability/choose-a-set-type-and-a-method.md), [How to accept an approximation at one layer](reachability/accept-an-approximation-at-one-layer.md), [How to check support before a run](reachability/check-support-before-a-run.md), [How to read the record of a run](reachability/read-the-record-of-a-run.md) |
 | [Verification](verification/index.md) | [How to verify a specification](verification/verify-a-specification.md), [How to search for a counterexample](verification/search-for-a-counterexample.md), [How to read an `UNKNOWN`](verification/read-an-unknown.md) |
 | [Probabilistic reachability](probabilistic/index.md) | [How to bound a black-box model](probabilistic/bound-a-black-box-model.md), [How to choose the surrogate and the sample sizes](probabilistic/choose-the-surrogate-and-the-sample-sizes.md) |
-| [Control systems](control-systems/index.md) | [How to verify a closed loop](control-systems/verify-a-closed-loop.md), [How to handle a long run](control-systems/handle-a-long-run.md) |
+| [Control systems](control-systems/index.md) | [How to verify a closed loop](control-systems/verify-a-closed-loop.md), [How to verify a nonlinear plant](control-systems/verify-a-nonlinear-plant.md), [How to handle a long run](control-systems/handle-a-long-run.md) |
 | [Performance](performance/index.md) | [How to choose an LP solver](performance/choose-an-lp-solver.md), [How to run in parallel](performance/run-in-parallel.md) |
 
 The [example scripts](examples.md) are complete programs on one topic each.
