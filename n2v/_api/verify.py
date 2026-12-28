@@ -242,7 +242,7 @@ class _Linear:
                 continue
             # An 'exact' run is not exact when `layer_methods` accepts an approximate rule.
             if config.method == 'exact' and sets.exact:
-                found = self._confirmed(sets, input_set, region)
+                found = self._confirmed(sets, input_set, self.spec.regions[index])
                 if found is not None:
                     return 'SAT', f"a counterexample in region {index}", Counterexample(*found, index)
         total = len(self.spec.regions)

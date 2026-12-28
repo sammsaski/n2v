@@ -369,6 +369,16 @@ def test_an_outward_region_covers_its_region():
             InputRegion(lb, ub, unsafe, wide)
 
 
+def test_a_counterexample_lies_in_the_region_and_not_only_in_its_outward_one():
+    """The exact stage proves over the outward region. A point of that region alone is no counterexample."""
+    wide = InputRegion([0.0], [3.0], _at_least(2.0))
+    net = nn.Identity()
+    result = n2v.verify(net, Spec([InputRegion([0.0], [1.0], _at_least(2.0), wide)]), methods="exact")
+    assert result.verdict == "UNKNOWN" and result.counterexample is None
+    result = n2v.verify(net, Spec([InputRegion([0.0], [2.5], _at_least(2.0), wide)]), methods="exact")
+    assert result.verdict == "SAT" and 2.0 <= result.counterexample.x.item() <= 2.5
+
+
 @pytest.mark.parametrize("search", [n2v.verify, n2v.falsify])
 def test_inplace_first_layer_keeps_the_checked_witness(search):
     net = nn.LeakyReLU(0.5, inplace=True).eval()
