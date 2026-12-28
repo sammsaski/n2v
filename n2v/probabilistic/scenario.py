@@ -34,7 +34,6 @@ import numpy as np
 import torch.nn as nn
 from scipy.optimize import brentq
 from scipy.special import gammaln
-from scipy.stats import beta as _beta_dist
 
 from n2v.probabilistic.clopper_pearson import (
     _BATCH_DEPENDENT,
@@ -90,6 +89,8 @@ def _solve(k: int, n: int, beta: float) -> float:
         return 1.0
     # sum_{i=k}^{n-1} C(i,k) t^(i-k) = eps^-(k+1) * BetaCDF(eps; k+1, n-k) with t = 1 - eps,
     # so the equation is solved in logarithms with O(1) work per step.
+    from scipy.stats import beta as _beta_dist  # here, because it takes long to load
+
     log_binom = gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)
 
     def g(eps):
