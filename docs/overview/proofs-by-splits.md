@@ -60,7 +60,7 @@ $$
 
 where $K$ covers the longest sum of the pass in any order. Each layer pays this once, and it is subtracted from the bound. A product that is too small for 64 bits becomes 0 and is wrong by up to $2^{-1074}$. Each coefficient pays for that too, times the size of the value it stands for. The engines refuse to run when the processor rounds such small numbers to 0 much earlier (`require_gradual_underflow`).
 
-A proof holds for the function that the file describes over the real numbers. A run of the network in 32 bits rounds and can give slightly different outputs.
+A proof holds for the function that the file describes over the real numbers. A run of the network in 32 bits rounds and can give slightly different outputs. Only the splits over the graph can count these errors as well, see below.
 
 ## The engines
 
@@ -71,6 +71,9 @@ A proof holds for the function that the file describes over the real numbers. A 
 | Convolutions, `n2v.nn.conv_bounds` | ReLU networks with convolutions, pooling and residual sums | Signs of ReLUs | Processor or graphics card |
 | Forward passes, `n2v.nn.forward_bounds` | The same networks, over boxes in which few inputs change | The input box | Processor or graphics card |
 | Vision transformer, `n2v.nn.vit_bounds` | The transformers of the benchmark `vit_2023` | Signs of ReLUs | Processor or graphics card |
+| Splits over the graph, `n2v.refine.graph_split` | Any graph of the operations it knows: sums, products, quotients, sigmoid, tanh, sine, cosine, floor and others | The input box | Processor or graphics card |
+| Two networks, `n2v.refine.pair` | Two chains of Linear and ReLU layers with coupled inputs | The input box | Processor or graphics card |
+| Signs inside an ellipsoid, `n2v.refine.sign_regions` | Small ReLU networks with a quadratic function of the state | Signs of ReLUs | Processor |
 
 ### Splits of the input box
 
@@ -112,6 +115,48 @@ $$
 
 so it needs no product of two unknown numbers. Its lines touch at points that the ascent moves. Backward bounds for transformers are from [11], and splits for general nonlinear operations from [12]. The engine reads only networks with the layers of `vit_2023`.
 
+### Splits over the graph
+
+Many files are no chain: a controller joined with a plant, a power grid, a clause of a SAT problem, a detector. `n2v.refine.graph.lower_graph` reads such a file as a short list of operations. Everything linear between two nonlinear operations becomes one matrix, whose entries carry the errors of that step.
+
+`GraphBatch` bounds the list over many boxes at once, in two steps. A forward pass gives each value $v$ a form $c + A e + d$ with $e \in [-1, 1]^k$ and $|d| \le r$, with one column of $A$ per changing input. Then a backward pass bounds the rows of the property, and on request the arguments of operations that are still undecided. For a few changing inputs it also bounds all products together. With both factors written around their centers, what the lines leave of a row is $e^\top Q e$ for one matrix $Q$. If the products belong to $x^\top P x$ with a positive definite $P$, this is never negative, while the products one by one lose the sum of all their radii.
+
+`verify_regions` decides many regions in the same search:
+
+- The parts of all regions share one batch, so a property with thousands of small regions costs a few passes.
+- The backward pass gives a linear function $L_r(x) \le G_r f(x) - g_r$ for each row. An unsafe input has $L_r(x) \le 0$ for all rows of one alternative, and so for every sum of them with weights $\ge 0$. A part shrinks to where these sums allow unsafe inputs, and it is safe when nothing is left.
+- `graph_fold` computes what depends on unchanged inputs only once per region. The result enters the rest of the network as an interval that includes its rounding.
+- `graph_inward` starts from the unsafe outputs and shrinks the intervals of all operations toward the inputs, as interval constraint solvers do. On a network that writes down clauses this is unit propagation.
+- `scalar` puts the ReLUs and products of one single number together to one function, piece by piece, in exact fractions. Exporters write a sigmoid or a sine this way.
+
+**Properties with products and quotients.** `n2v.refine.formula` writes such a property as a union of systems $e(x, y) \le 0$ and appends the expressions $e$ to the network as further outputs. The union may only be larger than the unsafe points: a strict comparison counts as "or equal". So a proof holds for the property, and a point of the union is checked with the property itself before it counts as a counterexample.
+
+**Runs in 32 bits.** `n2v.refine.graph.with_errors_of_a_run` adds to each operation the error that a run in 32 bits can make, for sums in any order. A proof then covers the exact network and every such run. This is an option of the runner, off by default.
+
+### Two networks
+
+A property over two networks $f$ and $g$ often asks how far their outputs are apart for equal inputs. When $g$ is close to $f$, separate bounds of the two are too coarse. `PairBatch` keeps the difference $d$ of each layer as a variable of its own. A linear layer maps it to $V d + (V - W) u + (c - b)$, where $W, b$ belong to $f$, $V, c$ to $g$ and $u$ is the value in $f$. For a ReLU
+
+$$
+\min(0, d) \le \mathrm{relu}(u + d) - \mathrm{relu}(u) \le \max(0, d)
+$$
+
+holds, since it is monotone and changes by at most the change of its argument. So the error of the lines has the size of $d$ and not of $u$. Bounding the difference of two networks directly is known from [13].
+
+### Signs inside an ellipsoid
+
+A property of a closed loop often asks only about states with $V(x) \le \rho$ for a quadratic function $V$, and its unsafe outputs are linear or quadratic functions of the next state. `n2v.refine.sign_regions` maps the ellipsoid to the unit ball and goes through the signs of the ReLUs. With fixed signs every value is an affine function of the input, and each output a quadratic one.
+
+On a region with the conditions $C (u, 1) \ge 0$, a linear function has the bound
+
+$$
+p u + c \le |p + v C'| + c + v c'
+$$
+
+for every $v \ge 0$, where $c'$ is the last column of $C$ and $C'$ the others. This is Lagrangian duality, and any $v$ that the iteration finds gives a valid bound. A quadratic function is written with the eigenvectors of its matrix. Each square has a line above it on the range of its coordinate, and what this leaves open is halved along a coordinate.
+
+Going through the linear regions of a ReLU network to check invariant sets, barrier functions or Lyapunov functions is known from [14, 15, 16, 17].
+
 ## Limits
 
 - An engine answers `UNSAT` or gives up. `verify_refine_input_crown` and `verify_refine_phases` can also return a counterexample, which they confirm on the network.
@@ -132,3 +177,8 @@ so it needs no product of two unknown numbers. Its lines touch at points that th
 10. McCormick, G.P. "Computability of global solutions to factorable nonconvex programs: Part I — Convex underestimating problems." *Mathematical Programming*, 1976. [doi:10.1007/BF01580665](https://doi.org/10.1007/BF01580665).
 11. Shi, Z., Zhang, H., Chang, K.W., Huang, M., Hsieh, C.J. "Robustness Verification for Transformers." *ICLR 2020*. [arXiv:2002.06622](https://arxiv.org/abs/2002.06622).
 12. Shi, Z., Jin, Q., Kolter, Z., Jana, S., Hsieh, C.J., Zhang, H. "Neural Network Verification with Branch-and-Bound for General Nonlinearities." *TACAS 2025*. [arXiv:2405.21063](https://arxiv.org/abs/2405.21063).
+13. Paulsen, B., Wang, J., Wang, J., Wang, C. "NeuroDiff: Scalable Differential Verification of Neural Networks using Fine-Grained Approximation." *ASE 2020*. [doi:10.1145/3324884.3416560](https://doi.org/10.1145/3324884.3416560).
+14. Vincent, J.A., Schwager, M. "Reachable Polyhedral Marching (RPM): An Exact Analysis Tool for Deep-Learned Control Systems." *IEEE Transactions on Neural Networks and Learning Systems*, 2025. [arXiv:2210.08339](https://arxiv.org/abs/2210.08339).
+15. Zhang, H., Qin, Z., Gao, S., Clark, A. "SEEV: Synthesis with Efficient Exact Verification for ReLU Neural Barrier Functions." *NeurIPS 2024*. [arXiv:2410.20326](https://arxiv.org/abs/2410.20326).
+16. Wayment, J., Yarbrough, B., Wang, J., Sundaram, S., Paré, P.E. "Hyperlyve: Hyperplane Partitioning for Neural Lyapunov Verification." 2026. [arXiv:2605.03992](https://arxiv.org/abs/2605.03992).
+17. Yarbrough, B., Wayment, J., Wang, J., Paré, P.E., Sundaram, S. "Hyperlyve: Parallelized Enumeration and Exact Lyapunov Stability Certification for Deep ReLU Networks." 2026. [arXiv:2611.21599](https://arxiv.org/abs/2611.21599).
