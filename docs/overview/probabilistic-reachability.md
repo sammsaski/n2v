@@ -166,6 +166,38 @@ with confidence $1 - 2\beta$ (`n2v.probabilistic.audited_violation_bound`).
 
 The method follows Wooding and Johnson [4]. [How to certify a property from samples](../how-to/probabilistic/certify-a-property-from-samples.md) shows it in code.
 
+## The scenario approach
+
+The scenario approach bounds the risk of a decision that was made from random samples. The method `'scenario'` uses it to certify a box with the same samples that built it, so no draws are held out.
+
+Draw $N$ independent samples and let them determine a decision, here the smallest box around the sampled outputs. The risk $V$ is the probability that a new sample contradicts the decision, here that a new output falls outside the box. The complexity $k$ is the size of the smallest group of samples that leads to the same decision on its own. For $k < N$ let $t$ be the only root in $(0, 1)$ of
+
+$$
+\frac{\beta}{N} \sum_{i=k}^{N-1} \binom{i}{k}\, t^{\,i-k} = \binom{N}{k}\, t^{\,N-k} ,
+$$
+
+and set $\overline{\varepsilon}(k, N, \beta) = 1 - t$, with $\overline{\varepsilon}(N, N, \beta) = 1$. Then, for every model and every input distribution,
+
+$$
+\Pr\big[\, V > \overline{\varepsilon}(k, N, \beta) \,\big] \le \beta .
+$$
+
+The decision rule has to satisfy three conditions [5, 6]. The order of the samples does not matter, samples that agree with the decision do not change it, and samples that contradict it do. The bound grows with $k$, so an overestimate of the complexity is still valid.
+
+**A box of outputs.** The smallest box meets the three conditions. Only the samples on its faces matter, at most two per output. n2v counts how many samples are enough to touch every face and returns a [`ProbabilisticBox`](#n2v.ProbabilisticBox) with the coverage $1 - \overline{\varepsilon}(k, N, \beta)$ and the confidence $1 - \beta$. The warning about the conformal box does not apply to it.
+
+**A property.** For a fixed property the decision is the list of the violating samples, and $k$ is their number. The count is then also binomial, so the Clopper-Pearson bound applies too and is a little smaller, as here for $N = 1000$ and $\beta = 10^{-6}$:
+
+| Violations | Scenario approach | Clopper-Pearson |
+|---|---|---|
+| 0 | 1.648% | 1.372% |
+| 5 | 2.893% | 2.516% |
+| 16 | 4.863% | 4.357% |
+
+Prefer Clopper-Pearson for a property that was fixed before sampling. If the input distribution has point masses, as with quantized noise, the statement about a property relies on the scenario bound being at least the Clopper-Pearson one. That held in every case we computed, but we know of no general proof. The statement about a box does not need it.
+
+[How to certify a property from samples](../how-to/probabilistic/certify-a-property-from-samples.md#certify-a-box-with-every-draw) shows the method in code.
+
 ## What the result is not
 
 - It is not sound. By its statement, a share of up to $\varepsilon$ of the outputs may lie outside the box, and with probability up to $1 - \delta_2$ even more. The tiny network shows an output outside the box above.
@@ -188,7 +220,7 @@ UnsupportedError: ProbabilisticBox has no to_star: the result would be a sound s
 
 Where a property must hold for every input, a probabilistic box is no proof. Use the sound methods ([Reachability, layer by layer](reachability.md)) and read [What a result means](what-a-result-means.md).
 
-n2v has a third probabilistic method, `'flow_matching'` ([`n2v.flow_reach`](#n2v.flow_reach)), which calibrates a flow matching model as the conformal method calibrates its surrogate. These pages do not cover it.
+n2v has a fourth probabilistic method, `'flow_matching'` ([`n2v.flow_reach`](#n2v.flow_reach)), which calibrates a flow matching model as the conformal method calibrates its surrogate. These pages do not cover it.
 
 ## Where to go next
 
@@ -203,3 +235,5 @@ n2v has a third probabilistic method, `'flow_matching'` ([`n2v.flow_reach`](#n2v
 2. Hashemi et al. "Probabilistic Robustness Analysis in High Dimensional Space: Application to Semantic Segmentation Network." Pre-print.
 3. Vovk, V., et al. "Algorithmic Learning in a Random World." Springer, 2005.
 4. Wooding, B., and Johnson, T. T. "Roger? Probabilistic Certificates for Safety-Critical ATC Speech Recognition." Transactions on Machine Learning Research, 2026.
+5. Campi, M. C., and Garatti, S. "Wait-and-judge scenario optimization." Mathematical Programming 167, 2018.
+6. Garatti, S., and Campi, M. C. "Non-convex scenario optimization." Mathematical Programming 209, 2025.

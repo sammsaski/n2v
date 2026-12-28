@@ -444,6 +444,8 @@ def _batched_inference(
     outputs = []
     for i in range(0, n, batch_size):
         batch = inputs[i:i + batch_size]
+        # In-place modules may write to batch, and the next call may reuse
+        # the storage returned by this one. Keep both snapshots independent.
         batch_output = np.array(model(batch.copy()), copy=True)
         if len(batch) > 1 and batch_output.shape[:1] != (len(batch),):
             raise ValueError(f"the model must return one output per input, got shape "
