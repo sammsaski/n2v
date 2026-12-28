@@ -8,7 +8,7 @@ import mpmath
 import numpy as np
 import pytest
 
-from n2v.nncs._intervals import Interval, derivatives, evaluate
+from n2v.reachability.ode.intervals import Interval, derivatives, evaluate
 
 # Each function in the form a user writes it, with numpy, and in mpmath.
 FUNCTIONS = {
