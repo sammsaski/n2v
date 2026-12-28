@@ -170,7 +170,7 @@ def cases():
             yield pytest.param(graph, shape, opset, id=f"{operator}-{name}-{opset}")
 
 
-@pytest.mark.parametrize("graph, shape, opset", cases())
+@pytest.mark.parametrize("graph, shape, opset", list(cases()))
 def test_a_claimed_operator_is_verified_and_sound(tmp_path, graph, shape, opset):
     """A claimed operator that n2v refuses, or a set that leaves out an output that onnxruntime computes. A threshold
     just inside the sampled outputs must not be proved, one far outside has to be, and one in their middle has to give
