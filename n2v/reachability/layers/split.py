@@ -9,7 +9,8 @@ Split is the one layer with several outputs. Its rules return one item per
 output of the node: the list of the sets of that chunk, or None for a chunk
 with no entries. The sizes are a constant of the node
 (`node.constants['split']`, opset 13 and later) or an attribute of the
-module; without sizes the axis is cut into equal chunks. An image set is
+module; without sizes the axis is cut into equal chunks, and with the
+num_outputs of opset 18 the last chunk can be smaller. An image set is
 split on its tensor (1, C, H, W); a flat set on the tracked shape of its
 tensor (`node.shapes[0]`), and it is refused without one.
 """
@@ -28,6 +29,7 @@ from n2v.reachability.layers._layout import (
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
+from n2v.utils.onnx_modules import OnnxSplit18
 
 
 def _split(layer, sets: List, node: NodeInputs) -> List[Optional[List]]:
@@ -35,6 +37,8 @@ def _split(layer, sets: List, node: NodeInputs) -> List[Optional[List]]:
     if isinstance(layer, OnnxSplit13):
         sizes = node.constants.get('split')
         sizes = None if sizes is None else [int(v) for v in np.atleast_1d(sizes)]
+    elif isinstance(layer, OnnxSplit18):
+        sizes = None                    # follow from the length of the axis, below
     else:
         sizes = None if layer.split is None else list(layer.split)
 
@@ -54,7 +58,9 @@ def _split(layer, sets: List, node: NodeInputs) -> List[Optional[List]]:
                 "cannot be read; give input_shape")
         shape = tuple(int(v) for v in node.shapes[0])
         axis = layer.axis % len(shape)
-    if sizes is None:
+    if isinstance(layer, OnnxSplit18):
+        sizes = layer.chunk_sizes(shape[axis])
+    elif sizes is None:
         num_splits = layer.num_splits
         if shape[axis] % num_splits != 0:
             raise ValueError(

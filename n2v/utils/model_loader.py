@@ -239,6 +239,11 @@ def _resize_misread(node, attrs: dict, shape, constants: dict):
 
     ctm = text('coordinate_transformation_mode', 'half_pixel')
     nearest = text('nearest_mode', 'round_prefer_floor')
+    # Options of opsets 18 and 19.
+    if attrs.get('antialias', 0) or 'axes' in attrs or text('keep_aspect_ratio_policy', 'stretch') != 'stretch':
+        return "the converter does not read antialias, axes and keep_aspect_ratio_policy"
+    if ctm == 'half_pixel_symmetric' and text('mode', 'nearest') != 'nearest':
+        return "the converter does not read coordinate_transformation_mode 'half_pixel_symmetric'"
     if ctm == 'tf_crop_and_resize':
         return ("coordinate_transformation_mode 'tf_crop_and_resize' reads a region of "
                 "interest, which the converter does not build")
@@ -342,17 +347,18 @@ def _refuse_misread_nodes(onnx_model) -> None:
     for node in graph.node:
         op, attrs = node.op_type, _attributes(node)
         second = node.input[1] if len(node.input) > 1 else ''
+        reduced = list(attrs.get('axes', []))
         if op.startswith('Reduce') and op != 'ReduceSum' and opset >= 18 and second:
-            refuse(node, "the axes are given as an input, which the converter reads "
-                         "only for ReduceSum")
+            if second not in constants:
+                refuse(node, "the axes are computed by the graph; only constant axes are read")
+            reduced = constants[second].reshape(-1).tolist()
         if op == 'ReduceSum' and opset >= 13 and not attrs.get('keepdims', 1) \
                 and not attrs.get('noop_with_empty_axes', 0) \
                 and (not second or (second in constants and constants[second].size == 0)):
             refuse(node, "a reduction over every axis with keepdims=0 has no converter")
         if op in ('ReduceMax', 'ReduceMin', 'ReduceProd') and not attrs.get('keepdims', 1):
-            axes = list(attrs.get('axes', []))
-            if len(axes) > 1 and (min(axes) < 0 or axes != sorted(set(axes))):
-                refuse(node, f"axes {axes} with keepdims=0 are reduced in the wrong order "
+            if len(reduced) > 1 and (min(reduced) < 0 or reduced != sorted(set(reduced))):
+                refuse(node, f"axes {reduced} with keepdims=0 are reduced in the wrong order "
                              f"by the converter; list them non-negative and ascending")
         if op == 'AveragePool' and any(d != 1 for d in attrs.get('dilations', [])):
             refuse(node, "the converter does not read dilations")
@@ -379,6 +385,8 @@ def _refuse_misread_nodes(onnx_model) -> None:
                              f"{len(node.output)} equal outputs")
         if op == 'Pad' and opset < 11 and attrs.get('value', 0.0) != 0.0:
             refuse(node, "the converter does not read the constant 'value' of this opset")
+        if op == 'Pad' and len(node.input) > 3 and node.input[3]:
+            refuse(node, "the converter does not read the axes of a Pad; give pads for every axis")
         if op == 'Gemm':
             for name, position in (('alpha', 1), ('beta', 2)):
                 factor = attrs.get(name, 1.0)
