@@ -63,6 +63,48 @@ class TestHyperrectScore:
         assert score_fn.sublevel_set_volume(q) == pytest.approx(expected)
 
 
+class TestPointScore:
+    """The box of the set that flow_reach returns for a single input point."""
+
+    def test_score_is_the_largest_distance_of_a_coordinate(self):
+        from n2v.probabilistic.flow.scores import PointScore
+
+        score = PointScore(torch.tensor([1.0, -2.0]))
+        y = torch.tensor([[1.0, -2.0], [1.5, -2.0], [1.25, -3.0]])
+        assert score(y).tolist() == [0.0, 0.5, 1.0]
+        assert score.sublevel_set_volume(0.5) == 1.0
+
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+    @pytest.mark.parametrize("q", [0.0, 1e-7, 0.1, 3.0])
+    def test_bounds_hold_for_every_accepted_point(self, dtype, q):
+        from n2v.probabilistic.flow.scores import PointScore
+
+        rng = torch.Generator().manual_seed(5)
+        center = 10.0 ** (4 * torch.rand(50, generator=rng, dtype=dtype) - 2)
+        low, high = PointScore(center).bounds(q)
+        assert low.dtype == high.dtype == np.float64
+        checked = 0
+        for end, outward in ((low, -torch.inf), (high, torch.inf)):
+            y = torch.as_tensor(end).to(dtype)      # the last places that can be accepted
+            for _ in range(6):
+                y = torch.nextafter(y, center)
+            for _ in range(14):
+                accepted = (y - center).abs() <= q
+                exact = y.double().numpy()
+                assert (low[accepted] <= exact[accepted]).all()
+                assert (exact[accepted] <= high[accepted]).all()
+                checked += int(accepted.sum())
+                y = torch.nextafter(y, torch.full_like(y, outward))
+        assert checked >= 50
+
+    def test_bounds_are_tight(self):
+        from n2v.probabilistic.flow.scores import PointScore
+
+        low, high = PointScore(torch.tensor([1.0, -2.0])).bounds(0.25)
+        assert low == pytest.approx([0.75, -2.25], rel=1e-6)
+        assert high == pytest.approx([1.25, -1.75], rel=1e-6)
+
+
 class TestEllipsoidScore:
     """Tests for EllipsoidScore."""
 
