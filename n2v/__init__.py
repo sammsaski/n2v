@@ -36,6 +36,7 @@ from n2v.probabilistic import (
 )
 from n2v import utils
 from n2v import probabilistic
+from n2v import nncs
 from n2v.config import config_context, get_config, set_lp_solver, set_parallel
 
 __all__ = [
@@ -83,6 +84,7 @@ __all__ = [
     # Sub-packages
     "utils",
     "probabilistic",
+    "nncs",
     # Settings
     "set_parallel",
     "set_lp_solver",
