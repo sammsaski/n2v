@@ -20,6 +20,7 @@ from n2v.sets._rounding import widened
 from n2v.reachability.layers._phases import phase_range, proven_on_side, within_pad_of_zero
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.utils.ns_certificate import _add_dir
+from n2v.utils.predicate_cone import append_rows
 
 
 def sign_box_approx(layer, sets: List[Box], node: NodeInputs, options: RuleOptions) -> List[Box]:
@@ -267,7 +268,7 @@ def _sign_single_star_approx(I: Star, lp_solver: Optional[str] = None) -> Option
     d_new[0::2, 0] = -y_lo
     d_new[1::2, 0] = y_hi
     tie_C, tie_d = _tie_rows(I, varying_map, lbs, ubs)
-    new_C = np.vstack([C0, C_new, tie_C])
+    new_C = append_rows(np.vstack([C0, C_new, tie_C]), I)
     new_d = np.vstack([I.d, d_new, tie_d])
 
     new_pred_lb = np.vstack([I.predicate_lb, y_lo.reshape(-1, 1)]) if I.predicate_lb is not None else None
@@ -427,7 +428,7 @@ def _step_sign(
         kept = [k for k, rhs in enumerate(rows_d) if np.isfinite(rhs[0, 0])]
         if not kept:
             return I
-        return Star._trusted(I.V, np.vstack([I.C] + [rows_C[k] for k in kept]),
+        return Star._trusted(I.V, append_rows(np.vstack([I.C] + [rows_C[k] for k in kept]), I),
                              np.vstack([I.d] + [rows_d[k] for k in kept]),
                              I.predicate_lb, I.predicate_ub,
                              rounding_radius=I.rounding_radius)

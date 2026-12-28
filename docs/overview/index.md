@@ -33,6 +33,8 @@ The pipeline of n2v. The network and the specification feed two paths. Below, th
 
 **Control systems.** When a network steers a system, its property is about the states of that system over time. [`n2v.nncs.NNCS`](#n2v.nncs.NNCS) joins the network with a model of the system and verifies the loop of the two step by step. The chapter [Control systems](control-systems.md) explains how.
 
+**Cone linear programs.** The bounds of a star are linear programs, and n2v keeps in each one only the variables that the query depends on. The chapter [Cone linear programs](cone-linear-programs.md) explains why the bounds stay the same.
+
 ## The chapters
 
 Read the chapters in this order, since each one builds on the ones before it.
@@ -48,7 +50,8 @@ Read the chapters in this order, since each one builds on the ones before it.
 | 7 | [Falsification](falsification.md) | The search for a counterexample. |
 | 8 | [Probabilistic reachability](probabilistic-reachability.md) | A guarantee for most outputs, with coverage and confidence. |
 | 9 | [Graph neural networks](graph-neural-networks.md) | The graph layers, the graph star, the rules of the layers, the reach set of one node, and specifications on a graph. |
-| 10 | [Control systems](control-systems.md) | A network in a loop with a linear plant, at the samples and between them. |
-| 11 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
+| 10 | [Control systems](control-systems.md) | A network in a loop with a linear or nonlinear plant, at the samples and between them. |
+| 11 | [Cone linear programs](cone-linear-programs.md) | How the bounds of a large graph or image are computed from small linear programs. |
+| 12 | [What a result means](what-a-result-means.md) | What each verdict promises, and where the tool refuses instead of guessing. |
 
 All chapters use one small network wherever an example fits. It is the tiny network of the [tutorial](../getting-started/tutorial/index.md), with two inputs, three hidden ReLU neurons and two outputs, on the input box $[-1, 1]^2$.

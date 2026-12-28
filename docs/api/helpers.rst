@@ -10,6 +10,19 @@ LP solving
 
 .. autofunction:: n2v.utils.solve_lp_batch
 
+Cone linear programs
+--------------------
+
+The module n2v.utils.predicate_cone keeps in each linear program of a star only the variables that the query depends on. A rule that adds rows names their owners with one of the first three functions. The chapter `Cone linear programs <../overview/cone-linear-programs.html>`_ explains the method.
+
+.. autofunction:: n2v.utils.predicate_cone.append_rows
+
+.. autofunction:: n2v.utils.predicate_cone.stack_blocks
+
+.. autofunction:: n2v.utils.predicate_cone.box_rows
+
+.. autofunction:: n2v.utils.predicate_cone.whole_lps
+
 The search for counterexamples on one box
 -----------------------------------------
 

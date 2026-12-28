@@ -182,3 +182,15 @@ def test_the_default_bounds_every_neuron_by_a_linear_program():
         return np.max(ub[-1] - lb[-1])
     quick, prepass = (n2v.ReachConfig(method="approx", bounds_prepass=way) for way in ("none", "zonotope"))
     assert width() < 0.99 * min(width(config=quick), width(config=prepass))
+
+
+def test_a_hook_on_the_whole_controller_is_refused():
+    """The hook moves the state to 5 near one input that no search finds. The
+    sets would not show it, so a verdict without the hook would be a false proof."""
+    controller = linear([[0.0]])
+    controller.register_forward_hook(
+        lambda module, inputs, output: output + 5 * ((inputs[0] - 0.123456).abs() < 1e-7))
+    system = NNCS(controller, DLinearODE([[0.0]], [[1.0]]))
+    assert system.simulate([0.123456], steps=1).states[-1, 0] == 5.0
+    with pytest.raises(n2v.UnsupportedError, match="hook"):
+        system.verify(n2v.Box([0.0], [1.0]), n2v.HalfSpace([[-1.0]], [-4.0]), steps=1)
