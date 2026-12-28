@@ -9,7 +9,7 @@ import torch
 import n2v.nn.reach as _reach
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.sets import HalfSpace, ImageStar, ImageZono
-from n2v.specs.types import unsafe_groups
+from n2v.specs.types import in_unsafe_region, unsafe_groups
 from n2v.utils.verify_specification import verify_specification
 
 # The images of a perturbation are computed in float64 with fewer than a
@@ -117,12 +117,18 @@ class Question:
         return found.reshape(len(images), -1).double().cpu().numpy()
 
     def broken(self, images: np.ndarray) -> Optional[int]:
-        """The index of the first image with an unsafe output."""
+        """The index of the first image whose output, computed for that image alone, is unsafe.
+
+        The images run together to be fast, which can change the last bits of an output. An image that seems
+        unsafe there is therefore run once more alone, and strict rows are read as strict. If the run alone
+        does not confirm it, the next image is tried.
+        """
         y = self.outputs(images).T
         unsafe = np.ones(len(images), dtype=bool)
         for group in self.groups:
             unsafe &= np.any([np.all(space.G @ y <= space.g, axis=0) for space in group], axis=0)
-        return int(np.argmax(unsafe)) if np.any(unsafe) else None
+        return next((int(i) for i in np.flatnonzero(unsafe)
+                     if in_unsafe_region(self.outputs(images[i:i + 1]), self.groups)), None)
 
     def proves(self, star, programs: bool = True) -> bool:
         """Whether no output of the set is unsafe, without linear programs on the output if `programs` is False."""

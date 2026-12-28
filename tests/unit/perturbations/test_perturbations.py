@@ -285,6 +285,48 @@ def test_verify_an_occlusion():
     assert broken.verdict == "SAT" and broken.parameter in [(0, 0), (0, 1)]
 
 
+class BatchDependent(nn.Module):
+    """Adds `error` to the first output of every image, but only when several images run together."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def forward(self, x):
+        y = x.flatten(1).clone()
+        if len(x) > 1:
+            y[:, 0] += self.error
+        return y
+
+
+SEARCHES = {
+    "path": lambda x: P.Brightness(x, (0.0, 0.25)),
+    "occlusion": lambda x: P.Occlusion(x, (1, 1), values=(0.5, 1.0)),
+}
+
+
+@pytest.mark.parametrize("search", SEARCHES)
+def test_an_output_on_the_border_of_a_strict_row_is_not_unsafe(search):
+    """No pixel falls below 0.5, and the unsafe set is open there (review of sammsaski/n2v#107)."""
+    x, net = np.full((1, 1, 2), 0.5), nn.Sequential(nn.Identity()).eval()
+    perturbation = SEARCHES[search](x)
+    assert perturbation.verify(net, unsafe=n2v.HalfSpace([[1.0, 0.0]], [0.5], strict=[True])).verdict != "SAT"
+    assert perturbation.verify(net, unsafe=n2v.HalfSpace([[1.0, 0.0]], [0.5])).verdict == "SAT"
+
+
+@pytest.mark.parametrize("search", SEARCHES)
+def test_a_counterexample_is_confirmed_on_its_image_alone(search, monkeypatch):
+    """Outputs that are unsafe only within a batch are no counterexample, and the search goes on after them."""
+    x, net = np.full((1, 1, 2), 0.5), BatchDependent(-1e-3).eval()
+    # The sets are not the point here, and they cannot be computed for a network that looks at its batch.
+    monkeypatch.setattr("n2v.perturbations._common.Question.proves", lambda *_, **__: False)
+    perturbation = SEARCHES[search](x)
+    assert perturbation.verify(net, unsafe=n2v.HalfSpace([[1.0, 0.0]], [0.4995])).verdict == "UNKNOWN"
+    later = perturbation.verify(net, unsafe=[{"Hg": n2v.HalfSpace([[1.0, 0.0]], [2.0])},
+                                             {"Hg": n2v.HalfSpace([[-1.0, 0.0]], [-0.7])}])
+    assert later.verdict == "SAT" and later.image[0, 0, 0] >= 0.7
+
+
 def test_verify_names_the_positions_of_a_patch_that_it_could_not_prove():
     x, net = np.full((1, 2, 2), 0.5), margin_network(0.3)
     answer = P.Occlusion(x, (2, 1), values=(0.0, 1.0)).verify(net, label=0, samples=0)
