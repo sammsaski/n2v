@@ -135,11 +135,11 @@ With the defaults the statement has coverage 0.999 and confidence 0.99699.
 
 The parameters trade the strength of the statement against the cost of the run. The model is evaluated on $t + m$ inputs. Under the clipping block surrogate each calibration sample also costs one linear program over $t$ weights. The [guide on the surrogate and the sample sizes](../how-to/probabilistic/choose-the-surrogate-and-the-sample-sizes.md) shows the trade-offs on example runs.
 
-The model is a PyTorch module or any function that maps a batch of inputs to a batch of outputs, so the method reads no layer of the model. A function receives the inputs as a NumPy array with one flat input per row, in float32 unless the config sets `dtype='float64'`, and returns one output per row. A module receives the rows as a tensor of its own number type. The draws are the numbers of that type nearest to uniform draws from $X$, and always lie in $X$. A box that holds fewer than 1024 such numbers along a side is refused, since the draws would then not be close to uniform.
+The model is a PyTorch module or any function that maps a batch of inputs to a batch of outputs, so the method reads no layer of the model. A function receives the inputs as a NumPy array with one flat input per row, in float32 unless the config sets `dtype='float64'`, and returns one output per row. A module receives the rows as a tensor of its own number type. The draws are the numbers of that type nearest to uniform draws from $X$, so one can lie outside $X$ by half the distance between two such numbers. A box that holds fewer than 1024 such numbers along a side is refused, since the draws would then not be close to uniform.
 
 ## The Clopper-Pearson bound
 
-The conformal method fixes the coverage and reports the confidence. The method `'clopper_pearson'` fixes the confidence and reports the coverage. It also bounds a yes or no property directly, without an output set.
+The conformal method fixes the coverage and reports the confidence. The method `'clopper_pearson'` fixes the confidence and reports the coverage. It also bounds a yes or no property directly, without an output set, and answers with a counterexample if one of its draws is one.
 
 Let $V$ be the probability that a random input violates a property. Draw $N$ inputs independently and count the $k$ that violate it. The count is binomial, $k \sim \mathrm{Bin}(N, V)$, and inverting its tail gives an upper limit on $V$:
 

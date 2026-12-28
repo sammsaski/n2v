@@ -13,8 +13,8 @@ import torch
 import torch.nn as nn
 
 import n2v
-from n2v.probabilistic import (ClopperPearsonConfig, clopper_pearson_reach, clopper_pearson_verify,
-                               conformal_reach)
+from n2v.probabilistic import (ClopperPearsonConfig, clopper_pearson_reach, clopper_pearson_upper,
+                               clopper_pearson_verify, conformal_reach)
 from n2v.probabilistic._draws import MIN_NUMBERS_PER_SIDE, check_width, draw_uniform
 from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
 from n2v.sets import Box, HalfSpace
@@ -36,6 +36,12 @@ def _box(lb, ub):
 
 def _below(threshold):
     return HalfSpace(np.array([[1.0]]), np.array([[threshold]]))
+
+
+def _assert_rate(result, rate, n, tol, beta=1e-6):
+    """The bound of the result is the one for a share of violating draws within `tol` of `rate`."""
+    low, high = (clopper_pearson_upper(int(np.clip(share * n, 0, n)), n, beta) for share in (rate - tol, rate + tol))
+    assert result.n_samples_used == n and low <= result.epsilon_total <= high
 
 
 def _identity(x):
@@ -72,6 +78,15 @@ class TestDraws:
         with pytest.raises(ValueError, match='float64'):
             check_width(_box(1000.1, 1000.1 + 1e-12), np.float64)
 
+    @pytest.mark.parametrize('lb, ub, dtype', [
+        (0.0, np.inf, np.float32), (-np.inf, 0.0, np.float64), (0.0, 1e39, np.float32),
+        (-1e308, 1e308, np.float64)])
+    def test_a_box_without_a_uniform_draw_is_refused_for_what_it_is(self, lb, ub, dtype):
+        """An infinite or overflowing side is not too narrow (review of sammsaski/n2v#99)."""
+        with pytest.raises(ValueError, match='side 1 .*no uniform') as error:
+            check_width(_box([0.0, lb], [1.0, ub]), dtype)
+        assert 'narrow' not in str(error.value) and 'nan' not in str(error.value)
+
 
 def _box_that_rounding_leaves():
     """300 sides of 1024 float32 numbers. A uniform input is rounded below its
@@ -88,7 +103,16 @@ class TestRoundingIsNotHidden:
         box, lb, rate = _box_that_rounding_leaves()
         cert = clopper_pearson_verify(_identity, box, lambda y: (y.astype(np.float64) < lb).any(axis=1),
                                       n_samples=20_000, seed=0)
-        assert cert.empirical_rate == pytest.approx(rate, abs=0.01) and cert.violation_bound >= rate
+        _assert_rate(cert, rate, 20_000, 0.01)
+        assert cert.epsilon_total >= rate
+
+    def test_a_draw_outside_the_box_counts_but_is_no_counterexample(self):
+        """Every violation here is an input that rounding moved out of the box."""
+        box, lb, _ = _box_that_rounding_leaves()
+        cert = clopper_pearson_verify(_identity, box, lambda y: (y.astype(np.float64) < lb).any(axis=1),
+                                      tau=0.5, seed=0)
+        assert cert.verdict == 'UNKNOWN' and cert.counterexample_x is None
+        assert cert.epsilon_total > clopper_pearson_upper(0, 1000, 1e-6)
 
     @pytest.mark.parametrize('method', ['conformal', 'flow'])
     def test_calibration_inputs_are_not_moved(self, method):
@@ -119,14 +143,17 @@ class TestMethods:
 
     @pytest.mark.parametrize('lb, ub', [row[:2] for row in NARROW])
     def test_flow_matching_refuses_them_too(self, lb, ub):
-        with pytest.raises(ValueError, match='float32'):
-            flow_reach(nn.Identity().eval(), _box(lb, ub))
+        for model in (nn.Identity().eval(), nn.Linear(1, 1).double().eval()):
+            with pytest.raises(ValueError, match='flow-matching method always draws in float32') as error:
+                flow_reach(model, _box(lb, ub))
+            assert 'double()' not in str(error.value) and "dtype='float64'" not in str(error.value)
 
     @pytest.mark.parametrize('lb, ub, threshold, rate', NARROW)
     def test_float64_certifies_the_true_rate(self, lb, ub, threshold, rate):
         cert = clopper_pearson_verify(_identity, _box(lb, ub), _below(threshold),
                                       n_samples=100_000, seed=0, dtype='float64')
-        assert cert.violation_bound >= rate and cert.empirical_rate == pytest.approx(rate, abs=0.005)
+        _assert_rate(cert, rate, 100_000, 0.005)
+        assert cert.epsilon_total >= rate
 
     @pytest.mark.parametrize('method', ['reach', 'conformal'])
     def test_float64_set_holds_the_share_it_claims(self, method):
@@ -163,17 +190,16 @@ class TestMethods:
 
     def test_counterexample_is_an_input_that_violates(self):
         box = _box(0.7 - 2 / 255, 0.7 + 2 / 255)
-        half = 0.5 * float(np.spacing(np.float32(0.7)))
         for edge in (HalfSpace(np.array([[1.0]]), box.lb + 1e-7), HalfSpace(np.array([[-1.0]]), -box.ub + 1e-7)):
             cert = clopper_pearson_verify(_identity, box, edge, n_samples=2_000_000, batch_size=10 ** 6, seed=0)
-            x = float(cert.counterexample[0])
-            assert edge.contains(np.array([[x]]))
-            assert box.lb.item() - half <= x <= box.ub.item() + half        # up to the rounding to float32
+            assert cert.verdict == 'SAT'
+            x = float(cert.counterexample_x[0])
+            assert edge.contains(np.array([[x]])) and box.lb.item() <= x <= box.ub.item()
 
     def test_counterexample_of_a_sampler_is_the_input_the_model_saw(self):
         cert = clopper_pearson_verify(nn.Identity().eval(), lambda n, rng: rng.uniform(0, 1, (n, 1)),
                                       _below(0.5), seed=0)
-        assert cert.counterexample.dtype == np.float32
+        assert cert.counterexample_x.dtype == np.float32
 
     def test_n2v_reach_refuses_them(self):
         for method in ('conformal', 'clopper_pearson'):

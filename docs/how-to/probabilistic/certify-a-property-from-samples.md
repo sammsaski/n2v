@@ -22,20 +22,42 @@ def model(x):
 
 box = n2v.Box(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
 unsafe = n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([-2.3]))  # output 1 >= 2.3
-certificate = n2v.clopper_pearson_verify(model, box, unsafe, n_samples=5000, beta=1e-6, tau=0.02, seed=0)
+result = n2v.clopper_pearson_verify(model, box, unsafe, n_samples=5000, beta=1e-6, tau=0.02, seed=0)
 
-print("certified", certificate.certified)
-print(certificate.get_guarantee_string())
-print("an unsafe input:", certificate.counterexample)
+print(result.verdict)
+print("unsafe input", result.counterexample_x, "with output", result.counterexample_y)
+print("bound", result.epsilon_total, "confidence", result.delta_total)
 ```
 
 ```text
-certified True
-With confidence 1 - 1e-06, the violation probability is at most 1.16% (25 of 5000 draws violated)
-an unsafe input: [ 0.96097064 -0.9077461 ]
+SAT
+unsafe input [ 0.96097064 -0.9077461 ] with output [ 2.37581432 -1.36161911]
+bound 0.011516051374577832 confidence 0.999999
 ```
 
-n2v drew 5000 inputs uniformly from the box and counted the violations. `beta` is the probability that the certificate is wrong, and `tau` is the violation rate you tolerate. The property is certified when the bound is at most `tau`. `certified` being `False` is no proof that the property fails. It means that these draws do not support the claim.
+n2v drew 5000 inputs uniformly from the box and counted those with an unsafe output. The answer is a [`VerificationResult`](#n2v.utils.verify_specification.VerificationResult), as from `verify_specification`:
+
+| `verdict` | Meaning |
+|---|---|
+| `'SAT'` | A draw is unsafe, also when it is evaluated alone. `counterexample_x` and `counterexample_y` hold the input and its output. |
+| `'UNSAT'` | No draw is unsafe, and the bound is at most `tau`. This is a statement with a confidence, not a proof for every input. |
+| `'UNKNOWN'` | Neither of the two. |
+
+Every verdict comes with the same bound. An input is unsafe with probability at most `epsilon_total`, with confidence `delta_total`, which is `1 - beta`. `tau` is the largest bound that you accept for an `'UNSAT'`.
+
+A few unsafe inputs may be acceptable to you. Then compare `epsilon_total` with the rate that you tolerate. Here it is below 2 percent, although an unsafe input was found.
+
+With a limit that the output does not reach, the answer is `'UNSAT'`:
+
+```python
+far = n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([-2.6]))  # output 1 >= 2.6
+result = n2v.clopper_pearson_verify(model, box, far, n_samples=5000, beta=1e-6, tau=0.02, seed=0)
+print(result.verdict, "bound", result.epsilon_total)
+```
+
+```text
+UNSAT bound 0.0027592882584505448
+```
 
 ## Use your own property and input distribution
 
@@ -44,20 +66,33 @@ The property can be any function that returns one flag per output, true for a vi
 ```python
 x0 = np.array([0.5, 0.2])
 label = model(x0[None]).argmax()
-certificate = n2v.clopper_pearson_verify(
+result = n2v.clopper_pearson_verify(
     model,
     lambda n, rng: x0 + rng.normal(0, 0.1, size=(n, 2)),
     lambda y: y.argmax(axis=1) != label,
     seed=0,
 )
+print(result.verdict, "bound", result.epsilon_total)
+```
+
+```text
+SAT bound 0.129028395831396
+```
+
+If you already have the outcomes, from an experiment for example, `n2v.probabilistic.certify_violations` turns a 0/1 vector or a count into a certificate with the same bound:
+
+```python
+from n2v.probabilistic import certify_violations
+
+certificate = certify_violations(3, n=1000, beta=1e-6, tau=0.05)
+print("certified", certificate.certified)
 print(certificate.get_guarantee_string())
 ```
 
 ```text
-With confidence 1 - 1e-06, the violation probability is at most 12.91% (81 of 1000 draws violated)
+certified True
+With confidence 1 - 1e-06, the violation probability is at most 2.12% (3 of 1000 draws violated)
 ```
-
-If you already have the outcomes, from an experiment for example, `n2v.probabilistic.certify_violations` turns a 0/1 vector or a count into the same certificate.
 
 ## Choose the number of draws
 
@@ -94,7 +129,8 @@ The conformal method takes the coverage from you and widens the box. This method
 ## What the certificate needs
 
 - **Independent draws from the distribution you care about.** The certificate says nothing about another distribution or about the worst input. For a statement about every input, see [How to verify a specification](../verification/verify-a-specification.md).
-- **A box that is wide enough for the number type.** A box with fewer than 1024 numbers of the model's type along a side is refused. [A very narrow box](bound-a-black-box-model.md#variations) says what to do then.
+- **A box that is wide enough for the number type.** A box with fewer than 1024 numbers of the model's type along a side is refused, and so is one with an infinite side. [A very narrow box](bound-a-black-box-model.md#variations) says what to do then.
+- **Draws as the model receives them.** They are rounded to the number type of the model, which can move one out of the box by half the distance between two numbers of the type. Such a draw counts toward the bound, but it is never reported as a counterexample.
 - **A property fixed before the draws.** Do not choose the property, or the box, by looking at the draws that certify it.
 - **An outcome that depends on its own draw alone.** A PyTorch module in training mode is refused. n2v also evaluates a few draws again one at a time, and stops with an error if an outcome changes with the batch.
 - **One certificate per claim.** To certify $K$ properties together at level $\beta$, pass `beta / K` to each. The same holds for $K$ attempts with new seeds.

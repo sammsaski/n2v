@@ -10,7 +10,7 @@ Provides three model-agnostic probabilistic reachability methods:
     :class:`ProbabilisticSet`.
   * ``clopper_pearson_reach`` — candidate box certified by the exact binomial
     (Clopper-Pearson) bound. Returns a :class:`ProbabilisticBox`. Its companion
-    ``clopper_pearson_verify`` certifies a specification directly.
+    ``clopper_pearson_verify`` checks a specification directly.
 
 All accept any callable ``y = model(x)`` (PyTorch ``nn.Module``,
 TensorFlow, JAX, ONNX session, ...) and are also dispatched via

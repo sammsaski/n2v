@@ -19,8 +19,8 @@ import torch
 import torch.nn as nn
 
 from n2v.probabilistic import (
-    clopper_pearson_reach, clopper_pearson_upper, clopper_pearson_verify, conformal_reach,
-    max_violations, min_samples, nested_violation_bounds,
+    certify_violations, clopper_pearson_reach, clopper_pearson_upper, clopper_pearson_verify,
+    conformal_reach, max_violations, min_samples, nested_violation_bounds,
 )
 from n2v.sets import Box, HalfSpace
 
@@ -58,8 +58,8 @@ def validity(n_nets=40, repeats=25, beta=0.05):
         for s in range(repeats):
             c = clopper_pearson_verify(fn, box, spec, n_samples=1000, beta=beta, seed=s,
                                        batch_size=1000, check_oracle=False)
-            misses += c.violation_bound < truth
-            slack.append(c.violation_bound - truth)
+            misses += c.epsilon_total < truth
+            slack.append(c.epsilon_total - truth)
     total = n_nets * repeats
     # Each bound may fail with probability beta. Three standard deviations allow for chance.
     limit = total * beta + 3 * np.sqrt(total * beta * (1 - beta))
@@ -120,7 +120,9 @@ def train_digits_cnn():
 
 
 def black_box():
-    """Certify a trained classifier under noise, as a function that can only be called."""
+    """Certify a trained classifier under noise, as a function that can only be called.
+
+    Both properties are counted on the same draws, which the bound on their gap needs."""
     print("4. Digit CNN under Gaussian input noise, one test image, N = 1000\n")
     net, x_test, _ = train_digits_cnn()
     fn, x0 = numpy_fn(net), x_test[8]
@@ -129,10 +131,9 @@ def black_box():
     print(f"{'sigma':>6}{'k label':>9}{'k top-2':>9}{'bound label':>13}{'bound top-2':>13}"
           f"{'gap bound':>11}  certified at 5%")
     for sigma in (.1, .2, .25, .3, .35, .4):
-        def noisy(n, rng):
-            return x0 + rng.normal(0, sigma, size=(n, *x0.shape)).astype(np.float32)
-        strict = clopper_pearson_verify(fn, noisy, lambda y: y.argmax(1) != label, seed=0)
-        loose = clopper_pearson_verify(fn, noisy, lambda y: ~np.isin(y.argmax(1), top2), seed=0)
+        noise = np.random.default_rng(0).normal(0, sigma, size=(1000, *x0.shape))
+        answers = fn(x0 + noise.astype(np.float32)).argmax(1)
+        strict, loose = certify_violations(answers != label), certify_violations(~np.isin(answers, top2))
         b = nested_violation_bounds(strict.n_violations, loose.n_violations, 1000, 1e-6)
         names = [s for s, c in (("label", strict), ("top-2", loose)) if c.certified]
         print(f"{sigma:>6}{strict.n_violations:>9}{loose.n_violations:>9}"
