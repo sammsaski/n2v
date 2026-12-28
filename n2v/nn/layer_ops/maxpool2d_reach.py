@@ -25,6 +25,7 @@ from n2v.utils.ns_certificate import _add_dir, outward_center_radius
 
 # Profiler hooks (no-op when profiling is disabled)
 from n2v.profiling import count, is_enabled
+from n2v.utils.predicate_cone import append_rows
 
 logger = logging.getLogger(__name__)
 
@@ -302,6 +303,7 @@ def _star_approx(layer: nn.MaxPool2d, input_star: ImageStar, verbose: bool) -> I
     d_new = np.array(d_rows, dtype=np.float64).reshape(-1, 1)
     C_combined = np.vstack([np.hstack([pad_star.C, np.zeros((pad_star.C.shape[0], new_pred_count))]),
                             C_new])
+    C_combined = append_rows(C_combined, pad_star)
     d_combined = np.vstack([pad_star.d, d_new])
     # Predicate bounds are stacked only where the input has them.
     pred_lb_combined = (None if pad_star.predicate_lb is None
@@ -773,7 +775,7 @@ def _step_split_4d(
             rhs.append(float(bound))
 
         if rows:
-            new_C = np.vstack([current_star.C, np.vstack(rows)])
+            new_C = append_rows(np.vstack([current_star.C, np.vstack(rows)]), current_star)
             new_d = np.vstack([current_star.d, np.array(rhs).reshape(-1, 1)])
         else:
             new_C, new_d = current_star.C, current_star.d
