@@ -13,12 +13,15 @@ import numpy as np
 from n2v.utils.vnnlib2 import VNNLibParseError, read_property
 
 
-def load_vnnlib(property_file: str) -> Dict:
+def load_vnnlib(property_file: str, outward: bool = True) -> Dict:
     """
     Load a VNN-LIB property file of version 1.0 or 2.0.
 
     Args:
         property_file: path of the property file
+        outward: give the 'outward' entries below. Without them a proof
+            covers the nearest float64 of each decimal only, and a large
+            file is read in less than half the time.
 
     Returns:
         dict: For a linear property of one network:
@@ -30,6 +33,10 @@ def load_vnnlib(property_file: str) -> Dict:
             `{'Hg': HalfSpace}` or `{'Hg': [HalfSpace, ...]}`. An
             output is unsafe when it lies in every group, and it lies
             in a list when it lies in one of its HalfSpaces.
+          - 'outward': the same three with every decimal rounded
+            outward, which is what a proof has to cover. Only when the
+            text is over real numbers and holds a decimal that is no
+            float64 number. The three above hold the nearest float64.
 
         - 'lb', 'ub': the ends of the one region, or a list per region
         - 'prop': the unsafe set, only when every region has the same
@@ -39,7 +46,8 @@ def load_vnnlib(property_file: str) -> Dict:
 
         A property outside the linear form has 'format' equal to
         'nonlinear' and is stated by its 'assertions'. A property over
-        several networks has 'format' equal to 'relational'.
+        several networks has 'format' equal to 'relational'. Both have
+        their 'outward' beside 'lb' and 'ub'.
 
     Raises:
         VNNLibParseError: a ValueError, when the text cannot be stated or
@@ -48,7 +56,7 @@ def load_vnnlib(property_file: str) -> Dict:
     with open(property_file, 'r') as f:
         text = f.read()
     try:
-        result = read_property(text)
+        result = read_property(text, outward)
         if 'pairs' in result:
             _validate_pairs(result)
     except VNNLibParseError as error:

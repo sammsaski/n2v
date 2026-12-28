@@ -131,41 +131,13 @@ def test_the_text_for_the_reader(make_query):
     assert "Y[0,0] Y[0,0]" not in spec.engine_text(spec.load_query(make_query("(assert (<= Y[0,1] 0.5))")))
 
 
-@pytest.mark.parametrize("number", ["0.5", "-3.0", "0.1", "-0.012", "0.30000001192092896", "123456789012345678.9",
-                                    "0.00000000000000000000000000000000000012345", "-0.12345678901234567890123456789"])
-def test_an_exact_number_is_the_number(number):
-    """A decimal rounded inward, which turns a satisfiable query into an unsat. Every number of the term has to be a
-    float64 number, since the reader rounds the others to the nearest one."""
-    def value(term):
-        if isinstance(term, str):
-            assert Fraction(float(term)) == Fraction(term)
-            return Fraction(term)
-        first, *others = [value(t) for t in term[1:]]
-        for v in others:
-            first = {"+": first + v, "*": first * v, "/": first / v}[term[0]]
-        return first if others else -first
-
-    def read(words):
-        word = words.pop(0)
-        if word != "(":
-            return word
-        items = []
-        while words[0] != ")":
-            items.append(read(words))
-        words.pop(0)
-        return items
-
-    term = spec.exact_number(number).replace("(", "( ").replace(")", " )").split()
-    assert value(read(term)) == Fraction(number)
-
-
 def test_the_proof_box_holds_every_accepted_input(make_query):
-    """The reader's nearest float64 of 0.1 lies above 0.1, so a box that starts there leaves the point 0.1 out."""
+    """The nearest float64 of 0.1 lies above 0.1, so a proof over a box that starts there leaves the point 0.1 out."""
     query = spec.load_query(make_query("(assert (== X[0,0] 0.1))\n(assert (== X[0,1] 0.3))\n(assert (<= Y[0,0] -0.7))"))
-    prop = read_property(spec.engine_text(query, spec.exact_number))
-    for low, high, exact in zip(prop["lb"], prop["ub"], ("0.1", "0.3")):
+    proved = read_property(spec.engine_text(query))["pairs"][0]["outward"]
+    for low, high, exact in zip(proved["lb"], proved["ub"], ("0.1", "0.3")):
         assert Fraction(float(low)) < Fraction(exact) < Fraction(float(high))
-    assert Fraction(float(prop["pairs"][0]["prop"][0]["Hg"].g[0, 0])) >= Fraction("-0.7")
+    assert Fraction(float(proved["prop"][0]["Hg"].g[0, 0])) >= Fraction("-0.7")
 
 
 def test_satisfies_reads_the_printed_decimals(make_query):

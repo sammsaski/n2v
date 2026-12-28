@@ -105,16 +105,22 @@ class InputRegion:
         unsafe: The unsafe set as groups of HalfSpaces (module docstring).
             Any of the four shapes of a property is taken and stored as its
             groups.
+        outward: The region that a proof has to cover where that is a larger
+            one, else None. A VNN-LIB text over real numbers can hold a
+            decimal that is no float64 number, such as 0.1. `lb`, `ub` and
+            `unsafe` then hold the nearest float64, and `outward` holds the
+            same numbers rounded outward.
 
     Raises:
         ValueError: A bound is not finite, the two ends differ in size, a
-            lower bound lies above its upper bound, or `unsafe` names no
-            unsafe set.
+            lower bound lies above its upper bound, `unsafe` names no
+            unsafe set, or `outward` does not cover the region.
         TypeError: `unsafe` is of a type that is no property.
     """
     lb: np.ndarray
     ub: np.ndarray
     unsafe: Tuple[Tuple[HalfSpace, ...], ...]
+    outward: Optional['InputRegion'] = None
 
     def __post_init__(self):
         lb, ub = _box_end("lb", self.lb), _box_end("ub", self.ub)
@@ -129,6 +135,24 @@ class InputRegion:
         object.__setattr__(self, 'lb', lb)
         object.__setattr__(self, 'ub', ub)
         object.__setattr__(self, 'unsafe', tuple(tuple(group) for group in groups))
+        if self.outward is not None and not self.outward._covers(self):
+            raise ValueError(
+                "`outward` does not cover the region. Leave it out after a change of the numbers of a region")
+
+    def _covers(self, other: 'InputRegion') -> bool:
+        """Whether this region is `other` with numbers moved outward only."""
+        if self.lb.size != other.lb.size or np.any(self.lb > other.lb) or np.any(self.ub < other.ub):
+            return False
+        if [len(group) for group in self.unsafe] != [len(group) for group in other.unsafe]:
+            return False
+        return all(np.array_equal(mine.G, its.G) and np.all(mine.g >= its.g) and np.array_equal(mine.strict, its.strict)
+                   for group, its_group in zip(self.unsafe, other.unsafe) for mine, its in zip(group, its_group))
+
+    @property
+    def proved(self) -> 'InputRegion':
+        """The region that a proof has to cover: `outward`, or the region
+        itself."""
+        return self if self.outward is None else self.outward
 
     @property
     def prop(self) -> List[dict]:
@@ -190,8 +214,10 @@ class Spec:
             raise ValueError(
                 f"A Spec is a linear property of one network, and this one has the format "
                 f"{result.get('format')!r}. Pass what load_vnnlib returned to n2v.verify")
-        regions = tuple(InputRegion(pair['lb'], pair['ub'], pair['prop']) for pair in result['pairs'])
-        return cls(regions, result.get('assertions'))
+        def region(pair):
+            outward = pair.get('outward')
+            return InputRegion(pair['lb'], pair['ub'], pair['prop'], None if outward is None else region(outward))
+        return cls(tuple(map(region, result['pairs'])), result.get('assertions'))
 
 
 def in_unsafe_region(y, groups: List[List[HalfSpace]], tol: float = 0.0) -> bool:

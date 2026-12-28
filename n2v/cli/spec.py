@@ -9,7 +9,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -259,35 +259,35 @@ def resolve_networks(query: Query, options: Sequence[str]) -> Dict[str, str]:
 # The text for n2v's reader
 # ---------------------------------------------------------------------------
 
-def _term(node, number: Callable[[str], str]) -> str:
+def _term(node) -> str:
     if isinstance(node, vnn.Var):
         return node.name + (f"[{','.join(map(str, node.indices))}]" if len(node.indices) else "")
     if isinstance(node, vnn.Negate):
-        return f"(- {_term(node.expr, number)})"
+        return f"(- {_term(node.expr)})"
     if isinstance(node, vnn.Minus):
-        return f"(- {' '.join(_term(a, number) for a in (node.head, *node.rest))})"
+        return f"(- {' '.join(_term(a) for a in (node.head, *node.rest))})"
     if isinstance(node, (vnn.Plus, vnn.Multiply)):
         word = "+" if isinstance(node, vnn.Plus) else "*"
-        return f"({word} {' '.join(_term(a, number) for a in node.args)})"
-    return number(node.lexeme)
+        return f"({word} {' '.join(_term(a) for a in node.args)})"
+    return node.lexeme
 
 
 def _comparison(node) -> str:
     return next(word for kind, word in _COMPARISONS if isinstance(node, kind))
 
 
-def _formula(node, number: Callable[[str], str]) -> str:
+def _formula(node) -> str:
     if isinstance(node, (vnn.And, vnn.Or)):
         word = "and" if isinstance(node, vnn.And) else "or"
-        return f"({word} {' '.join(_formula(a, number) for a in node.args)})"
-    word, left, right = _comparison(node), _term(node.lhs, number), _term(node.rhs, number)
+        return f"({word} {' '.join(_formula(a) for a in node.args)})"
+    word, left, right = _comparison(node), _term(node.lhs), _term(node.rhs)
     if word == "!=":              # the reader has no linear form for it
         return f"(or (< {left} {right}) (> {left} {right}))"
     return f"({word} {left} {right})"
 
 
-def engine_text(query: Query, number: Callable[[str], str] = str) -> str:
-    """The query in the layout of n2v's reader, with every number as `number` prints it.
+def engine_text(query: Query) -> str:
+    """The query in the layout of n2v's reader.
 
     The reader needs an assert that names an output. Where the query has none, one that always holds is added.
     """
@@ -297,47 +297,13 @@ def engine_text(query: Query, number: Callable[[str], str] = str) -> str:
         tensors = [f"(declare-{kind} {t.name} real [{','.join(map(str, t.shape))}])"
                    for kind, group in (("input", n.inputs), ("output", n.outputs)) for t in group]
         lines.append(f"(declare-network {n.name}{relation} {' '.join(tensors)})")
-    lines += [f"(assert {_formula(a, number)})" for a in query.assertions]
+    lines += [f"(assert {_formula(a)})" for a in query.assertions]
     outputs = {t.name for n in query.networks for t in n.outputs}
     if not any(isinstance(node, vnn.Var) and node.name in outputs for node in _nodes(query.assertions)):
         first = query.networks[0].outputs[0]
         entry = first.name + (f"[{','.join('0' for _ in first.shape)}]" if first.shape else "")
         lines.append(f"(assert (<= {entry} {entry}))")
     return "\n".join(lines) + "\n"
-
-
-def exact_number(lexeme: str) -> str:
-    """A decimal as a term of numbers that float64 holds exactly: `0.1` as `(/ 1 10)`.
-
-    The reader stores a decimal beside a name as the nearest float64, which can cut off the point that satisfies a
-    query: with X0 = 0.401 and X1 = 0.413 it finds no X0 - X1 <= -0.012. It rounds the result of arithmetic outward,
-    so a proof over this text covers every real number that the query accepts.
-    """
-    value = Fraction(lexeme)
-    try:
-        if Fraction(float(value)) == value:
-            return lexeme
-    except OverflowError:
-        raise CLIError(f"the number {lexeme[:40]}... is too large") from None
-    power = -len(lexeme.partition(".")[2])
-    digits = int(abs(value) / Fraction(10) ** power)
-    parts = []
-    while digits:
-        digits, part = divmod(digits, 10 ** 15)
-        if part:
-            parts.append(_times_power_of_ten(part, power))
-        power += 15
-    term = parts[0] if len(parts) == 1 else f"(+ {' '.join(parts)})"
-    return f"(- {term})" if value < 0 else term
-
-
-def _times_power_of_ten(digits: int, power: int) -> str:
-    if power == 0:
-        return str(digits)
-    # 10^22 is the largest power of ten that float64 holds.
-    whole, rest = divmod(abs(power), 22)
-    factors = [str(10 ** 22)] * whole + ([str(10 ** rest)] if rest else [])
-    return f"({'/' if power < 0 else '*'} {digits} {' '.join(factors)})"
 
 
 # ---------------------------------------------------------------------------

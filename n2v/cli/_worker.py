@@ -49,32 +49,30 @@ def _decide(query: spec.Query, paths: Dict[str, str], workers: int,
             scratch: str) -> Tuple[str, Optional[spec.Assignment]]:
     """The verdict, with the assignment of a `sat`.
 
-    The search reads the decimals of the query as the nearest float64, which is what a network can be fed. The proofs
-    read them exactly (`spec.exact_number`).
+    `n2v.verify` searches with the decimals of the query as the nearest float64, which is what a network can be fed, and
+    proves with them rounded outward.
     """
-    searched = _read(spec.engine_text(query))
-    proved = _read(spec.engine_text(query, spec.exact_number))
-    if not _regions(proved):
+    prop = _read(spec.engine_text(query))
+    if not _regions(prop):
         note("no input satisfies the asserts over the inputs")
         return "unsat", None
     model = _load(query, paths, scratch)
     n2v.set_parallel(True, n_workers=workers)
     exact = ReachConfig(method="exact", parallel=workers > 1, n_workers=workers, bounds_prepass="interval",
                         layer_methods=dict.fromkeys(_APPROXIMATE, "approx"))
-    stages = [(FalsifyConfig(), searched)] if _regions(searched) else []
-    reason = _no_proof(proved)
+    methods = [FalsifyConfig(), "approx", exact]
+    reason = _no_proof(prop)
     if reason:
         note(f"only a counterexample is searched: {reason}")
-        for region in _regions(searched):
+        methods = methods[:1]
+        for region in _regions(prop):
             _close(region)
-    else:
-        stages += [("approx", proved), (exact, proved)]
 
     failure = None
-    for method, prop in stages:
+    for method in methods:
         try:
-            # Both boxes as they are written: the outward rounding is in the text already, and the point that is
-            # printed is checked below.
+            # Both boxes as they are written: the query is about real numbers, so the rounding of the network's input
+            # type has no place in it, and the point that is printed is checked below.
             result = n2v.verify(model, prop, methods=method, proof_box="as_written",
                                 counterexample_box="input_type")
         except Exception as error:          # one method that fails leaves the others
@@ -122,9 +120,10 @@ def _no_proof(prop: dict) -> Optional[str]:
     not fixed, so an image without fixed pixels can ask for more memory than there is."""
     if prop.get("format") == "relational":
         return None               # coupled inputs may be bounded by the inputs of the other network
-    if not all(np.isfinite(r["lb"]).all() and np.isfinite(r["ub"]).all() for r in _regions(prop)):
+    boxes = [region.get("outward", region) for region in _regions(prop)]
+    if not all(np.isfinite(r["lb"]).all() and np.isfinite(r["ub"]).all() for r in boxes):
         return "an input has no finite lower and upper bound"
-    needed = 8 * max(r["lb"].size * (np.count_nonzero(r["ub"] > r["lb"]) + 1) for r in _regions(prop))
+    needed = 8 * max(r["lb"].size * (np.count_nonzero(r["ub"] > r["lb"]) + 1) for r in boxes)
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     if needed > memory // 2:
         return f"the set of its inputs takes {needed / 2 ** 30:.0f} GiB"
@@ -132,7 +131,8 @@ def _no_proof(prop: dict) -> Optional[str]:
 
 
 def _close(region: dict) -> None:
-    """Give the open ends of a box a finite place, for the search."""
+    """Give the open ends of a box a finite place, for the search. No proof reads the region after this."""
+    region.pop("outward", None)
     lb, ub = region["lb"], region["ub"]
     low = np.where(np.isfinite(lb), lb, np.where(np.isfinite(ub), ub - _WINDOW, -_WINDOW))
     region["ub"] = np.where(np.isfinite(ub), ub, np.where(np.isfinite(lb), lb + _WINDOW, _WINDOW))

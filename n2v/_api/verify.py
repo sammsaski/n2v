@@ -140,6 +140,19 @@ def _proof_box(lb: np.ndarray, ub: np.ndarray, input_type: type, rule: str):
             np.where(np.isfinite(high), np.maximum(ub, high), ub))
 
 
+def _read_outward(result: dict) -> dict:
+    """What `load_vnnlib` returned for a property that is no Spec, with the
+    numbers that a proof has to read in place of the nearest float64 (the key
+    'outward'). The box holds the one of `result` too, which a caller may have
+    changed."""
+    outward = result.get('outward')
+    if outward is None:
+        return result
+    return {**result, **outward,
+            'lb': np.minimum(np.asarray(result['lb'], dtype=np.float64), outward['lb']),
+            'ub': np.maximum(np.asarray(result['ub'], dtype=np.float64), outward['ub'])}
+
+
 def _box_star(lb: np.ndarray, ub: np.ndarray) -> Star:
     return Star.from_bounds(lb.reshape(-1, 1), ub.reshape(-1, 1))
 
@@ -205,7 +218,7 @@ class _Linear:
     def prove(self, config: ReachConfig) -> Outcome:
         input_type = _input_type(self.net.model)
         for index in list(self.open):
-            region = self.spec.regions[index]
+            region = self.spec.regions[index].proved
             lb, ub = _proof_box(region.lb, region.ub, input_type, self.proof_box)
             sets = reach(self.net, _input_star(self.net, lb, ub), config.method, config=config)
             if verify_specification(sets, region.prop).verdict == 'UNSAT':
@@ -241,10 +254,12 @@ class _Nonlinear:
         return 'SAT', "a counterexample", Counterexample(x, y)
 
     def prove(self, config: ReachConfig) -> Outcome:
-        input_set = _box_star(*_proof_box(self.lb, self.ub, _input_type(self.net.model), self.proof_box))
+        result = _read_outward(self.result)
+        lb, ub = (np.asarray(result[end], dtype=np.float64).reshape(-1) for end in ('lb', 'ub'))
+        input_set = _box_star(*_proof_box(lb, ub, _input_type(self.net.model), self.proof_box))
         sets = reach(self.net, input_set, config.method, config=config)
         verdict = verify_nonlinear_reach(
-            sets, input_set, self.result,
+            sets, input_set, result,
             input_predicates_shared=network_keeps_input_predicates(self.net))
         if verdict == 'UNSAT':
             return verdict, "every reach set is free of the unsafe region", None
@@ -275,10 +290,11 @@ class _Relational:
         return 'SAT', "a counterexample", Counterexample(*found)
 
     def prove(self, config: ReachConfig) -> Outcome:
-        lb, ub = _proof_box(np.asarray(self.spec['lb'], dtype=np.float64),
-                            np.asarray(self.spec['ub'], dtype=np.float64),
+        spec = _read_outward(self.spec)
+        lb, ub = _proof_box(np.asarray(spec['lb'], dtype=np.float64),
+                            np.asarray(spec['ub'], dtype=np.float64),
                             _input_type(self.models[0]), self.proof_box)
-        verdict = verify_relational(*self.models, dict(self.spec, lb=lb, ub=ub),
+        verdict = verify_relational(*self.models, dict(spec, lb=lb, ub=ub),
                                     method=config.method, config=config).verdict
         if verdict == 'UNSAT':
             return verdict, "the joint reach set is free of the unsafe set", None
@@ -312,7 +328,10 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         proof_box: The box over which an UNSAT is proved. 'outer' (the
             default): each end of the box is moved to its rounding in the
             input type of the network where that lies outside the box.
-            'as_written': the box of the property.
+            'as_written': the box of the property. Under both, a decimal of
+            a VNN-LIB text over real numbers that is no float64 number is
+            first rounded outward, so the box holds every real number that
+            the text accepts.
         counterexample_box: The box in which a counterexample is accepted.
             'as_written' (the default): the point that is fed to the model
             lies in the box of the property. 'input_type': the ends of the

@@ -94,8 +94,8 @@ def difference(make_onnx):
 
 
 def test_decimals_are_not_rounded_inward(decide, make_query, difference):
-    """0.401 - 0.413 = -0.012, so the query is satisfiable. Over the nearest float64 numbers it is not, and
-    `n2v.verify` proves that. An unsat here is wrong."""
+    """0.401 - 0.413 = -0.012, so the query is satisfiable. Over the nearest float64 numbers it is not. An unsat here is
+    wrong."""
     query = make_query("(assert (== X[0,0] 0.401))\n(assert (== X[0,1] 0.413))\n(assert (<= Y[0,0] -0.012))", y="[1,1]")
     assert decide(query, difference)[0] != "unsat"
 

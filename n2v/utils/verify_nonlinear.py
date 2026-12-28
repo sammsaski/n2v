@@ -197,6 +197,8 @@ def _value(node, variable, box: _Box) -> _Value:
     `n2v.utils.vnnlib2.evaluate_ast` takes them."""
     op = node[0]
     if op == "const":
+        if len(node) == 3:                # a decimal within node[2] of the float
+            return _affine(node[1], np.zeros(len(box.lb)), node[2], box)
         return _constant(node[1], box)
     if op == "var":
         return variable(node[1], node[2])

@@ -3,6 +3,7 @@ format-detecting dispatcher in n2v.utils.load_vnnlib."""
 
 import os
 import tempfile
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -165,3 +166,48 @@ def test_dispatcher_routes_legacy_1_0():
     np.testing.assert_array_equal(p["lb"], [0.0, 0.0])
     np.testing.assert_array_equal(p["ub"], [1.0, 1.0])
     assert len(p["prop"]) >= 1
+
+
+_POINT = {
+    "2.0": """(vnnlib-version <2.0>)
+(declare-network N (declare-input X {type} [2]) (declare-output Y {type} [1]))
+(assert (== X[0] {a}))
+(assert (and (>= X[1] {a}) (<= X[1] {b})))
+(assert (<= Y[0] {a}))
+(assert (>= Y[0] -7.0))
+""",
+    "1.0": """(declare-const X_0 {type})
+(declare-const X_1 {type})
+(declare-const Y_0 {type})
+(assert (= X_0 {a}))
+(assert (and (>= X_1 {a}) (<= X_1 {b})))
+(assert (<= Y_0 {a}))
+(assert (>= Y_0 -7.0))
+"""}
+
+
+@pytest.mark.parametrize("version, type_", [("2.0", "real"), ("1.0", "Real")])
+@pytest.mark.parametrize("a, b", [("0.1", "0.3"), ("-0.3", "-0.1"), ("1e-400", "0.30000000000000000000000001")])
+def test_a_decimal_of_a_real_name_is_also_given_outward(version, type_, a, b):
+    """The nearest float64 of 0.1 lies above it and that of 0.3 below it, so each end is wrong for one of them. The
+    outward numbers are the float64 neighbors of the decimal, no wider."""
+    pair = load_vnnlib(_write(_POINT[version].format(type=type_, a=a, b=b)))["pairs"][0]
+    assert pair["lb"].tolist() == [float(a), float(a)] and pair["ub"].tolist() == [float(a), float(b)]
+    assert pair["prop"][0]["Hg"].g.ravel().tolist() == [float(a), 7.0]
+    wide = pair["outward"]
+    for low, high, first, last in zip(wide["lb"], wide["ub"], (a, a), (a, b)):
+        assert Fraction(float(low)) < Fraction(first) < Fraction(float(np.nextafter(low, np.inf)))
+        assert Fraction(float(np.nextafter(high, -np.inf))) < Fraction(last) < Fraction(float(high))
+    limit, exact = wide["prop"][0]["Hg"].g.ravel()
+    assert Fraction(float(np.nextafter(limit, -np.inf))) < Fraction(a) < Fraction(float(limit)) and exact == 7.0
+
+
+@pytest.mark.parametrize("type_, a", [("float32", "0.1"), ("float64", "0.1"), ("real", "0.5")])
+def test_no_outward_reading_where_the_nearest_number_is_the_number(type_, a):
+    """A name of a floating-point type keeps the nearest number, and 0.5 is a float64 number."""
+    assert "outward" not in load_vnnlib(_write(_POINT["2.0"].format(type=type_, a=a, b="2.0")))["pairs"][0]
+
+
+def test_the_outward_reading_can_be_left_out():
+    text = _POINT["1.0"].format(type="Real", a="0.1", b="0.3")
+    assert "outward" not in load_vnnlib(_write(text), outward=False)["pairs"][0]

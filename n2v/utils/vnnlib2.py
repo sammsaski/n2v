@@ -32,9 +32,17 @@ it, as a conjunction of groups, where a group is one HalfSpace or a list
 of HalfSpaces of which one must hold.
 
 Numbers. A decimal that is compared with one name is stored as the nearest
-float64. Every other stored number, a bound or a right-hand side that
-arithmetic produced, is computed in exact fractions and rounded outward,
-so the stored set holds every point the text accepts.
+float64, which is what a network can be fed and what a counterexample is
+searched with. Every other stored number, a bound or a right-hand side that
+arithmetic produced, is computed in exact fractions and rounded outward.
+
+The nearest float64 can cut off a point that the text accepts: with
+`X0 == 0.401` and `X1 == 0.413` it finds no `X0 - X1 <= -0.012`. A proof
+needs a set that holds every such point. Where a name is a real number (the
+type `real` of version 2.0, every name of version 1.0) and a decimal of the
+text is no float64 number, the reader therefore gives the property a second
+time under the key `'outward'`, with those decimals rounded outward too. A
+name of a floating-point type keeps the nearest number.
 
 Three kinds of property are told apart by what the text holds, never by
 the wording of an error: a linear property of one network, a property with
@@ -208,6 +216,21 @@ class _Names:
             sizes[kind] += 1
         self.in_size = sizes["in"]
         self.out_size = sizes["out"]
+        # Per kind and place: is the name a real number? A version 1.0 text
+        # declares every name as Real.
+        self._real: Dict[str, List[bool]] = {}
+        for kind, tensors in (("in", self.input_tensors),
+                              ("out", self.output_tensors)):
+            self._real[kind] = [True] * sizes[kind] if constants else [
+                t["dtype"] == "real" for t in tensors for _ in range(t["size"])]
+        self.outward = False     # read the decimals of real names outward
+        self.rounded = False     # a decimal of a real name was no float64 number
+
+    def is_real(self, place: Tuple[str, int]) -> bool:
+        return self._real[place[0]][place[1]]
+
+    def any_real(self) -> bool:
+        return any(any(flags) for flags in self._real.values())
 
     def is_var(self, atom) -> bool:
         return self.place(atom) is not None
@@ -381,6 +404,14 @@ def _down(value) -> float:
     return -_up(-value) + 0.0
 
 
+def _holds_rounded(formula) -> bool:
+    """Does a formula hold a decimal that is no float64 number?"""
+    if isinstance(formula, list):
+        return any(_holds_rounded(part) for part in formula)
+    return bool(_NUMBER.match(formula)) \
+        and Fraction(formula) != float(formula)
+
+
 def _is_float(value) -> bool:
     """Is `value` a float64 number?"""
     try:
@@ -397,10 +428,11 @@ class _Comparison(NamedTuple):
     """`sum(coeffs[v] * v)  op  rhs` over declared names.
 
     `literal` says that the text compares one name with one number or with
-    one other name. The numbers are then floats as the text states them
+    one other name, and that the numbers are floats as the text states them
     (the decimal as its nearest float64). Otherwise they are exact
-    fractions. `kinds` holds 'in', 'out' or both: the kinds of the names
-    with a coefficient, or of the names of the text when they cancel."""
+    fractions, which are stored rounded outward. `kinds` holds 'in', 'out'
+    or both: the kinds of the names with a coefficient, or of the names of
+    the text when they cancel."""
     op: str
     coeffs: Dict[Tuple[str, int], object]
     rhs: object
@@ -458,6 +490,19 @@ def _affine(node, names: _Names):
     return coeffs, const
 
 
+def _with_number(op: str, place: Tuple[str, int], atom,
+                 names: _Names) -> _Comparison:
+    """The comparison of one name with one number of the text."""
+    kinds = frozenset((place[0],))
+    value = _number(atom)
+    if names.is_real(place):
+        if names.outward:
+            return _Comparison(op, {place: Fraction(1)}, Fraction(atom),
+                               False, kinds)
+        names.rounded = names.rounded or Fraction(atom) != value
+    return _Comparison(op, {place: 1.0}, value, True, kinds)
+
+
 def _comparison(node, names: _Names) -> Optional[_Comparison]:
     """The comparison a node states, None for a node that is none. Both
     `(<= a b)` and `(a <= b)` are read."""
@@ -475,11 +520,9 @@ def _comparison(node, names: _Names) -> Optional[_Comparison]:
             coeffs = {} if a == b else {a: 1.0, b: -1.0}
             return _Comparison(op, coeffs, 0.0, True, frozenset((a[0], b[0])))
         if a is not None:
-            return _Comparison(op, {a: 1.0}, _number(right), True,
-                               frozenset((a[0],)))
+            return _with_number(op, a, right, names)
         if b is not None:
-            return _Comparison(_FLIPPED[op], {b: 1.0}, _number(left), True,
-                               frozenset((b[0],)))
+            return _with_number(_FLIPPED[op], b, left, names)
     left_coeffs, left_const = _affine(left, names)
     right_coeffs, right_const = _affine(right, names)
     coeffs = dict(left_coeffs)
@@ -642,7 +685,11 @@ def _resolve_term(node, names: _Names):
         place = names.place(node)
         if place is not None:
             return ("var",) + place
-        return ("const", _number(node))
+        value = _number(node)
+        if names.outward:
+            error = _up(abs(Fraction(node) - Fraction(value)))
+            return ("const", value, error) if error else ("const", value)
+        return ("const", value)
     if not node or not isinstance(node[0], str) or node[0] not in _ARITH:
         raise VNNLibParseError(f"no arithmetic term: {_short(node)}")
     if len(node) < (3 if node[0] == "/" else 2):
@@ -655,7 +702,10 @@ def _resolve_ast(node, names: _Names):
     """A formula as nested tuples: `('and' | 'or', formulas...)`,
     `(op, left, right)` for a comparison, `('+' | '-' | '*' | '/',
     terms...)`, and the leaves `('var', 'in' | 'out', flat index)` and
-    `('const', float)`. A formula of another form is refused."""
+    `('const', float)`. A tree that is read outward has the leaf
+    `('const', float, error)` for a decimal that is no float64 number: the
+    decimal lies within `error` of the float. A formula of another form is
+    refused."""
     if isinstance(node, list) and len(node) > 1 and node[0] in ("and", "or"):
         return (node[0],) + tuple(_resolve_ast(c, names) for c in node[1:])
     if isinstance(node, list) and len(node) == 3:
@@ -765,7 +815,12 @@ def _keep_assertions_for_sat_checks(result: Dict, text: str, formulas: List,
 
     Without either, every comparison is between two names or a name and a
     number. Rounding is monotone, so a point on the stored row also passes
-    the checker's float32 comparison."""
+    the checker's float32 comparison.
+
+    A proof reads the stored rows only, so a property that is read outward
+    keeps none."""
+    if names.outward:
+        return
     if _has_strict_comparison(text) or _has_arithmetic(text):
         result["assertions"] = [_resolve_ast(f, names) for f in formulas]
 
@@ -909,6 +964,8 @@ def _load_nonlinear(formulas: List, names: _Names) -> Dict:
                 _apply_bounds(lb, ub, _input_bounds(comparison))
     if not assertions:
         raise VNNLibParseError("the text holds no assert")
+    if names.any_real() and any(map(_holds_rounded, formulas)):
+        names.rounded = True
     return {
         "format": "nonlinear",
         "assertions": assertions,
@@ -1022,12 +1079,19 @@ def _load_relational(text: str, formulas: List, names: _Names,
 _V1_WORDS = (("distinct", "!="), ("=", "=="))
 
 
-def read_property(text: str) -> Dict:
+def read_property(text: str, outward: bool = True) -> Dict:
     """A property text of either version as the reader's dict.
 
     Version 2.0 is told by a `vnnlib-version` or a `declare-network`
     statement, comments left out. A statement the version does not have is
-    refused."""
+    refused.
+
+    Where a decimal of a real name is no float64 number, the key `'outward'`
+    holds what a proof has to read instead (module docstring): per entry of
+    `'pairs'` its `'lb'`, `'ub'` and `'prop'`, for a property over several
+    networks the same three, and for expression trees `'lb'`, `'ub'` and
+    `'assertions'`. `outward=False` leaves the key out and saves the second
+    reading, for a caller that proves nothing or sets its own box."""
     text = _strip_comments(text)
     spans = _statements(text)
     if not spans:
@@ -1040,20 +1104,30 @@ def read_property(text: str) -> Dict:
                 f"a statement the reader does not know: {sorted(unknown)[0]!r}")
         names, networks = _network_declarations(text, spans)
         formulas = _formulas(text, spans)
-        if len(networks) > 1:
-            try:
-                return _load_relational(text, formulas, names, networks)
-            except _OutsideLinear as error:
-                raise VNNLibParseError(
-                    f"{error} is not supported in a property of several "
-                    f"networks") from None
     else:
         unknown = heads - {"declare-const", "assert"}
         if unknown:
             raise VNNLibParseError(
                 f"a statement the reader does not know: {sorted(unknown)[0]!r}")
-        names = _constant_declarations(text, spans)
+        names, networks = _constant_declarations(text, spans), []
         formulas = _formulas(text, spans, translate=_V1_WORDS)
+    result = _lower(text, formulas, names, networks)
+    if outward and names.rounded:
+        names.outward = True
+        _attach_outward(result, _lower(text, formulas, names, networks))
+    return result
+
+
+def _lower(text: str, formulas: List, names: _Names, networks: List) -> Dict:
+    """The formulas in the form that holds them: linear, over several
+    networks, or expression trees."""
+    if len(networks) > 1:
+        try:
+            return _load_relational(text, formulas, names, networks)
+        except _OutsideLinear as error:
+            raise VNNLibParseError(
+                f"{error} is not supported in a property of several "
+                f"networks") from None
     try:
         return _lower_linear(text, formulas, names)
     except _OutsideLinear:
@@ -1064,6 +1138,17 @@ def read_property(text: str) -> Dict:
         if _outside_linear(formulas, names):
             return _load_nonlinear(formulas, names)
         raise
+
+
+def _attach_outward(result: Dict, outward: Dict) -> None:
+    """Give a property what its outward reading states. Both readings follow
+    the same text, so they have the same regions in the same order."""
+    if "pairs" in result:
+        for pair, wide in zip(result["pairs"], outward["pairs"], strict=True):
+            pair["outward"] = wide
+        return
+    proved = "assertions" if result["format"] == "nonlinear" else "prop"
+    result["outward"] = {key: outward[key] for key in ("lb", "ub", proved)}
 
 
 def load_vnnlib_v2(property_file: str, text: Optional[str] = None) -> Dict:

@@ -29,6 +29,8 @@ The docstring of `n2v.verify` states the promise precisely. No input of the proo
 
 For a network whose input is not float32 or float16, the two boxes are the same.
 
+A VNN-LIB file can state its specification over real numbers (the type `real` of version 2.0, and every file of version 1.0). Most decimals, such as 0.1, are no float64 number. n2v then searches with the nearest float64 and proves with the decimal rounded outward, in the box and in the unsafe region, so the proof covers every real number that the file accepts. An input fixed at 0.1 becomes an interval between two neighboring float64 numbers. A specification that holds with no room to spare can come out as `UNKNOWN` for this reason. To have a file read as float64 numbers, declare the variables as `float64`.
+
 **The real-valued function of the stored weights.** The proof is about the network as a mathematical function, with every weight taken as the number it is stored as, and computed without rounding. A framework that runs the network in float32 rounds at every operation, so its outputs can differ from that function by small amounts. The proof does not speak about that difference, which matters only for outputs within rounding distance of the boundary of $U$.
 
 **Floating point inside n2v.** n2v computes the sets in float64 (the record of the run says "run precision float64") and accounts for its own rounding, so that the stored sets hold the exact sets:

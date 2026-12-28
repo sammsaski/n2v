@@ -69,7 +69,7 @@ A file is read as version 2.0 when it holds a `vnnlib-version` or a `declare-net
 | A comparison of one input with a number | A bound of the input box. |
 | An `or` over inputs | One input region per case, up to 20000 regions. |
 | A comparison over outputs | A row of the unsafe region $G y \le g$. An `or` over outputs, a choice between rows. |
-| A decimal compared with one name | The nearest float64 number. |
+| A decimal compared with one name | The nearest float64 number. For a name of type `real`, and in a file of version 1.0, a proof takes the decimal rounded outward instead, so that an `UNSAT` holds for the decimal as it is written. |
 | Any other stored number | Computed in exact fractions and rounded outward, so that the stored set holds every point that the text accepts. |
 
 Three kinds of specification are read:
