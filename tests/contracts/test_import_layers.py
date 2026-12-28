@@ -128,6 +128,8 @@ ALLOWLIST = [
      "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
     ("layer", "n2v.nn.reach", "n2v.probabilistic.clopper_pearson", "eager",
      "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
+    ("layer", "n2v.nn.reach", "n2v.probabilistic.scenario", "eager",
+     "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
     ("layer", "n2v.nn.reach", "n2v.probabilistic.flow.reach", "eager",
      "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
     ("layer", "n2v.utils.verify_specification", "n2v.probabilistic.flow.sets", "eager",

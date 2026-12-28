@@ -41,6 +41,7 @@ from n2v.profiling import region, PHASE
 from n2v.probabilistic.clopper_pearson import ClopperPearsonReachConfig, clopper_pearson_reach
 from n2v.probabilistic.conformal_reach import ConformalReachConfig, conformal_reach
 from n2v.probabilistic.flow.reach import FlowReachConfig, flow_reach
+from n2v.probabilistic.scenario import ScenarioReachConfig, scenario_reach
 from n2v.reachability.layers._layout import entry_count
 from n2v.reachability.layers.reshape import TensorReshape
 from n2v.reachability.registry import RULES, layer_word
@@ -184,11 +185,12 @@ def reach(model, input_set, method: str, *, config=None, input_shape: Optional[t
             ImageZono, a Box, a Hexatope or an Octatope for the sound
             methods; a Box for the probabilistic ones.
         method: 'approx' or 'exact' for sets that hold every output;
-            'conformal', 'clopper_pearson' or 'flow_matching' for a
-            probabilistic set.
+            'conformal', 'clopper_pearson', 'scenario' or 'flow_matching'
+            for a probabilistic set.
         config: The options of the run: a ReachConfig for 'approx' and
             'exact', a ConformalReachConfig for 'conformal', a
             ClopperPearsonReachConfig for 'clopper_pearson', a
+            ScenarioReachConfig for 'scenario', a
             FlowReachConfig for 'flow_matching'; None for the defaults.
         input_shape: The shape of the model's input without the batch
             axis, for a flat input set in front of a layer that needs the
@@ -196,8 +198,8 @@ def reach(model, input_set, method: str, *, config=None, input_shape: Optional[t
 
     Returns:
         A ReachResult for 'approx' and 'exact'; for a probabilistic
-        method what `conformal_reach`, `clopper_pearson_reach` or
-        `flow_reach` returns.
+        method what `conformal_reach`, `clopper_pearson_reach`,
+        `scenario_reach` or `flow_reach` returns.
 
     Raises:
         TypeError: The model is no torch module and no NeuralNetwork, the
@@ -238,8 +240,8 @@ class ReachConfig:
     Used with sound methods ``'exact'`` (Star-only) and ``'approx'``
     (Star, Box, Zono, Hexatope, Octatope). Probabilistic methods use
     their own config classes: ``'flow_matching'`` -> ``FlowReachConfig``,
-    ``'conformal'`` -> ``ConformalReachConfig`` and ``'clopper_pearson'`` ->
-    ``ClopperPearsonReachConfig``.
+    ``'conformal'`` -> ``ConformalReachConfig``, ``'clopper_pearson'`` ->
+    ``ClopperPearsonReachConfig`` and ``'scenario'`` -> ``ScenarioReachConfig``.
 
     Attributes:
         method: ``'exact'`` for exact star reachability with splitting
@@ -390,11 +392,13 @@ def _validate_reach_config(method, config, **kwargs):
         expected_cls = ConformalReachConfig
     elif method == 'clopper_pearson':
         expected_cls = ClopperPearsonReachConfig
+    elif method == 'scenario':
+        expected_cls = ScenarioReachConfig
     else:
         raise ValueError(
             f"unknown reach method: {method!r}. "
             f"Known: 'exact', 'approx', 'flow_matching', 'conformal', "
-            f"'clopper_pearson'."
+            f"'clopper_pearson', 'scenario'."
         )
 
     if config is None:
@@ -435,7 +439,7 @@ FUNCTION_TO_MODULE_CLS: dict[type, type[nn.Module]] = {
 
 
 # Every method name that reach accepts.
-_REACH_METHODS = ('exact', 'approx', 'conformal', 'clopper_pearson', 'flow_matching')
+_REACH_METHODS = ('exact', 'approx', 'conformal', 'clopper_pearson', 'scenario', 'flow_matching')
 
 
 def reach_pytorch_model(
@@ -460,6 +464,8 @@ def reach_pytorch_model(
               calibration (Box only -> one ProbabilisticBox)
             - 'clopper_pearson': Probabilistic reachability by the exact binomial bound on
               a candidate box (Box only -> one ProbabilisticBox)
+            - 'scenario': Probabilistic reachability by the scenario approach, the smallest
+              box around all samples (Box only -> one ProbabilisticBox)
             - 'flow_matching': Probabilistic reachability by flow matching and conformal
               calibration (Box only -> one ProbabilisticSet)
         **kwargs: Method-specific arguments:
@@ -471,12 +477,12 @@ def reach_pytorch_model(
             - relax_method: Relaxation strategy
 
             For the probabilistic methods: the fields of
-            ConformalReachConfig, ClopperPearsonReachConfig or
-            FlowReachConfig, as keywords or as one ``config=`` object.
+            ConformalReachConfig, ClopperPearsonReachConfig,
+            ScenarioReachConfig or FlowReachConfig, as keywords or as one ``config=`` object.
 
     Returns:
         List of output sets of the input's type for 'exact' and 'approx';
-        one ProbabilisticBox for 'conformal' and 'clopper_pearson'; one ProbabilisticSet for
+        one ProbabilisticBox for 'conformal', 'clopper_pearson' and 'scenario'; one ProbabilisticSet for
         'flow_matching'.
 
     Raises:
@@ -529,6 +535,17 @@ def reach_pytorch_model(
         config = kwargs.pop('config', None)
         config = _validate_reach_config(method, config, **kwargs)
         return clopper_pearson_reach(model, input_set, config)
+
+    if method == 'scenario':
+        # Smallest box around all samples, certified by the scenario approach.
+        if not isinstance(input_set, Box):
+            raise TypeError(
+                f"method='scenario' requires Box input, "
+                f"got {type(input_set).__name__}"
+            )
+        config = kwargs.pop('config', None)
+        config = _validate_reach_config(method, config, **kwargs)
+        return scenario_reach(model, input_set, config)
 
     # Sound dispatch ('exact' / 'approx'): if the caller passed
     # ``config=ReachConfig(...)`` (the documented form), validate it and

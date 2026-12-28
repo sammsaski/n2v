@@ -12,6 +12,9 @@ from n2v.probabilistic import (
     clopper_pearson_upper,
     clopper_pearson_verify,
     max_violations,
+    scenario_max_violations,
+    scenario_reach,
+    scenario_verify,
 )
 
 BOX = Box(np.zeros(2), np.ones(2))
@@ -109,3 +112,38 @@ class TestReporting:
             certify_violations(900, 1000, tau=5)
         with pytest.raises(ValueError, match='tau'):
             max_violations(1000, 1e-6, 5)
+
+
+class TestScenario:
+    @pytest.mark.parametrize('bad', [np.nan, np.inf])
+    @pytest.mark.parametrize('check_oracle', [True, False])
+    def test_a_box_needs_finite_outputs(self, bad, check_oracle):
+        with pytest.raises(ValueError, match='finite'):
+            scenario_reach(lambda x: np.where(x[:, :1] > 0.99, bad, x[:, :1]), BOX, seed=0,
+                           check_oracle=check_oracle)
+
+    def test_nan_counts_as_a_violation(self):
+        assert scenario_verify(half_nan, BOX, UNSAFE, seed=0).verdict != 'UNSAT'
+
+    def test_a_box_is_not_certified_with_the_draws_that_built_it(self):
+        beta, failures = 0.1, 0
+        for seed in range(100):
+            kw = dict(seed=seed, n_samples=50, beta=beta, check_oracle=False)
+            box = scenario_reach(lambda x: x, BOX, **kw)
+            again = clopper_pearson_reach(lambda x: x, BOX, candidate=Box(box.lb, box.ub), **kw)
+            cert = scenario_verify(
+                lambda x: x, BOX, lambda y: np.any((y < box.lb.T) | (y > box.ub.T), axis=1), **kw)
+            true = 1 - np.prod(box.ub - box.lb)
+            failures += np.array([true > again.epsilon, true > cert.epsilon_total])
+        assert np.all(failures <= 20)
+
+    def test_scalar_outputs_and_training_mode(self):
+        assert scenario_reach(lambda x: x[:, 0], BOX, seed=0).dim == 1
+        net = nn.Sequential(nn.Linear(2, 1), nn.Dropout(0.5))
+        with pytest.raises(UnsupportedError, match='eval'):
+            scenario_reach(net, BOX, seed=0)
+        assert scenario_reach(net.double().eval(), BOX, seed=0).dim == 1
+
+    def test_tau_is_a_probability(self):
+        with pytest.raises(ValueError, match='tau'):
+            scenario_max_violations(1000, 1e-6, 5)
