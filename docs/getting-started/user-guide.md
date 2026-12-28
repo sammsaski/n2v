@@ -10,6 +10,7 @@ This page is an overview for someone who wants to use n2v on a problem of their 
 | Is every input of this box safe? | [`n2v.verify`](#n2v.verify) | `SAT` with a counterexample, `UNSAT` as a proof, or `UNKNOWN` |
 | Which outputs can occur on this box? | [`n2v.reach`](#n2v.reach) | Sets that hold every output, exact or approximate |
 | Can n2v handle my network? | [`n2v.check_support`](#n2v.check_support) | The rule of every layer, or the layers without one |
+| Does a system steered by my network ever reach an unsafe state? | [`n2v.nncs.NNCS`](#n2v.nncs.NNCS) with its `verify` | The same three answers, with a trajectory in place of the input |
 | What are the outputs of nearly all random inputs? | [`n2v.conformal_reach`](#n2v.conformal_reach), [`n2v.flow_reach`](#n2v.flow_reach) | A set with a coverage and a confidence |
 
 ## The parts of the tool
@@ -79,6 +80,7 @@ A new example needs a network and a specification, nothing else. Some patterns:
 |---|---|---|---|
 | Image classification | A box around an image | Another class has a score at least as high | [Step 4 of the tutorial](tutorial/step-4-verify-a-specification.md) |
 | Control | Ranges of the state in physical units | A command beyond a limit | [Your own network](extended-tutorials/own-network.md), [ACAS Xu](extended-tutorials/acas-xu-benchmark.md) |
+| A network in a loop with a linear plant | Ranges of the first state | A state that must never occur | [Verify a closed loop](../how-to/control-systems/verify-a-closed-loop.md) |
 | Power grids and other graphs | Ranges of the node features | A voltage out of range at a node | [A graph neural network](extended-tutorials/graph-neural-network.md) |
 | Tabular data | A person's record with one attribute changed, or a box around it | The decision changes | [FairN2V](https://github.com/sammsaski/n2v/tree/main/examples/FairN2V) |
 | A model behind an interface | A box to sample from | Any, checked against the returned set | [Probabilistic reachability](extended-tutorials/probabilistic-reachability.md) |

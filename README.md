@@ -25,6 +25,7 @@ n2v carries the star-set reachability of the MATLAB tool [NNV](https://github.co
 - **Probabilistic reachability for large models.** A calibrated box and a calibrated flow set need only samples of the model, so they also apply where no layer rule exists or the sets grow too large.
 - **Bounds with checked arithmetic.** A bound from a linear program is recomputed from the multipliers of the solver and moved outward by a proven bound on the rounding error, so a proof does not rest on the tolerance of the solver.
 - **A record of every run.** The result names the rule that ran at every layer. A layer without a rule is refused by name, and n2v never falls back to a weaker method without saying so.
+- **Networks in a control loop.** `n2v.nncs` proves that no trajectory of a network with a linear plant enters an unsafe set, between the samples too when the plant is continuous, or returns a trajectory that does. See [Control systems](docs/how-to/control-systems/).
 - **Networks beyond images and controllers.** Graph neural networks with node and edge features, convolutional networks, and ONNX graphs with operations of two operands.
 - **Eight set types** behind one interface, from boxes to stars, hexatopes and octatopes.
 
