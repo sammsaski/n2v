@@ -460,6 +460,7 @@ def test_a_probabilistic_set_goes_to_its_lane_with_the_default_config(
 
     monkeypatch.setattr(vs, "_verify_specification_probabilistic", lane)
     prob = ProbabilisticSet.__new__(ProbabilisticSet)
+    prob.score_fn = None     # no flow, so the default config is used as it is
     assert verify_specification(prob, _Y0_GE_5) is sentinel
     assert seen[-1][0] is prob and seen[-1][1] is _Y0_GE_5
     assert seen[-1][2] == vs.ProbVerifyConfig()

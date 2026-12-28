@@ -578,7 +578,8 @@ def test_eps_2_upper_is_the_largest_upper_bound_of_the_runs(kind):
     """Two groups, each a set of mass about 0.2 that the first level reaches.
     ``eps_2_upper`` is documented as the largest pi_upper of the runs: it must
     equal the largest Clopper-Pearson bound computed here from each run's
-    count (scipy), and it holds the true mass of each group (beta = 1e-7).
+    count (scipy) with half of beta, the part of one of two groups, and it
+    holds the true mass of each group (beta = 1e-7).
     Catches a running maximum of the point estimates in place of the bounds
     (the stated upper bound then lies below the confidence bound). A correct
     implementation fails the coverage with probability at most 2e-7."""
@@ -591,7 +592,7 @@ def test_eps_2_upper_is_the_largest_upper_bound_of_the_runs(kind):
         k = res.final_unsafe_count
         assert res.levels_used == 1 and 0 < k < n, (
             f"setup: levels {res.levels_used}, count {k}")
-        bounds.append(float(beta_distribution.ppf(1.0 - beta, k + 1, n - k)))
+        bounds.append(float(beta_distribution.ppf(1.0 - beta / 2, k + 1, n - k)))
     assert r.eps_2_upper == pytest.approx(max(bounds), rel=1e-12, abs=0.0), (
         f"{kind}: eps_2_upper {r.eps_2_upper}, largest bound {max(bounds)}")
     mass = _ball_slab(HALF_T, math.inf, 2.5)
@@ -728,18 +729,20 @@ def test_certify_hands_every_option_to_the_estimator(kind, solver):
         runs = [r.per_hs_results[0][0]]
         exhausted = r.per_hs_results[0][1]
     else:
+        # Two groups share beta, so each run gets half of it.
         bounded = dict(options, q=4.0, adaptive_step=True)
+        alone = dict(bounded, beta=options["beta"] / 2)
         if kind == "amls_bounded":
             spec = [[rare], [far]]
             r = amls_bounded_certify_spec(flow, spec, eps_2_target=1e-3,
                                           **bounded)
-            direct = [amls_bounded_estimate_halfspace_mass(flow, hs, **bounded)
+            direct = [amls_bounded_estimate_halfspace_mass(flow, hs, **alone)
                       for (hs,) in spec]
         else:
             spec = [[rare, far], [far]]
             r = amls_bounded_certify_spec_union(flow, spec, eps_2_target=1e-3,
                                                 **bounded)
-            direct = [amls_bounded_estimate_union_mass(flow, g, **bounded)
+            direct = [amls_bounded_estimate_union_mass(flow, g, **alone)
                       for g in spec]
         runs = [res for group in r.per_hs_results for res in group]
         exhausted = runs[-1]
@@ -751,7 +754,8 @@ def test_certify_hands_every_option_to_the_estimator(kind, solver):
                     "the chain options were never used")
     for i, (got, want) in enumerate(zip(runs, direct)):
         _same_run(got, want, f"{kind} run {i}")
-    _assert_documented_formulas(exhausted, n=120, quantile=0.2, beta=0.01,
+    _assert_documented_formulas(exhausted, n=120, quantile=0.2,
+                                beta=0.01 if kind == "amls" else 0.005,
                                 max_levels=3, label=f"{kind} exhausted run")
 
 

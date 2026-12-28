@@ -773,7 +773,9 @@ def amls_bounded_certify_spec(
 
     A group is fully disjoint iff every HalfSpace in it passes the
     above gate. The spec is UNSAT iff at least one group is fully
-    disjoint (the standard OR-of-disjoint-groups dispatch).
+    disjoint (the standard OR-of-disjoint-groups dispatch). Every group
+    is a try of its own, so each gets an equal part of ``beta``, and every
+    HalfSpace of a group is tested with that part.
 
     Args:
         q: Conformal radius. Same value used by all HalfSpaces (the
@@ -787,6 +789,7 @@ def amls_bounded_certify_spec(
     arguments.
     """
     dev = _resolve_device(device)
+    beta = beta / max(1, len(spec_groups))
 
     # SEED=47 convention: every halfspace runs with the same seed. The
     # MCMC chains diverge naturally because their phi functions differ.
@@ -896,7 +899,8 @@ def amls_bounded_certify_spec_union(
     the union mass directly) and roughly ``len(group)`` × cheaper.
 
     The verdict logic is identical to :func:`amls_bounded_certify_spec`:
-    UNSAT iff at least one group passes the gate.
+    UNSAT iff at least one group passes the gate, and each group gets an
+    equal part of ``beta``.
 
     Note on ``per_hs_results`` layout. Each group has *one* result
     object (the union-mass run), not one per halfspace; we still wrap
@@ -907,6 +911,7 @@ def amls_bounded_certify_spec_union(
     keyword arguments.
     """
     dev = _resolve_device(device)
+    beta = beta / max(1, len(spec_groups))
 
     per_hs_results: list = []
     detected_any = False
