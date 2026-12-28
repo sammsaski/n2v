@@ -16,7 +16,7 @@ benchmarks/
 └── vit_vnncomp2023/   a separate ViT study with its own README
 ```
 
-Two scripts stand apart from the suite and need no instances. `python benchmarks/cone_lp/run.py` times the bounds of graph, convolutional and dense networks with and without [cone linear programs](../docs/overview/cone-linear-programs.md), and compares every bound. `python benchmarks/clopper_pearson/run.py` checks the Clopper-Pearson bounds on random networks and compares them with the conformal method, in about 20 seconds.
+Three scripts stand apart from the suite and need no instances. `python benchmarks/cone_lp/run.py` times the bounds of graph, convolutional and dense networks with and without [cone linear programs](../docs/overview/cone-linear-programs.md), and compares every bound. `python benchmarks/clopper_pearson/run.py` checks the Clopper-Pearson bounds on random networks and compares them with the conformal method, in about 20 seconds. `python benchmarks/scenario/run.py` does the same for the scenario approach and compares the two bounds.
 
 ## What you need
 
@@ -106,6 +106,10 @@ Read the times with care. They include the start of a Python process, about 4 se
 ## Perturbations of images
 
 `python benchmarks/perturbations/run.py` runs `n2v.perturbations` on the ten MNIST images and the two classifiers of the tutorial, ten perturbations each, in about a minute with 4 processes. It counts the verdicts and checks every proof on a fine grid of the parameter. The column "Wrong" must be 0.
+
+## Neural ODEs
+
+`python benchmarks/neural_ode/run.py` runs the layer `n2v.nn.NeuralODE` on two spirals from NNV's examples and on random blocks of up to 676 states, in about a minute. It sets the mean width of the set at the end beside the spread of 500 trajectories, and counts the trajectories that end outside, which must be 0.
 
 ## Baselines
 

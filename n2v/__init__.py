@@ -25,10 +25,14 @@ from n2v.probabilistic import (
     ConformalReachConfig,
     FlowReachConfig,
     ProbabilisticSet,
+    ScenarioConfig,
+    ScenarioReachConfig,
     clopper_pearson_reach,
     clopper_pearson_verify,
     conformal_reach,
     flow_reach,
+    scenario_reach,
+    scenario_verify,
 )
 from n2v import utils
 from n2v import probabilistic
@@ -74,6 +78,10 @@ __all__ = [
     "ClopperPearsonReachConfig",
     "clopper_pearson_verify",
     "ClopperPearsonConfig",
+    "scenario_reach",
+    "ScenarioReachConfig",
+    "scenario_verify",
+    "ScenarioConfig",
     # Sub-packages
     "utils",
     "probabilistic",

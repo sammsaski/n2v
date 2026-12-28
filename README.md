@@ -2,7 +2,7 @@
 
 Python toolbox for neural network verification.
 
-This toolbox verifies specifications of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference and exact binomial bounds. It supports PyTorch models and ONNX networks.
+This toolbox verifies specifications of neural networks using sound set-based reachability analysis and probabilistic verification via conformal inference, exact binomial bounds and the scenario approach. It supports PyTorch models and ONNX networks.
 
 ## Related Tools and Software
 
@@ -129,6 +129,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **Affine and shape layers** (exact rules on a star): Linear, Conv1d, Conv2d, ConvTranspose2d, BatchNorm, AvgPool2d, GlobalAvgPool, Flatten, Pad, Upsample, Reshape, Transpose, Squeeze, Unsqueeze, Slice, Gather, Split, Neg, Cast, Identity, Dropout, ReduceSum, ReduceMean, and ReduceMax, ReduceMin, ReduceProd and ReduceLogSumExp over axes of size 1
 - **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
+- **Neural ODEs** (`n2v.nn.NeuralODE`): exact for linear dynamics, approximate for dynamics with Tanh or Sigmoid layers
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
 - **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 
@@ -142,11 +143,12 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 | `approx` | Sound (over-approximate) | Relaxations that contain the outputs, such as the triangle of ReLU and bounds of the S-shaped Sigmoid and Tanh, for every set type |
 | `conformal` | Probabilistic coverage with confidence, not sound | Surrogate-based conformal inference, model-agnostic |
 | `clopper_pearson` | Probabilistic coverage with confidence, not sound | Exact binomial bound on a box, or on any yes or no property (`n2v.clopper_pearson_verify`), model-agnostic |
+| `scenario` | Probabilistic coverage with confidence, not sound | Smallest box around all samples, certified by the scenario approach without held-out samples, model-agnostic |
 | `flow_matching` | Probabilistic coverage with confidence, not sound | Flow-matching + conformal calibration, model-agnostic |
 
 `exact` refuses a network with a layer that has no exact rule and names the layer. `ReachConfig(layer_methods={...})` sets the method of single layers, and the result then says that it is an over-approximation. `n2v.check_support(model)` lists the rule of every layer without a run.
 
-The three probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.clopper_pearson_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
+The four probabilistic methods are also exposed as model-agnostic free functions (`n2v.conformal_reach`, `n2v.clopper_pearson_reach`, `n2v.scenario_reach`, `n2v.flow_reach`) for callers with non-PyTorch models (TensorFlow / JAX / ONNX session / any callable).
 
 ### Control Systems
 

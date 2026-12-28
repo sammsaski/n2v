@@ -10,7 +10,7 @@ Install n2v as the [installation page](../docs/getting-started/installation.md) 
 python examples/quickstart.py
 ```
 
-Every script listed below builds what it needs, uses fixed seeds and downloads nothing. A script that draws a figure writes it to an `outputs/` folder beside itself (git ignores these folders). The tutorial steps also take `--save-dir DIR`. `FairN2V/` writes its tables and figures to its own `results/` folder.
+Every script listed below builds what it needs, uses fixed seeds and downloads nothing. The speech case of `CaseStudies/` also needs two packages, and is skipped without them. A script that draws a figure writes it to an `outputs/` folder beside itself (git ignores these folders). The tutorial steps also take `--save-dir DIR`. `FairN2V/` writes its tables and figures to its own `results/` folder.
 
 The times below were measured on one machine with 4 threads. Each includes about 4.5 seconds to import n2v.
 
@@ -33,7 +33,9 @@ The times below were measured on one machine with 4 threads. Each includes about
 | [`control/cruise_control.py`](control/cruise_control.py) | Verify an adaptive cruise control with an ONNX controller: a proof for 5 seconds of driving, also between the samples, a trajectory that breaks the safe distance when the cars start closer, and a figure of the reachable sets over time. | 19 s |
 | [`control/pendulum.py`](control/pendulum.py) | Verify a pendulum whose dynamics are a Python function, with an ONNX controller: a proof for one second at every time, a trajectory that leaves the safe range from a larger initial set, and a figure of the sets of both states. | 12 s |
 | [`perturbations/rotate_blur_occlude.py`](perturbations/rotate_blur_occlude.py) | Verify the convolutional MNIST classifier of the tutorial under ten perturbations of an image, among them rotation, blur, haze and a patch, find the largest angle that is proved, and draw the images. | 31 s |
+| [`neural_ode/classifier.py`](neural_ode/classifier.py) | Train a small classifier with a neural ODE in the middle, prove for 20 test points that no input near them changes the class, and draw the sets inside the block over time. | 54 s |
 | [`settings/solver_and_parallel.py`](settings/solver_and_parallel.py) | Choose the LP solver for the process, a block, one run or one query, worker processes for the exact method, and threads for a bounds query. | 30 s |
+| [`CaseStudies/`](CaseStudies/) | Four networks that classify digits, detect speech, estimate depth and compute with spikes, each certified under random noise with the same call of `n2v.scenario_verify`. Its [README](CaseStudies/README.md) gives the results. | about 3 min |
 | [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method, after [FairNNV](https://doi.org/10.1145/3677052.3698677) (Tumlin et al., 2024). Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
 | [`GNN/`](GNN/) | Two further scripts on graph neural networks. One loads a model of PyTorch Geometric and compares the approximate and the exact method. The other runs any checkpoint in the `.mat` format, with the reach set of single nodes. Its [README](GNN/README.md) gives how to run them. | see its README |
 
@@ -47,5 +49,6 @@ The tutorial folder also holds the shared helpers of the steps (`tiny_network.py
 4. `probabilistic/conformal_reach.py`, then `probabilistic/surrogates_and_pca.py`, for models that the sound methods do not reach.
 5. `control/cruise_control.py`, then `control/pendulum.py`, for a network that steers a system.
 6. `settings/solver_and_parallel.py`, when runs get long.
-7. `FairN2V/`, a complete study on a real dataset.
-8. `GNN/`, after the extended tutorial on a graph neural network.
+7. `CaseStudies/`, for recurrent, spiking and other networks that n2v can only call.
+8. `FairN2V/`, a complete study on a real dataset.
+9. `GNN/`, after the extended tutorial on a graph neural network.

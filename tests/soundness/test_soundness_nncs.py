@@ -16,7 +16,7 @@ import torch.nn as nn
 import n2v
 from n2v.nncs import DLinearODE, LinearODE, NNCS
 from n2v.nncs._star_tools import marked, settled
-from n2v.nncs.plants import widen_star
+from n2v.reachability.ode.flow import widen_star
 from tests._oracles.membership import uncovered
 
 

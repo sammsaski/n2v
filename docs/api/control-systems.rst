@@ -33,6 +33,11 @@ Plants
    :members:
    :no-show-inheritance:
 
+Neural ODEs
+-----------
+
+.. autofunction:: n2v.nncs.reach_flow
+
 Results
 -------
 

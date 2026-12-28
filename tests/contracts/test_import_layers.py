@@ -90,6 +90,7 @@ MOVES = {
     "n2v.sets.probabilistic_box": "probabilistic",
     "n2v.nn": "nn",                           # package init, bab.py, vit_crown.py, crown_reach.py
     "n2v.nn.neural_network": "models",
+    "n2v.nn.neural_ode": "models",
     "n2v.nn.reach": "reachability",
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path
@@ -123,6 +124,8 @@ ALLOWLIST = [
     ("layer", "n2v.nn.reach", "n2v.probabilistic.conformal_reach", "eager",
      "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
     ("layer", "n2v.nn.reach", "n2v.probabilistic.clopper_pearson", "eager",
+     "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
+    ("layer", "n2v.nn.reach", "n2v.probabilistic.scenario", "eager",
      "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
     ("layer", "n2v.nn.reach", "n2v.probabilistic.flow.reach", "eager",
      "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
