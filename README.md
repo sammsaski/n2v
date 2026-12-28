@@ -130,6 +130,7 @@ The documentation is a Sphinx site built from [docs/](docs/) (`pip install -r do
 - **Piecewise-linear layers** (exact and approximate rules on a star): ReLU, LeakyReLU, Sign, and MaxPool2d on an image star
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
 - **Neural ODEs** (`n2v.nn.NeuralODE`): exact for linear dynamics, approximate for dynamics with Tanh or Sigmoid layers
+- **Kolmogorov-Arnold layers** (`n2v.nn.KANLinear`): B-splines of any order on the edges, with an exact rule on a star for order 1 without base branch and approximate rules for all. `n2v.utils.convert_kan` reads efficient-kan and pykan models
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
 - **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 
@@ -158,6 +159,14 @@ The four probabilistic methods are also exposed as model-agnostic free functions
 
 `n2v.perturbations` proves that a classifier keeps its answer for every angle of a rotation, every strength of a blur or every position of a patch, or returns the image that breaks it: `Rotation(image, (-10, 10)).verify(net, label=7)`. It covers rotation, translation, scaling, Gaussian and motion blur, brightness, contrast, gamma, haze, a mixture with any second image, and occlusion. The guide is [docs/how-to/verification/verify-a-perturbed-image.md](docs/how-to/verification/verify-a-perturbed-image.md).
 
+### Kolmogorov-Arnold Networks
+
+`n2v.verify` and `n2v.reach` take KANs like other networks. `n2v.nn.verify_kan(net, lb, ub, unsafe)` adds CROWN, alpha-CROWN and beta-CROWN bounds and an exact MILP. See [How to verify a Kolmogorov-Arnold network](docs/how-to/verification/verify-a-kan.md) and [examples/KAN](examples/KAN/).
+
+### Neural Barrier Functions
+
+`n2v.cbf.verify_cbf(h, system, initial=..., unsafe=...)` proves or refutes that a network `h`, with ReLU, smooth or KAN layers, is a control barrier function for dynamics written in plain NumPy. See [How to verify a neural barrier function](docs/how-to/verification/verify-a-neural-barrier-function.md) and [examples/NeuralCBF](examples/NeuralCBF/).
+
 ### Falsification
 
 Counterexample search by random sampling, the gradient attacks PGD and APGD, and the Square attack, alone or in the chains that `FalsifyConfig` accepts, such as `'random+pgd'`, the default. `n2v.verify` runs it by default before the reach methods, to find property violations cheaply, and `n2v.falsify` runs it alone.
@@ -173,6 +182,8 @@ Counterexample search by random sampling, the gradient attacks PGD and APGD, and
 ## References
 
 The methods implemented in n2v are based upon or used in the following papers:
+
+- Ben Wooding, Taylor T. Johnson, "Formal Verification of Kolmogorov-Arnold Networks", International Conference on Learning Representations (ICLR), 2027.
 
 - Diego Manzanas Lopez, Sung Woo Choi, Hoang-Dung Tran, Taylor T. Johnson, "NNV 2.0: The Neural Network Verification Tool". In: Enea, C., Lal, A. (eds) Computer Aided Verification. CAV 2023. Lecture Notes in Computer Science, vol 13965. Springer, Cham. [https://doi.org/10.1007/978-3-031-37703-7_19]
 

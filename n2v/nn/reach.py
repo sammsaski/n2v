@@ -29,6 +29,7 @@ from n2v.sets import Star, Zono, Box, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
+from n2v.nn.kan import KANLinear
 from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
                                          with_finite_predicate_boxes)
@@ -44,7 +45,7 @@ from n2v.probabilistic.scenario import ScenarioReachConfig, scenario_reach
 from n2v.reachability.layers._layout import entry_count
 from n2v.reachability.layers.reshape import TensorReshape
 from n2v.reachability.registry import RULES, layer_word
-from n2v.reachability.rule import NodeInputs, RuleOptions, check_relaxation
+from n2v.reachability.rule import NodeInputs, RuleOptions, check_kan_options, check_relaxation
 from n2v.results import LayerRecord, ProvenEmpty, ReachResult, RunRecord
 from n2v.utils.predicate_cone import append_rows
 
@@ -59,7 +60,8 @@ logger = logging.getLogger(__name__)
 
 # The fields of ReachConfig that are options of a run.
 _CONFIG_FIELDS = ('lp_solver', 'verbose', 'parallel', 'n_workers', 'relax_factor',
-                  'relax_method', 'solver', 'layer_methods', 'bounds_prepass')
+                  'relax_method', 'solver', 'layer_methods', 'bounds_prepass',
+                  'kan_split', 'kan_max_stars', 'kan_tighten')
 # The layer words whose node has several operands: every argument of the call
 # is a list of sets or a constant of the graph.
 _OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow')
@@ -278,6 +280,19 @@ class ReachConfig:
             the two layers solve no LP for a neuron whose side these bounds
             decide. 'none' (the default) runs no pass, 'interval' runs
             interval arithmetic, 'zonotope' runs a zonotope reach.
+        kan_split: KAN layers on a star under 'approx' only. True cuts the
+            star at the knots of the splines before the edges are relaxed:
+            more stars and a tighter union. None (the default) and False
+            keep one star.
+        kan_max_stars: KAN layers only: the largest number of stars that a
+            layer makes of one star. The exact rule stops with an error
+            when it is not enough; with kan_split the rest is relaxed
+            without cuts. None sets no limit for 'exact' and 4096 for
+            kan_split.
+        kan_tighten: KAN layers on a star under 'approx' only. True also
+            bounds each relaxed edge by its own range: tighter, with one
+            variable per edge. None (the default) does so for layers with
+            up to 256 relaxed edges.
 
     Example:
         >>> # Pass directly to .reach():
@@ -299,6 +314,9 @@ class ReachConfig:
     solver: Optional[str] = None
     layer_methods: Mapping[str, str] = field(default_factory=dict)
     bounds_prepass: str = 'none'
+    kan_split: Optional[bool] = None
+    kan_max_stars: Optional[int] = None
+    kan_tighten: Optional[bool] = None
 
     def __post_init__(self):
         if self.method not in ('exact', 'approx'):
@@ -307,6 +325,7 @@ class ReachConfig:
                 f"got {self.method!r}"
             )
         check_relaxation(self.relax_method, self.relax_factor)
+        check_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)
         for key, value in dict(self.layer_methods).items():
             if not isinstance(key, str) or value not in ('exact', 'approx'):
                 raise ValueError(
@@ -590,10 +609,11 @@ class _Tracer(fx.Tracer):
     """Traces a network the way it is called here, with one input: every
     other parameter of its forward has its default. fx.symbolic_trace makes
     an input of each parameter, and a forward that tests ``mask is None``
-    then takes the branch with a mask. A NeuralODE is one layer of the graph."""
+    then takes the branch with a mask. A NeuralODE and a KANLinear are one
+    layer of the graph each."""
 
     def is_leaf_module(self, module: nn.Module, name: str) -> bool:
-        return isinstance(module, NeuralODE) or super().is_leaf_module(module, name)
+        return isinstance(module, (KANLinear, NeuralODE)) or super().is_leaf_module(module, name)
 
     def create_args_for_root(self, root_fn, is_module, concrete_args=None):
         fn, args = super().create_args_for_root(root_fn, is_module, concrete_args)
@@ -644,8 +664,10 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
     if isinstance(model, fx.GraphModule):
         return model
     try:
+        # torch traces through the outermost module, whatever its class.
+        root = nn.Sequential(model) if isinstance(model, KANLinear) else model
         tracer = _Tracer()
-        graph = tracer.trace(model)
+        graph = tracer.trace(root)
         return fx.GraphModule(tracer.root, graph, type(model).__name__)
     except Exception as e:
         raise TypeError(
@@ -1952,6 +1974,7 @@ def _layer_call_inputs(layer_kwargs: dict, shapes: Tuple = (),
                       dtype=layer_kwargs.get('network_dtype'))
     options = RuleOptions(**{name: layer_kwargs[name] for name in (
         'lp_solver', 'parallel', 'n_workers', 'relax_factor', 'relax_method', 'solver', 'verbose',
+        'kan_split', 'kan_max_stars', 'kan_tighten',
     ) if name in layer_kwargs})
     return node, options
 

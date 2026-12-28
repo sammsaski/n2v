@@ -28,6 +28,7 @@ from typing import Callable, List, Optional, Sequence
 import numpy as np
 
 from n2v.utils.lpsolver import LPFailure, _bound_lp_solver, _lp_pad
+from n2v.utils.model_preprocessing import refuse_changed_forward
 from n2v.utils.verify_specification import verify_specification
 from n2v.reachability.rule import NodeInputs, RuleOptions
 
@@ -302,6 +303,9 @@ def verify_bab_relu(
     ``relax_factor`` must lie in (0, 1]: each node is bounded by one
     triangle-relaxed star, and 0 (exact ReLU splitting, one star per sign
     pattern) is what this search already does one neuron at a time.
+
+    Raises UnsupportedError for a model or a layer with a forward of its own or
+    a forward hook, because the search bounds the plain layers.
     """
     from n2v.sets import Star
     from n2v.utils.falsify import falsify as _falsify
@@ -313,6 +317,8 @@ def verify_bab_relu(
     clock = _clock or time.monotonic
     t0 = clock()
     layers = list(model)
+    for module in (model, *layers):
+        refuse_changed_forward(module)          # the search reads the layers only
     lb0 = np.asarray(lb, dtype=np.float64).reshape(-1)
     ub0 = np.asarray(ub, dtype=np.float64).reshape(-1)
     input_star = Star.from_bounds(lb0, ub0)

@@ -36,6 +36,8 @@ The times below were measured on one machine with 4 threads. Each includes about
 | [`neural_ode/classifier.py`](neural_ode/classifier.py) | Train a small classifier with a neural ODE in the middle, prove for 20 test points that no input near them changes the class, and draw the sets inside the block over time. | 54 s |
 | [`settings/solver_and_parallel.py`](settings/solver_and_parallel.py) | Choose the LP solver for the process, a block, one run or one query, worker processes for the exact method, and threads for a bounds query. | 30 s |
 | [`CaseStudies/`](CaseStudies/) | Four networks that classify digits, detect speech, estimate depth and compute with spikes, each certified under random noise with the same call of `n2v.scenario_verify`. Its [README](CaseStudies/README.md) gives the results. | about 3 min |
+| [`KAN/`](KAN/) | Kolmogorov-Arnold networks: a tour of reachable sets and verdicts on a trained KAN, and a benchmark of all methods against reference verdicts. Its [README](KAN/README.md) gives how to run them and the results. | see its README |
+| [`NeuralCBF/`](NeuralCBF/) | Neural barrier functions: a trained KAN barrier and a small network barrier for a pendulum, and a benchmark over plants and architectures. Its [README](NeuralCBF/README.md) gives how to run them and the results. | see its README |
 | [`FairN2V/`](FairN2V/) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method, after [FairNNV](https://doi.org/10.1145/3677052.3698677) (Tumlin et al., 2024). Its [README](FairN2V/README.md) gives how to run it and its run time. | see its README |
 | [`GNN/`](GNN/) | Two further scripts on graph neural networks. One loads a model of PyTorch Geometric and compares the approximate and the exact method. The other runs any checkpoint in the `.mat` format, with the reach set of single nodes. Its [README](GNN/README.md) gives how to run them. | see its README |
 
@@ -52,3 +54,4 @@ The tutorial folder also holds the shared helpers of the steps (`tiny_network.py
 7. `CaseStudies/`, for recurrent, spiking and other networks that n2v can only call.
 8. `FairN2V/`, a complete study on a real dataset.
 9. `GNN/`, after the extended tutorial on a graph neural network.
+10. `KAN/verify_kan.py`, then `NeuralCBF/verify_cbf.py`, for networks with splines and for controlled systems.

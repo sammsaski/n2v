@@ -105,6 +105,8 @@ overview/probabilistic-reachability
 overview/graph-neural-networks
 overview/control-systems
 overview/cone-linear-programs
+overview/kolmogorov-arnold-networks
+overview/neural-barrier-functions
 overview/what-a-result-means
 ```
 

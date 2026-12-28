@@ -27,6 +27,7 @@ from n2v.utils.gnn_verify import (
     verify_graph_output, verify_node_bounds,
     box_violation_halfspaces, graph_output_index,
 )
+from n2v.utils.kan_loader import convert_kan, load_kan, save_kan
 from n2v.utils.subgraph import khop_subgraph_matrix, khop_subgraph_edges
 from n2v.utils.gnn_pyg import convert_pyg
 from n2v.utils.gnn_falsify import falsify_node_bounds
@@ -54,5 +55,8 @@ __all__ = [
     "khop_subgraph_matrix",
     "khop_subgraph_edges",
     "convert_pyg",
+    "convert_kan",
+    "load_kan",
+    "save_kan",
     "falsify_node_bounds",
 ]
