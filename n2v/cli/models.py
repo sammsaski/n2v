@@ -29,6 +29,10 @@ def _dims(value) -> Optional[List[Optional[int]]]:
     return [d.dim_value if d.dim_value > 0 else None for d in tensor.shape.dim]
 
 
+def _listed(names: List[str]) -> str:
+    return ", ".join(names[:10]) + (", ..." if len(names) > 10 else "")
+
+
 def check_onnx(network: Network, path: str) -> None:
     """Refuse a file whose inputs and outputs are not those that the query declares, in number or in shape."""
     import onnx
@@ -41,8 +45,17 @@ def check_onnx(network: Network, path: str) -> None:
     for kind, declared, present in (("input", network.inputs, _inputs(model)),
                                     ("output", network.outputs, list(model.graph.output))):
         if len(declared) != len(present):
-            names = ", ".join(v.name for v in present[:10]) + (", ..." if len(present) > 10 else "")
-            problems.append(f"the query declares {len(declared)} {kind}(s), and the file has {len(present)}: {names}")
+            problems.append(f"the query declares {len(declared)} {kind}(s), and the file has {len(present)}: "
+                            + _listed([v.name for v in present]))
+            stored = {i.name for i in model.graph.initializer}
+            free = [v.name for v in present if v.name not in stored]
+            if kind == "input" and len(declared) < len(present) and len(free) < len(present):
+                problems.append(
+                    f"{len(present) - len(free)} of these inputs have a value stored in the file"
+                    + (f", all except {_listed(free)}" if free else "") + ", so they are probably weights. The "
+                    "standard wants every input declared, those with a stored value included (VNN-LIB 2.1, section "
+                    "3.1.3). If they are weights, remove them from the input list of the file. The guide \"How to "
+                    "verify from the command line\" shows how")
             continue
         for tensor, value in zip(declared, present):
             dims = _dims(value)

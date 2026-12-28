@@ -33,8 +33,9 @@ def test_an_input_with_a_default_value_has_to_be_declared(make_onnx):
         model.ir_version = version
         onnx.save(model, path)
         if refused:
-            with pytest.raises(spec.CLIError, match=r"declares 1 input\(s\), and the file has 2: x, b"):
+            with pytest.raises(spec.CLIError, match=r"declares 1 input\(s\), and the file has 2: x, b") as error:
                 models.check_onnx(_network((1, 2), (1, 2)), path)
+            assert "1 of these inputs have a value stored in the file, all except x" in str(error.value)
         else:
             models.check_onnx(_network((1, 2), (1, 2)), path)
 

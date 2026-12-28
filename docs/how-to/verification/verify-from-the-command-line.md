@@ -98,7 +98,22 @@ OUTC
 
 **Queries that n2v has no method for.** The run ends with an error for hidden nodes, several inputs or outputs of one network, more than two networks, a linear constraint over several inputs of one network, a comparison between an input and an output, and a product of two variables in a query over two networks.
 
-**Files that do not match the query.** The number, order and shape of the inputs and outputs have to be those of the declarations. An axis that the file leaves open takes the size that the query declares. From IR version 4 on, a weight that the file lists among its inputs counts as an input and has to be declared.
+**Files that do not match the query.** The number, order and shape of the inputs and outputs have to be those of the declarations. An axis that the file leaves open takes the size that the query declares.
+
+**Weights among the inputs.** The standard wants every input of the ONNX file declared, those with a value stored in the file included. Some exporters list the weights among the inputs, and the command then reports that the file has more inputs than the query declares. The three networks of the VNN-COMP benchmark `collins_rul_cnn_2022` are such files. Other solvers may accept them, because they skip every input with a stored value. If these inputs are weights, remove them from the input list. The network computes the same as before:
+
+```python
+import onnx
+
+model = onnx.load("net.onnx")
+weights = {tensor.name for tensor in model.graph.initializer}
+inputs = [entry for entry in model.graph.input if entry.name not in weights]
+del model.graph.input[:]
+model.graph.input.extend(inputs)
+onnx.save(model, "net_fixed.onnx")
+```
+
+A file of IR version 3 or lower had to list its weights there, so the command skips them. The ACAS Xu networks are of this kind.
 
 **Proof files.** `--unsat-proofs` is refused, because n2v writes no proofs in a file.
 
