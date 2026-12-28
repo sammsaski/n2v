@@ -301,9 +301,9 @@ def network_keeps_input_predicates(network):
     softmax re-encodes its output with ``Star.fresh_from_bounds`` and mints
     fresh predicates in the prefix. ``network`` is an ``n2v.nn.NeuralNetwork`` or a
     ``torch.nn.Module``; an untraceable model returns False."""
-    import torch.fx as fx
     import torch.nn as nn
     from n2v.nn import NeuralNetwork
+    from n2v.nn.reach import trace_model
 
     # Unwrap only a real NeuralNetwork. A plain torch module may have its own
     # submodule called ``model``; vetting just that submodule would skip the
@@ -311,11 +311,10 @@ def network_keeps_input_predicates(network):
     model = network.model if isinstance(network, NeuralNetwork) else network
     if not isinstance(model, nn.Module):
         return False
-    if not isinstance(model, fx.GraphModule):
-        try:
-            model = fx.symbolic_trace(model)
-        except Exception:  # noqa: BLE001
-            return False
+    try:
+        model = trace_model(model)
+    except Exception:  # noqa: BLE001
+        return False
     modules = dict(model.named_modules())
     for node in model.graph.nodes:
         if node.op in ("placeholder", "output"):
