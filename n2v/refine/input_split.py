@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -40,10 +40,87 @@ from n2v.utils.ns_certificate import require_gradual_underflow
 logger = logging.getLogger(__name__)
 
 
+def _largest_effect(smear, width, eligible):
+    """The input to halve in every box: the eligible one with the largest
+    effect on the bound, |coefficient| times width."""
+    return np.where(eligible, smear, -np.inf).argmax(axis=1)
+
+
+def _split_dimension(smear, width, eligible):
+    """As ``_largest_effect``, but no coefficient counts as less than 1 % of
+    the largest one.
+
+    Without this floor (alpha-beta-CROWN has an absolute one) the search can
+    halve thin inputs without end, while a wide input with a small coefficient
+    keeps the ReLUs undecided. Without any usable coefficient the widest input
+    is halved.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slope = smear / width
+    slope = np.where(np.isfinite(slope), slope, 0.0)
+    floor = np.maximum(0.01 * slope.max(axis=1, keepdims=True), 1e-300)
+    return np.where(eligible, np.maximum(slope, floor) * width, -np.inf).argmax(axis=1)
+
+
+# The boxes of the first tree before the second one starts. Most problems are
+# decided earlier, with one tree.
+_ONE_TREE = 8192
+
+
+class _Tree:
+    """The open boxes of one search. The rule for the input to halve decides
+    how large the tree gets, never whether an answer is right."""
+
+    def __init__(self, rule: Callable, lb: np.ndarray, ub: np.ndarray, regions: int):
+        self.rule, self.pending = rule, 1
+        self.slivers = False                # a box was too thin to halve
+        # One chunk per wave avoids a tuple object per box at a million boxes:
+        # LB (K, n), UB (K, n), depth (K,) and the regions that are still
+        # open on the box (K, regions). The boxes of `bounds` have their
+        # state as a fifth part, all but the first box.
+        self._chunks = [(lb[None, :], ub[None, :], np.zeros(1, dtype=np.int64), np.ones((1, regions), dtype=bool))]
+
+    def take(self, count: int) -> Tuple[np.ndarray, ...]:
+        """The ``count`` newest open boxes: (LB, UB, depth, open regions)."""
+        got, parts = 0, []
+        while got < count:
+            chunk = self._chunks.pop()
+            extra = chunk[0].shape[0] - (count - got)
+            if extra > 0:
+                self._chunks.append(tuple(part[:extra] for part in chunk))
+                chunk = tuple(part[extra:] for part in chunk)
+            parts.append(chunk)
+            got += chunk[0].shape[0]
+        self.pending -= count
+        return tuple(np.concatenate(part) for part in zip(*parts))
+
+    def halve(self, lb: np.ndarray, ub: np.ndarray, depth: np.ndarray, regions: np.ndarray, smear: np.ndarray,
+              min_width: float, state: Optional[np.ndarray] = None) -> None:
+        """Halve every given box along the input that the rule picks. Both
+        halves get the state of the box."""
+        width = ub - lb
+        eligible = width > min_width
+        splittable = eligible.any(axis=1)
+        if not splittable.all():
+            self.slivers = True             # stay sound: no proof from this tree
+        if not splittable.any():
+            return
+        lb, ub, depth, regions = lb[splittable], ub[splittable], depth[splittable] + 1, regions[splittable]
+        d = self.rule(smear[splittable], width[splittable], eligible[splittable])
+        rows = np.arange(d.size)
+        mid = 0.5 * (lb[rows, d] + ub[rows, d])
+        left, right = ub.copy(), lb.copy()
+        left[rows, d] = right[rows, d] = mid
+        self._chunks.append((np.concatenate([lb, right]), np.concatenate([left, ub]),
+                             np.concatenate([depth, depth]), np.concatenate([regions, regions]),
+                             *([] if state is None else [np.tile(state[splittable], (2, 1))])))
+        self.pending += 2 * d.size
+
+
 def verify_refine_input_crown(
     input_star: Star,
     model,
-    spec: LinearSpec,
+    spec: Union[LinearSpec, Sequence[LinearSpec]],
     *,
     layers=None,
     node_budget: int = 2_000_000,
@@ -52,6 +129,7 @@ def verify_refine_input_crown(
     wave: int = 1024,
     device: str = "cpu",
     row_rule: str = "argmax",
+    bounds=None,
 ) -> RefineResult:
     """Input-space BaB with batched-CROWN bounds — the cheap-bounds-in-bulk
     recipe the low-input-dimension regime rewards (what alpha-beta-CROWN runs
@@ -63,10 +141,15 @@ def verify_refine_input_crown(
     one batched EXACT forward pass (SAT), and survivors bisect on the
     CROWN-smear dimension (vectorized; children pushed as one chunk).
 
+    ``spec`` is one unsafe region or a list of them (unsafe is an output in
+    ANY of the list, as in ``verify_refine``). One tree serves the whole list:
+    a box is bounded once, a region refuted on a box is refuted on its parts,
+    and the box is dropped when every region is.
+
     Soundness mirrors the other drivers: a box is pruned only when a sound
     CROWN bound (float64, widened outward by a rigorous rounding bound)
-    proves every point violates some unsafe-region row; a box that cannot be
-    split further degrades the verdict to UNKNOWN, never a false UNSAT. The
+    proves every point violates some row of every unsafe region; a box that
+    cannot be split further degrades the verdict to UNKNOWN, never a false UNSAT. The
     search runs over the input star's outward bounding box, which
     over-approximates constrained input sets (sound on the UNSAT side; the
     LP-grade drivers may be needed to DECIDE genuinely constrained inputs).
@@ -101,6 +184,13 @@ def verify_refine_input_crown(
     several spec rows (e.g. ``G = -I`` with the unsafe region at one corner)
     can stay UNKNOWN.
 
+    ``bounds`` makes the bounds of a wave: called with the lower and the upper
+    ends ``(B, n)`` of the boxes and with a state, it returns an object with
+    the ``margin_report`` of ``CrownBatch``, which it replaces, and with its
+    own ``state``, an array with one row per box. The parts of a box get the
+    row of their box, and the first box None. Its bounds must hold for
+    ``model``, rounding included; every prune rests on them.
+
     ``time_budget`` is checked per wave: wall clock can overshoot by at most
     one wave's processing (~fraction of a second at default sizes);
     ``node_budget`` is exact (waves shrink to the remaining budget).
@@ -109,6 +199,12 @@ def verify_refine_input_crown(
 
     from n2v.refine.crown_bounds import CrownBatch, prepare_layers
 
+    several = not isinstance(spec, LinearSpec)
+    specs: List[LinearSpec] = list(spec) if several else [spec]
+    if not specs or not all(isinstance(s, LinearSpec) for s in specs):
+        raise TypeError("spec must be a LinearSpec or a non-empty list of LinearSpec")
+    if any(s.g.size == 0 for s in specs):
+        raise ValueError("an unsafe region without a row holds every output")
     _require_float64_model(model, "verify_refine_input_crown")
     require_gradual_underflow()
     model = _eval_mode_model(model)
@@ -125,8 +221,11 @@ def verify_refine_input_crown(
     prepared = prepare_layers(layers, device=device)
     model_device = next(model.parameters()).device
 
-    G = np.asarray(spec.G, dtype=np.float64)
-    g = np.asarray(spec.g, dtype=np.float64).flatten()
+    # The rows of all regions, stacked. Region s owns the rows of_row == s.
+    G = np.vstack([s.G for s in specs])
+    g = np.concatenate([s.g for s in specs])
+    of_row = np.repeat(np.arange(len(specs)), [s.g.size for s in specs])
+    first_row = np.flatnonzero(np.diff(of_row, prepend=-1))
     # The initial box must also cover error from earlier Star operations.
     lb0, ub0 = input_star.estimate_bounds()
     if not (np.isfinite(lb0).all() and np.isfinite(ub0).all()):
@@ -164,41 +263,39 @@ def verify_refine_input_crown(
                              axis=1)
         return c_in + A * diag, member
 
-    # chunked frontier: [(LB (K, n), UB (K, n), depth (K,))] — one chunk per
-    # producing wave; avoids per-node tuple objects at ~10^6-node scale
-    chunks: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = [
-        (lb0[None, :], ub0[None, :], np.zeros(1, dtype=np.int64))]
-    n_pending = 1
-    nodes = 0
-    max_depth = 0
-    inconclusive = False
+    # No rule for the input to halve is best everywhere: on some problems one
+    # of the two needs more than ten times the boxes of the other. After
+    # _ONE_TREE boxes a second tree starts, and the two take turns. Each tree
+    # covers the whole input box, so the first one without open boxes decides.
+    # `bounds` of the caller come with a smear of their own, which goes first.
+    first, second = (_split_dimension, _largest_effect) if bounds is None else (_largest_effect, _split_dimension)
+    trees = [_Tree(first, lb0, ub0, len(specs))]
+    nodes = max_depth = turn = 0
     start = time.perf_counter()
 
-    while n_pending:
-        if nodes >= node_budget or (
-                time_budget is not None
-                and time.perf_counter() - start > time_budget):
+    while True:
+        if any(not tree.pending and not tree.slivers for tree in trees):
+            return RefineResult(Status.UNSAT, nodes, max_depth)
+        trees = [tree for tree in trees if tree.pending]
+        if (not trees or nodes >= node_budget
+                or (time_budget is not None and time.perf_counter() - start > time_budget)):
             return RefineResult(Status.UNKNOWN, nodes, max_depth)
-        take = min(wave, n_pending, node_budget - nodes)
-        got, parts = 0, []
-        while got < take:
-            LBc, UBc, Dc = chunks.pop()
-            if LBc.shape[0] > take - got:
-                keep = LBc.shape[0] - (take - got)
-                chunks.append((LBc[:keep], UBc[:keep], Dc[:keep]))
-                LBc, UBc, Dc = LBc[keep:], UBc[keep:], Dc[keep:]
-            parts.append((LBc, UBc, Dc))
-            got += LBc.shape[0]
-        LB = np.concatenate([p[0] for p in parts])
-        UB = np.concatenate([p[1] for p in parts])
-        DEPTH = np.concatenate([p[2] for p in parts])
-        n_pending -= got
-        nodes += got
+        if turn == 0 and len(trees) == 1 and nodes >= _ONE_TREE:
+            trees.append(_Tree(second, lb0, ub0, len(specs)))
+            turn = 1
+        elif turn:
+            turn += 1
+        tree = trees[turn % len(trees)]
+        LB, UB, DEPTH, OPEN, *STATE = tree.take(min(wave, tree.pending, node_budget - nodes))
+        nodes += DEPTH.size
         max_depth = max(max_depth, int(DEPTH.max()))
 
-        cb = CrownBatch(prepared, LB, UB, device=device)
-        margin_lo, vertices, smear = cb.margin_report(G, g, row_rule=row_rule)
-        undecided = np.flatnonzero(~(margin_lo > 0.0).any(axis=1))
+        cb = CrownBatch(prepared, LB, UB, device=device) if bounds is None else bounds(LB, UB, *(STATE or [None]))
+        kw = dict(spec_of_row=of_row, open_specs=OPEN) if several else {}
+        margin_lo, vertices, smear = cb.margin_report(G, g, row_rule=row_rule, **kw)
+        # a region is refuted where one of its rows is violated everywhere
+        OPEN = OPEN & ~np.logical_or.reduceat(margin_lo > 0.0, first_row, axis=1)
+        undecided = np.flatnonzero(OPEN.any(axis=1))
 
         if undecided.size:
             # batched EXACT forward on every undecided box's candidate vertex,
@@ -207,8 +304,8 @@ def verify_refine_input_crown(
             with torch.no_grad():
                 Y = model(torch.as_tensor(X, dtype=torch.float64)
                           .to(model_device)).cpu().numpy()
-            hits = np.flatnonzero((G @ Y.T - g[:, None] <= 0.0).all(axis=0)
-                                  & member)
+            unsafe = np.logical_and.reduceat(G @ Y.T - g[:, None] <= 0.0, first_row, axis=0)
+            hits = np.flatnonzero(unsafe.any(axis=0) & member)
             for h in hits:
                 x = clip_to_raw_box(X[int(h)], input_star)
                 # SOUNDNESS OF THE WITNESS: the batched GEMM margin rounds
@@ -218,30 +315,9 @@ def verify_refine_input_crown(
                     y1 = (model(torch.as_tensor(x, dtype=torch.float64)
                                 .unsqueeze(0).to(model_device))
                           .cpu().numpy().flatten())
-                if bool(np.all(G @ y1 - g <= 0.0)):
+                if any(bool(np.all(s.G @ y1 - s.g <= 0.0)) for s in specs):
                     return RefineResult(Status.SAT, nodes, max_depth,
                                         counterexample_x=x)
 
-            # vectorized bisection of every undecided box on its smear dim
-            lb_u, ub_u = LB[undecided], UB[undecided]
-            width = ub_u - lb_u
-            eligible = width > min_width
-            splittable = eligible.any(axis=1)
-            if not splittable.all():
-                inconclusive = True          # sliver boxes: stay sound
-            if splittable.any():
-                lb_s, ub_s = lb_u[splittable], ub_u[splittable]
-                d = np.where(eligible[splittable], smear[undecided][splittable],
-                             -np.inf).argmax(axis=1)
-                rows = np.arange(d.size)
-                mid = 0.5 * (lb_s[rows, d] + ub_s[rows, d])
-                ub_a = ub_s.copy(); ub_a[rows, d] = mid
-                lb_b = lb_s.copy(); lb_b[rows, d] = mid
-                child_depth = DEPTH[undecided][splittable] + 1
-                chunks.append((np.concatenate([lb_s, lb_b]),
-                               np.concatenate([ub_a, ub_s]),
-                               np.concatenate([child_depth, child_depth])))
-                n_pending += 2 * d.size
-
-    final = Status.UNKNOWN if inconclusive else Status.UNSAT
-    return RefineResult(final, nodes, max_depth)
+            tree.halve(LB[undecided], UB[undecided], DEPTH[undecided], OPEN[undecided], smear[undecided], min_width,
+                       None if bounds is None else cb.state[undecided])

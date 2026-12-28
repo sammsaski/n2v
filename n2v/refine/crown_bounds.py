@@ -105,7 +105,7 @@ def _relu_relax(l: torch.Tensor, u: torch.Tensor):
 
 def _backward(prepared: list, upto: int,
               relax: List[Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]],
-              C: torch.Tensor):
+              C: torch.Tensor, magnitudes: bool = True):
     """Backward-substitute the form ``C`` from layer index ``upto`` (exclusive)
     to the input, through the relaxations recorded in ``relax``.
 
@@ -115,7 +115,7 @@ def _backward(prepared: list, upto: int,
     ``Al x + bl <= C * z_upto(x) <= Au x + bu`` (in exact arithmetic), plus
     the magnitude chain ``(M, mb)``: the same pass run on absolute values,
     which dominates every rounded partial product of the pass
-    (``_rounding_slack``).
+    (``_rounding_slack``). Without ``magnitudes`` both stay as at ``upto``.
     """
     B, rows, _ = C.shape
     Al = C
@@ -133,8 +133,9 @@ def _backward(prepared: list, upto: int,
             bu = bu + Au @ b
             Al = Al @ W
             Au = Au @ W
-            mb = mb + M @ b.abs()
-            M = M @ W.abs()
+            if magnitudes:
+                mb = mb + M @ b.abs()
+                M = M @ W.abs()
         else:                                          # ReLU layer
             sl, su, sb = relax[idx]                    # (B, n) each
             sl_ = sl.unsqueeze(1)                      # (B, 1, n)
@@ -147,10 +148,12 @@ def _backward(prepared: list, upto: int,
             bu = bu + (torch.maximum(Au, zero) * sb_).sum(-1)
             Al = Al * torch.where(Al >= 0, sl_, su_)
             Au = Au * torch.where(Au >= 0, su_, sl_)
-            mb = mb + (M * sb_).sum(-1)
-            M = M * torch.maximum(sl_, su_)
-        M = M + _MAG_FLOOR
-        mb = mb + _MAG_FLOOR
+            if magnitudes:
+                mb = mb + (M * sb_).sum(-1)
+                M = M * torch.maximum(sl_, su_)
+        if magnitudes:
+            M = M + _MAG_FLOOR
+            mb = mb + _MAG_FLOOR
     return Al, bl, Au, bu, M, mb
 
 
@@ -220,8 +223,23 @@ class CrownBatch:
             self.pre_bounds.append((lo, hi))
             self._relax[idx] = _relu_relax(lo, hi)
 
+    def _margins(self, Gt: torch.Tensor, gt: torch.Tensor):
+        """The coefficients ``(B, R, n_in)`` of a linear function below each
+        row ``G_r y``, its minimum over the box minus ``g_r``, outward by the
+        rounding (``margin_lo (B, R)`` of ``margin_report``), and the
+        sensitivity to each input ``(B, R, n_in)``, by which a box is split."""
+        C = Gt.expand(self.lb.shape[0], *Gt.shape)
+        Al, bl, _, _, M, mb = _backward(self.prepared, len(self.prepared),
+                                        self._relax, C)
+        # outward by the rounding of the backward pass and of the "- g" step
+        e = _rounding_slack(M, mb, self.lb, self.ub,
+                            _n_ops(self.prepared, len(self.prepared),
+                                   self.lb.shape[1]) + 1,
+                            extra=gt.abs())
+        return Al, _lower_concretize(Al, bl, self.lb, self.ub) - gt - e, Al.abs()
+
     def margin_report(self, G: np.ndarray, g: np.ndarray,
-                      row_rule: str = "argmax"):
+                      row_rule: str = "argmax", spec_of_row=None, open_specs=None):
         """One-pass per-box spec analysis over the unsafe region ``{G y <= g}``,
         with last-layer elision (the backward pass is seeded with ``G``).
 
@@ -239,27 +257,34 @@ class CrownBatch:
         ``row_rule`` picks the driving row per box: "argmax" (the row closest
         to being provably positive — the obstruction, cf. ``witness.binding_row``)
         or "argmin" (the loosest row). Heuristic only; never affects soundness.
+
+        The rows of several unsafe regions can be stacked: ``spec_of_row (R,)``
+        numbers the region of each row, and ``open_specs (B, S)`` says which
+        regions are not refuted yet on each box. The driving row is then one
+        of the open region whose best row has the lowest bound, the region
+        that is furthest from being refuted.
         """
         require_gradual_underflow()   # the mode can change between calls
         B = self.lb.shape[0]
         Gt = torch.as_tensor(G, dtype=self.lb.dtype, device=self.lb.device)
         gt = torch.as_tensor(np.asarray(g).flatten(), dtype=self.lb.dtype,
                              device=self.lb.device)
-        C = Gt.expand(B, *Gt.shape)
-        Al, bl, _, _, M, mb = _backward(self.prepared, len(self.prepared),
-                                        self._relax, C)
-        # outward by the rounding of the backward pass and of the "- g" step
-        e = _rounding_slack(M, mb, self.lb, self.ub,
-                            _n_ops(self.prepared, len(self.prepared),
-                                   self.lb.shape[1]) + 1,
-                            extra=gt.abs())
-        margin_lo = _lower_concretize(Al, bl, self.lb, self.ub) - gt - e
+        Al, margin_lo, sensitivity = self._margins(Gt, gt)
 
-        r_star = (margin_lo.argmax(dim=1) if row_rule == "argmax"
-                  else margin_lo.argmin(dim=1))
+        score = margin_lo
+        if spec_of_row is not None:
+            of = torch.as_tensor(spec_of_row, device=self.lb.device)
+            is_open = torch.as_tensor(open_specs, device=self.lb.device)
+            best = margin_lo.new_full(is_open.shape, -np.inf).scatter_reduce(
+                1, of.expand(B, -1), margin_lo, "amax")
+            driving = torch.where(is_open, best, np.inf).argmin(dim=1, keepdim=True)
+            score = torch.where(of == driving, margin_lo,
+                                -np.inf if row_rule == "argmax" else np.inf)
+        r_star = (score.argmax(dim=1) if row_rule == "argmax"
+                  else score.argmin(dim=1))
         Ar = Al[torch.arange(B, device=Al.device), r_star]       # (B, n_in)
         vertices = torch.where(Ar >= 0, self.lb, self.ub)
-        smear = Ar.abs() * (self.ub - self.lb)
+        smear = sensitivity[torch.arange(B, device=Al.device), r_star] * (self.ub - self.lb)
         return (margin_lo.cpu().numpy(), vertices.cpu().numpy(),
                 smear.cpu().numpy())
 

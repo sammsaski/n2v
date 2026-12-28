@@ -44,6 +44,7 @@ from n2v.errors import N2VError
 from n2v.nn.reach import reach_pytorch_model
 from n2v.sets.star import Star
 from n2v.utils.lpsolver import check_feasibility
+from n2v.refine.input_split import _split_dimension
 from n2v.refine import verify_refine_input_crown
 from n2v.refine.crown_bounds import (CrownBatch, _backward, _relu_relax,
                                      prepare_layers)
@@ -784,6 +785,101 @@ class _WaveClock:
 
 class TestInputSplitEngine:
     """``verify_refine_input_crown`` against exact references."""
+
+    @pytest.mark.parametrize("smear,width,eligible,want", [
+        ([4.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1, 1, 1], 0),       # largest effect
+        ([4.0, 1.0, 0.0], [1.0, 1.0, 1.0], [0, 1, 1], 1),       # may not be split
+        ([1e-3, 0.0, 0.0], [1e-3, 1.0, 0.5], [1, 1, 1], 1),     # thin against wide
+        ([0.0, 0.0, 0.0], [1.0, 3.0, 2.0], [1, 1, 1], 1),       # no effect at all
+        ([np.nan, np.inf, 1.0], [1.0, 1.0, 5.0], [1, 1, 1], 2),  # overflow
+        ([np.nan, 1.0, 0.0], [1.0, 0.0, 0.0], [1, 0, 0], 0),    # points stay whole
+    ])
+    def test_split_dimension(self, smear, width, eligible, want):
+        got = _split_dimension(np.array([smear]), np.array([width]),
+                               np.array([eligible], dtype=bool))
+        assert got.tolist() == [want]
+
+    @pytest.mark.parametrize("seed", [3, 9])
+    def test_the_search_does_not_stall_in_a_corner(self, seed):
+        """Inputs of very different influence, and a margin of 10 % of the
+        output range. Splitting only by the effect on the bound halves the
+        same inputs again and again, although others are the reason that the
+        bound is loose: more than 60,000 boxes, and no end."""
+        rng = np.random.default_rng(seed)
+        net = nn.Sequential(nn.Linear(5, 12), nn.ReLU(), nn.Linear(12, 12),
+                            nn.ReLU(), nn.Linear(12, 1)).double()
+        with torch.no_grad():
+            for k, (rows, cols) in ((0, (12, 5)), (2, (12, 12)), (4, (1, 12))):
+                weight = rng.normal(size=(rows, cols))
+                if k == 0:
+                    weight = weight * np.array([8.0, 4.0, 1.0, 0.5, 0.25])
+                net[k].weight.copy_(torch.as_tensor(weight))
+                bias = rng.normal(size=rows) if k < 4 else np.zeros(rows)
+                net[k].bias.copy_(torch.as_tensor(bias))
+            points = np.random.default_rng(seed).uniform(-1, 1, (20_000, 5))
+            out = net(torch.as_tensor(points)).numpy()
+        limit = out.min() - 0.1 * (out.max() - out.min())
+        res = verify_refine_input_crown(
+            Star.from_bounds(-np.ones(5), np.ones(5)), net,
+            LinearSpec(G=np.array([[1.0]]), g=np.array([limit])),
+            node_budget=2000)
+        assert res.status == Status.UNSAT
+
+    @pytest.mark.parametrize("stuck", ["_split_dimension", "_largest_effect"])
+    def test_a_rule_that_never_ends_leaves_the_proof_to_the_other(self, monkeypatch, stuck):
+        """y = relu(x1 - 0.1) + relu(0.5 - x1) - relu(x0 + 2) / 1000 is at
+        least 0.397 on [-1, 1]^2, and the proof needs splits of x1. One rule
+        halves x0 for ever; the tree of the other one still ends."""
+        net = nn.Sequential(nn.Linear(2, 3), nn.ReLU(), nn.Linear(3, 1)).double()
+        with torch.no_grad():
+            net[0].weight.copy_(torch.tensor([[0.0, 1.0], [0.0, -1.0], [1.0, 0.0]]))
+            net[0].bias.copy_(torch.tensor([-0.1, 0.5, 2.0]))
+            net[2].weight.copy_(torch.tensor([[1.0, 1.0, -1e-3]]))
+            net[2].bias.zero_()
+        engine = sys.modules["n2v.refine.input_split"]
+        box, spec = Star.from_bounds(-np.ones(2), np.ones(2)), LinearSpec(G=np.array([[1.0]]), g=np.array([0.3]))
+
+        def run():
+            return verify_refine_input_crown(box, net, spec, node_budget=5000, min_width=0.0, wave=8)
+
+        assert run().status == Status.UNSAT
+        monkeypatch.setattr(engine, stuck, lambda smear, width, eligible: np.zeros(len(smear), dtype=int))
+        monkeypatch.setattr(engine, "_ONE_TREE", 64)
+        assert run().status == Status.UNSAT
+        monkeypatch.setattr(engine, "_ONE_TREE", 10**9 if stuck == "_split_dimension" else 0)
+        other = "_largest_effect" if stuck == "_split_dimension" else "_split_dimension"
+        monkeypatch.setattr(engine, other, lambda smear, width, eligible: np.zeros(len(smear), dtype=int))
+        assert run().status == Status.UNKNOWN
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_two_trees_answer_as_one(self, monkeypatch, seed):
+        """Turns between the trees from the first box on, and small waves."""
+        rng = np.random.default_rng(seed)
+        net = nn.Sequential(nn.Linear(3, 10), nn.ReLU(), nn.Linear(10, 2)).double()
+        box = Star.from_bounds(-np.ones(3), np.ones(3))
+        with torch.no_grad():
+            for layer in (net[0], net[2]):
+                layer.weight.copy_(torch.as_tensor(rng.normal(size=layer.weight.shape)))
+                layer.bias.copy_(torch.as_tensor(rng.normal(size=layer.bias.shape)))
+            out = net(torch.as_tensor(rng.uniform(-1, 1, (20_000, 3)))).numpy()
+        spread = out[:, 0].max() - out[:, 0].min()
+        for shift, want in ((-0.1, Status.UNSAT), (0.1, Status.SAT)):
+            regions = [LinearSpec(G=np.eye(2)[[0]], g=np.array([out[:, 0].min() + shift * spread])),
+                       LinearSpec(G=np.eye(2)[[1]], g=np.array([out[:, 1].min() - spread - 10.0]))]
+            for start in (1, 10**9):
+                monkeypatch.setattr(sys.modules["n2v.refine.input_split"], "_ONE_TREE", start)
+                res = verify_refine_input_crown(box, net, regions, wave=16, node_budget=100_000)
+                assert res.status == want
+                if want is Status.SAT:
+                    x = torch.as_tensor(res.counterexample_x[None])
+                    assert net(x).detach().numpy()[0, 0] <= regions[0].g[0]
+
+    def test_a_tree_with_a_sliver_proves_nothing(self, monkeypatch):
+        net = _module(_DYADIC)
+        monkeypatch.setattr(sys.modules["n2v.refine.input_split"], "_ONE_TREE", 1)
+        spec = LinearSpec(_ROW, [float(_root_minimum())])
+        res = verify_refine_input_crown(_root_star(), net, spec, min_width=0.3, wave=2)
+        assert res.status == Status.UNKNOWN and res.nodes > 1
 
     def test_unsat_is_backed_by_proved_boxes_that_tile_the_input_box(
             self, monkeypatch):

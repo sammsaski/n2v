@@ -52,7 +52,7 @@ def onnx_forward(onnx_path: str, x_flat) -> np.ndarray:
     return make_onnx_forward(onnx_path)(np.asarray(x_flat, dtype=np.float64).reshape(1, -1))[0]
 
 
-def make_onnx_forward(onnx_path: str):
+def make_onnx_forward(onnx_path: str, optimized: bool = True):
     """Build a reusable batched onnxruntime forward over one model, backed by
     a single CPU `InferenceSession` (the backend VNN-COMP 2026 replays
     against).
@@ -62,6 +62,12 @@ def make_onnx_forward(onnx_path: str):
     the `(N, out)` float64 array of the flat outputs. A 1-D `(d,)` input is
     one row. Each input tensor is fed its slice in the type the file
     declares, and the callable's attribute `input_type` is that numpy type.
+    Its attribute `input_shapes` is the list of the shapes of the inputs.
+
+    With `optimized=False` ONNX Runtime calculates each node as it is in the
+    file. For a quantized network it otherwise puts 8-bit kernels in place of
+    the nodes. On a processor without the VNNI instructions their sums can
+    leave the 16-bit range, and the outputs differ from the file's.
     When the model's batch dim is dynamic the whole batch runs in one
     `sess.run` call, otherwise the rows run one by one on the one session.
 
@@ -73,6 +79,8 @@ def make_onnx_forward(onnx_path: str):
     """
     so = ort.SessionOptions()
     so.intra_op_num_threads = 1
+    if not optimized:
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     sess = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
     inps = sess.get_inputs()
     outputs = [o.name for o in sess.get_outputs()]
@@ -110,6 +118,7 @@ def make_onnx_forward(onnx_path: str):
         return np.stack([_row(X[i]) for i in range(N)], axis=0)
 
     forward.input_type = types[0]
+    forward.input_shapes = [tuple(shape) for shape in shapes]
     return forward
 
 
