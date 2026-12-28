@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 import n2v
+from n2v.errors import UnsupportedError
 from n2v.nn import NeuralODE
 
 
@@ -220,3 +221,44 @@ def test_reach_flow_refuses_a_hook_on_the_block(register):
     getattr(block, register)(lambda module, *values: None)
     with pytest.raises(n2v.UnsupportedError, match="hook"):
         n2v.nncs.reach_flow(block, n2v.Box([0.0], [1.0]))
+
+
+# ---- the tolerance of the forward ----------------------------------------------------------------------------------
+
+BOX = n2v.Box([0.1, 0.2], [0.2, 0.3])
+ROUTES = {
+    "star": lambda block: n2v.reach(nn.Sequential(block).eval(), BOX.to_star(), "approx"),
+    "zonotope": lambda block: n2v.reach(nn.Sequential(block).eval(), BOX.to_zono(), "approx"),
+    "box": lambda block: n2v.reach(nn.Sequential(block).eval(), BOX, "approx"),
+    "reach_flow": lambda block: n2v.nncs.reach_flow(block, BOX),
+}
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_the_sets_refuse_a_tolerance_looser_than_the_default(route):
+    """The output of a coarse solve can lie outside the set of the exact solution (review of sammsaski/n2v#106)."""
+    block = NeuralODE(dynamics(), tolerance=1e-4)
+    with pytest.raises(UnsupportedError, match=r"tolerance=0\.0001.*1e-08"):
+        ROUTES[route](block)
+    assert torch.isfinite(block(torch.ones(1, 2, dtype=torch.float64))).all()      # the forward keeps the option
+    block.tolerance = 1e-8                                                         # the way out that the error names
+    ROUTES[route](block)
+
+
+def test_a_tighter_tolerance_and_linear_dynamics_are_taken():
+    """Linear dynamics are solved with a matrix exponential, which the tolerance does not enter."""
+    x = torch.tensor([[0.1, 0.2]], dtype=torch.float64)
+    linear = nn.Linear(2, 2, dtype=torch.float64)
+    assert torch.equal(NeuralODE(linear, tolerance=1e-2)(x), NeuralODE(linear)(x))
+    for block in (NeuralODE(dynamics(), tolerance=1e-10), NeuralODE(linear, tolerance=1e-2)):
+        for route in ("star", "reach_flow"):
+            ROUTES[route](block)
+
+
+def test_verify_does_not_decide_with_a_loose_tolerance_and_says_why():
+    net = nn.Sequential(NeuralODE(dynamics(), tolerance=1e-4)).eval()
+    spec = n2v.Spec.from_box(BOX.lb, BOX.ub, [n2v.HalfSpace([[1.0, 0.0]], [-50.0])])
+    answer = n2v.verify(net, spec, methods="approx")
+    assert answer.verdict == "UNKNOWN" and "tolerance=0.0001" in str(answer)
+    net[0].tolerance = 1e-8
+    assert n2v.verify(net, spec, methods="approx").verdict == "UNSAT"

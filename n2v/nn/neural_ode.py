@@ -21,6 +21,9 @@ _NODES = ((1 / 5,),
 _ERROR = (71 / 57600, 0.0, -71 / 16695, 71 / 1920, -17253 / 339200, 22 / 525, -1 / 40)
 _MOST_STEPS = 100_000
 
+#: The default error of the forward per step, and the largest that the reachable sets accept.
+DEFAULT_TOLERANCE = 1e-8
+
 
 def _leaves(module: nn.Module) -> List[nn.Module]:
     """The layers inside a module in order, without containers and identities."""
@@ -48,8 +51,10 @@ class NeuralODE(nn.Module):
             forward does not use it.
         tolerance: The error that the forward may make in one step for
             nonlinear dynamics, relative to the size of the state. A larger
-            one makes training and the search for counterexamples faster.
-            The sets do not depend on it.
+            one makes training faster. The sets hold the exact solution, and
+            the output of a coarser solve can lie outside them, so they
+            refuse nonlinear dynamics with a tolerance above the default.
+            Set `layer.tolerance = 1e-8` after the training.
 
     The forward solves the equation in float64, with a matrix exponential
     for linear dynamics and with an adaptive Runge-Kutta method of order 5
@@ -61,7 +66,7 @@ class NeuralODE(nn.Module):
     """
 
     def __init__(self, dynamics: nn.Module, time: float = 1.0, *, substeps: int = 50,
-                 tolerance: float = 1e-8) -> None:
+                 tolerance: float = DEFAULT_TOLERANCE) -> None:
         super().__init__()
         if not isinstance(dynamics, (nn.Linear, nn.Sequential)):
             raise TypeError(f"dynamics must be a torch module, an nn.Linear or an nn.Sequential, got "

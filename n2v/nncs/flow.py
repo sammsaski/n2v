@@ -29,7 +29,8 @@ def reach_flow(block: NeuralODE, input_set: ReachableSet) -> NNCSReachResult:
 
     Raises:
         UnsupportedError: If the block or its dynamics have a forward hook or
-            a forward of their own, which the sets would leave out.
+            a forward of their own, which the sets would leave out, or if
+            nonlinear dynamics have a `tolerance` looser than the default.
 
     Example:
         >>> times, lb, ub = n2v.nncs.reach_flow(block, n2v.Box([0, 0], [1, 1])).segment_bounds()

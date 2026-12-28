@@ -2,7 +2,9 @@
 The rules of a NeuralODE layer, x -> x(T) with x' = f(x) and x(0) = x.
 
 The set holds the solution of the equation itself. The forward of the layer
-is a numerical solution, whose error `tolerance` controls.
+is a numerical solution, whose error `tolerance` controls. With a tolerance
+looser than the default its output can lie outside the set, so nonlinear
+dynamics with such a tolerance are refused.
 
 With Linear layers only, f(x) = A x + c and the layer is the affine map
 x -> exp(A T) x + (the integral of exp(A s) c), so the image of a star or a
@@ -21,7 +23,7 @@ from typing import List
 
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops.linear_reach import _refuse_rows
-from n2v.nn.neural_ode import NeuralODE
+from n2v.nn.neural_ode import DEFAULT_TOLERANCE, NeuralODE
 from n2v.reachability.ode.dynamics import NetworkDynamics, affine_parts
 from n2v.reachability.ode.flow import LinearFlow, NonlinearFlow
 from n2v.reachability.rule import NodeInputs, RuleOptions
@@ -29,10 +31,19 @@ from n2v.sets import Box, ImageStar, ImageZono, Star, Zono
 
 
 def flow_of(layer: NeuralODE, substeps: int):
-    """The flow of the layer, for the sets at its end and in between."""
+    """The flow of the layer, for the sets at its end and in between.
+
+    Raises:
+        UnsupportedError: The forward of nonlinear dynamics is solved with a
+            tolerance looser than the default.
+    """
     if layer.is_linear:
         return LinearFlow(*affine_parts(layer.layers()), layer.time, substeps)
     layers = layer.layers()
+    if not layer.tolerance <= DEFAULT_TOLERANCE:
+        raise UnsupportedError(f"This NeuralODE has tolerance={layer.tolerance:g}, looser than the default "
+                               f"{DEFAULT_TOLERANCE:g}. The sets hold the exact solution, and the output of such a coarse "
+                               f"solve can lie outside them. Set tolerance = {DEFAULT_TOLERANCE:g} on the layer first")
     size = next(part.in_features for part in layers if hasattr(part, 'in_features'))
     return NonlinearFlow(NetworkDynamics(layers), size, layer.time, substeps)
 

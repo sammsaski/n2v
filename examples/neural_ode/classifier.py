@@ -43,6 +43,8 @@ def train(points, labels):
         optimizer.zero_grad()
         nn.functional.cross_entropy(net(points), labels).backward()
         optimizer.step()
+    # The coarse solves were for the training only. The sets need the default tolerance.
+    net[1].tolerance = 1e-8
     return net.eval()
 
 
@@ -54,7 +56,7 @@ def draw(net, point, path):
     times, lower, upper = n2v.nncs.reach_flow(block, inside).segment_bounds()
     starts = first(torch.tensor(np.random.default_rng(1).uniform(*box.bounds(), size=(20, 2)))).detach()
     grid = np.linspace(0, block.time, 21)
-    runs = np.stack([starts.numpy()] + [NeuralODE(block.dynamics, time=t, tolerance=1e-6)(starts).detach().numpy() for t in grid[1:]])
+    runs = np.stack([starts.numpy()] + [NeuralODE(block.dynamics, time=t)(starts).detach().numpy() for t in grid[1:]])
     fig, axes = plt.subplots(1, 2, figsize=(8, 3), sharex=True)
     for i, ax in enumerate(axes):
         for (start, end), low, high in zip(times, lower[:, i], upper[:, i]):

@@ -53,7 +53,11 @@ print(times.shape, lb.min(axis=0), ub.max(axis=0))
 
 ## When the search for a counterexample is slow
 
-The search runs the network hundreds of times, and each run solves the equation. Try the proof first with `methods=("approx", "falsify")`, and pass a larger `tolerance` to the layer, such as `1e-6`.
+The search runs the network hundreds of times, and each run solves the equation. Try the proof first with `methods=("approx", "falsify")`.
+
+## When the training is slow
+
+Pass a larger `tolerance` to the layer, such as `1e-6`, and set it back before you verify, here with `net[1].tolerance = 1e-8`. The sets hold the exact solution, and the output of a coarser solve can lie outside them, so n2v refuses the sets of nonlinear dynamics with a `tolerance` above the default `1e-8`.
 
 ## Coming from NNV
 
