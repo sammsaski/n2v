@@ -76,7 +76,7 @@ def single_inputs():
     print("3. Digit CNN, uniform noise of radius r around one test image, N = 1000\n")
     net, x_test, _ = train_digits_cnn()
     fn = numpy_fn(net)
-    print(f"{'image':>6}{'r':>6}{'violations':>12}{'scenario':>10}{'Clopper-Pearson':>17}  certified at 5%")
+    print(f"{'image':>6}{'r':>6}{'verdict':>10}{'scenario':>10}{'Clopper-Pearson':>17}  bound within 5%")
     for image in (0, 8, 11):
         x0 = x_test[image]
         label = fn(x0[None])[0].argmax()
@@ -85,9 +85,10 @@ def single_inputs():
                 return x0 + rng.uniform(-r, r, size=(n, *x0.shape)).astype(np.float32)
             a = scenario_verify(fn, noisy, lambda y: y.argmax(1) != label, seed=0)
             b = clopper_pearson_verify(fn, noisy, lambda y: y.argmax(1) != label, seed=0)
-            print(f"{image:>6}{r:>6}{a.n_violations:>12}{a.violation_bound:>10.2%}"
-                  f"{b.violation_bound:>17.2%}  {'yes' if a.certified else 'no'}"
-                  f"{'' if a.certified == b.certified else ' (Clopper-Pearson: yes)'}")
+            within = [name for name, answer in (("scenario", a), ("Clopper-Pearson", b))
+                      if answer.epsilon_total <= .05]
+            print(f"{image:>6}{r:>6}{a.verdict:>10}{a.epsilon_total:>10.2%}{b.epsilon_total:>17.2%}"
+                  f"  {' and '.join(within) or 'neither'}")
     print()
 
 

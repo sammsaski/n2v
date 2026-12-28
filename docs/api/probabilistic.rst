@@ -23,6 +23,10 @@ Clopper-Pearson certificates
 
 .. autofunction:: n2v.clopper_pearson_verify
 
+.. autoclass:: n2v.utils.verify_specification.VerificationResult
+   :no-members:
+   :no-show-inheritance:
+
 .. autoclass:: n2v.ClopperPearsonConfig
    :no-members:
    :no-show-inheritance:

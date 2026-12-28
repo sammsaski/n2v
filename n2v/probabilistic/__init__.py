@@ -10,7 +10,7 @@ Provides four model-agnostic probabilistic reachability methods:
     :class:`ProbabilisticSet`.
   * ``clopper_pearson_reach`` — candidate box certified by the exact binomial
     (Clopper-Pearson) bound. Returns a :class:`ProbabilisticBox`. Its companion
-    ``clopper_pearson_verify`` certifies a specification directly.
+    ``clopper_pearson_verify`` checks a specification directly.
   * ``scenario_reach`` — smallest box around all samples, certified by the
     scenario approach without held-out draws. Returns a
     :class:`ProbabilisticBox`. Its companion is ``scenario_verify``.

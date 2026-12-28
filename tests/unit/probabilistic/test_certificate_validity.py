@@ -9,6 +9,7 @@ from n2v import Box, HalfSpace, UnsupportedError
 from n2v.probabilistic import (
     certify_violations,
     clopper_pearson_reach,
+    clopper_pearson_upper,
     clopper_pearson_verify,
     max_violations,
     scenario_max_violations,
@@ -28,13 +29,14 @@ class TestNaN:
     @pytest.mark.parametrize('spec', [UNSAFE, lambda y: y[:, 0] < -1])
     def test_counts_as_a_violation(self, spec):
         cert = clopper_pearson_verify(half_nan, BOX, spec, seed=0)
-        assert 400 < cert.n_violations < 600 and not cert.certified
+        assert cert.verdict != 'UNSAT'
+        assert clopper_pearson_upper(400, 1000, 1e-6) < cert.epsilon_total < clopper_pearson_upper(600, 1000, 1e-6)
 
     def test_infinity_times_zero_is_not_safe(self):
         spec = HalfSpace(np.array([[1.0, 0.0]]), np.array([[-1.0]]))
         cert = clopper_pearson_verify(lambda x: np.stack([x[:, 0], np.full(len(x), np.inf)], 1),
                                       BOX, spec, seed=0)
-        assert not cert.certified
+        assert cert.verdict != 'UNSAT' and cert.epsilon_total == 1.0
 
     def test_is_outside_a_reach_box(self):
         box = clopper_pearson_reach(half_nan, BOX, seed=0, candidate=Box([0.0], [1.0]))
@@ -74,7 +76,7 @@ class TestSeeds:
             again = clopper_pearson_reach(lambda x: x, BOX, candidate=Box(box.lb, box.ub), **kw)
             cert = clopper_pearson_verify(
                 lambda x: x, BOX, lambda y: np.any((y < box.lb.T) | (y > box.ub.T), axis=1), **kw)
-            failures += np.array([true > again.epsilon, true > cert.violation_bound])
+            failures += np.array([true > again.epsilon, true > cert.epsilon_total])
         assert np.all(failures <= 20)
 
 
@@ -88,7 +90,7 @@ class TestModules:
             with pytest.raises(UnsupportedError, match='eval'):
                 run()
         net.eval()
-        assert clopper_pearson_verify(net, BOX, spec, seed=0).n_samples == 1000
+        assert clopper_pearson_verify(net, BOX, spec, seed=0).n_samples_used == 1000
 
     def test_a_network_runs_in_its_own_number_type(self):
         """A float64 network gets float64 inputs, and the box holds its float64 outputs."""
@@ -121,7 +123,7 @@ class TestScenario:
                            check_oracle=check_oracle)
 
     def test_nan_counts_as_a_violation(self):
-        assert not scenario_verify(half_nan, BOX, UNSAFE, seed=0).certified
+        assert scenario_verify(half_nan, BOX, UNSAFE, seed=0).verdict != 'UNSAT'
 
     def test_a_box_is_not_certified_with_the_draws_that_built_it(self):
         beta, failures = 0.1, 0
@@ -132,7 +134,7 @@ class TestScenario:
             cert = scenario_verify(
                 lambda x: x, BOX, lambda y: np.any((y < box.lb.T) | (y > box.ub.T), axis=1), **kw)
             true = 1 - np.prod(box.ub - box.lb)
-            failures += np.array([true > again.epsilon, true > cert.violation_bound])
+            failures += np.array([true > again.epsilon, true > cert.epsilon_total])
         assert np.all(failures <= 20)
 
     def test_scalar_outputs_and_training_mode(self):

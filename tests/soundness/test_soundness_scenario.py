@@ -40,4 +40,4 @@ def test_reach_set_risk_with_atoms():
 def test_certified_rate_is_above_the_true_rate():
     cert = scenario_verify(lambda x: x, Box(np.zeros(1), np.ones(1)), lambda y: y[:, 0] > .97,
                            n_samples=5000, seed=0)
-    assert cert.certified and cert.violation_bound > .03
+    assert cert.verdict == "SAT" and .05 > cert.epsilon_total > .03

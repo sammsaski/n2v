@@ -8,7 +8,7 @@ binomial tail: with confidence ``1 - beta`` the violation probability is at most
 
 The bound is exact for a binomial count, holds for every model and sampling
 distribution, and tolerates violations, so a property that fails on a few draws
-still gets a certificate.
+still gets a useful bound.
 
 Three entry points:
 
@@ -21,10 +21,11 @@ Reference: Wooding and Johnson, "Roger? Probabilistic Certificates for
 Safety-Critical ATC Speech Recognition", TMLR, 2026.
 """
 
+import time
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING, localcontext
 from fractions import Fraction
-from typing import Callable, NamedTuple, Optional, Union
+from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Union
 
 import numpy as np
 import torch
@@ -36,8 +37,11 @@ from n2v.probabilistic.conformal_reach import _batched_inference
 from n2v.sets.box import Box
 from n2v.sets.halfspace import HalfSpace
 from n2v.sets.probabilistic_box import ProbabilisticBox
-from n2v.specs.types import unsafe_groups
+from n2v.specs.types import in_unsafe_region, unsafe_groups
 from n2v.utils.model_preprocessing import model_number_type, refuse_training_mode
+
+if TYPE_CHECKING:
+    from n2v.utils.verify_specification import VerificationResult
 
 Sampler = Callable[[int, np.random.Generator], np.ndarray]
 _ORACLE_CHECK_DRAWS = 32
@@ -150,7 +154,7 @@ def min_samples(tau: float, beta: float, k: int = 0) -> int:
 
 @dataclass(frozen=True)
 class ViolationCertificate:
-    """Outcome of a Clopper-Pearson certification.
+    """What a count of violations certifies, see :func:`certify_violations`.
 
     Attributes:
         n_violations: Number of violating draws ``k``.
@@ -159,15 +163,12 @@ class ViolationCertificate:
         tau: Tolerated violation rate.
         violation_bound: ``CP+(k, N, beta)``; the violation probability is at
             most this value with confidence ``1 - beta``.
-        counterexample: A violating input as the model received it, or None. After rounding
-            it can lie outside the box by half the distance between two numbers of its type.
     """
     n_violations: int
     n_samples: int
     beta: float
     tau: float
     violation_bound: float
-    counterexample: Optional[np.ndarray] = None
 
     @property
     def certified(self) -> bool:
@@ -274,7 +275,8 @@ class ClopperPearsonConfig:
     Attributes:
         n_samples: Number of i.i.d. draws ``N``. Default ``1000``.
         beta: Failure probability of the certificate. Default ``1e-6``.
-        tau: Tolerated violation rate. Default ``0.05``.
+        tau: Tolerated violation rate. The answer is ``'UNSAT'`` only if the bound
+            is at most this. Default ``0.05``.
         batch_size: Inference batch size. Default ``100``.
         seed: Seed for the draws; NumPy's global state is never touched. Running
             again with new seeds until a certificate appears weakens it: for up to
@@ -437,21 +439,64 @@ def _count(model_fn, violates, x, config):
     return g
 
 
-def _verify(model, inputs, spec, config, bound) -> ViolationCertificate:
-    """Draw, count and apply ``bound(k, n, beta)``. Shared by the Clopper-Pearson and the scenario
-    method.
+def _counterexample(model_fn, spec, x, candidates):
+    """The first candidate draw that violates ``spec`` when it is evaluated alone, with its output,
+    or ``(None, None)``.
+
+    The flags that are counted come from batches and take every doubtful output for a violation.
+    That is safe for the bound but proves nothing about one input, so each candidate runs again
+    alone and is tested as everywhere in n2v: strict rows are strict, and NaN is in no unsafe set.
     """
+    if callable(spec):
+        def violates(y):
+            return bool(np.asarray(spec(y)).reshape(-1)[0])
+    else:
+        groups = unsafe_groups(spec)
+
+        def violates(y):
+            with np.errstate(invalid='ignore'):
+                return in_unsafe_region(y[0], groups)
+    for i in candidates:
+        draw = x[i:i + 1].copy()                       # a model that works in place changes its input
+        y = _batched_inference(model_fn, x[i:i + 1], 1)
+        if violates(y):
+            return draw[0], y[0].copy()
+    return None, None
+
+
+def _verify(model, inputs, spec, config, bound) -> "VerificationResult":
+    """Draw, count, apply ``bound(k, n, beta)`` and look for a counterexample among the violating
+    draws. Shared by the Clopper-Pearson and the scenario method.
+    """
+    # verify_specification imports the sets of this package, so it is imported here and not at the top.
+    from n2v.utils.verify_specification import VerificationResult
+
+    started = time.perf_counter()
     sampler = _uniform(inputs, model, config.dtype) if isinstance(inputs, Box) else inputs
     x = np.asarray(sampler(config.n_samples, _stream(config.seed, _VERIFY_STREAM)))
     if isinstance(model, nn.Module):
         x = x.astype(draw_type(model), copy=False)     # so a counterexample is what the model saw
     if x.shape[:1] != (config.n_samples,):
         raise ValueError(f"the sampler must return {config.n_samples} draws, got shape {x.shape}")
-    g = _count(_as_callable(model), _unsafe_indicator(spec), x, config)
-    k = int(g.sum())
-    return ViolationCertificate(k, config.n_samples, config.beta, config.tau,
-                                bound(k, config.n_samples, config.beta),
-                                x[np.argmax(g)].copy() if k else None)
+    model_fn = _as_callable(model)
+    violating = _count(model_fn, _unsafe_indicator(spec), x, config)
+    limit = bound(int(violating.sum()), config.n_samples, config.beta)
+    candidates = violating
+    if isinstance(inputs, Box):
+        # Rounding to the type of the model can move a draw out of the box. It counts, but an input
+        # outside the box refutes nothing about the box.
+        exact = x.astype(np.float64)
+        candidates = violating & np.all((exact >= inputs.lb.reshape(-1)) & (exact <= inputs.ub.reshape(-1)), axis=1)
+    witness, output = _counterexample(model_fn, spec, x, np.flatnonzero(candidates))
+    if witness is not None:
+        verdict = 'SAT'
+    elif not violating.any() and limit <= config.tau:
+        verdict = 'UNSAT'
+    else:
+        verdict = 'UNKNOWN'
+    return VerificationResult(
+        verdict, epsilon_total=limit, delta_total=1.0 - config.beta, n_samples_used=config.n_samples,
+        counterexample_x=witness, counterexample_y=output, total_time_s=time.perf_counter() - started)
 
 
 def clopper_pearson_verify(
@@ -460,8 +505,9 @@ def clopper_pearson_verify(
     spec,
     config: Optional[ClopperPearsonConfig] = None,
     **kwargs,
-) -> ViolationCertificate:
-    """Bound the probability that a random input violates a specification.
+) -> "VerificationResult":
+    """Bound the probability that a random input violates a specification, and look for a
+    counterexample.
 
     Args:
         model: A numpy callable ``y = model(x)`` on batches, or an ``nn.Module``,
@@ -474,12 +520,22 @@ def clopper_pearson_verify(
         config: :class:`ClopperPearsonConfig`, or pass its fields as kwargs.
 
     Returns:
-        A :class:`ViolationCertificate`.
+        A :class:`~n2v.utils.verify_specification.VerificationResult`. Its ``verdict`` is
+
+        * ``'SAT'`` when a draw violates the specification, also when it is evaluated alone.
+          ``counterexample_x`` and ``counterexample_y`` hold the input and its output.
+        * ``'UNSAT'`` when no draw does and the bound is at most ``tau``. This is a probabilistic
+          statement and no proof for every input.
+        * ``'UNKNOWN'`` otherwise.
+
+        For every verdict the violation probability is at most ``epsilon_total``, with confidence
+        ``delta_total = 1 - beta``, from ``n_samples_used`` draws. To accept a property that fails
+        on a few inputs, compare ``epsilon_total`` with the rate you tolerate.
 
     Example:
-        >>> cert = clopper_pearson_verify(model, Box(lb, ub),
-        ...                               lambda y: y.argmax(1) != label)
-        >>> cert.certified, cert.violation_bound
+        >>> result = clopper_pearson_verify(model, Box(lb, ub),
+        ...                                 lambda y: y.argmax(1) != label)
+        >>> result.verdict, result.epsilon_total
     """
     return _verify(model, inputs, spec, _resolve(ClopperPearsonConfig, config, kwargs),
                    clopper_pearson_upper)

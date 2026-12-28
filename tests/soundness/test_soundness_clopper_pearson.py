@@ -38,7 +38,7 @@ def test_verify_bound_covers_the_true_rate():
     """A linear map with a known unsafe volume of 0.08."""
     spec, box = HalfSpace([[1.0]], [0.08]), Box(np.zeros(1), np.ones(1))
     fails = [clopper_pearson_verify(lambda x: x, box, spec, n_samples=200, beta=0.1, tau=0.5,
-                                    seed=s).violation_bound < 0.08 for s in range(400)]
+                                    seed=s).epsilon_total < 0.08 for s in range(400)]
     assert np.mean(fails) <= 0.1 + 3 * np.sqrt(0.1 * 0.9 / 400)
 
 

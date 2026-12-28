@@ -4,6 +4,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+import torch
 import torch.nn as nn
 from scipy.special import comb
 
@@ -20,6 +21,7 @@ from n2v.probabilistic.scenario import (
     scenario_verify,
 )
 from n2v.sets import Box, HalfSpace, ProbabilisticBox
+from n2v.utils.verify_specification import VerificationResult
 
 
 class TestUpperBound:
@@ -91,16 +93,26 @@ class TestVerify:
 
     def test_bound_uses_the_scenario_limit(self):
         unsafe = HalfSpace(np.array([[-1., 0.]]), np.array([[-.98]]))     # y1 >= 0.98
-        cert = scenario_verify(lambda x: x, self.box, unsafe, seed=0)
-        assert 0 < cert.n_violations < 60
-        assert cert.violation_bound == scenario_upper(cert.n_violations, 1000, 1e-6)
-        assert cert.counterexample[0] >= .98
+        result = scenario_verify(lambda x: x, self.box, unsafe, seed=0)
+        assert isinstance(result, VerificationResult) and result.verdict == 'SAT'
+        assert result.epsilon_total in scenario_upper(np.arange(1, 60), 1000, 1e-6)
+        assert (result.delta_total, result.n_samples_used) == (1 - 1e-6, 1000)
+        assert result.counterexample_x[0] >= .98
+        np.testing.assert_array_equal(result.counterexample_x, result.counterexample_y)
+
+    def test_a_property_without_a_violation(self):
+        result = scenario_verify(lambda x: x, self.box, lambda y: y[:, 0] > 2, tau=0.02, seed=0)
+        assert (result.verdict, result.counterexample_x) == ('UNSAT', None)
+        assert result.epsilon_total == scenario_upper(0, 1000, 1e-6)
+        assert scenario_verify(lambda x: x, self.box, lambda y: y[:, 0] > 2, tau=0.01, seed=0).verdict == 'UNKNOWN'
 
     def test_same_draws_as_clopper_pearson(self):
         spec = (lambda y: y[:, 0] > .97)
         a = scenario_verify(lambda x: x, self.box, spec, seed=3)
         b = n2v.clopper_pearson_verify(lambda x: x, self.box, spec, seed=3)
-        assert a.n_violations == b.n_violations and a.violation_bound > b.violation_bound
+        np.testing.assert_array_equal(a.counterexample_x, b.counterexample_x)
+        k = np.flatnonzero(clopper_pearson_upper(np.arange(1001), 1000, 1e-6) == b.epsilon_total)
+        assert k.size == 1 and a.epsilon_total == scenario_upper(int(k[0]), 1000, 1e-6) > b.epsilon_total
 
     def test_config_and_kwargs_are_exclusive(self):
         with pytest.raises(TypeError):
@@ -152,6 +164,38 @@ class TestReach:
         with pytest.raises(ValueError, match="n_samples"):
             scenario_reach(lambda x: np.random.default_rng(0).normal(size=(len(x), 200)),
                            self.box, n_samples=20, check_oracle=False, seed=0)
+
+
+class LastBits(nn.Module):
+    """A sum whose last bits depend on the size of the batch, as those of a matrix product do."""
+
+    def forward(self, x):
+        y = x.sum(dim=1, keepdim=True)
+        return y if len(x) == 1 else torch.nextafter(y, torch.full_like(y, torch.inf))
+
+
+class TestOutputsThatChangeWithTheBatch:
+    """The review of sammsaski/n2v#100. The box speaks about single inputs, so their outputs must lie in it."""
+    model = LastBits().eval()
+
+    def test_a_single_point_is_refused(self):
+        x = np.full(3, 0.3)
+        with pytest.raises(RuntimeError, match='batch_size=1'):
+            scenario_reach(self.model, Box(x, x), seed=0)
+
+    def test_the_ways_out_that_the_error_names(self):
+        x = np.full(3, 0.3)
+        alone = float(self.model(torch.full((1, 3), 0.3)))
+        box = scenario_reach(self.model, Box(x, x), batch_size=1, seed=0)
+        assert box.lb.item() == box.ub.item() == alone
+        assert scenario_reach(self.model, Box(x, x), check_oracle=False, seed=0).lb.item() != alone
+
+    @pytest.mark.parametrize('seed', range(20))
+    def test_an_ordinary_box_is_not_refused(self, seed):
+        """The draws that define the faces lie on them, so their last bits say nothing about a fresh draw.
+        With 40 draws nearly every run has such a draw among those that are checked."""
+        box = scenario_reach(self.model, Box(np.zeros(3), np.ones(3)), n_samples=40, seed=seed)
+        assert box.m - box.ell == 2
 
 
 class TestStatedConfidence:
