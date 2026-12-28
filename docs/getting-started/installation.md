@@ -4,8 +4,12 @@ n2v is installed from source. This page outlines the requirements for installing
 
 ## Requirements
 
-- Python 3.11 or later.
+- Linux on x86-64. The tests run on Ubuntu. macOS and Windows are not tested.
+- Python 3.11 or later. The tests run on Python 3.12 with the CPU build of PyTorch 2.8. [Issue 97](https://github.com/sammsaski/n2v/issues/97) lists what is open on Python 3.14 and the newest PyTorch versions.
 - PyTorch 2.0 or later. The installation below installs PyTorch when it is missing. To choose a specific build, for example one for your CUDA version, install PyTorch first by [its own instructions](https://pytorch.org/get-started/locally/).
+- About 2 GB of disk with the CPU build of PyTorch, about 6 GB with a CUDA build, and 4 GB of memory for the examples. A large network needs more memory.
+- Network access for the installation. n2v itself downloads nothing.
+- No GPU and no license. The search and the probabilistic methods run on a GPU when the model is on one. Commercial LP solvers are optional.
 
 ## Install from source
 
@@ -18,9 +22,10 @@ cd n2v
 
 The `--recurse-submodules` option also fetches [onnx2torch](https://github.com/sammsaski/onnx2torch), the dependency that converts ONNX files to PyTorch modules. n2v uses its own version of onnx2torch, which the repository keeps in the folder `third_party/onnx2torch`.
 
-**Step 2. Install n2v and its dependencies.**
+**Step 2. Install n2v and its dependencies**, best in an environment of its own.
 
 ```bash
+python -m venv .venv && source .venv/bin/activate
 pip install -e third_party/onnx2torch -e .
 ```
 
@@ -36,6 +41,13 @@ The command prints the version of n2v, for example `0.1.0`. As a second check, r
 
 ```bash
 python examples/quickstart.py
+```
+
+It loads a network and a VNN-LIB file, computes a reachable set and ends with one specification that is proved (`UNSAT`) and one with a counterexample (`SAT`). For a full check, install the extra `dev` and run the tests:
+
+```bash
+pip install -e ".[dev]"
+pytest
 ```
 
 ## Dependencies

@@ -1,6 +1,6 @@
 # n2v examples
 
-Programs that run n2v from start to end. The quickstart and the four tutorial steps teach the tool in order, and four extended tutorials apply it to further cases. The other scripts each show one topic in more depth.
+Programs that run n2v from start to end. The quickstart and the four tutorial steps teach the tool in order, and five extended tutorials apply it to further cases. The other scripts each show one topic in more depth.
 
 ## How to run
 
@@ -27,6 +27,7 @@ The times below were measured on one machine with 4 threads. Each includes about
 | [`tutorial/extended_acasxu_benchmark.py`](tutorial/extended_acasxu_benchmark.py) | Verify ACAS Xu instances given as an ONNX file and a VNN-LIB file. | 29 s |
 | [`tutorial/extended_probabilistic_reachability.py`](tutorial/extended_probabilistic_reachability.py) | Bound the outputs of a model with a stated coverage and confidence, and see what such a bound does not promise. | 14 s |
 | [`tutorial/extended_graph_neural_network.py`](tutorial/extended_graph_neural_network.py) | Verify the voltages that a graph neural network predicts for a power grid, with a GraphStar as the input set and the reach set of one node. | 7 s |
+| [`tutorial/extended_own_network.py`](tutorial/extended_own_network.py) | Verify a network from another domain, a cruise controller with inputs in physical units, with a proof, a counterexample, an `UNKNOWN` that the exact method decides, a layer without a rule, and a model that n2v can only call. | 19 s |
 | [`set_types/compare_set_types.py`](set_types/compare_set_types.py) | One small network run with Box, Zono, Star (exact and approximate), Hexatope and Octatope, with bounds, widths, number of sets and time in one table, and a check that every approximate result holds the exact one. | 9 s |
 | [`probabilistic/conformal_reach.py`](probabilistic/conformal_reach.py) | The conformal method on a model that n2v can only call. It shows reading the probabilistic box, a check of its coverage on fresh samples, and the same method through `n2v.reach` beside the exact and the approximate method. | 8 s |
 | [`probabilistic/surrogates_and_pca.py`](probabilistic/surrogates_and_pca.py) | The naive and the clipping block surrogate of the conformal method, the number of training samples, and the PCA option on a network with 100 outputs. Draws one figure. | 31 s |

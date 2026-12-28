@@ -1,6 +1,6 @@
 # The n2v tutorial
 
-The scripts of the four tutorial steps and of the four extended tutorials. Each script has a page in the documentation, under Get Started, that goes through it part by part, with the printed output and the figures. The sources of the pages are in `docs/getting-started/tutorial/` and `docs/getting-started/extended-tutorials/`.
+The scripts of the four tutorial steps and of the five extended tutorials. Each script has a page in the documentation, under Get Started, that goes through it part by part, with the printed output and the figures. The sources of the pages are in `docs/getting-started/tutorial/` and `docs/getting-started/extended-tutorials/`.
 
 | Step | Script | What it shows |
 |---|---|---|
@@ -12,6 +12,7 @@ The scripts of the four tutorial steps and of the four extended tutorials. Each 
 | extended | `extended_acasxu_benchmark.py` | Verify ACAS Xu benchmark instances given as an ONNX network and a VNN-LIB specification. |
 | extended | `extended_probabilistic_reachability.py` | Bound the outputs of any model with a stated coverage and confidence, and compare the bound with the exact reachable set. |
 | extended | `extended_graph_neural_network.py` | Verify the voltages that a graph neural network predicts for a power grid, with a GraphStar as the input set and the reach set of one node. |
+| extended | `extended_own_network.py` | Verify a network from another domain, a cruise controller with inputs in physical units, and see what to do about an `UNKNOWN`, a layer without a rule, and a model that n2v can only call. |
 
 ## How to run a step
 
