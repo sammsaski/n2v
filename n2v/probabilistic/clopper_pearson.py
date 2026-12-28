@@ -410,9 +410,10 @@ def _counterexample(model_fn, spec, x, candidates):
             with np.errstate(invalid='ignore'):
                 return in_unsafe_region(y[0], groups)
     for i in candidates:
+        draw = x[i:i + 1].copy()                       # a model that works in place changes its input
         y = _batched_inference(model_fn, x[i:i + 1], 1)
         if violates(y):
-            return x[i].copy(), y[0].copy()
+            return draw[0], y[0].copy()
     return None, None
 
 
