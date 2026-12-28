@@ -53,8 +53,10 @@ PARTS = {
         "graphstar": ("GraphStar", "n2v.GraphStar", "n2v/sets/graph_star.py", "overview/graph-neural-networks", "Star over the node features of a graph"),
         "rules": ("layer rules", None, "n2v/reachability/registry.py", "reference/layer-support", "The table of rules: layer, set type, method"),
         "lp": ("linear programs", "n2v.utils.solve_lp", "n2v/utils/lpsolver.py", "how-to/performance/choose-an-lp-solver", "One interface to HiGHS and the solvers of CVXPY"),
+        "cones": ("cone programs", None, "n2v/utils/predicate_cone.py", "overview/cone-linear-programs", "Linear programs with only the variables that an output depends on"),
         "certificate": ("checked bounds", None, "n2v/utils/ns_certificate.py", "overview/what-a-result-means", "Bounds from LP multipliers that hold in exact arithmetic"),
         "refine": ("branch and bound", None, "n2v/refine/bab.py", None, "Splits neurons or inputs. Experimental, called on its own, not a stage of n2v.verify"),
+        "loop": ("NNCS", "n2v.nncs.NNCS", "n2v/nncs/closed_loop.py", "overview/control-systems", "A network that steers a linear or nonlinear plant: simulate, reach and verify over many steps"),
     },
     "Bound the outputs of random inputs": {
         "conformal": ("n2v.conformal_reach", "n2v.conformal_reach", "n2v/probabilistic/conformal_reach.py", "overview/probabilistic-reachability", "Surrogate and conformal calibration. Returns a box"),
@@ -76,7 +78,7 @@ CHAPTERS = {"Search for a counterexample": "overview/falsification", "Compute a 
 
 EXACT, APPROX, PROBABILISTIC, UNSAFE = "#257de0", "#f47230", "#00a383", "#dc3c3d"  # the colors of the other figures
 INK, SOFT, LINE, GROUND = "#1c2430", "#566173", "#b9c1cc", "#f5f7fa"
-WIDTH, HEIGHT = 1200, 806
+WIDTH, HEIGHT = 1200, 834
 # One window of the output plane for the three pictures: output 1 and output 2 of the tiny network
 WINDOW = (-2.2, 5.0, -2.6, 2.9)
 UNSAFE_SEARCH, UNSAFE_PROOF = 2.0, 3.5
@@ -229,7 +231,7 @@ def network(x, y):
 
 
 def draw(shapes):
-    search, prove, sample = Picture(290, 74), Picture(290, 330), Picture(290, 610)
+    search, prove, sample = Picture(290, 74), Picture(290, 330), Picture(290, 638)
     lane, result = 522, 1004
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" role="img" class="n2v-tool-map" '
            'aria-label="Map of n2v. A network and a specification go into three kinds of analysis. A search returns one input that breaks the property. '
@@ -238,7 +240,7 @@ def draw(shapes):
            f'<defs><marker id="head" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M 0 0.6 L 7.4 4 L 0 7.4 z" fill="{LINE}"/></marker></defs>',
            f'<rect width="{WIDTH}" height="{HEIGHT}" fill="#ffffff"/>',
            # the two areas: what n2v.verify runs, and the methods that sample
-           f'<rect x="268" y="14" width="708" height="542" fill="{GROUND}"/>', f'<rect x="268" y="576" width="708" height="216" fill="{GROUND}"/>']
+           f'<rect x="268" y="14" width="708" height="570" fill="{GROUND}"/>', f'<rect x="268" y="604" width="708" height="216" fill="{GROUND}"/>']
 
     # what goes in
     out += [text(24, 212, "Network", 19, INK, "bold"), network(42, 236),
@@ -249,8 +251,8 @@ def draw(shapes):
             text(75, 573, "inputs", 12, SOFT, anchor="middle"), text(150, 573, "unsafe outputs", 12, SOFT, anchor="middle"),
             names(24, 602, ["vnnlib"], SOFT), names(24, 628, ["spec"], SOFT)]
     trunk = 240
-    out += [f'<path d="M 188 276 H {trunk} M 188 521 H {trunk} M {trunk} 154 V 690" fill="none" stroke="{LINE}" stroke-width="1.6"/>',
-            arrow([(trunk, 154), (286, 154)]), arrow([(trunk, 410), (286, 410)]), arrow([(trunk, 690), (286, 690)])]
+    out += [f'<path d="M 188 276 H {trunk} M 188 521 H {trunk} M {trunk} 154 V 718" fill="none" stroke="{LINE}" stroke-width="1.6"/>',
+            arrow([(trunk, 154), (286, 154)]), arrow([(trunk, 410), (286, 410)]), arrow([(trunk, 718), (286, 718)])]
 
     # search
     out += [names(290, 46, ["verify"], SOFT, mono=True), text(400, 46, "runs these two in order, up to the first that decides", 13.5, SOFT)]
@@ -269,14 +271,15 @@ def draw(shapes):
             f'<rect x="350" y="502" width="10" height="10" fill="{APPROX}" fill-opacity="0.3" stroke="{APPROX}"/>', text(365, 511, "approximate", 12, SOFT)]
     out += [title(lane, 318, "Compute a set that holds every output"),
             paragraph(lane, 344, ["One rule per layer maps the input set through the network. Linear", "programs compare the output sets with the unsafe outputs."]),
-            names(lane, 400, ["reach", "reachconfig", "reachresult", "support"], EXACT, mono=True), symbols(lane - 8, 444), names(lane, 520, ["rules", "lp", "certificate", "refine"], EXACT, gap=24)]
+            names(lane, 400, ["reach", "reachconfig", "reachresult", "support"], EXACT, mono=True), symbols(lane - 8, 444), names(lane, 516, ["rules", "lp", "cones", "certificate"], EXACT, gap=24),
+            names(lane, 550, ["loop"], EXACT, mono=True), text(lane + 44, 550, "the same for a network that steers a plant", 13, SOFT), names(lane + 330, 550, ["refine"], EXACT)]
 
     # sample
     low, high = shapes["box"]
     out += [sample.frame(), sample.dots(shapes["samples"]), sample.polygon([(low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1])], PROBABILISTIC, PROBABILISTIC, 0.12, 2),
-            sample.border(), title(lane, 632, "Bound the outputs of random inputs"),
-            paragraph(lane, 658, ["For any model that can be called, also a large one. The set comes from", "samples: it holds most outputs, not all."]),
-            names(lane, 714, ["conformal", "flow"], PROBABILISTIC, mono=True), names(lane, 750, ["surrogates", "calibration", "rare"], PROBABILISTIC, gap=24)]
+            sample.border(), title(lane, 660, "Bound the outputs of random inputs"),
+            paragraph(lane, 686, ["For any model that can be called, also a large one. The set comes from", "samples: it holds most outputs, not all."]),
+            names(lane, 742, ["conformal", "flow"], PROBABILISTIC, mono=True), names(lane, 778, ["surrogates", "calibration", "rare"], PROBABILISTIC, gap=24)]
 
     # what comes out
     out += [arrow([(976, 154), (result - 8, 154)]), text(result, 104, "SAT", 24, UNSAFE, "bold"),
@@ -284,9 +287,9 @@ def draw(shapes):
     out += [arrow([(976, 410), (result - 8, 410)]), text(result, 352, "UNSAT", 24, EXACT, "bold"),
             paragraph(result, 378, ["A proof that the property holds", "for every input of the box."]),
             paragraph(result, 424, ["Or UNKNOWN, when the sets", "are too wide to tell."])]
-    out += [arrow([(976, 690), (result - 8, 690)]), text(result, 640, "Coverage", 24, "#007d64", "bold"),
-            paragraph(result, 666, ["The output of a random input", "is in the set with at least the", "stated probability, at the", "stated confidence."]),
-            names(result, 752, ["probbox"], PROBABILISTIC, mono=True), names(result, 778, ["probset"], PROBABILISTIC, mono=True)]
+    out += [arrow([(976, 718), (result - 8, 718)]), text(result, 668, "Coverage", 24, "#007d64", "bold"),
+            paragraph(result, 694, ["The output of a random input", "is in the set with at least the", "stated probability, at the", "stated confidence."]),
+            names(result, 780, ["probbox"], PROBABILISTIC, mono=True), names(result, 806, ["probset"], PROBABILISTIC, mono=True)]
     return "\n".join(out) + "\n</svg>\n"
 
 
