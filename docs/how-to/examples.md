@@ -44,6 +44,7 @@ These scripts go deeper into one topic. They have no page of their own. The scri
 | [perturbations/rotate_blur_occlude.py](https://github.com/sammsaski/n2v/blob/main/examples/perturbations/rotate_blur_occlude.py) | Verify the convolutional MNIST classifier of the tutorial under ten perturbations of an image, among them rotation, blur, haze and a patch, find the largest angle that is proved, and draw the images. | [How to verify an image under rotation, blur, light or a patch](verification/verify-a-perturbed-image.md) | 31 s |
 | [neural_ode/classifier.py](https://github.com/sammsaski/n2v/blob/main/examples/neural_ode/classifier.py) | Train a small classifier with a neural ODE in the middle, prove for 20 test points that no input near them changes the class, and draw the sets inside the block over time. | 54 s |
 | [settings/solver_and_parallel.py](https://github.com/sammsaski/n2v/blob/main/examples/settings/solver_and_parallel.py) | The three HiGHS methods timed on one exact run, naming a solver for the process, a block, one run or one query, a CVXPY solver, worker processes for the exact method, and threads for a bounds query over 100 outputs. | [How to choose an LP solver](performance/choose-an-lp-solver.md), [How to run in parallel](performance/run-in-parallel.md) | 30 s |
+| [CaseStudies/](https://github.com/sammsaski/n2v/tree/main/examples/CaseStudies) | Four networks that classify digits, detect speech, estimate depth and compute with spikes, each certified under random noise with the same call of `n2v.scenario_verify`. Its README gives the results. | [How to certify a property from samples](probabilistic/certify-a-property-from-samples.md) | about 3 min |
 | [FairN2V/](https://github.com/sammsaski/n2v/tree/main/examples/FairN2V) | Verification of counterfactual and individual fairness of two classifiers trained on the UCI Adult-Income dataset, with the exact method, after [FairNNV](https://doi.org/10.1145/3677052.3698677) (Tumlin et al., 2024). Its README gives how to run it and its run time. | | see its README |
 | [GNN/](https://github.com/sammsaski/n2v/tree/main/examples/GNN) | Two further scripts on graph neural networks. One loads a model of PyTorch Geometric and compares the approximate and the exact method. The other runs any checkpoint in the `.mat` format, with the reach set of single nodes. Its README gives how to run them. | [A graph neural network](../getting-started/extended-tutorials/graph-neural-network.md) | see its README |
 
@@ -55,7 +56,8 @@ These scripts go deeper into one topic. They have no page of their own. The scri
 4. `conformal_reach.py`, then `surrogates_and_pca.py`, for models that the sound methods do not reach.
 5. `cruise_control.py`, then `pendulum.py`, for a network that steers a system.
 6. `solver_and_parallel.py`, when runs get long.
-7. `FairN2V/`, a complete study on a real dataset.
-8. `GNN/`, after the extended tutorial on a graph neural network.
+7. `CaseStudies/`, for recurrent, spiking and other networks that n2v can only call.
+8. `FairN2V/`, a complete study on a real dataset.
+9. `GNN/`, after the extended tutorial on a graph neural network.
 
 For one specific task, the [how-to guides](index.md) give a short answer each. For the settings of every function, see [Settings](../reference/settings.md).

@@ -55,8 +55,9 @@ SpecLike = Union[HalfSpace, list, dict]
 
 @dataclass(frozen=True)
 class VerificationResult:
-    """Result of :func:`verify_specification` and of
-    :func:`~n2v.probabilistic.clopper_pearson_verify`.
+    """Result of :func:`verify_specification` and of the direct
+    sampling methods :func:`~n2v.probabilistic.clopper_pearson_verify` and
+    :func:`~n2v.probabilistic.scenario_verify`.
 
     The same dataclass is returned by both sound and probabilistic dispatch
     paths; field population is partial — only the fields populated by the
@@ -79,15 +80,15 @@ class VerificationResult:
         epsilon_total: Probabilistic dispatch only. Joint conformal +
             scenario miscoverage bound:
             ``epsilon_total = 1 - (1 - epsilon_1)(1 - epsilon_2)``. From
-            ``clopper_pearson_verify``, the bound on the probability that a
+            a direct sampling method, the bound on the probability that a
             random input violates the property, for every verdict.
         delta_total: Probabilistic dispatch only. Joint confidence:
             ``delta_total = delta_1 * delta_2``. From
-            ``clopper_pearson_verify``, ``1 - beta``.
+            a direct sampling method, ``1 - beta``.
         n_samples_used: Probabilistic dispatch only. The sample count of
             the largest scenario test that ran (the escalated count where
-            a test escalated). From ``clopper_pearson_verify``, the number
-            of draws.
+            a test escalated). From a direct sampling method, the
+            number of draws.
         coverage_empirical: Probabilistic dispatch only. Held-out
             empirical coverage; diagnostic, not the guarantee.
         q: Probabilistic dispatch only. Calibrated conformal threshold
