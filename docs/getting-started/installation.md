@@ -4,7 +4,7 @@ n2v is installed from source. This page outlines the requirements for installing
 
 ## Requirements
 
-- Linux on x86-64. The tests run on Ubuntu. macOS and Windows are not tested.
+- Linux, macOS or Windows. The tests run on Ubuntu; one run of the whole suite was done on macOS and on Windows. The commands `n2v verify` and `n2v batch` need Linux.
 - Python 3.11 or later. The tests run on Python 3.12 with the CPU build of PyTorch 2.8. [Issue 97](https://github.com/sammsaski/n2v/issues/97) lists what is open on Python 3.14 and the newest PyTorch versions.
 - PyTorch 2.0 or later. The installation below installs PyTorch when it is missing. To choose a specific build, for example one for your CUDA version, install PyTorch first by [its own instructions](https://pytorch.org/get-started/locally/).
 - About 2 GB of disk with the CPU build of PyTorch, about 6 GB with a CUDA build, and 4 GB of memory for the examples. A large network needs more memory.

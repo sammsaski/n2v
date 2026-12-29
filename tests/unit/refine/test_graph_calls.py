@@ -45,7 +45,7 @@ def _larger(net, x):
 
 MOVES = {
     "view": lambda net, x: net.layer(x).view(1, 2, 2).view(x.size(0), -1) * x,
-    "reshape": lambda net, x: torch.reshape(net.layer(x), (x.shape[0], 2, 2)).reshape(1, N),
+    "reshape": lambda net, x: torch.reshape(net.layer(x), (1, 2, 2)).reshape(x.shape[0], N),
     "transpose": lambda net, x: net.layer(x).view(1, 2, 2).transpose(1, 2).flatten(1),
     "swapaxes and movedim": lambda net, x: torch.movedim(net.layer(x).view(2, 1, 2).swapaxes(0, 2), 0, 1).reshape(1, N),
     "permute": lambda net, x: net.layer(x).view(1, 2, 2).permute(0, 2, 1).contiguous().view(1, -1),
@@ -53,7 +53,7 @@ MOVES = {
     "an entry": lambda net, x: net.layer(x)[0, 3].view(1, 1),
     "positions": lambda net, x: net.layer(x)[:, torch.tensor([3, 0, 0])],
     "a new axis": lambda net, x: net.layer(x)[:, None, :].squeeze(1),
-    "chunk": lambda net, x: torch.cat(net.layer(x).chunk(2, 1)[::-1], 1),
+    "chunk": lambda net, x: torch.cat([net.layer(x).chunk(2, 1)[::-1][i] for i in (0, 1)], 1),
     "split": lambda net, x: net.layer(x).split([1, 3], 1)[1],
     "unbind": lambda net, x: net.layer(x).view(2, 2).unbind(0)[1].view(1, 2),
     "stack": lambda net, x: torch.stack([net.layer(x), x, 2 * x], -1).flatten(1),

@@ -31,7 +31,7 @@ NAME = "n2v: Neural Network Verification Tool for Python/PyTorch"
 
 # The time kept back from --timeout for stopping the child and leaving the interpreter.
 _RESERVE_S = 0.5
-_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name))
 
 
 def _count(text: str) -> int:
@@ -213,7 +213,8 @@ def _supervise(work, deadline):
         raise _Failed("the verifier ended without an answer") from None
     finally:
         if child.pid is not None:
-            with contextlib.suppress(ProcessLookupError):
+            # macOS raises PermissionError for a child that has ended.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(child.pid, signal.SIGKILL)
             child.kill()          # for a child that has not made its group yet
             child.join()
@@ -276,6 +277,8 @@ def main(argv=None) -> int:
         for line in CAPABILITIES[args.capability]:
             print(line)
         return 0
+    if args.command in ("verify", "batch") and "fork" not in multiprocessing.get_all_start_methods():
+        parser.error(f"n2v {args.command} needs Linux. Call n2v.verify from Python instead.")
     if args.command == "verify":
         if args.serialise_assignments == "":
             parser.error("--serialise-assignments needs a folder")

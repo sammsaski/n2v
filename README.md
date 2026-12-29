@@ -39,7 +39,7 @@ n2v carries the star-set reachability of the MATLAB tool [NNV](https://github.co
 
 | | |
 |---|---|
-| Operating system | Linux on x86-64. The tests run on Ubuntu. macOS and Windows are not tested |
+| Operating system | Linux, macOS or Windows. The tests run on Ubuntu; one run of the whole suite was done on macOS and on Windows. The commands `n2v verify` and `n2v batch` need Linux |
 | Python | 3.11 or later. The tests run on 3.12 |
 | PyTorch | 2.0 or later. The tests run on 2.8, CPU build. [Issue 97](https://github.com/sammsaski/n2v/issues/97) lists what is open on Python 3.14 and the newest PyTorch versions |
 | Hardware | A CPU is enough. The probabilistic methods and the search run on a GPU when the model is on one |

@@ -303,7 +303,10 @@ def _linear(W, b):
 def _in_child(fn, limit):
     """``fn()`` computed in a forked child process. ``TimeoutError`` when it
     gives no answer within ``limit`` seconds (the child is killed); a
-    ``RuntimeError`` naming the child's exception when it raised."""
+    ``RuntimeError`` naming the child's exception when it raised. Without
+    fork (Windows) the test is skipped, since the flow may never end."""
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("a solver that may never end needs a child process, and that needs fork")
     ctx = multiprocessing.get_context("fork")
     answers = ctx.Queue()
 

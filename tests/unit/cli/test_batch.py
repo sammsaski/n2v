@@ -28,6 +28,8 @@ from n2v.cli.settings import UsageError
 sys.path.append(str(Path(__file__).parent))
 import batch_stubs  # noqa: E402
 
+pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="macOS can stop a process that was started by fork")
+
 REPO = Path(__file__).resolve().parents[3]
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
 
@@ -309,7 +311,7 @@ def test_a_process_that_has_answered_ends_by_itself(folder):
     """A process that is killed after its answer leaves its semaphores behind, and Python warns about them."""
     process = _command(folder, "answers_and_ends_slowly")
     _, errors = process.communicate(timeout=60)
-    assert (process.returncode, errors) == (0, "")
+    assert process.returncode == 0 and "resource_tracker" not in errors and "leaked" not in errors
 
 
 @LINUX

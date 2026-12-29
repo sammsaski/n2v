@@ -92,7 +92,7 @@ def snapshot():
         "threads": sorted(t.name for t in threading.enumerate()),
         "signal handlers": {
             name: repr(signal.getsignal(getattr(signal, name)))
-            for name in ("SIGINT", "SIGTERM", "SIGCHLD", "SIGPIPE", "SIGALRM")},
+            for name in ("SIGINT", "SIGTERM", "SIGCHLD", "SIGPIPE", "SIGALRM") if hasattr(signal, name)},
         "atexit: callbacks": atexit._ncallbacks(),
         "locale": locale.setlocale(locale.LC_ALL),
         "working directory": os.getcwd(),

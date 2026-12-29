@@ -486,7 +486,7 @@ def _nonlinear_spec(tmp_path, threshold, lo=1.0, hi=2.0, op=">="):
     """x in [lo, hi], unsafe ``y * y op threshold`` (a VNN-LIB 2.0 nonlinear
     spec). The setup check is a plain ``assert``: the DID_NOT_RAISE marker of
     the test below absorbs ``pytest.fail``, not an AssertionError."""
-    path = tmp_path / f"nonlinear_{lo}_{hi}_{op}_{threshold}.vnnlib"
+    path = tmp_path / "nonlinear.vnnlib"
     path.write_text(
         "(vnnlib-version <2.0>)\n"
         "(declare-network f\n"

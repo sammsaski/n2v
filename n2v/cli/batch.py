@@ -32,7 +32,7 @@ from n2v.cli.settings import UsageError, read_config, to_json, verify_options
 COLUMNS = ("onnx", "vnnlib", "timeout", "repeat", "verdict", "seconds", "method", "note", "counterexample")
 VERDICTS = ("sat", "unsat", "unknown", "timed-out", "memory", "error")
 _SETTINGS = ("timeout", "seed", "methods", "proof_box", "counterexample_box", "jobs", "workers", "memory", "repeat")
-_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name))
 
 # After the time limit a question gets this long to end its step and to say which method was stopped.
 _GRACE_S = 5.0

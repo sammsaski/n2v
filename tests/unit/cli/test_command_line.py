@@ -4,6 +4,7 @@ The tests in this process give the child a stub in place of the verification. A 
 could hang, because earlier tests have used torch's thread pool.
 """
 
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -117,6 +118,25 @@ def test_every_failure_is_an_error(run, stub, message):
     memory must not leave the parent waiting."""
     code, out, err = run(stub)
     assert (code, out) == (1, "") and f"n2v: error: {message}" in err
+
+
+def test_a_child_that_is_gone_already(run, monkeypatch):
+    """macOS answers "not permitted" to a signal for a group whose last process has ended."""
+    def refuse(group, signum):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(os, "killpg", refuse)
+    assert run(lambda *_: ["unsat"])[:2] == (0, "unsat\n")
+
+
+@pytest.mark.parametrize("command", [["verify", "query.vnnlib"], ["batch", "list.csv", "--out", "out.csv"]])
+def test_a_system_without_fork(monkeypatch, capfd, command):
+    """Windows: a message that says what to use instead, before any work."""
+    monkeypatch.setattr(multiprocessing, "get_all_start_methods", lambda: ["spawn"])
+    with pytest.raises(SystemExit) as stopped:
+        vnnlib_cli.main(command)
+    printed = capfd.readouterr()
+    assert stopped.value.code == 2 and printed.out == ""
+    assert "needs Linux" in printed.err and "n2v.verify" in printed.err
 
 
 def _alive(pid):

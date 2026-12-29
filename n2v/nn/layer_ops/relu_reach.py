@@ -827,7 +827,8 @@ def _relu_star_exact_parallel(
 ) -> List[List[Star]]:
     """
     The exact rule of each star in a pool of `workers` processes, started by
-    fork (the method the platform uses today).
+    fork. Without fork (Windows) the stars are split here, one by one: a
+    process started another way would run the user's script a second time.
 
     Each worker receives its star, the resolved LP solver and the bounds as
     plain values; it reads no setting of n2v. A failure in a worker cancels
@@ -847,6 +848,9 @@ def _relu_star_exact_parallel(
             "accurate profiling.",
             RuntimeWarning, stacklevel=2,
         )
+
+    if 'fork' not in multiprocessing.get_all_start_methods():
+        return [_relu_single_star_exact(star, lp_solver, verbose, precomputed_bounds) for star in stars]
 
     if verbose:
         logger.info(f'  Processing {len(stars)} Stars in parallel ({workers} workers)')

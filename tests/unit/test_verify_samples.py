@@ -199,7 +199,7 @@ def test_the_check_of_a_counterexample_shares_the_limit_of_its_draw(monkeypatch)
     net = _sum_of_relus()
     result = n2v.verify_samples([np.array([0.9, 0.9])], lambda x: (net, _around(x, _at_least(1.5))), beta=0.01,
                                 timeout=60.0)
-    assert result.n_broken == 1 and len(seen) == 1 and 0 < seen[0] < 60.0
+    assert result.n_broken == 1 and len(seen) == 1 and 0 < seen[0] <= 60.0    # equal on a coarse clock
 
 
 @pytest.mark.parametrize("timeout, error", [(0, ValueError), (-1.0, ValueError), (float("nan"), ValueError),

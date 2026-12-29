@@ -318,7 +318,8 @@ def test_chi_sampler_reaches_the_rim_when_the_ball_holds_a_tiny_share_of_the_nor
 class _TimeLimit:
     """Turn a call that runs longer than ``seconds`` into a TimeoutError (a
     SIGALRM handler, restored afterwards), so that a sampler that never
-    returns fails the test instead of hanging the run."""
+    returns fails the test instead of hanging the run. Without SIGALRM
+    (Windows) there is no limit."""
 
     def __init__(self, seconds):
         self.seconds = seconds
@@ -327,11 +328,15 @@ class _TimeLimit:
         raise TimeoutError(f"still running after {self.seconds} s")
 
     def __enter__(self):
+        if not hasattr(signal, "SIGALRM"):
+            return self
         self.previous = signal.signal(signal.SIGALRM, self._alarm)
         signal.setitimer(signal.ITIMER_REAL, self.seconds)
         return self
 
     def __exit__(self, *exc):
+        if not hasattr(signal, "SIGALRM"):
+            return False
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, self.previous)
         return False

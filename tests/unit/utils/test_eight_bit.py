@@ -1,5 +1,7 @@
 """The model of the 8-bit kernels (`n2v.utils.eight_bit`) against ONNX Runtime itself."""
 
+import os
+
 import numpy as np
 import onnx
 import onnxruntime as ort
@@ -12,6 +14,8 @@ from n2v.utils.eight_bit import EightBitNetwork, _ClippedPairs, _Rounded
 
 
 def _processor_clips():
+    if not os.path.exists("/proc/cpuinfo"):
+        return False              # unknown: the tests of a processor that clips do not run
     with open("/proc/cpuinfo") as f:
         flags = next(line for line in f if line.startswith("flags")).split()
     return "avx2" in flags and not {"avx512_vnni", "avx_vnni"} & set(flags)
