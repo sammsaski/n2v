@@ -102,10 +102,10 @@ The sound set types support: `from_bounds()`, `affine_map()`, `bounds()`, `estim
 | `random` | Uniform sampling from input bounds |
 | `pgd` | Projected Gradient Descent with multiple restarts |
 | `apgd` | PGD with a step that halves on a plateau |
-| `random+apgd` | The default: random first, `apgd` if no counterexample found |
+| `random+apgd` | Random first, `apgd` if no counterexample found |
 | `random+pgd` | Random first, PGD if no counterexample found |
 | `square` | Gradient-free random search over blocks of coordinates |
-| `strong` | Random, then `apgd`, then `square` |
+| `strong` | The default: random, then `apgd`, then `square` |
 
 ### Performance Optimizations
 

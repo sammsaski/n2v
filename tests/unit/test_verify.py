@@ -109,7 +109,25 @@ def test_the_default_methods_and_the_default_attack():
     defaults = {name: p.default for name, p in inspect.signature(n2v.verify).parameters.items()}
     assert defaults["methods"] == ("falsify", "split", "backward", "approx")
     assert defaults["counterexample_box"] == "as_written"
-    assert n2v.FalsifyConfig().method == "random+apgd"
+    assert n2v.FalsifyConfig().method == "strong"
+
+
+class _CountOfSigns(nn.Module):
+    """y = the sum of the signs of the inputs. Its gradient is 0 everywhere that a sample lands."""
+
+    def forward(self, x):
+        return torch.sign(x).sum(1, keepdim=True)
+
+
+def test_the_default_search_does_not_need_a_gradient():
+    # 38 of 40 inputs must be positive. A uniform sample does that with a chance below 1e-9, and a descent
+    # stays where it starts. Only a search that changes a few inputs at a time gets there.
+    spec = Spec.from_box(-np.ones(40), np.ones(40), HalfSpace(np.array([[-1.0]]), np.array([-36.0])))
+    net = _CountOfSigns()
+    assert n2v.falsify(net, spec, n2v.FalsifyConfig(method="random+apgd")).verdict == "UNKNOWN"
+    result = n2v.falsify(net, spec)
+    assert result.verdict == "SAT"
+    assert np.sign(result.counterexample.x).sum() >= 36
 
 
 def test_verify_builds_an_image_star_for_a_convolutional_network():

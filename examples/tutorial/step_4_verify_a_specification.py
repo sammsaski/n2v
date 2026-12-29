@@ -138,22 +138,21 @@ def main():
     # [search]
     spec = robustness_property(image, label, 0.02)
     searches = {
-        "default (random+apgd)": n2v.FalsifyConfig(),
+        "default (strong)": n2v.FalsifyConfig(),
         "random": n2v.FalsifyConfig(method="random"),
         "pgd": n2v.FalsifyConfig(method="pgd"),
         "pgd, n_steps=200": n2v.FalsifyConfig(method="pgd", n_steps=200),
         "apgd": n2v.FalsifyConfig(method="apgd"),
         "square": n2v.FalsifyConfig(method="square"),
-        "strong": n2v.FalsifyConfig(method="strong"),
     }
     for name, config in searches.items():
         searched = n2v.falsify(net, spec, config)
-        print(f"{name:<21} {searched.verdict:<8} {searched.seconds:.2f} s")
+        print(f"{name:<16} {searched.verdict:<8} {searched.seconds:.2f} s")
     # [search-end]
 
     section("A stronger search inside n2v.verify")
     # [strong]
-    result = n2v.verify(net, spec, methods=(n2v.FalsifyConfig(method="strong"), "split"))
+    result = n2v.verify(net, spec, methods=(n2v.FalsifyConfig(n_restarts=30, n_steps=200), "split"))
     print(result)
     print(f"the model classifies the counterexample as {predict(model, result.counterexample.x)}")
     # [strong-end]

@@ -38,9 +38,9 @@ where the step $\eta$ is 1 percent of each side of the box unless `step_size` gi
 
 ## How the attacks combine
 
-The method is one of `'random'`, `'pgd'`, `'apgd'`, `'square'`, the combinations `'random+apgd'` (the default), `'random+pgd'`, `'random+pgd+apgd'` and `'random+square'`, or `'strong'`, which runs `'random'`, then `'apgd'`, then `'square'`. The attacks of a combination run in the order written and stop at the first counterexample. Each one is started with the same seed, so a search is repeatable.
+The method is `'strong'` (the default), which runs `'random'`, then `'apgd'`, then `'square'`, or one of these attacks or `'pgd'` alone, or one of the combinations `'random+apgd'`, `'random+pgd'`, `'random+pgd+apgd'` and `'random+square'`. The attacks of a combination run in the order written and stop at the first counterexample. Each one is started with the same seed, so a search is repeatable.
 
-The order puts the cheap, broad attack first. Sampling settles a specification whose unsafe inputs fill a visible share of the box. A descent then walks into unsafe inputs that are too few to be hit by chance. On the tiny network, with seeds 0, 1 and 2 and the default budgets, the attacks found a counterexample this many times:
+The order puts the cheap, broad attack first. Sampling settles a specification whose unsafe inputs fill a visible share of the box. A descent then walks into unsafe inputs that are too few to be hit by chance. The search without gradients comes last. It can need the most runs of the model, and it finds counterexamples where the gradient vanishes or leads the descent into a dead end. On the tiny network, with seeds 0, 1 and 2 and the default budgets, the attacks found a counterexample this many times:
 
 | Attack | $c = 2.0$ | $c = 2.49$ | $c = 2.75$ |
 |---|---|---|---|

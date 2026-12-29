@@ -5,7 +5,7 @@ The file spells them out:
 
     timeout = 60
     seed = 0
-    methods = ["approx", {falsify = {method = "strong", n_restarts = 30}}, "exact"]
+    methods = ["approx", {falsify = {n_restarts = 30}}, "exact"]
 
 A method is a name, or a table with the name and the fields of its class. The exact method uses the workers of the
 command and computes interval bounds first, unless its table says otherwise. A flag overrides the file.

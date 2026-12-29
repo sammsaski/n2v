@@ -541,7 +541,7 @@ class FalsifyConfig:
             negative, a `batch` below 1, a step that is not positive, or a
             share outside (0, 1].
     """
-    method: str = 'random+apgd'
+    method: str = 'strong'
     n_samples: int = 500
     n_restarts: int = 10
     n_steps: int = 50

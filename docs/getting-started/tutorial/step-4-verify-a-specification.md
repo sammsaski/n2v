@@ -242,12 +242,12 @@ The `method` of a `FalsifyConfig` names an attack, or a fixed sequence of attack
 | `'pgd'` | Projected gradient descent. From each of `n_restarts` random starting points (10 by default), it takes `n_steps` steps (50 by default) that move each pixel by a fixed step in the direction that lowers a margin. The margin is at most 0 in the unsafe region, and each step is projected back onto the box. |
 | `'apgd'` | The same descent with a step that starts larger and halves when the margin stops improving. |
 | `'square'` | A search without gradients, for up to `n_iters` model evaluations (8000 by default). Each candidate moves a random share of the pixels to an end of the box or to a random value inside it, and the best candidate so far is kept. The share starts at `p_init` (30 percent by default) and shrinks during the search. |
-| `'strong'` | `'random'`, then `'apgd'`, then `'square'`. |
-| `'random+apgd'` (the default), `'random+pgd'`, `'random+pgd+apgd'`, `'random+square'` | The named attacks in this order. |
+| `'strong'` (the default) | `'random'`, then `'apgd'`, then `'square'`. |
+| `'random+apgd'`, `'random+pgd'`, `'random+pgd+apgd'`, `'random+square'` | The named attacks in this order. |
 
 A sequence stops at the first attack that finds a counterexample. Other combinations are refused, with the list of the accepted names. The step of `'pgd'` is 1 percent of each side of the box unless `step_size` sets it, so its 50 default steps move a pixel by at most half of its side. With `n_steps=200` the descent found a counterexample. `'apgd'` starts at 5 percent of each side.
 
-Here `'pgd'` found nothing with its default steps, while more steps, `'apgd'`, `'strong'` and the default search each found a counterexample. The specification therefore fails at radius 0.02, and no stage could ever have proved it there. A `FalsifyConfig` can also take the place of `'falsify'` in the stages of `n2v.verify`.
+Here `'pgd'` found nothing with its default steps, while more steps, `'apgd'` and the default search each found a counterexample. The specification therefore fails at radius 0.02, and no stage could ever have proved it there. A `FalsifyConfig` can also take the place of `'falsify'` in the stages of `n2v.verify`.
 
 ```{literalinclude} ../../../examples/tutorial/step_4_verify_a_specification.py
 :language: python

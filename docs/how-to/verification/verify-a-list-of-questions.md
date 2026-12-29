@@ -71,11 +71,11 @@ A TOML file takes the same settings and also the options of a method. They are t
 timeout = 60
 jobs = 2
 workers = 4
-methods = [{falsify = {method = "strong", n_restarts = 30}}, "split", "backward", "approx", "exact"]
+methods = [{falsify = {n_restarts = 30}}, "split", "backward", "approx", "exact"]
 ```
 
 ```bash
-n2v batch examples/tutorial/data/acasxu/questions.csv --out strong.csv --config run.toml --seed 7
+n2v batch examples/tutorial/data/acasxu/questions.csv --out longer.csv --config run.toml --seed 7
 ```
 
 A flag overrides the file. The box of each input region is rounded to the input type of the network before a counterexample is accepted, as the checker of the VNN-COMP 2026 competition compares it. `counterexample_box = "as_written"` in the file turns this off ([What a result means](../../overview/what-a-result-means.md)). The exact method uses the cores of `--workers`, unless its table sets `n_workers`.
@@ -85,7 +85,7 @@ A flag overrides the file. The box of each input region is rounded to the input 
 `n2v compare` tells what changed between two tables:
 
 ```bash
-n2v compare results.csv strong.csv
+n2v compare results.csv longer.csv
 ```
 
 ```text
@@ -101,7 +101,6 @@ unsat           1     1
 2 answered in both: 0.9 s, now 1.9 s
 
 other settings
-  methods 1 falsify method: 'random+apgd', now 'strong'
   methods 1 falsify n_restarts: 10, now 30
   timeout: None, now 60
   seed: None, now 7

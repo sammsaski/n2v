@@ -125,12 +125,12 @@ UNSAT: approx: every region proved (1) (0.05 s)
 
 ## Search harder
 
-When the specification may be violated, a stronger search can turn the `UNKNOWN` into a `SAT`. With the threshold 2.49 the unsafe outputs lie in a small corner of the box. Uniform samples miss them, and the attacks `'strong'` find one:
+When the specification may be violated, a stronger search can turn the `UNKNOWN` into a `SAT`. With the threshold 2.49 the unsafe outputs lie in a small corner of the box. Uniform samples miss them, and the default attacks find one:
 
 ```python
 near_corner = n2v.Spec.from_box(lb, ub, n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([-2.49])))
 print(n2v.verify(model, near_corner, methods=(n2v.FalsifyConfig(method="random"), "approx")))
-print(n2v.verify(model, near_corner, methods=(n2v.FalsifyConfig(method="strong"), "approx")))
+print(n2v.verify(model, near_corner, methods=(n2v.FalsifyConfig(), "approx")))
 ```
 
 ```text
@@ -141,7 +141,7 @@ SAT: falsify: a counterexample in region 0 (0.02 s)
   falsify  SAT             0.02 s  a counterexample in region 0
 ```
 
-[How to search for a counterexample](search-for-a-counterexample.md) lists the attacks and their budget.
+The default attacks have a fixed budget. `n2v.FalsifyConfig(n_restarts=30, n_steps=200)` starts the descent from more points and lets it take more steps. [How to search for a counterexample](search-for-a-counterexample.md) lists the attacks and their budget.
 
 Where the exact stage is affordable, it can find the counterexample as well. Its sets meet the unsafe region, and it takes the input from them:
 
