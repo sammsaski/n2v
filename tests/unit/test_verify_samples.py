@@ -171,6 +171,25 @@ def test_the_time_limit_holds_for_each_draw_and_a_stopped_draw_is_open(monkeypat
     assert (result.n_samples, result.n_proved, result.n_broken) == (5, 3, 0)
 
 
+def test_the_methods_share_the_time_of_a_draw(monkeypatch):
+    """The first method uses up all that it gets. With all the time of the draw it would leave every draw open."""
+    from n2v._api import verify as module
+    now, real, given = [0.0], module._Linear.prove, []
+    monkeypatch.setattr(_budget, "_clock", lambda: now[0])
+
+    def slow(self, config):
+        if config.method == "exact":
+            given.append(check_time())
+            now[0] += given[-1]
+            check_time()
+        return real(self, config)
+    monkeypatch.setattr(module._Linear, "prove", slow)
+    net = _sum_of_relus()
+    result = n2v.verify_samples(np.array([[0.7, 0.2], [0.3, 0.2]]), lambda x: (net, _around(x, _at_least(100.0))),
+                                methods=("exact", "approx"), beta=0.01, timeout=8.0)
+    assert [draw.verdict for draw in result.draws] == ["UNSAT", "UNSAT"] and given == [4.0, 4.0]
+
+
 def test_the_check_of_a_counterexample_shares_the_limit_of_its_draw(monkeypatch):
     from n2v._api import verify_samples as module
     seen = []

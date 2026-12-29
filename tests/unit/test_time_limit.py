@@ -40,14 +40,14 @@ _TWO = """(vnnlib-version <2.0>)
 
 
 class _Clock:
-    """Stands still for `readings` readings, then it is past every limit."""
+    """Stands still for `readings` readings, then it jumps, past every limit unless `jump` is set."""
 
     def __init__(self, readings=None):
-        self.readings, self.read = readings, 0
+        self.readings, self.read, self.jump = readings, 0, 1e9
 
     def __call__(self):
         self.read += 1
-        return 0.0 if self.readings is None or self.read <= self.readings else 1e9
+        return 0.0 if self.readings is None or self.read <= self.readings else self.jump
 
 
 @pytest.fixture
@@ -311,6 +311,81 @@ def test_methods_share_the_time_and_the_one_that_was_stopped_is_the_last_record(
     result = n2v.verify(net, spec, methods=("falsify", "exact", "approx"), timeout=5.0)
     assert [(stage.method, stage.outcome) for stage in result.stages] == [("falsify", "UNKNOWN"), ("exact", "timeout")]
     assert "falsify" in result.reason and "5" in result.reason
+
+
+class _Ticking(_Clock):
+    """Goes on by one second at every reading."""
+
+    def __call__(self):
+        self.read += 1
+        return float(self.read)
+
+
+@pytest.fixture
+def ticking(monkeypatch):
+    def start():
+        new = _Ticking()
+        monkeypatch.setattr(_budget, "_clock", new)
+        return new
+    return start
+
+
+def _seconds_of(ticking, *question, methods):
+    """The seconds of the ticking clock that a call without a shortage takes."""
+    watched = ticking()
+    assert n2v.verify(*question, methods=methods, timeout=1e6).verdict == "UNSAT"
+    return watched.read
+
+
+def test_a_method_leaves_half_of_the_time_to_the_ones_after_it(ticking):
+    net = _layers()
+    question = net, _box(3, _above(_greatest(net, (3,)) + 5.0))
+    alone = _seconds_of(ticking, *question, methods="exact")
+    assert _seconds_of(ticking, *question, methods="approx") < alone / 2
+    ticking()
+    result = n2v.verify(*question, methods=("exact", "approx"), timeout=1.5 * alone)
+    assert [(stage.method, stage.outcome) for stage in result.stages] == [("exact", "timeout"), ("approx", "UNSAT")]
+    assert result.verdict == "UNSAT"
+    ticking()
+    assert n2v.verify(*question, methods="exact", timeout=1.5 * alone).verdict == "UNSAT", "the last one gets it all"
+    ticking()
+    result = n2v.verify(*question, methods=("exact", "exact"), timeout=1.5 * alone)
+    assert result.verdict == "UNKNOWN" and [stage.outcome for stage in result.stages] == ["timeout", "timeout"]
+
+
+@pytest.mark.parametrize("workers", ["threads", "processes"])
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="the pool of processes needs fork")
+def test_the_workers_of_the_next_method_do_not_see_the_end_of_the_first_share(workers, clock):
+    """The clock jumps past the first share, 50 of 100 seconds, and not past the time of the call."""
+    net = _layers()
+    question = net, _box(3, _above(_greatest(net, (3,)) + 5.0))
+    config, first = ReachConfig(method="exact", parallel=True, n_workers=2), []
+    with n2v.config_context():
+        n2v.set_parallel(True, n_workers=2, threshold=1 if workers == "threads" else None)
+        for readings in (3, 6, 12, 20, 40, 80):
+            clock(readings).jump = 60.0
+            result = n2v.verify(*question, methods=(config, config), timeout=100.0)
+            assert result.verdict == "UNSAT", f"after {readings} readings: {result}"
+            first.append(result.stages[0].outcome)
+    assert first.count("timeout") >= 3, first
+
+
+def test_a_method_that_used_up_its_share_gives_no_proof(ticking, monkeypatch):
+    """Time is left for the call, but a rule of the first method hid the end of its share."""
+    net = _layers()
+    question = net, _box(3, _above(_greatest(net, (3,)) - 0.05))
+    real = n2v._api.verify._Linear.prove
+
+    def hides(self, config):
+        try:
+            return real(self, config)
+        except TimeIsUp:
+            return "UNSAT", "a list of sets that lacks some", None
+    monkeypatch.setattr(n2v._api.verify._Linear, "prove", hides)
+    ticking()
+    result = n2v.verify(*question, methods=("exact", "approx"), timeout=20.0)
+    assert result.verdict == "UNKNOWN" and result.stages[0].outcome == "timeout", str(result)
+    assert len(result.stages) == 2, "the second method had time"
 
 
 def test_a_slow_question_ends_near_its_limit():

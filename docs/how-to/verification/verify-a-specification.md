@@ -137,7 +137,7 @@ UNSAT: split: every region proved (1) (0.39 s)
   split    UNSAT           0.06 s  every region proved (1)
 ```
 
-The stage takes properties of one network, also those with products of inputs and outputs, and has no options. A `SAT` comes with a counterexample that the network confirmed. A property that holds with little room can need very many parts, so without a `timeout` the stage gives up after 60 seconds. With a `timeout` it uses all the time that is left, so name it last. If the specification has hundreds of input regions, name it first, since it bounds many regions at once and the search takes them one by one. A network with a layer that it does not know is recorded as `unsupported`, and the note names the layer.
+The stage takes properties of one network, also those with products of inputs and outputs, and has no options. A `SAT` comes with a counterexample that the network confirmed. A property that holds with little room can need very many parts, so without a `timeout` the stage gives up after 60 seconds. With a `timeout` it uses its whole [share of the time](#limit-the-time). If the specification has hundreds of input regions, name it first, since it bounds many regions at once and the search takes them one by one. A network with a layer that it does not know is recorded as `unsupported`, and the note names the layer.
 
 For a transformer, add `'backward'`. The approximate sets of a softmax, a normalization or a product of two sets lose how their entries depend on the input. The stage `'backward'` keeps this dependence: it bounds each linear function of the property by a pass from the output back to the input ([Reachability, layer by layer](../../overview/reachability.md)). It has no options, takes linear properties of one network, and answers `UNSAT` or `UNKNOWN`. A network with a layer that it has no rule for, such as a LeakyReLU, is recorded as `unsupported`, and the next stage runs.
 
@@ -155,7 +155,7 @@ UNKNOWN: the time limit of 2 s was over. falsify: no counterexample in 1 of 1 re
   exact    timeout         1.65 s  stopped
 ```
 
-The stages share the time. Each one gets what the stages before it left, so a cheap stage belongs before an expensive one. A stage that the limit stopped is the last record, with the outcome `'timeout'`, and the verdict is `UNKNOWN`. n2v checks the time before each linear program, each set that it builds and each batch of the search. A single large step can therefore end a little after the limit.
+The stages share the time. The last one gets what the stages before it left, and every other one gets at most half of that. A stage that used up its share has the outcome `'timeout'`, and the next stage runs. If the last one is stopped too, the verdict is `UNKNOWN`. n2v checks the time before each linear program, each set that it builds and each batch of the search. A single large step can therefore end a little after the limit.
 
 ## Variations
 

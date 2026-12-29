@@ -58,8 +58,10 @@ def verify_samples(draws: Sequence[Any], case: Callable[[Any], Tuple[Any, Spec]]
         beta: The probability that the range misses the share is at most this.
         seed: The seed of the search for counterexamples.
         timeout: The seconds for one draw, with `case` and the check of its
-            counterexample included. None sets no limit. A draw whose time is
-            over counts as open.
+            counterexample included. None sets no limit. The methods share the
+            time of a draw as in `verify`: every one but the last gets at
+            most half of what is left. A draw whose time is over counts as
+            open.
 
     Returns:
         A JoinedCertificate. A draw counts as broken only when its

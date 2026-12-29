@@ -619,8 +619,7 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
             expression trees, and most networks without attention layers
             (`n2v.refine.graph` lists the operations). It answers SAT, UNSAT
             or UNKNOWN and has no options. Without a `timeout` it ends after
-            60 seconds. With one, it uses all the time that is left, so name
-            it last. `verify` runs no method that is not named. For a
+            60 seconds. With one, it uses its whole share. `verify` runs no method that is not named. For a
             property kept as expression trees and for a property over two
             networks the search draws `n_samples` points and reads no other
             option of a FalsifyConfig.
@@ -641,10 +640,11 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
             that is no float32 number, such as 0.1, has no counterexample.
         seed: The seed of the search.
         timeout: The seconds that the call may take, loading included, None
-            for no limit. The methods share them: each one gets what the ones
-            before left. When they are over the answer is UNKNOWN, and the
-            method that was running is the last record in `stages`, with the
-            outcome 'timeout'. The limit is checked before every linear
+            for no limit. The methods share them: the last one gets what the
+            ones before left, and every other one at most half of that. A
+            method that used up its share has the outcome 'timeout' in
+            `stages`, and the next one runs. When all the time is over the
+            answer is UNKNOWN. The limit is checked before every linear
             program, every set that is built and every batch of the search,
             and none of these is cut short except a linear program. So a call
             can take longer than its limit by one such step or by the loading
@@ -679,6 +679,14 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         return _verify(model, spec, configs, proof_box, counterexample_box, seed, timeout, started)
 
 
+def _time_is_over() -> bool:
+    try:
+        check_time()
+    except TimeIsUp:
+        return True
+    return False
+
+
 def _verify(model, spec, configs: list, proof_box: str, counterexample_box: str, seed: int,
             timeout: Optional[float], started: float) -> VerifyResult:
     """`verify` after the check of its options, inside its time limit."""
@@ -698,19 +706,21 @@ def _verify(model, spec, configs: list, proof_box: str, counterexample_box: str,
         backend = _Relational(model, prop, proof_box, counterexample_box, seed)
 
     stages = []
-    for config in configs:
+    for position, config in enumerate(configs, 1):
         searching = isinstance(config, FalsifyConfig)
         name = 'falsify' if searching else config if isinstance(config, str) else config.method
         began = time.perf_counter()
         try:
-            check_time()
+            left = check_time()
             if name in _PLAIN and isinstance(backend, _Relational):
                 raise UnsupportedError(f"{name!r} takes properties of one network only")
-            outcome, note, found = _on_batches(backend).search(config) if searching else backend.prove(config)
-            if outcome == 'UNSAT':
-                # SOUNDNESS: a rule that was stopped lacks sets. Time that is over stays over, so the limit that holds
-                # here has stopped none. No code below sets a shorter one (see n2v._budget).
-                check_time()
+            with time_limit(None if position == len(configs) or left == float('inf') else left / 2):
+                outcome, note, found = _on_batches(backend).search(config) if searching else backend.prove(config)
+                if outcome == 'UNSAT':
+                    # SOUNDNESS: a rule that was stopped lacks sets. Time that is over stays over, so the limit that
+                    # holds here, the share of this method, has stopped none. No code below sets a shorter one (see
+                    # n2v._budget).
+                    check_time()
         except NotImplementedError as error:
             outcome, note, found = 'unsupported', str(error), None
         except TimeIsUp:
@@ -722,7 +732,7 @@ def _verify(model, spec, configs: list, proof_box: str, counterexample_box: str,
         if outcome in ('SAT', 'UNSAT'):
             return VerifyResult(outcome, found, f"{name}: {note}", time.perf_counter() - started,
                                 tuple(stages))
-        if outcome == 'timeout':
+        if outcome == 'timeout' and (position == len(configs) or _time_is_over()):
             limit = "the time limit" if timeout is None else f"the time limit of {timeout:g} s"
             reason = f"{limit} was over. " + ", ".join(
                 f"{stage.method}: {stage.note or stage.outcome}" for stage in stages)

@@ -84,7 +84,7 @@ def test_the_named_methods_run_in_their_order(decide, make_query, relu_net, capf
     assert lines[0] == verdict and [n.split()[1].rstrip(":") for n in notes if " in " in n] == methods
 
 
-def test_every_method_gets_the_time_that_is_left(decide, make_query, relu_net, monkeypatch):
+def test_every_method_but_the_last_gets_half_of_the_time_that_is_left(decide, make_query, relu_net, monkeypatch):
     """'split' plans its searches with the time it has. Without a limit it plans with 60 seconds of its own."""
     real, given = _worker.n2v.verify, []
 
@@ -94,8 +94,22 @@ def test_every_method_gets_the_time_that_is_left(decide, make_query, relu_net, m
     monkeypatch.setattr(_worker.n2v, "verify", watched)
     query = make_query(BOX + "(assert (>= Y[0,1] 2.5))")
     assert decide(query, relu_net, methods=["falsify", "split"], deadline=time.monotonic() + 500) == ["unsat"]
-    assert 400 < given[1] < given[0] <= 500
+    assert 200 < given[0] <= 250 and 400 < given[1] <= 500
     assert decide(query, relu_net, methods=["split"]) == ["unsat"] and given[2] is None
+
+
+def test_the_next_method_runs_after_one_that_used_up_its_share(decide, make_query, relu_net, monkeypatch):
+    real, ran = _worker.n2v.verify, []
+
+    def slow_at_first(*args, methods, timeout=None, **options):
+        ran.append(methods)
+        return real(*args, methods=methods, timeout=1e-9 if len(ran) == 1 else timeout, **options)
+    monkeypatch.setattr(_worker.n2v, "verify", slow_at_first)
+    query, later = make_query(BOX + "(assert (>= Y[0,1] 2.5))"), time.monotonic() + 500
+    assert decide(query, relu_net, methods=["split", "approx"], deadline=later) == ["unsat"]
+    assert ran == ["split", "approx"]
+    ran.clear()
+    assert decide(query, relu_net, methods=["approx"], deadline=later) == ["timed-out"], "the last one has no successor"
 
 
 def test_a_method_that_ran_out_of_time_is_no_unknown(decide, make_query, relu_net):
