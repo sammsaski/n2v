@@ -84,6 +84,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from n2v.errors import UnsupportedError
 from n2v.sets.structured_maps import DiagonalMap, GroupedMap, SelectMap, identity
 from n2v.sets.base import affine_operands, float64_copy, refuse_unordered_bounds
 from n2v.utils.ns_certificate import _U, _add_dir, _gamma, _mul_dir, outward_center_radius
@@ -181,7 +182,14 @@ class _Step:
         self.width = _add_dir(self.error, lost, 1.0)
         self.size = np.minimum(size, np.maximum(np.abs(self.low), np.abs(self.high)))
         if not (np.all(np.isfinite(self.size)) and np.all(np.isfinite(self.width))):
-            raise ValueError("a step of an implicit star has an entry without a finite bound")
+            raise UnsupportedError("a step of an implicit star has an entry without a finite bound")
+
+    def __setstate__(self, state: dict) -> None:
+        """A step that is loaded or copied gets a number of this process. The
+        steps it reads are restored before it, so they keep the smaller
+        numbers that _go_back orders by."""
+        self.__dict__.update(state)
+        self.number = next(_numbers)
 
 
 def _without_common_part(step: _Step, g: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:

@@ -481,5 +481,5 @@ def test_a_parameter_that_is_not_finite_is_refused(name, value):
     layer = nn.Conv2d(1, 1, 1).double().eval()
     with torch.no_grad():
         getattr(layer, name).fill_(float(value))
-    with pytest.raises(ValueError, match="finite"):
+    with pytest.raises(UnsupportedError, match="finite"):
         _rule(layer)(layer, [ImplicitStar.from_box(np.zeros(4), np.ones(4))], NodeInputs(shapes=((1, 1, 2, 2),)), BAND)

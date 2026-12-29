@@ -46,6 +46,8 @@ from n2v.utils.ns_certificate import _gamma
 
 # As in implicit_star: more than all products that underflow in one sum can lose together.
 _FLOOR = 2.0 ** -900
+# The step between the numbers of float64 below the normal ones: more than a quotient that small is off by.
+_LEAST = 2.0 ** -1074
 
 
 def _raised(computed: np.ndarray, terms: int) -> np.ndarray:
@@ -112,8 +114,11 @@ class SquareRest:
         w = a / n
         p, squares = 2.0 * (w[:, :, None] * v), w * np.sum(v * v, axis=2)
         size = self.source.size[reads]
+        # A w below the normal numbers is off by up to _LEAST, not by a share of itself. A line of x^2 is at most
+        # x^2, so a w that is too large by that claims at most _LEAST x^2 too much.
         cost = (_raised(_gamma(n + A + 8) * (squares + a * self.eps).sum(axis=1), n + A + 8)
                 + _raised(_gamma(A + 4) * np.sum(np.abs(p) * size, axis=(1, 2)), A * n + 4)
+                + _raised(_LEAST * np.sum(size * size), A * n + 4)
                 + _FLOOR * (1.0 + np.sum(a, axis=1)) * float(np.sum(1.0 + size)))
         taken = np.zeros(h.shape, dtype=bool)
         taken[:, at] = mine

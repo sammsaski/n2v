@@ -375,6 +375,18 @@ def test_reciprocal_is_held_on_every_range(side, kind):
     assert not any(found), f"Reciprocal on {kind}: " + "; ".join(filter(None, found))
 
 
+@pytest.mark.parametrize("kind", ["Star", "Zono"])
+def test_reciprocal_keeps_the_radius_of_an_entry_whose_square_underflows(kind):
+    """Soundness test. An entry near 3e-184 that carries a rounding radius, from a difference that cancels. Catches a
+    radius divided by a square that is rounded to 0 or below it, which loses the radius and with it the exact value."""
+    x, weights = 1.25, np.array([[0.1 + 60 * 2.0 ** -56], [0.1]])
+    input_set = _input(kind, x, x).affine_map(weights).affine_map(np.array([[1.0, -1.0]]) * 2.0 ** -560)
+    out, = reach_layer(OnnxReciprocal(), [input_set], "approx")
+    exact = 1 / ((Fraction(weights[0, 0]) - Fraction(weights[1, 0])) * Fraction(x) * Fraction(2) ** -560)
+    low, high = (Fraction(float(np.ravel(end)[0])) for end in out.bounds())
+    assert low <= exact <= high
+
+
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("lo,hi", [(-0.1, 1.0), (0.0, 1.0), (-1.0, 0.0)])
 def test_reciprocal_refuses_a_range_that_holds_0(lo, hi, kind):
@@ -420,6 +432,22 @@ def test_clip_with_crossed_bounds_is_refused():
     """min above max: ONNX and torch then disagree with max(min(x, b), a)."""
     with pytest.raises(UnsupportedError):
         reach_layer(OnnxClip(1.0, 0.0), [_input("Star", -1.0, 2.0)], "approx")
+
+
+# --------------------------------------------------------------------------- #
+# The exact rules of a Box                                                      #
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("layer,lo,hi,low,high", [
+    (OnnxSqrt(), 4.0, np.inf, 2.0, np.inf), (OnnxReciprocal(), 4.0, np.inf, 0.0, 0.25),
+    (OnnxReciprocal(), -np.inf, -4.0, -0.25, 0.0), (OnnxClip(0.0, 10.0), 4.0, np.inf, 4.0, 10.0),
+    (OnnxClip(0.0, 10.0), -np.inf, 3.0, 0.0, 3.0)],
+    ids=["Sqrt", "Reciprocal", "Reciprocal below 0", "Clip", "Clip to the left"])
+def test_an_exact_box_rule_gives_the_image_of_a_half_line(layer, lo, hi, low, high):
+    """Exactness test. Catches a rule that is registered as exact and gives the whole range of the function to an
+    entry without a finite end. The ends are those of the image up to one step of float64 outward."""
+    out, = reach_layer(layer, [_input("Box", lo, hi)], "exact")
+    assert np.nextafter(low, -np.inf) <= out.lb.item() <= low
+    assert high <= out.ub.item() <= np.nextafter(high, np.inf)
 
 
 # --------------------------------------------------------------------------- #

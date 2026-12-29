@@ -206,6 +206,19 @@ def test_the_rounding_of_a_square(which):
     assert np.any(exact < _fractions(part.value))
 
 
+def test_the_rounding_of_a_square_with_a_coefficient_below_the_normal_numbers():
+    """Soundness test. a / n is then off by a fixed amount and not by a share of itself, and the squares of entries
+    near 1e140 multiply it. The line touches at v = x, where the bound is met. Catches a cost without that amount."""
+    rng = np.random.default_rng(0)
+    n, rows = 3, 300
+    x = rng.uniform(1.0, 9.0, n) * 1e140
+    source, a = ImplicitStar.from_box(x, x)._step, rng.integers(1, 100000, (rows, 1)) * 5e-324
+    part = SquareRest(source, np.arange(n)[None], x, np.zeros(n), 0.0).instead(a, np.array([0]), np.zeros((rows, 1, n)))
+    ((_, p),) = part.parts
+    exact = _fractions(a)[:, 0] * sum(v * v for v in _fractions(x)) / n - _fractions(p) @ _fractions(x)
+    assert np.all(exact >= _fractions(part.value) - _fractions(part.cost))
+
+
 @pytest.mark.parametrize("K", [1, 4])
 def test_the_rounding_of_a_product(K):
     """Numbers of few digits, so that q k and r s are exact, small r and s beside q and k, and x and y at a corner that

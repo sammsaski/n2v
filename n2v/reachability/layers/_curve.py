@@ -441,3 +441,13 @@ def curve_box(box: Box, f: Function) -> Box:
     lines = f.lines(l[bounded], u[bounded])
     low[bounded], high[bounded] = lines.low, lines.high
     return Box._trusted(low.reshape(box.lb.shape), high.reshape(box.ub.shape))
+
+
+def monotone_box(box: Box, f: Function, rising: bool = True) -> Box:
+    """The image of a Box under an f that nowhere falls, or with `rising`
+    False nowhere rises: f at the two ends of each entry, rounded outward. At
+    an infinite end `f.enclosure` has to give the limit of f."""
+    l, u = np.asarray(box.lb).reshape(-1), np.asarray(box.ub).reshape(-1)
+    f.check_domain(l, u)
+    first, last = (l, u) if rising else (u, l)
+    return Box._trusted(f.enclosure(first)[0].reshape(box.lb.shape), f.enclosure(last)[1].reshape(box.ub.shape))

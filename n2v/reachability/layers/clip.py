@@ -15,7 +15,7 @@ import numpy as np
 from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops._profiling import record_layer_neurons
-from n2v.reachability.layers._curve import SmoothFunction, curve_box, curve_star, curve_zono
+from n2v.reachability.layers._curve import SmoothFunction, curve_star, curve_zono, monotone_box
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Star, Zono
 from n2v.utils.ns_certificate import exact_float64
@@ -67,7 +67,7 @@ def clip_zono_approx(layer, sets: List[Zono], node: NodeInputs, options: RuleOpt
 
 
 def clip_box_exact(layer, sets: List[Box], node: NodeInputs, options: RuleOptions) -> List[Box]:
-    """Clip on Boxes: the ends clipped (curve_box).
+    """Clip on Boxes: the ends clipped (monotone_box).
     The arguments are those of clip_star_approx; `options` is not read."""
     f = _function(layer)
-    return [curve_box(box, f) for box in sets]
+    return [monotone_box(box, f) for box in sets]

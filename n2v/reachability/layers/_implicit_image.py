@@ -231,6 +231,7 @@ def maxpool2d_implicit_approx(layer, sets: List[ImplicitStar], node: NodeInputs,
     for s in sets:
         images, (channels, height, width) = _images(s, node, layer)
         maxpool2d_reach._check_geometry(layer, height, width)
+        maxpool2d_reach._check_supported(layer, height, width)
         cells = [cell for row in maxpool2d_reach._windows(layer, height, width) for cell in row]
         window = np.full((len(cells), max(map(len, cells))), -1)
         for place, cell in enumerate(cells):

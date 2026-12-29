@@ -18,7 +18,7 @@ import numpy as np
 from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
 from n2v.nn.layer_ops._profiling import record_layer_neurons
-from n2v.reachability.layers._curve import Lines, curve_box, curve_star, curve_zono
+from n2v.reachability.layers._curve import Lines, curve_star, curve_zono, monotone_box
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, ImplicitStar, Star, Zono
 from n2v.sets.image_star import ImageStar
@@ -62,7 +62,8 @@ class _Reciprocal:
     def spread(l: np.ndarray, u: np.ndarray, radius: np.ndarray) -> np.ndarray:
         """radius / t^2, with t the end nearer to 0."""
         t = np.minimum(np.abs(l), np.abs(u))
-        return _div_dir(radius, _mul_dir(t, t, -1.0), 1.0)
+        # Two quotients, since t * t underflows for t below 1.5e-162.
+        return _div_dir(_div_dir(radius, t, 1.0), t, 1.0)
 
     def lines(self, l: np.ndarray, u: np.ndarray) -> Lines:
         """See the module docstring. A negative range [l, u] is read as
@@ -97,7 +98,7 @@ def reciprocal_sets(sets: List, lp_solver: Optional[str] = None) -> List:
     """An enclosure of the reciprocal of each set, for the rules of Div."""
     solver = resolve_lp_solver(lp_solver)
     return [curve_star(s, RECIPROCAL, solver) if isinstance(s, (Star, ImageStar, ImplicitStar))
-            else curve_box(s, RECIPROCAL) if isinstance(s, Box)
+            else monotone_box(s, RECIPROCAL, rising=False) if isinstance(s, Box)
             else curve_zono(s, RECIPROCAL) for s in sets]
 
 
@@ -130,7 +131,7 @@ def reciprocal_zono_approx(layer, sets: List[Zono], node: NodeInputs, options: R
 
 
 def reciprocal_box_exact(layer, sets: List[Box], node: NodeInputs, options: RuleOptions) -> List[Box]:
-    """Reciprocal on Boxes: the reciprocals of the two ends, rounded outward (curve_box).
+    """Reciprocal on Boxes: the reciprocals of the two ends, rounded outward (monotone_box).
     The arguments are those of reciprocal_star_approx; `options` is not read."""
     f = RECIPROCAL
-    return [curve_box(box, f) for box in sets]
+    return [monotone_box(box, f, rising=False) for box in sets]

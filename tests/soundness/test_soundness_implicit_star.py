@@ -21,6 +21,8 @@ of their own, which are tested at exact points and where the bound is attained.
 
 from __future__ import annotations
 
+import itertools
+import pickle
 from fractions import Fraction
 
 import numpy as np
@@ -277,6 +279,22 @@ def test_what_cancels_costs_only_rounding():
     for zero in (s.plus(s, -1.0), s.affine_map(M).plus(s.affine_map(M), -1.0)):
         low, high = zero.ranges()
         assert np.all(low <= 0.0) and np.all(high >= 0.0) and np.max(high - low) < 1e-13
+
+
+def test_a_set_that_is_loaded_holds_what_the_set_holds(monkeypatch):
+    """Soundness test. A set is saved, loaded where the count of the steps starts anew, as in another process, and
+    mapped further. Its bounds hold the exact set, read from the set that was never saved. Catches a loaded step that
+    keeps its number, which a step made after it then shares."""
+    rng = np.random.default_rng(0)
+    G, M = rng.normal(size=(4, 6)), rng.normal(size=(6, 6))
+    further = lambda s: s.affine_map(M).plus(s, -1.0)  # noqa: E731
+    monkeypatch.setattr(implicit, "_numbers", itertools.count())
+    s = _random_set(rng, 0.5)
+    saved = pickle.dumps(s)
+    least, most = _exact_bounds(further(s), G)
+    monkeypatch.setattr(implicit, "_numbers", itertools.count())
+    low, high = further(pickle.loads(saved)).function_bounds(G)
+    assert all(Fraction(a) <= p and Fraction(b) >= q for a, b, p, q in zip(low, high, least, most))
 
 
 def test_a_box_that_is_none_is_refused():
