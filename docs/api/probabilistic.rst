@@ -75,6 +75,20 @@ Scenario approach
 
 .. autofunction:: n2v.probabilistic.scenario_min_samples
 
+Proofs and samples joined
+-------------------------
+
+:func:`n2v.verify_samples` returns a JoinedCertificate, and `certify_verdicts` makes one from verdicts that are already there.
+
+.. autofunction:: n2v.probabilistic.certify_verdicts
+
+.. autoclass:: n2v.probabilistic.JoinedCertificate
+   :members:
+
+.. autoclass:: n2v.probabilistic.SampledDraw
+   :no-members:
+   :no-show-inheritance:
+
 Flow-matching reachability
 --------------------------
 
