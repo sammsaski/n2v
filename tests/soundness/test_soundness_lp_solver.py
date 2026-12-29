@@ -1252,9 +1252,7 @@ def test_every_cvxpy_status_means_what_it_proves(report, monkeypatch):
     'infeasible' or 'unbounded', and a value given with it."""
     proves = _CVXPY_STATUSES[report]
     monkeypatch.setattr(_ReportedStatus, "report", report)
-    monkeypatch.setattr(lpsolver, "cp", types.SimpleNamespace(
-        Variable=cp.Variable, Minimize=cp.Minimize, Maximize=cp.Maximize,
-        Problem=_ReportedStatus))
+    monkeypatch.setattr(cp, "Problem", _ReportedStatus)
     f = np.array([1.0, 0.0])
     _, value, status, _ = solve_lp(f, _OPEN_A, _OPEN_B, lp_solver="CLARABEL")
     if proves == "optimal":
@@ -1280,9 +1278,7 @@ def test_an_exception_inside_a_solver_is_a_failure(monkeypatch):
     an exception turned into a verdict or a value."""
     monkeypatch.setattr(lpsolver, "scipy_linprog", _raising)
     monkeypatch.setattr(_ReportedStatus, "solve", _raising)
-    monkeypatch.setattr(lpsolver, "cp", types.SimpleNamespace(
-        Variable=cp.Variable, Minimize=cp.Minimize, Maximize=cp.Maximize,
-        Problem=_ReportedStatus))
+    monkeypatch.setattr(cp, "Problem", _ReportedStatus)
     f = np.array([1.0, 0.0])
     for solver in ("highs-ds", "highs-ipm", "CLARABEL"):
         _, value, status, _ = solve_lp(f, _OPEN_A, _OPEN_B, lp_solver=solver)

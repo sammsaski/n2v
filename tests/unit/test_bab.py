@@ -150,8 +150,8 @@ def test_bab_relu_neuron_split_falsifies():
     # float32 forward reaches the threshold at zero tolerance.
     m, tmax, smax = _gap_net()
     thresh = tmax - 0.2 * (smax - tmax)
-    res = verify_bab_relu(m, LB, UB, _spec_leq(thresh),
-                          falsify_method="random+pgd", max_nodes=3000)
+    res = verify_bab_relu(m, LB, UB, _spec_leq(thresh), falsify_method="random+pgd",
+                          falsify_kwargs={"seed": 0}, max_nodes=3000)
     assert res.verdict == "FALSIFIED", res
     x64 = np.asarray(res.counterexample, dtype=np.float64).reshape(-1)
     assert np.all(LB <= x64) and np.all(x64 <= UB), x64

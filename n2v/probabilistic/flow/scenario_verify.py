@@ -26,7 +26,6 @@ from typing import Callable, Optional, Tuple
 
 import numpy as np
 import torch
-from scipy.stats import chi
 
 from n2v.sets.halfspace import HalfSpace
 
@@ -291,6 +290,7 @@ def _sample_rejection(q: float, dim: int, n_samples: int) -> np.ndarray:
 
 def _sample_chi(q: float, dim: int, n_samples: int) -> np.ndarray:
     """Sphere + truncated chi radius sampling, valid for any dimension."""
+    from scipy.stats import chi  # here, because it takes long to load
     # Sample directions uniformly on the unit sphere
     g = np.random.randn(n_samples, dim)
     norms = np.linalg.norm(g, axis=1, keepdims=True)

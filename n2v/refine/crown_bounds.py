@@ -37,7 +37,18 @@ import torch
 from n2v.refine.reach_relaxed import Layer, LinearLayer, ReluLayer
 # Rigorous rounding bounds: Higham's gamma_k = k u / (1 - k u) and a safety
 # factor absorbing the second-order terms of the first-order bound.
-from n2v.utils.ns_certificate import _SAFETY, _gamma
+from n2v.utils.ns_certificate import (
+    _SAFETY, _gamma, require_gradual_underflow)
+
+
+# A relative error alone misses products that underflow. Add a floor to
+# each magnitude as soon as the corresponding coefficient or bias is made.
+# A k-product contraction loses at most k * 2^-1074 to underflow (gradual
+# underflow, which CrownBatch checks). gamma_N * 2^-1000 >= N * 2^-1053,
+# with N >= k, so even after rounding this more than pays for that loss.
+# Propagate the floor through the absolute maps: an earlier layer can
+# amplify a tiny coefficient error. A floor only at the end cannot do that.
+_MAG_FLOOR = 2.0 ** -1000
 
 
 def prepare_layers(layers: List[Layer], device: str = "cpu") -> list:
@@ -82,13 +93,13 @@ def _relu_relax(l: torch.Tensor, u: torch.Tensor):
     denom = torch.where(cross, u - l, torch.ones_like(l))
     su = torch.where(pos, torch.ones_like(l),
                      torch.where(neg, torch.zeros_like(l), u / denom))
-    bu = torch.where(cross, -u * l / denom, torch.zeros_like(l))
-    # SOUNDNESS: su and bu are rounded, so the chord can dip a few ulps below
-    # relu at z = l or z = u; raising the intercept by the rounding bound of
-    # su * max|z| + bu keeps su * z + bu >= relu(z) on [l, u].
-    pad = _SAFETY * _gamma(3) * (su * torch.maximum(l.abs(), u.abs())
-                                 + bu.abs())
-    bu = torch.where(cross, bu + pad, bu)
+    # Use the stored slope and bound both endpoint deficits upwards.
+    # -u*l can underflow before division even for normal l, u. For a
+    # convex ReLU, a line above both endpoints covers the whole interval.
+    inf = torch.full_like(u, float("inf"))
+    complement = torch.nextafter(1.0 - su, inf)
+    intercept = torch.nextafter(torch.maximum(-su * l, complement * u), inf)
+    bu = torch.where(cross, intercept, torch.zeros_like(l))
     return sl, su, bu
 
 
@@ -138,6 +149,8 @@ def _backward(prepared: list, upto: int,
             Au = Au * torch.where(Au >= 0, su_, sl_)
             mb = mb + (M * sb_).sum(-1)
             M = M * torch.maximum(sl_, su_)
+        M = M + _MAG_FLOOR
+        mb = mb + _MAG_FLOOR
     return Al, bl, Au, bu, M, mb
 
 
@@ -161,7 +174,7 @@ def _rounding_slack(M, mb, lb, ub, n_ops, extra=0.0):
     magnitude chain (same pass on |.|) bounds every rounded partial product,
     so the float64 error is at most gamma_{n_ops} times its value at |x|max."""
     xabs = torch.maximum(lb.abs(), ub.abs()).unsqueeze(1)
-    return _SAFETY * _gamma(n_ops) * (mb + (M * xabs).sum(-1) + extra)
+    return _SAFETY * _gamma(n_ops) * (mb + (M * xabs).sum(-1) + extra + _MAG_FLOOR)
 
 
 def _lower_concretize(A, b, lb, ub):
@@ -183,6 +196,7 @@ class CrownBatch:
 
     def __init__(self, prepared: list, lb: np.ndarray, ub: np.ndarray,
                  device: str = "cpu"):
+        require_gradual_underflow()   # _MAG_FLOOR relies on it
         self.prepared = prepared
         dt = torch.float64
         self.lb = torch.as_tensor(lb, dtype=dt, device=device)   # (B, n_in)
@@ -226,6 +240,7 @@ class CrownBatch:
         to being provably positive — the obstruction, cf. ``witness.binding_row``)
         or "argmin" (the loosest row). Heuristic only; never affects soundness.
         """
+        require_gradual_underflow()   # the mode can change between calls
         B = self.lb.shape[0]
         Gt = torch.as_tensor(G, dtype=self.lb.dtype, device=self.lb.device)
         gt = torch.as_tensor(np.asarray(g).flatten(), dtype=self.lb.dtype,

@@ -49,17 +49,19 @@ import sys
 import tempfile
 import time
 
-import numpy as np
-import torch
+# Before the libraries: loading them takes seconds, and the limit counts them.
+_STARTED = time.monotonic()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deadline  # noqa: E402
+if __name__ == "__main__":
+    deadline.supervise(sys.argv[1:])
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
 
 logger = logging.getLogger("vnncomp_runner")
 
 # --- repo-relative imports -------------------------------------------------
-_HERE = os.path.dirname(os.path.abspath(__file__))
-# The per-benchmark reachability strategies (benchmark_configs.py) sit beside
-# this file.
-sys.path.insert(0, _HERE)
-
 import n2v  # noqa: E402
 from n2v.nn import NeuralNetwork  # noqa: E402
 from n2v.utils import load_vnnlib, falsify  # noqa: E402
@@ -1013,15 +1015,16 @@ def write_log(log_file, result, seconds):
         f.write("\n")
 
 
-def main():
+def main(started=None):
+    """Verify the instance of the command line and write its result.
+
+    `started` is the time on the monotonic clock at which the program began.
+    With it the work stops a little before the limit, counted from there.
+    Without it the clock starts now.
+    """
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-    args = sys.argv[1:]
-    log_file = None
-    if "--log" in args[:-1]:
-        at = args.index("--log")
-        log_file = args[at + 1]
-        del args[at:at + 2]
+    args, log_file = deadline.arguments(sys.argv[1:])
     if len(args) < 5:
         print("usage: vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT "
               "[--log FILE]", file=sys.stderr)
@@ -1029,7 +1032,10 @@ def main():
 
     category, onnx_arg, vnnlib_arg, results_file = args[:4]
     timeout = float(args[4])
-    started = time.monotonic()
+    begin = time.monotonic() if started is None else started
+
+    def left():
+        return timeout if started is None else deadline.time_left(timeout, started)
 
     # Two-network relational instances: ONNX is a python list literal of
     # (role, path) tuples over a coupled joint input space. Tolerate a
@@ -1040,14 +1046,14 @@ def main():
     if onnx_arg.strip().startswith("["):
         result = _decided_in_time(
             lambda: verify_relational_instance(onnx_arg, vnnlib_arg, category),
-            timeout, "relational verification")
+            left(), "relational verification")
     else:
         onnx_path, onnx_tmp = _maybe_decompress(onnx_arg)
         vnnlib_path, vnnlib_tmp = _maybe_decompress(vnnlib_arg)
         try:
             result = _decided_in_time(
                 lambda: verify_instance(onnx_path, vnnlib_path, category),
-                timeout, "verification")
+                left(), "verification")
         finally:
             if onnx_tmp and os.path.exists(onnx_path):
                 os.remove(onnx_path)
@@ -1056,7 +1062,7 @@ def main():
 
     write_result(results_file, result["result"], result.get("counterexample"))
     if log_file:
-        write_log(log_file, result, time.monotonic() - started)
+        write_log(log_file, result, time.monotonic() - begin)
     print(result["result"])
     if result["result"] == RESULT_SAT and result.get("counterexample"):
         print(result["counterexample"])
@@ -1064,4 +1070,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    deadline.leave(main(_STARTED))

@@ -9,6 +9,7 @@ Translated from the original MATLAB NNV tool by the VeriVital research group.
 
 __version__ = "0.1.0"
 
+from n2v import _onnx2torch  # first, see there
 from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, ImageStar, ImageZono, Hexatope, Octatope, HalfSpace, ProbabilisticBox, GraphStar
 from n2v.nn import NeuralNetwork, ReachConfig

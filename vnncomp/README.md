@@ -5,6 +5,7 @@ This folder holds what n2v runs at [VNN-COMP](https://sites.google.com/view/vnn-
 | File | What it is |
 |------|------------|
 | `vnncomp_runner.py` | Decides one instance: an ONNX file and a VNN-LIB property in, `sat`, `unsat`, `unknown` or `timeout` out |
+| `deadline.py` | Keeps the time limit of an instance from a process of its own |
 | `benchmark_configs.py` | The settings of each benchmark: the search of a counterexample and the reach methods, in order |
 | `BENCHMARK_SUPPORT.md` | Which benchmarks of the 2026 set n2v handles |
 
@@ -33,7 +34,7 @@ The first line of `RESULTS_FILE` is the result. For a `sat` the counterexample f
 
 1. The search. A counterexample is searched in each input region with the method the benchmark's settings name. A candidate is replayed on the ONNX file with onnxruntime, and `sat` is written only when the replayed output is unsafe at zero tolerance. This is how the competition's checker judges a counterexample.
 2. The proof. The reach methods of the benchmark's settings run in order, and `unsat` is written when one of them proves every region. A region is proved over the box whose ends are rounded to the input type of the ONNX file, because the checker compares an input with the ends of the box in that type.
-3. Otherwise the result is `unknown`. A result that comes back after `TIMEOUT` is written as `timeout`.
+3. Otherwise the result is `unknown`. The limit counts from the start of the program, so it includes the time to load the libraries. The work stops itself 1.5 seconds before it, and work that does not stop is ended one second before it (`deadline.py`; both are shorter for a limit under 10 s). Then the result is `timeout`.
 
 Three kinds of instance take a route of their own:
 

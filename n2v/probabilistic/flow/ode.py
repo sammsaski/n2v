@@ -13,7 +13,13 @@ from typing import List
 
 import torch
 import torch.nn as nn
-from torchdiffeq import odeint
+
+
+def odeint(*args, **kwargs):
+    """``torchdiffeq.odeint``. The package loads with the first call, because only
+    the flow method needs it."""
+    from torchdiffeq import odeint as solve
+    return solve(*args, **kwargs)
 
 
 class FlowODE(nn.Module):

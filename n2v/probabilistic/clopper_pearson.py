@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Union
 import numpy as np
 import torch
 import torch.nn as nn
-from scipy.stats import beta as _beta_dist
 
 from n2v.probabilistic._draws import check_dtype, draw_type, draw_uniform
 from n2v.probabilistic.conformal_reach import _batched_inference
@@ -93,6 +92,7 @@ def clopper_pearson_upper(k, n: int, beta: float):
         >>> round(clopper_pearson_upper(0, 1000, 1e-6), 4)
         0.0137
     """
+    from scipy.stats import beta as _beta_dist  # here, because it takes long to load
     k = _check_counts(k, n, beta)
     n = int(n)
     out = np.where(k == n, 1.0, _beta_dist.isf(beta, k + 1, np.maximum(n - k, 1)))
@@ -102,6 +102,7 @@ def clopper_pearson_upper(k, n: int, beta: float):
 def clopper_pearson_lower(k, n: int, beta: float):
     """Lower confidence limit: the violation probability is below it with
     probability at most ``beta``. See :func:`clopper_pearson_upper`."""
+    from scipy.stats import beta as _beta_dist  # here, because it takes long to load
     k = _check_counts(k, n, beta)
     n = int(n)
     out = np.where(k == 0, 0.0, _beta_dist.ppf(beta, np.maximum(k, 1), n - k + 1))
