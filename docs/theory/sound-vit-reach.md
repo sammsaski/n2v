@@ -80,8 +80,8 @@ Upstream `main` (the branch base) already has, in `n2v/nn/reach.py`:
   `relu`, `linear`, plain `softmax` (its **Star path is a box-lift** — replace).
 
 `n2v/sets/star.py`: `Star = {c + V[:,1:]·α | C·α≤d, pred_lb≤α≤pred_ub}`, col 0 of
-`V` is the center. `affine_map(W,b)` exact. `get_ranges()`/`get_range(i)` =
-**LP-exact** per-dim bounds (honor `C·α≤d`). `estimate_ranges()` = fast, **ignores
+`V` is the center. `affine_map(W,b)` exact. `bounds()` =
+**LP-exact** per-dim bounds (honor `C·α≤d`). `estimate_bounds()` = fast, **ignores
 `C`** (predicate-box only) — sound but loose. `contains(x, method='lp')` = the
 authoritative soundness oracle. New predicate variables are added by appending a
 generator column to `V`, zero-padding existing `C` rows, vstacking constraint
@@ -113,7 +113,7 @@ then `to_star()` (a pure row permutation — predicate system preserved exactly)
 Q,K uncertainty is consumed.
 
 - **concretize (default, = CROWN):** take interval bounds of Q,K
-  (`get_range`/`get_ranges` LP for Star, `get_bounds` for Zono, `lb/ub` for Box),
+  (`bounds()`: LP for Star, closed form for Zono and Box),
   do a sound interval matmul (Rump midpoint-radius — see §5), scale, →
   `[S_lo,S_hi]`. For Star: `Star.from_bounds(S_lo,S_hi)` (box-lift of the *scores
   only*; softmax then keeps its own relaxation symbolic). Drops the
@@ -121,7 +121,7 @@ Q,K uncertainty is consumed.
 - **mccormick (precision lever, §7 Slice 2):** per product term introduce a
   fresh predicate `z=Q_im·K_jm` with the 4 McCormick rows; `S_ij=scale·Σ_m z`
   is then exact-affine in the z's. Keeps the QK correlation concretize drops.
-  ⚠ McCormick bounds **must** be live `get_range` (LP) on the current star,
+  ⚠ McCormick bounds **must** be live `bounds()` (LP) on the current star,
   never stale/`estimate`.
 
 ### 3.3 Softmax = exp / rowsum / reciprocal / normalize  [nonlinear]
@@ -166,7 +166,7 @@ sign. Envelope linear in V, slopes ≥0:
 ReLU: existing exact-split or triangle. Pool/Gemm: affine. **Property** (argmax
 preservation, robustness disjunction): for each `i≠label` prove margin
 `Y_label−Y_i>0`. Star: `get_min` of the margin over the polytope; or
-`intersect_half_space(e_i−e_label, 0)` then `is_empty_set()`. Robust ⟺ all i.
+`intersect_half_space(e_i−e_label, 0)` then `is_empty()`. Robust ⟺ all i.
 Intersect LP margin with IBP margin (take the max).
 
 ---
@@ -176,7 +176,7 @@ Intersect LP margin with IBP margin (take the max).
 1. **A·V branch V≤0:** multipliers swap (upper←a_lb, lower←a_ub).
 2. **CROWN dual envelopes → single Star V:** lower+upper become `C·α≤d` rows on a
    fresh predicate, never an `affine_map`.
-3. **McCormick / envelope bounds must be live LP `get_range`**, not stale/estimate.
+3. **McCormick / envelope bounds must be live LP `bounds()`**, not stale/estimate.
 4. **exp/recip tangent-lower assume convexity on the whole interval** — valid for
    exp (global) and 1/T (T>0 only). Do **not** reuse for GELU / non-monotone ops.
 5. **Residual Add provenance** — see §6.2.
@@ -275,7 +275,7 @@ driver box-lifts it, which is why it is IBP-class). For `O = A @ V`,
 `A ∈ [a_lb,a_ub]` (a_lb≥0, concretized from softmax), `V` a symbolic Star,
 batched as `A:(H,M,K)`, `V:(H,K,D)`, `O:(H,M,D)`:
 
-1. `vlo,vhi = V.estimate_ranges()` reshaped `(H,K,D)`. Broadcast `a_*→(H,M,K,1)`,
+1. `vlo,vhi = V.estimate_bounds()` reshaped `(H,K,D)`. Broadcast `a_*→(H,M,K,1)`,
    `v_*→(H,1,K,D)`. Per `(h,m,k,d)` sign-aware slopes/biases (clamp slopes ≥0):
    - `vlo≥0`: up=(aub,0), low=(alb,0); `vhi≤0`: up=(alb,0), low=(aub,0);
    - mixed: `up_slope=(aub·vhi−alb·vlo)/(vhi−vlo)`, `up_bias=alb·vlo−up_slope·vlo`;

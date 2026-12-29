@@ -151,7 +151,7 @@ class Profiler:
 
     # -- counters / metadata on the current region -------------------------- #
     # Locked: ``count()`` can fire from ThreadPool workers (e.g. parallel
-    # per-dimension LP solves in ``Star._get_ranges_parallel``), and
+    # LP solves of ``Star.bounds``), and
     # ``d[k] = d.get(k,0)+n`` is a non-atomic read-modify-write that would lose
     # updates under the GIL. The lock is uncontended on the common single-thread
     # path. (Worker-thread counts still attribute to the run root, since each

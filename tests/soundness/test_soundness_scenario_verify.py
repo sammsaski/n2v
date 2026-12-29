@@ -386,22 +386,19 @@ def test_empirical_latent_sampler_draws_noisy_latents_of_the_data_inside_the_bal
     assert drawn == {0, 1, 2, 3}, f"only the inside training points {sorted(drawn)} were drawn"
 
 
-@known_bug(13, "sample_empirical_latent_ball never returns when no candidate can "
-               "land in the ball (noise 0 and every latent of the data outside "
-               "the ball): it loops forever instead of refusing",
-           raises=TimeoutError)
-def test_empirical_latent_sampler_refuses_when_no_candidate_can_be_accepted():
+@pytest.mark.parametrize("noise", [0.0, 1e-3])
+def test_empirical_latent_sampler_refuses_when_no_candidate_can_be_accepted(noise):
     """With noise 0 the candidates are the latents of the data themselves; if
     all lie outside the ball no candidate is ever accepted, and the promise
-    "returns n_samples points inside the ball" cannot be kept. The sampler must
-    raise ValueError. A one-second alarm turns the endless loop of today into a
-    TimeoutError (the marker absorbs only that)."""
+    "returns n_samples points inside the ball" cannot be kept. With noise 1e-3
+    the ball is 1,000 standard deviations away. The sampler must raise
+    ValueError. A time limit turns an endless loop into a failed test."""
     flow = _IDENTITY_2D
     y_train = torch.tensor([[2.0, 0.0], [0.0, -3.0]], dtype=torch.float64)
-    with _TimeLimit(1.0):
-        with pytest.raises(ValueError):
+    with _TimeLimit(20.0):
+        with pytest.raises(ValueError, match="in the ball"):
             sample_empirical_latent_ball(flow, y_train, q=1.0, n_samples=5,
-                                         noise_sigma=0.0, seed=0)
+                                         noise_sigma=noise, seed=0)
 
 
 # --------------------------------------------------------------------------- #
