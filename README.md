@@ -338,6 +338,10 @@ For `n2v.flow_reach`:
 - [Samuel Sasaki](https://sammsaski.github.io/)
 - [Ben Wooding](https://woodingben.com)
 
+## License
+
+n2v is available under the [MIT license](LICENSE). The converter in `third_party/onnx2torch` is a separate project with its own license (Apache 2.0).
+
 ## Acknowledgements
 
 <!-- Fill in funding sources / acknowledgements here -->
