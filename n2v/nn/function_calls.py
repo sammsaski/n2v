@@ -18,13 +18,15 @@ from before the statement that may share this memory is read after it. Otherwise
 the call stays, and the walk refuses it.
 """
 
+import itertools
 import operator
 from numbers import Real
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils._pytree as pytree
 from torch import fx
 
 from onnx2torch.node_converters.activations import OnnxErf
@@ -248,6 +250,39 @@ def writes_in_place(node: fx.Node) -> bool:
         node.target in _IN_PLACE or getattr(node.target, '__name__', '') in _IN_PLACE_OPERATORS
         or node.kwargs.get('inplace', False) is True
         or (isinstance(node.target, str) and node.target.endswith('_') and not node.target.endswith('__')))
+
+
+def _memory(tensor: torch.Tensor):
+    """The memory of a tensor, the same for all tensors that share it."""
+    return tensor.untyped_storage().data_ptr() if tensor.layout is torch.strided else id(tensor)
+
+
+class MemoryWatch(fx.Interpreter):
+    """Runs a graph and finds the first call that writes into memory which a later node still reads, or which belongs
+    to a stored tensor. Whoever follows one value per node would give the later node the value from before the write.
+
+    The names of the calls do not show every write: `torch._foreach_mul_([a.data], 2)` names no operand. torch counts
+    the writes into a tensor. Its views share that counter, but `a.data` has one of its own, so all tensors at the
+    address of a counted write are taken as written.
+    """
+
+    def __init__(self, module: fx.GraphModule):
+        super().__init__(module)
+        # The writer, and the node whose value it changes.
+        self.overwrote: Optional[Tuple[fx.Node, fx.Node]] = None
+        self._stored = {_memory(t) for t in itertools.chain(module.parameters(), module.buffers()) if t.numel()}
+
+    def run_node(self, n: fx.Node) -> Any:
+        """Run one node, with a look at the values that `env` still holds."""
+        held = [(node, t, t._version) for node, value in self.env.items()
+                for t in pytree.tree_leaves(value) if isinstance(t, torch.Tensor) and t.numel()]
+        result = super().run_node(n)
+        if self.overwrote is None:
+            written = {_memory(t) for _, t, version in held if t._version != version}
+            done = self.user_to_last_uses.get(n, ())
+            self.overwrote = next(((n, node) for node, t, _ in held if written and _memory(t) in written
+                                   and (node not in done or _memory(t) in self._stored)), None)
+        return result
 
 
 def _layer_of(node: fx.Node, shape_values: set) -> Optional[_Layer]:

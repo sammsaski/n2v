@@ -29,7 +29,7 @@ from n2v.sets import Star, Zono, Box, Hexatope, ImplicitStar, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
-from n2v.nn.function_calls import InPlaceProxy, calls_as_layers, writes_in_place
+from n2v.nn.function_calls import InPlaceProxy, MemoryWatch, calls_as_layers, writes_in_place
 from n2v.nn.kan import KANLinear
 from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
@@ -968,6 +968,7 @@ def _handle_graphmodule(
     # those ops raise loudly — never guess.
     input_shape = kwargs.pop('input_shape', None)
     _refuse_reads_after_inplace(graph_module)
+    _refuse_writes_into_constants(graph_module)
     node_dtypes = {}
     node_shapes = _propagate_shapes(graph_module, input_sets, input_shape, node_dtypes=node_dtypes)
     const_names = _constant_node_names(graph_module)
@@ -1596,7 +1597,7 @@ def _with_tag_variable(s: Union[Star, ImageStar], tag: float):
     return out
 
 
-class _ShapeRecorder(fx.Interpreter):
+class _ShapeRecorder(MemoryWatch):
     """Runs a graph module and records the shape of every tensor-valued
     node. Unlike torch.fx ShapeProp it neither prints a traceback when the
     forward fails (failing candidate inputs are expected, see
@@ -1607,21 +1608,10 @@ class _ShapeRecorder(fx.Interpreter):
         self.shapes: Dict[str, Tuple[int, ...]] = {}
         self.dtypes: Dict[str, str] = {}
         self.last_node: Optional[fx.Node] = None
-        # The first node that wrote into the value of an earlier node which
-        # is read again, and that earlier node.
-        self.overwrote: Optional[Tuple[fx.Node, fx.Node]] = None
 
     def run_node(self, n: fx.Node) -> Any:
         self.last_node = n
-        # torch counts the writes into a tensor, and all views of one memory
-        # share the counter. ``env`` holds the values that are still read.
-        read_again = [(node, t, t._version) for node, value in self.env.items()
-                      if node not in self.user_to_last_uses.get(n, ())
-                      for t in pytree.tree_leaves(value) if isinstance(t, torch.Tensor)]
         result = super().run_node(n)
-        if self.overwrote is None:
-            self.overwrote = next(((n, node) for node, t, version in read_again
-                                   if t._version != version), None)
         if isinstance(result, torch.Tensor):
             self.shapes[n.name] = tuple(int(x) for x in result.shape)
             self.dtypes[n.name] = str(result.dtype).removeprefix('torch.')
@@ -1812,8 +1802,8 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
         if recorder.overwrote is not None:
             writer, value = recorder.overwrote
             raise UnsupportedError(
-                f"graph node {writer.name!r} changes the value of {value.name!r} in place, and a "
-                f"later node reads that value; reachability follows one value per node, so make "
+                f"graph node {writer.name!r} changes the value of {value.name!r} in place, and "
+                f"another node or the next run reads that value; reachability follows one value per node, so make "
                 f"the call out of place (inplace=False, no out=)")
         return recorder.shapes
     if failure is not None and (declared_shape is not None or input_shape is not None):
@@ -1863,6 +1853,41 @@ def _refuse_reads_after_inplace(graph_module: fx.GraphModule) -> None:
                 f"{', '.join(repr(name) for name in later)} read{'s' if len(later) == 1 else ''} "
                 f"that input afterwards; reachability follows one value per node, so make the "
                 f"call out of place (inplace=False)")
+
+
+def _written_values(node: fx.Node, modules: Dict[str, nn.Module]) -> List[fx.Node]:
+    """The operands into whose memory a node writes its result."""
+    name = getattr(node.target, '__name__', '')
+    if node.op == 'call_module':
+        writes = getattr(modules.get(node.target), 'inplace', False) is True
+    else:
+        writes = writes_in_place(node) or (     # torch.exp_, but not the and_ of Python, which writes nothing
+            node.op == 'call_function' and name.endswith('_') and not name.endswith('__')
+            and getattr(node.target, '__module__', None) != '_operator')
+    written = [value for value in pytree.tree_leaves(node.kwargs.get('out')) if isinstance(value, fx.Node)]
+    return written + [value for value in node.args[:1] if writes and isinstance(value, fx.Node)]
+
+
+def _refuse_writes_into_constants(graph_module: fx.GraphModule) -> None:
+    """Refuse a graph with a call that writes into the memory of a stored
+    tensor or of a value computed from stored tensors.
+
+    A constant is computed from its own node alone (_const_value), so a write
+    through another name of its memory would be missed. The run that records
+    the shapes sees every write (MemoryWatch), but a graph without a known
+    input shape may have no such run.
+
+    Raises:
+        NotImplementedError: The first such call.
+    """
+    constants, modules = _constant_node_names(graph_module), dict(graph_module.named_modules())
+    for node in graph_module.graph.nodes:
+        for value in _written_values(node, modules):
+            if value.name in constants:
+                raise NotImplementedError(
+                    f"graph node {node.name!r} writes into the constant {value.name!r} in place; "
+                    f"reachability follows one value per node, so make the call out of place "
+                    f"(inplace=False, no out=)")
 
 
 # The arguments of a module call behind its first that the rules of a layer
@@ -2046,43 +2071,50 @@ def _const_eval(graph_module: fx.GraphModule, node: Any, memo: dict) -> torch.Te
     """Value of a constant node, folded with torch (see _get_parameter). The
     node of a multi-output op (e.g. Split) evaluates to a tuple of tensors,
     which its getitem consumers index."""
-    if not hasattr(node, 'op'):
-        return torch.tensor(node)  # literal arg
+    value = _const_value(graph_module, node, memo)
+    if isinstance(value, torch.Tensor) or (
+            isinstance(value, (tuple, list)) and value and all(isinstance(v, torch.Tensor) for v in value)):
+        return value
+    # A number of Python has 64 bits. torch would make a tensor of 32 bits of it.
+    return torch.tensor(value, dtype=torch.float64 if isinstance(value, float) else None)
+
+
+def _const_value(graph_module: fx.GraphModule, node: Any, memo: dict) -> Any:
+    """What a constant node returns in a run of the network. Numbers and
+    shapes stay numbers and shapes of Python, so the nodes that read them
+    calculate as in the network: the 0.1 of ``weight * 0.1`` is no tensor."""
+    if not isinstance(node, fx.Node):
+        return node
     if node.name in memo:
         return memo[node.name]
     if node.op == 'get_attr':
-        obj = graph_module
+        result = graph_module
         for attr in node.target.split('.'):
-            obj = getattr(obj, attr)
-        result = obj.detach().cpu()
-    elif node.op == 'call_module':
-        module = dict(graph_module.named_modules()).get(node.target)
-        if module is not None and hasattr(module, 'value'):
-            result = module.value.detach().cpu()
-        elif module is not None:
-            args = [_const_eval(graph_module, a, memo) for a in node.args]
-            with torch.no_grad():
-                result = module(*args)
-            # A multi-output module (e.g. Split) returns a tuple of tensors,
-            # which its getitem consumers index; keep it as a tuple.
-            result = (_detach_outputs(result)
-                      if isinstance(result, (tuple, list))
-                      else result.detach().cpu())
-        else:
-            raise ValueError(f"not a constant subgraph: {node.name}")
-    elif node.op == 'call_function':
-        args = [_const_eval(graph_module, a, memo) for a in node.args]
-        with torch.no_grad():
-            result = node.target(*args, **node.kwargs)
-        if isinstance(result, torch.Tensor):
-            result = result.detach().cpu()
-        elif (isinstance(result, (tuple, list)) and result
-                and all(isinstance(r, torch.Tensor) for r in result)):
-            result = _detach_outputs(result)  # e.g. torch.split
-        else:
-            result = torch.tensor(result)
-    else:
+            result = getattr(result, attr)
+    elif node.op not in ('call_module', 'call_function', 'call_method'):
         raise ValueError(f"not a constant node: {node.name} ({node.op})")
+    elif writes_in_place(node):
+        raise ValueError(f"the constant {node.name} is written in place")
+    else:
+        module = dict(graph_module.named_modules()).get(node.target) if node.op == 'call_module' else None
+        if node.op == 'call_module' and module is None:
+            raise ValueError(f"not a constant subgraph: {node.name}")
+        if getattr(module, 'inplace', False) is True:
+            raise ValueError(f"the constant {node.name} is written in place")
+        if hasattr(module, 'value'):
+            result = module.value
+        else:
+            args, kwargs = fx.map_arg((node.args, dict(node.kwargs)),
+                                      lambda source: _const_value(graph_module, source, memo))
+            with torch.no_grad():
+                if node.op == 'call_method':
+                    result = getattr(args[0], node.target)(*args[1:], **kwargs)
+                else:
+                    result = (node.target if module is None else module)(*args, **kwargs)
+    if isinstance(result, torch.Tensor):
+        result = result.detach().cpu()
+    elif isinstance(result, (tuple, list)) and result and all(isinstance(r, torch.Tensor) for r in result):
+        result = _detach_outputs(result)  # e.g. torch.split
     memo[node.name] = result
     return result
 
