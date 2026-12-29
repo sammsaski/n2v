@@ -6,6 +6,7 @@ from typing import Optional, Tuple, Union
 
 import numpy as np
 
+from n2v._budget import check_time
 from n2v.sets._membership import images_as_rows
 from n2v.sets.base import ReachableSet, float64_copy, image_bounds
 from n2v.sets.star import Star
@@ -103,6 +104,7 @@ class ImageZono(ReachableSet):
         The class keeps its arrays flat, _c (n, 1) and _V (n, m), one row per
         entry of the image.
         """
+        check_time()
         self.dim = height * width * num_channels
         self._c = center.reshape(self.dim, 1)
         self._V = generators.reshape(self.dim, generators.shape[-1])

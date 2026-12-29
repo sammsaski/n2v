@@ -38,6 +38,8 @@ With confidence 1 - 0.001, between 15.58% and 49.81% of the population can be br
 
 A draw with a proof cannot be broken, and a draw with a counterexample can. A draw that n2v leaves open could be either, so it widens the range. `result.lower` and `result.upper` are the two ends, and `result.draws` has the verdict, the reason and the `VerifyResult` of every draw.
 
+`timeout` limits the seconds for each draw. A draw whose time is over counts as open, so the two ends stay valid with any limit. A larger limit leaves fewer draws open.
+
 ## Use verdicts that you already have
 
 Long proofs often run in several processes with a time limit. `n2v.probabilistic.certify_verdicts` takes the verdicts:

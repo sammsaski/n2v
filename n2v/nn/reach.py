@@ -24,6 +24,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils._pytree as pytree
 
+from n2v._budget import check_time
 from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, Hexatope, ImplicitStar, Octatope
@@ -1077,6 +1078,7 @@ def _handle_graphmodule(
 
     # Process each node in the computational graph
     for node in graph_module.graph.nodes:
+        check_time()
         # Nodes come in topological order: tagging the previous node's sets
         # here happens before any consumer reads them.
         if previous is not None:

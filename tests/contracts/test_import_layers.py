@@ -32,9 +32,9 @@ REPO = Path(__file__).resolve().parents[2]
 # nn/bab.py is layer-legal.
 # --------------------------------------------------------------------------- #
 RANK = {
-    "errors": 0, "_profiling": 0,
+    "errors": 0, "_profiling": 0, "_budget": 0,       # they import nothing of n2v, so every layer may use them
     "config": 1,
-    "_numerics": 2, "_budget": 2,
+    "_numerics": 2,
     "sets": 3,
     "specs": 4,
     "results": 5, "options": 5,
@@ -57,6 +57,7 @@ MOVES = {
     "n2v": "top",
     "n2v.__main__": "cli",
     "n2v.cli": "cli",
+    "n2v._budget": "_budget",
     "n2v.config": "config",
     "n2v.errors": "errors",
     "n2v.profiling": "_profiling",

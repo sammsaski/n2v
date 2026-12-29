@@ -18,6 +18,7 @@ from typing import List, Optional, Tuple, Union
 
 import numpy as np
 
+from n2v._budget import check_time
 from n2v.sets._membership import images_as_rows
 from n2v.sets._rounding import radius_after_scaling
 from n2v.sets.base import ReachableSet, float64_copy, image_bounds
@@ -173,6 +174,7 @@ class ImageStar(ReachableSet):
 
     def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius) -> None:
         """Set every attribute of an image star. Both constructors end here."""
+        check_time()
         self.V = V
         self.height, self.width, self.num_channels = V.shape[:3]
         self.dim = self.height * self.width * self.num_channels

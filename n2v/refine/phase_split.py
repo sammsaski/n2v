@@ -93,16 +93,16 @@ def _relaxed(input_star: Star, layers, most: int) -> Optional[Tuple[Star, _Cross
         np.pad(input_star.C, ((0, 0), (0, total - input_star.num_generators))), np.ravel(input_star.d))
 
 
-def _minimum(solver, cost, A, b, lower, upper) -> Tuple[float, Optional[np.ndarray]]:
+def _minimum(solver, cost, A, b, lower, upper, seconds: float) -> Tuple[float, Optional[np.ndarray]]:
     """(bound, x) of the LP that the solver holds: a proven lower bound on
     ``cost x`` under ``A x <= b`` and the box, inf when it is proven empty and
     -inf when nothing is proven, and the point of the solver, if any. The last
-    rows of A are the other sides of the last rows of the solver."""
+    rows of A are the other sides of the last rows of the solver. The solver
+    stops after ``seconds``, and then nothing is proven."""
     def both_sides(y):
         sides = b.size - y.size
         return np.concatenate([y, -y[y.size - sides:]])
-    solver.run()
-    status = solver.getModelStatus()
+    status = lp.run_highs(solver, seconds)
     if status == lp.highspy.HighsModelStatus.kInfeasible:
         _, has_ray, ray = solver.getDualRay()
         empty = has_ray and _farkas_certified_empty(A, b, lower, upper, both_sides(np.asarray(ray)))
@@ -209,8 +209,7 @@ class _Program:
                                          upper[self.columns])
             self.solver.changeRowsBounds(self.rows.size, self.rows,
                                          *_ends(self._empty[self.rows], self.crossing.center, b[self.rows]))
-        self.solver.setOptionValue("time_limit", self.solver.getRunTime() + max(seconds, 1e-3))
-        bound, x = _minimum(self.solver, self.cost, self.A, b, self.lower, upper)
+        bound, x = _minimum(self.solver, self.cost, self.A, b, self.lower, upper, max(seconds, 1e-3))
         return bound > self.end, x
 
     def tighten(self, until: float) -> bool:
@@ -231,8 +230,7 @@ class _Program:
                     break
                 cost = sign * c.generators[i]
                 solver.changeColsCost(every.size, every, cost)
-                solver.setOptionValue("time_limit", solver.getRunTime() + until - now)
-                bound, _ = _minimum(solver, cost, A, b, self.lower, upper)
+                bound, _ = _minimum(solver, cost, A, b, self.lower, upper, until - now)
                 if bound == np.inf:
                     return True
                 if sign > 0:

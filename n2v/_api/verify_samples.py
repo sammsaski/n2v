@@ -2,11 +2,12 @@
 
 import dataclasses
 import warnings
-from typing import Any, Callable, Sequence, Tuple, Union
+from typing import Any, Callable, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from n2v._api.verify import Method, _configs, verify
+from n2v._api.verify import Method, _configs, _seconds, verify
+from n2v._budget import TimeIsUp, time_limit
 from n2v.probabilistic.joined import JoinedCertificate, SampledDraw, certify_verdicts
 from n2v.results import Counterexample
 from n2v.sets.halfspace import HalfSpace
@@ -35,7 +36,8 @@ def _unsafe_in_exact_arithmetic(model, spec: Spec, found: Counterexample) -> boo
 
 def verify_samples(draws: Sequence[Any], case: Callable[[Any], Tuple[Any, Spec]], *,
                    methods: Union[Method, Sequence[Method]] = ('falsify', 'approx'),
-                   beta: float = 1e-3, seed: int = 0) -> JoinedCertificate:
+                   beta: float = 1e-3, seed: int = 0,
+                   timeout: Optional[float] = None) -> JoinedCertificate:
     """
     Bound the share of a population of inputs that can be broken.
 
@@ -55,6 +57,9 @@ def verify_samples(draws: Sequence[Any], case: Callable[[Any], Tuple[Any, Spec]]
         methods: The methods of `verify`, in their order.
         beta: The probability that the range misses the share is at most this.
         seed: The seed of the search for counterexamples.
+        timeout: The seconds for one draw, with `case` and the check of its
+            counterexample included. None sets no limit. A draw whose time is
+            over counts as open.
 
     Returns:
         A JoinedCertificate. A draw counts as broken only when its
@@ -64,8 +69,9 @@ def verify_samples(draws: Sequence[Any], case: Callable[[Any], Tuple[Any, Spec]]
         `draws`, and one warning says how many there were.
 
     Raises:
-        TypeError: `draws` has no length.
-        ValueError: No draws, an unknown method, or a `beta` outside (0, 1).
+        TypeError: `draws` has no length, or `timeout` is not a number.
+        ValueError: No draws, an unknown method, a `beta` outside (0, 1), or
+            a `timeout` that is not positive.
 
     Example:
         >>> picked = rng.integers(len(images), size=200)
@@ -79,17 +85,21 @@ def verify_samples(draws: Sequence[Any], case: Callable[[Any], Tuple[Any, Spec]]
         raise ValueError("draws is empty. The bounds need at least one draw")
     _configs(methods)
     certify_verdicts(['UNKNOWN'], beta)         # refuses a wrong beta before the work
-    outcomes, failed = [], 0
+    timeout = _seconds(timeout)
+    outcomes, failures = [], []
     for index in range(len(draws)):
         try:
-            outcomes.append(_decide(*case(draws[index]), methods, seed))
-        except Exception as error:              # leaving this draw out would make the bounds wrong
-            failed += 1
-            outcomes.append(SampledDraw('UNKNOWN', f"{type(error).__name__}: {error}"))
-    if failed:
-        first = next(outcome.note for outcome in outcomes if outcome.verdict == 'UNKNOWN' and outcome.result is None)
-        warnings.warn(f"{failed} of {len(draws)} draws ended with an error and count as open. The first: {first}",
-                      stacklevel=2)
+            with time_limit(timeout):
+                outcomes.append(_decide(*case(draws[index]), methods, seed))
+        except TimeIsUp:                        # leaving a draw out would make the bounds wrong
+            limit = "the time limit" if timeout is None else f"the time limit of {timeout:g} s"
+            outcomes.append(SampledDraw('UNKNOWN', f"{limit} was over"))
+        except Exception as error:
+            failures.append(f"{type(error).__name__}: {error}")
+            outcomes.append(SampledDraw('UNKNOWN', failures[-1]))
+    if failures:
+        warnings.warn(f"{len(failures)} of {len(draws)} draws ended with an error and count as open. "
+                      f"The first: {failures[0]}", stacklevel=2)
     certificate = certify_verdicts([outcome.verdict for outcome in outcomes], beta)
     return dataclasses.replace(certificate, draws=tuple(outcomes))
 

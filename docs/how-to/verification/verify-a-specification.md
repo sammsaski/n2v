@@ -59,7 +59,7 @@ So a `SAT` always comes with a concrete input that the model confirmed, and an `
 | `counterexample` | For `SAT`: the input `x` (flat), the output `y` that the model computed for it in its own number type at batch size 1, and `region`, the index of the input region of `x`. `None` for the other verdicts. |
 | `reason` | One line that names the stage that decided, or says why no stage did |
 | `seconds` | The time of the whole call, the loading of a model or specification file included |
-| `stages` | One record per stage that ran, with `method`, `outcome` (`'SAT'`, `'UNSAT'`, `'UNKNOWN'`, or `'unsupported'` for a stage that has no rule for the network or the specification), `seconds` and `note` |
+| `stages` | One record per stage that ran, with `method`, `outcome` (`'SAT'`, `'UNSAT'`, `'UNKNOWN'`, `'unsupported'` for a stage that has no rule for the network or the specification, or `'timeout'` for a stage that the time limit stopped), `seconds` and `note` |
 
 With the threshold 2.0 the specification is violated, and the search finds an input:
 
@@ -111,8 +111,6 @@ stages = (
 print(n2v.verify(model, spec, methods=stages))
 ```
 
-For a transformer, add `'backward'`. The approximate sets of a softmax, a normalization or a product of two sets lose how their entries depend on the input. The stage `'backward'` keeps this dependence: it bounds each linear function of the property by a pass from the output back to the input ([Reachability, layer by layer](../../overview/reachability.md)). It has no options, takes linear properties of one network, and answers `UNSAT` or `UNKNOWN`. A network with a layer that it has no rule for, such as a LeakyReLU, is recorded as `unsupported`, and the next stage runs.
-
 ```text
 UNSAT: exact: every region proved (1) (0.06 s)
   falsify  UNKNOWN         0.03 s  no counterexample in 1 of 1 regions
@@ -121,6 +119,28 @@ UNSAT: exact: every region proved (1) (0.06 s)
 ```
 
 A stage that has no rule for a layer of the network is recorded with the outcome `'unsupported'` and the refusal as its note, and the next stage runs. [How to read an `UNKNOWN`](read-an-unknown.md) goes through what to try when no stage decides.
+
+For a transformer, add `'backward'`. The approximate sets of a softmax, a normalization or a product of two sets lose how their entries depend on the input. The stage `'backward'` keeps this dependence: it bounds each linear function of the property by a pass from the output back to the input ([Reachability, layer by layer](../../overview/reachability.md)). It has no options, takes linear properties of one network, and answers `UNSAT` or `UNKNOWN`. A network with a layer that it has no rule for, such as a LeakyReLU, is recorded as `unsupported`, and the next stage runs.
+
+## Limit the time
+
+The exact stage can take hours on a network with many ReLU neurons. `timeout` limits the whole call to a number of seconds, the loading of the files included:
+
+```python
+torch.manual_seed(0)
+large = nn.Sequential(nn.Linear(8, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(),
+                      nn.Linear(40, 2)).eval()
+large_spec = n2v.Spec.from_box(-np.ones(8), np.ones(8), n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([-3.0])))
+print(n2v.verify(large, large_spec, methods=("falsify", "exact"), timeout=2))
+```
+
+```text
+UNKNOWN: the time limit of 2 s was over. falsify: no counterexample in 1 of 1 regions, exact: stopped (2.00 s)
+  falsify  UNKNOWN         0.36 s  no counterexample in 1 of 1 regions
+  exact    timeout         1.65 s  stopped
+```
+
+The stages share the time. Each one gets what the stages before it left, so a cheap stage belongs before an expensive one. A stage that the limit stopped is the last record, with the outcome `'timeout'`, and the verdict is `UNKNOWN`. n2v checks the time before each linear program, each set that it builds and each batch of the search. A single large step can therefore end a little after the limit.
 
 ## Variations
 

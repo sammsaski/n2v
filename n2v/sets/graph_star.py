@@ -19,6 +19,7 @@ from typing import Optional, Tuple, Union
 
 import numpy as np
 
+from n2v._budget import check_time
 from n2v.sets._rounding import (AffineMapRounding, radius_after_linear_map, radius_after_scaling,
                                 radius_after_sum)
 from n2v.sets.base import ReachableSet, float64_copy, refuse_unordered_bounds
@@ -215,6 +216,7 @@ class GraphStar(ReachableSet):
     def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius,
                adjacency, edge_basis, edge_index) -> None:
         """Set every attribute of a graph star. Both constructors end here."""
+        check_time()
         self.V = V
         self.num_nodes, self.num_features = V.shape[:2]
         self.dim = self.num_nodes * self.num_features

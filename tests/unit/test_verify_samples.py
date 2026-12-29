@@ -4,12 +4,16 @@ The network of most tests is y = relu(x0) + relu(x1), so that on inputs above
 0 the output is y = x0 + x1 and every answer is known by hand.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
 import torch.nn as nn
 
 import n2v
+from n2v import _budget
+from n2v._budget import TimeIsUp, check_time
 from n2v.sets import HalfSpace
 from n2v.specs import Spec
 
@@ -145,3 +149,49 @@ def test_an_interruption_is_not_a_verdict():
         raise KeyboardInterrupt
     with pytest.raises(KeyboardInterrupt):
         n2v.verify_samples([0], case)
+
+
+def test_the_time_limit_holds_for_each_draw_and_a_stopped_draw_is_open(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(_budget, "_clock", lambda: now[0])
+
+    def case(x):
+        now[0] += 4.0                   # two draws together take longer than one limit
+        if x[0] > 0.6:
+            now[0] += 10.0
+            check_time()
+        return net, _around(x, _at_least(100.0))
+
+    net, draws = _sum_of_relus(), np.array([[0.7, 0.2], [0.3, 0.2], [0.8, 0.2], [0.4, 0.2], [0.5, 0.2]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")          # the end of the time is no error of the draw
+        result = n2v.verify_samples(draws, case, methods="approx", beta=0.01, timeout=5.0)
+    assert [draw.verdict for draw in result.draws] == ["UNKNOWN", "UNSAT", "UNKNOWN", "UNSAT", "UNSAT"]
+    assert "time limit of 5 s" in result.draws[0].note and result.draws[1].result.verdict == "UNSAT"
+    assert (result.n_samples, result.n_proved, result.n_broken) == (5, 3, 0)
+
+
+def test_the_check_of_a_counterexample_shares_the_limit_of_its_draw(monkeypatch):
+    from n2v._api import verify_samples as module
+    seen = []
+    checked = module._unsafe_in_exact_arithmetic
+    monkeypatch.setattr(module, "_unsafe_in_exact_arithmetic",
+                        lambda *args: seen.append(check_time()) or checked(*args))
+    net = _sum_of_relus()
+    result = n2v.verify_samples([np.array([0.9, 0.9])], lambda x: (net, _around(x, _at_least(1.5))), beta=0.01,
+                                timeout=60.0)
+    assert result.n_broken == 1 and len(seen) == 1 and 0 < seen[0] < 60.0
+
+
+@pytest.mark.parametrize("timeout, error", [(0, ValueError), (-1.0, ValueError), (float("nan"), ValueError),
+                                            ("5", TypeError), (True, TypeError)])
+def test_a_wrong_time_limit_is_refused_before_the_work(timeout, error):
+    with pytest.raises(error, match="timeout"):
+        n2v.verify_samples([1.0], lambda x: pytest.fail("the work began"), timeout=timeout)
+
+
+def test_the_warning_names_an_error_and_not_a_stopped_draw():
+    def case(x):
+        raise TimeIsUp if x == 0 else RuntimeError("no such text")
+    with pytest.warns(UserWarning, match="1 of 2 draws ended with an error.*no such text"):
+        n2v.verify_samples([0, 1], case, timeout=5.0)

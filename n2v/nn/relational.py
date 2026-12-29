@@ -54,6 +54,7 @@ from fractions import Fraction
 import numpy as np
 import torch
 
+from n2v._budget import check_time
 from n2v.errors import UnsupportedError
 from n2v.results import ProvenEmpty
 from n2v.sets import Star
@@ -389,6 +390,7 @@ def falsify_relational(model_f, model_g, spec, n_samples=500, seed=42,
 
     rng = np.random.default_rng(seed)
     for _ in range(n_samples):
+        check_time()
         x = _sample_coupled(spec, plb, pub, rng)
         if not _is_unsafe(forward(x.astype(np_type)), spec['prop'], margin=margin):
             continue

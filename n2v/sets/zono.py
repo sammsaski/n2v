@@ -5,6 +5,7 @@ The zonotope: the image of the cube [-1, 1]^m under an affine map.
 import numpy as np
 from typing import Optional, Tuple, Union
 
+from n2v._budget import check_time
 from n2v.sets._membership import points_as_rows
 from n2v.sets._rounding import (abs_times, midpoint_hull_error, radius_after_affine_map,
                                 radius_after_sum, widened)
@@ -97,6 +98,7 @@ class Zono(ReachableSet):
         The class keeps the center as a column, _c (n, 1), beside the
         generators, _V (n, m): its own arithmetic is written on columns.
         """
+        check_time()
         self._c = center.reshape(-1, 1)
         self._V = generators
         self.dim = self._c.shape[0]

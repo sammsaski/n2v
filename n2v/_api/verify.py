@@ -20,6 +20,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from n2v._budget import TimeIsUp, check_time, time_limit
 from n2v.errors import UnsupportedError
 from n2v.nn.neural_network import NeuralNetwork
 from n2v.nn.reach import ReachConfig, reach, sample_shape
@@ -105,6 +106,17 @@ def _configs(methods) -> list:
     if not configs:
         raise ValueError("methods is empty. Pass at least one of 'falsify', 'approx', 'exact', 'backward'")
     return configs
+
+
+def _seconds(timeout) -> Optional[float]:
+    """The time limit as a float, None for none."""
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float, np.integer, np.floating)):
+        raise TypeError(f"timeout is a number of seconds or None, got {timeout!r}")
+    if not timeout > 0:
+        raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
+    return float(timeout)
 
 
 def _input_type(model: nn.Module) -> type:
@@ -406,7 +418,10 @@ class _SampleBySample(nn.Module):
         if batch.shape[1] != int(np.prod(self.declared)):
             raise ValueError(f"the property has {batch.shape[1]} inputs and the ONNX file declares "
                              f"the input {self.declared}")
-        outputs = [self.model(x.reshape(self.declared)) for x in batch]
+        outputs = []
+        for x in batch:
+            check_time()
+            outputs.append(self.model(x.reshape(self.declared)))
         if not isinstance(outputs[0], torch.Tensor):
             return outputs[0]           # several outputs, which the search refuses
         return torch.stack([y.reshape(-1) for y in outputs])
@@ -427,7 +442,7 @@ def _on_batches(backend):
 
 def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify', 'approx'),
            proof_box: str = 'outer', counterexample_box: str = 'as_written',
-           seed: int = 0) -> VerifyResult:
+           seed: int = 0, timeout: Optional[float] = None) -> VerifyResult:
     """
     Decide a property of a network by running `methods` in order.
 
@@ -479,6 +494,15 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
             'as_written' a float32 network with an input fixed at a value
             that is no float32 number, such as 0.1, has no counterexample.
         seed: The seed of the search.
+        timeout: The seconds that the call may take, loading included, None
+            for no limit. The methods share them: each one gets what the ones
+            before left. When they are over the answer is UNKNOWN, and the
+            method that was running is the last record in `stages`, with the
+            outcome 'timeout'. The limit is checked before every linear
+            program, every set that is built and every batch of the search,
+            and none of these is cut short except a linear program. So a call
+            can take longer than its limit by one such step or by the loading
+            of a model.
 
     Returns:
         A VerifyResult. SAT carries a counterexample that the model
@@ -492,7 +516,7 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
     Raises:
         TypeError: `model` or `spec` is of a type that is not read.
         ValueError: An unknown method, `proof_box` or `counterexample_box`,
-            a property that cannot be read, or models that are not those
+            a `timeout` that is not positive, a property that cannot be read, or models that are not those
             the property declares.
     """
     if proof_box not in ('outer', 'as_written'):
@@ -501,9 +525,17 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         raise ValueError(
             f"counterexample_box must be 'as_written' or 'input_type', got {counterexample_box!r}")
     configs = _configs(methods)
+    timeout = _seconds(timeout)
     # Check before reading the property or rounding its box in this thread.
     require_gradual_underflow()
     started = time.perf_counter()
+    with time_limit(timeout):
+        return _verify(model, spec, configs, proof_box, counterexample_box, seed, timeout, started)
+
+
+def _verify(model, spec, configs: list, proof_box: str, counterexample_box: str, seed: int,
+            timeout: Optional[float], started: float) -> VerifyResult:
+    """`verify` after the check of its options, inside its time limit."""
     if isinstance(spec, (str, os.PathLike)):
         spec = load_vnnlib(os.fspath(spec))
     prop = _property(spec)
@@ -525,11 +557,18 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         name = 'falsify' if searching else config if isinstance(config, str) else config.method
         began = time.perf_counter()
         try:
+            check_time()
             if name == 'backward' and not isinstance(backend, _Linear):
                 raise UnsupportedError("'backward' bounds linear properties of one network only")
             outcome, note, found = _on_batches(backend).search(config) if searching else backend.prove(config)
+            if outcome == 'UNSAT':
+                # SOUNDNESS: a rule that was stopped lacks sets. Time that is over stays over, so the limit that holds
+                # here has stopped none. No code below sets a shorter one (see n2v._budget).
+                check_time()
         except NotImplementedError as error:
             outcome, note, found = 'unsupported', str(error), None
+        except TimeIsUp:
+            outcome, note, found = 'timeout', "stopped", None
         stages.append(Stage(name, outcome, time.perf_counter() - began, note))
         if found is not None and tensors is not None:
             # Behind the outputs follow the hidden nodes and the inputs.
@@ -537,13 +576,19 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
         if outcome in ('SAT', 'UNSAT'):
             return VerifyResult(outcome, found, f"{name}: {note}", time.perf_counter() - started,
                                 tuple(stages))
+        if outcome == 'timeout':
+            limit = "the time limit" if timeout is None else f"the time limit of {timeout:g} s"
+            reason = f"{limit} was over. " + ", ".join(
+                f"{stage.method}: {stage.note or stage.outcome}" for stage in stages)
+            return VerifyResult('UNKNOWN', None, reason, time.perf_counter() - started, tuple(stages))
     reason = "no method decided. " + ", ".join(
         f"{stage.method}: {stage.note or stage.outcome}" for stage in stages)
     return VerifyResult('UNKNOWN', None, reason, time.perf_counter() - started, tuple(stages))
 
 
 def falsify(model, spec, config: Optional[FalsifyConfig] = None, *,
-            counterexample_box: str = 'as_written', seed: int = 0) -> VerifyResult:
+            counterexample_box: str = 'as_written', seed: int = 0,
+            timeout: Optional[float] = None) -> VerifyResult:
     """
     Search a counterexample of a property.
 
@@ -553,10 +598,11 @@ def falsify(model, spec, config: Optional[FalsifyConfig] = None, *,
         config: The options of the search, None for the defaults.
         counterexample_box: As in `verify`.
         seed: The seed of the search.
+        timeout: As in `verify`.
 
     Returns:
         A VerifyResult: SAT with a counterexample that the model confirmed,
         otherwise UNKNOWN. Never UNSAT.
     """
     return verify(model, spec, methods=(FalsifyConfig() if config is None else config,),
-                  counterexample_box=counterexample_box, seed=seed)
+                  counterexample_box=counterexample_box, seed=seed, timeout=timeout)

@@ -33,6 +33,7 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 import torch
 
+from n2v._budget import check_time
 from n2v.errors import UnsupportedError
 from n2v.sets.halfspace import HalfSpace
 from n2v.specs.types import in_unsafe_region, unsafe_groups
@@ -117,6 +118,7 @@ class _Search:
 
     def output(self, batch: torch.Tensor) -> torch.Tensor:
         """The model's output for a batch, one flat row per input."""
+        check_time()
         # Keep candidate rows intact even for an in-place first layer.
         # clone also preserves the gradient back to the search point.
         out = self.model(batch.clone())

@@ -205,9 +205,10 @@ class Stage:
     """What one method of a `verify` call did.
 
     Attributes:
-        method: 'falsify', 'approx' or 'exact'.
-        outcome: 'SAT', 'UNSAT' or 'UNKNOWN', or 'unsupported' where the
-            method has no rule for the network or the property.
+        method: 'falsify', 'approx', 'exact' or 'backward'.
+        outcome: 'SAT', 'UNSAT' or 'UNKNOWN', 'unsupported' where the
+            method has no rule for the network or the property, or 'timeout'
+            where the time limit of the call stopped it.
         seconds: The time the method took.
         note: What the outcome rests on: the regions decided, or the
             message of the refusal.
