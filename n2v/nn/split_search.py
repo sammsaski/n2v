@@ -5,6 +5,8 @@ import time
 
 import torch
 
+from n2v._budget import check_time
+
 
 def improve(value, s, a, b, steps, stop=1e-3, common=(), clamp=lambda: None):
     """Adam ascent on the numbers ``a`` in [0, 1] and the multipliers ``b`` >= 0 of each part, and on ``common``
@@ -16,6 +18,7 @@ def improve(value, s, a, b, steps, stop=1e-3, common=(), clamp=lambda: None):
     groups = [dict(params=[a], lr=0.1), dict(params=[b], lr=0.02), dict(params=common, lr=0.03)]
     opt = torch.optim.Adam(groups[:3 if common else 2])
     for step in range(steps + 1):
+        check_time()
         opt.zero_grad(set_to_none=True)
         with torch.set_grad_enabled(step < steps):
             v = value(s, a, b * on)

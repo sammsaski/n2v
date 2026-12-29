@@ -742,6 +742,13 @@ def _calls_as_layers(graph_module: fx.GraphModule) -> fx.GraphModule:
     return calls_as_layers(graph_module, _constant_node_names(graph_module), _shape_value_names(graph_module))
 
 
+def constants_as_layers(graph_module: fx.GraphModule) -> fx.GraphModule:
+    """The graph of `trace_model` with a layer also in the place of the calls that only read stored tensors, such as
+    ``self.weight * self.mask``. The walk with sets computes those as they are. A reader that has to know the rounding
+    behind every number needs their steps."""
+    return calls_as_layers(graph_module, set(), _shape_value_names(graph_module))
+
+
 def _layer_type_word(graph_module: fx.GraphModule, node: fx.Node) -> str:
     """n2v's word for the type of the layer at a computing node: the
     registry's word where the layer has one (ReLU, Linear, Add), else the

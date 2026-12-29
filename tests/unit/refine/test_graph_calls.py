@@ -90,7 +90,18 @@ BENDS = {
     "one average": lambda net, x: F.adaptive_avg_pool2d(_larger(net, x), 1).flatten(1),
 }
 
-NETS = {**MOVES, **BENDS}
+# Constants that the model computes from its weights. In a loaded file they are layers, in a traced model calls.
+COMPUTED = {
+    "a scaled weight": lambda net, x: F.relu(x @ (net.matrix * 0.3)),
+    "a masked weight": lambda net, x: F.relu(F.linear(x, net.layer.weight * net.waves[:N], net.layer.bias)),
+    "a scaled factor": lambda net, x: F.relu(net.layer(x)) * (0.1 * net.waves[1]) / (net.waves[2] + 3.0),
+    "a sum of weights": lambda net, x: F.relu(net.layer(x) + (net.waves[0] - net.waves[1])) @ (
+        net.matrix + net.waves[:N]),
+    "numbers in both": lambda net, x: F.relu(net.layer(x) * 0.25 - 0.1) @ (net.matrix * 0.5 + 0.2) * 3.0,
+    "a product of weights": lambda net, x: F.relu(x @ (net.matrix @ net.layer.weight)),
+}
+
+NETS = {**MOVES, **BENDS, **COMPUTED}
 
 
 def _net(name, seed=0):
@@ -143,6 +154,15 @@ def test_splits_decide_both_sides_of_the_least_value(name):
         row[0, 0] = 1.0
         spec = n2v.Spec.from_box(-np.ones(N), np.ones(N), n2v.HalfSpace(row, np.array([limit])))
         assert n2v.verify(net, spec, methods="split", timeout=60).verdict == verdict
+
+
+def test_a_computed_constant_is_no_exact_number():
+    """0.3 w is rounded. The entry of the matrix says so, with the size and the count of the roundings behind it."""
+    net = _Call(lambda net, x: x @ (net.matrix * 0.3 - net.matrix * 0.3 + 1.0)).double().eval()
+    (_, op) = _lowered(net).ops
+    (matrix,) = op.maps
+    W, M = (part.toarray() for part in matrix.sparse)
+    assert op.k >= 3 and np.allclose(W, 1.0) and (M >= 1.0 + 0.59 * net.matrix.detach().abs().numpy().T).all()
 
 
 def test_a_slope_and_an_end_are_the_numbers_of_the_run():
@@ -228,3 +248,64 @@ def test_a_call_that_calculates_is_no_move(monkeypatch):
         last.replace_all_uses_with(new, delete_user_cb=lambda user, new=new: user is not new)
         traced.recompile()
         assert lower_graph(traced, (1, N)) is None
+
+
+def _changed(net, x, write, factor=1.00001):
+    """x times a copy of the matrix that `write` changes a little, first and in place."""
+    values = net.matrix.clone()
+    write(values, factor)
+    return x @ values
+
+
+WRITES = {
+    "a list": lambda values, factor: torch._foreach_mul_([values.data], factor),
+    "a method": lambda values, factor: values.mul_(factor),
+    "out": lambda values, factor: torch.mul(values, factor, out=values),
+    "a view": lambda values, factor: values.t().mul_(factor),
+    "data": lambda values, factor: values.data.mul_(factor),
+    "detach": lambda values, factor: values.detach().mul_(factor),
+    "one row": lambda values, factor: values[0].mul_(factor),
+    "one of several": lambda values, factor: values.unbind(0)[0].mul_(factor),
+    "a copy": lambda values, factor: values.copy_(values * factor),
+    "a function": lambda values, factor: F.leaky_relu(values, factor, True),
+}
+
+
+@pytest.mark.parametrize("name", WRITES)
+def test_a_write_into_a_constant_is_refused(name):
+    """The change is far below what the comparison with the network notices, and a proof would miss it."""
+    torch.manual_seed(0)
+    net = _Call(lambda net, x: _changed(net, x, WRITES[name])).double().eval()
+    reasons = []
+    assert lower_graph(trace_model(net), (1, N), reasons) is None and "in place" in reasons[0]
+    with torch.no_grad():
+        corners = torch.tensor(list(itertools.product([-1.0, 1.0], repeat=N)), dtype=torch.float64)
+        top = torch.stack([net(x[None])[0, 0] for x in corners]).max().item()
+    broken = n2v.Spec.from_box(-np.ones(N), np.ones(N), n2v.HalfSpace(-np.eye(1, N), np.array([1e-9 - top])))
+    assert n2v.verify(net, broken, methods="split", timeout=30).verdict == "UNKNOWN"
+
+
+class _Kept(nn.Module):
+    """An activation that writes into its input, which is read again."""
+
+    def __init__(self, layer):
+        super().__init__()
+        self.first, self.layer, self.last = nn.Linear(N, N), layer, nn.Linear(N, 1)
+
+    def forward(self, x):
+        values = self.first(x)
+        return self.last(self.layer(values)) + values.sum(1, keepdim=True)
+
+
+@pytest.mark.parametrize("layer", [nn.ReLU, lambda inplace: nn.LeakyReLU(0.99999, inplace)])
+def test_a_layer_that_changes_a_value_read_later_is_refused(layer):
+    for inplace in (False, True):
+        reasons = []
+        graph = lower_graph(trace_model(_Kept(layer(inplace=inplace)).double().eval()), (1, N), reasons)
+        assert (graph is None) == inplace, reasons
+        assert not inplace or "in place" in reasons[0]
+
+
+def test_a_layer_in_place_is_read_when_nothing_reads_its_input_later():
+    net = nn.Sequential(nn.Linear(N, N), nn.ReLU(inplace=True), nn.Linear(N, 2), nn.Sigmoid()).double().eval()
+    assert lower_graph(trace_model(net), (1, N)) is not None

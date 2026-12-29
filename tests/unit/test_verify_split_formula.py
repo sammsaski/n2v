@@ -81,7 +81,7 @@ def test_comparisons_that_contradict_each_other(write):
 def test_a_property_that_is_only_just_true_stays_open(write, monkeypatch):
     """At x = 0 the sides differ by 1e-9. The bounds also hold for a run in 32 bits, whose rounding is larger. The
     search ends by its own time, not by a limit of the call."""
-    monkeypatch.setattr(api, "_SPLIT_SECONDS", 0.5)
+    monkeypatch.setattr(api, "_OWN_SECONDS", 0.5)
     result = _split(_net(), write(f"(assert (<= {_SQUARE} (- {_CIRCLE} 0.000000001)))"))
     assert result.verdict == "UNKNOWN" and result.counterexample is None
     assert result.stages[0].outcome == "UNKNOWN" and "in 0.5 s" in result.stages[0].note
@@ -136,8 +136,8 @@ def test_the_time_of_the_search(write, monkeypatch):
     monkeypatch.setattr(decide, "split_formula", lambda *args, **more: seen.append(args[5]) or ("UNKNOWN", None, ""))
     _split(_net(), write(HOLDS), timeout=7.0)
     result = _split(_net(), write(HOLDS))
-    assert 6.0 < seen[0] <= 7.0 and seen[1] == api._SPLIT_SECONDS
-    assert "in 60 s, the time of this method without a time limit" in result.stages[0].note
+    assert 6.0 < seen[0] <= 7.0 and seen[1] == api._OWN_SECONDS
+    assert "in 20 s, the time of this method without a time limit" in result.stages[0].note
 
 
 @pytest.mark.parametrize("assertion, verdict", [(HOLDS, "UNSAT"), (VIOLATED, "SAT")])

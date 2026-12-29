@@ -85,7 +85,7 @@ def test_the_named_methods_run_in_their_order(decide, make_query, relu_net, capf
 
 
 def test_every_method_but_the_last_gets_half_of_the_time_that_is_left(decide, make_query, relu_net, monkeypatch):
-    """'split' plans its searches with the time it has. Without a limit it plans with 60 seconds of its own."""
+    """'split' plans its searches with the time it has. Without a limit it plans with 20 seconds of its own."""
     real, given = _worker.n2v.verify, []
 
     def watched(*args, timeout=None, **options):

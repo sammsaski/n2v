@@ -8,6 +8,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from n2v._budget import check_time
+
 
 # Rough cap, in bytes, on the float64 temporaries of one batch of basis
 # columns in map_basis_columns (the batch's input copy, the op's internal
@@ -53,6 +55,7 @@ def map_basis_columns(op: Callable[[torch.Tensor], torch.Tensor],
                          + max(int(scratch_factor), 1) * max(in_elems, out_elems))
         batch = max(1, _COLUMN_BATCH_BYTES // max(col_bytes, 1))
         for start in range(0, n, batch):
+            check_time()
             stop = min(n, start + batch)
             x = torch.from_numpy(np.ascontiguousarray(
                 V[:, :, :, start:stop].transpose(3, 2, 0, 1)))

@@ -51,6 +51,8 @@ from onnx2torch.node_converters.slice import OnnxSlice as ConverterSlice, OnnxSl
 from onnx2torch.node_converters.split import OnnxSplit, OnnxSplit13
 from onnx2torch.node_converters.transpose import OnnxTranspose
 
+from n2v.nn.function_calls import MemoryWatch
+from n2v.nn.reach import constants_as_layers
 from n2v.refine.chain import _SAME_ENTRIES, _Values
 from n2v.refine.scalar import Piecewise, Table, usable
 from n2v.utils.onnx_modules import OnnxSlice
@@ -1044,6 +1046,7 @@ def lower_graph(model: nn.Module, input_shape, reasons: Optional[list] = None, o
 
     if not isinstance(model, fx.GraphModule):
         return refuse("no graph")
+    given, model = model, constants_as_layers(model)
     nodes = list(model.graph.nodes)
     inputs = [n for n in nodes if n.op == "placeholder"]
     if len(inputs) != 1:
@@ -1053,9 +1056,13 @@ def lower_graph(model: nn.Module, input_shape, reasons: Optional[list] = None, o
         return refuse(f"the module {unknown}")
     kinds = {p.dtype for p in model.state_dict().values() if p.is_floating_point()}
     dtype = kinds.pop() if len(kinds) == 1 else torch.float32
-    run = _Values(model)
+    watch, run = MemoryWatch(given), _Values(model)
     try:
         with torch.no_grad():
+            watch.run(torch.zeros(tuple(input_shape), dtype=dtype))
+            if watch.overwrote is not None:             # `agrees` would not notice a small change
+                writer, value = watch.overwrote
+                return refuse(f"{writer.name!r} changes the value of {value.name!r} in place")
             run.run(torch.zeros(tuple(input_shape), dtype=dtype))
         ops = _operations(model, run.of, inputs[0], nodes, outputs)
     except Unsupported as reason:

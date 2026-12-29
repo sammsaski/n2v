@@ -16,6 +16,7 @@ import copy
 import os
 import time
 from dataclasses import replace
+from functools import partial
 from typing import Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -30,7 +31,6 @@ from n2v.nn.relational import falsify_relational, verify_relational
 from n2v.reachability.registry import RULES, layer_word
 from n2v.refine import decide
 from n2v.refine.chain import linear_relu_chain
-from n2v.refine.graph import GraphNet
 from n2v.refine.graph_split import verify_regions
 from n2v.refine.types import LinearSpec, Status
 from n2v.refine.witness import violation_lp
@@ -38,8 +38,8 @@ from n2v.results import Counterexample, ReachResult, Stage, VerifyResult
 from n2v.sets import ImageStar, ImplicitStar, Star
 from n2v.specs.types import InputRegion, Spec, unsafe_groups
 from n2v.utils.falsify import FalsifyConfig
+from n2v.utils.falsify import entry_without_a_value, replayed
 from n2v.utils.falsify import falsify as search_box
-from n2v.utils.falsify import replayed
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.lpsolver import LPFailure
 from n2v.utils.model_loader import load_onnx
@@ -52,8 +52,10 @@ from n2v.utils.verify_specification import distribute_and_of_or_of_and, verify_s
 Method = Union[str, FalsifyConfig, ReachConfig]
 # The methods that have no options.
 _PLAIN = ('backward', 'split')
-# The seconds of 'split' where the call has no time limit. Splits of the inputs can go on without an end.
-_SPLIT_SECONDS = 60.0
+# The seconds of 'split', and of a 'backward' that another method follows, where the call has no time limit. Splits of
+# the inputs can go on without an end, and a pass back through a network with wide layers can take many minutes.
+_OWN_SECONDS = 20.0
+_OWN_TIME = "the time of this method without a time limit"
 # What a method returns: the outcome, what it rests on, the counterexample of a SAT.
 Outcome = Tuple[str, str, Optional[Counterexample]]
 
@@ -277,7 +279,7 @@ def _time_of_splits() -> Tuple[float, str]:
     left = check_time()
     if left < float('inf'):
         return left, ""
-    return _SPLIT_SECONDS, f" in {_SPLIT_SECONDS:g} s, the time of this method without a time limit"
+    return _OWN_SECONDS, f" in {_OWN_SECONDS:g} s, {_OWN_TIME}"
 
 
 class _Linear:
@@ -302,7 +304,19 @@ class _Linear:
                 **config.options())
             if found is not None:
                 return 'SAT', f"a counterexample in region {index}", Counterexample(*found, index)
-        return 'UNKNOWN', f"no counterexample in {len(self.open)} of {len(self.spec.regions)} regions", None
+        total = len(self.spec.regions)
+        return 'UNKNOWN', f"no counterexample in {len(self.open)} of {total} regions{self._empty_boxes()}", None
+
+    def _empty_boxes(self) -> str:
+        """A note on the open regions in which no input of the network lies, so that nobody reads the failed search
+        as a sign of a safe network."""
+        entries = [entry_without_a_value(self.net.model, region.lb, region.ub, self.box)
+                   for region in (self.spec.regions[index] for index in self.open)]
+        empty = [entry for entry in entries if entry is not None]
+        if not empty:
+            return ""
+        return (f"; {len(empty)} of {len(self.spec.regions)} regions hold no {_input_type(self.net.model).__name__} "
+                f"input, because of input {empty[0]}, and counterexample_box='input_type' takes the nearest one")
 
     def prove(self, config: Union[ReachConfig, str]) -> Outcome:
         if config == 'split':
@@ -331,27 +345,17 @@ class _Linear:
         return 'UNKNOWN', f"{len(self.open)} of {total} regions not proved", None
 
     def _by_splits(self) -> Outcome:
-        """Splits of the inputs over the graph of the network, and for a chain of Linear and ReLU layers those of
-        `decide.searches`."""
-        model, total = self.net.model, len(self.spec.regions)
-        traced, dims, device = _as_graph(self.net, self.spec.regions[0].lb.size)
-        chain, input_type = linear_relu_chain(traced, dims), _input_type(model)
+        """The searches of `_searches`, each with a share of the time that is left."""
+        total, input_type = len(self.spec.regions), _input_type(self.net.model)
         proved = {index: self.spec.regions[index].proved for index in self.open}
         boxes = {index: _proof_box(part.lb, part.ub, input_type, self.proof_box) for index, part in proved.items()}
-        ways = [] if chain is None else decide.searches(chain)
-        try:
-            graph, share = decide.graph_of(traced, dims, list(boxes.values()), chain)
-            ways.insert(0, ("graph splits", graph.on(device), share))
-        except UnsupportedError as reason:
-            if chain is None:
-                raise UnsupportedError(f"'split' does not take this network: {reason}") from reason
+        ways = self._searches(boxes)
         left, note = _time_of_splits()
         over = time.monotonic() + left
-        for number, (_, search, share) in enumerate(ways, 1):
+        for number, (search, share, most) in enumerate(ways, 1):
             now, last = time.monotonic(), number == len(ways)
-            end = now + (1.0 if last else share) * (over - now)
-            for candidate, index in (self._over_the_graph(search, boxes, end, last) if isinstance(search, GraphNet)
-                                     else self._over_the_chain(chain, search, boxes, end)):
+            end = now + min(most, (1.0 if last else share) * (over - now))
+            for candidate, index in search(boxes, end, last):
                 found = self._replayed(candidate, self.spec.regions[index])
                 if found is not None:
                     return 'SAT', f"a counterexample in region {index}", Counterexample(*found, index)
@@ -360,15 +364,62 @@ class _Linear:
         check_time()
         return 'UNKNOWN', f"{len(self.open)} of {total} regions not proved{note}", None
 
-    def _over_the_chain(self, chain, search, boxes: dict, end: float):
+    def _searches(self, boxes: dict) -> list:
+        """The searches of 'split' in their order: (search, share of the time left, most seconds). A search takes
+        `boxes`, its end and whether it is the last one, closes regions and yields (candidate, region).
+
+        Splits of the inputs over the graph of the network come first where they pay. A chain of Linear and ReLU
+        layers then has those of `decide.searches`. Any other network has the splits of its ReLUs, when many inputs
+        change, and the signs of its ReLUs, when the unsafe inputs lie in an ellipsoid.
+        """
+        traced, dims, device = _as_graph(self.net, self.spec.regions[0].lb.size)
+        chain, every, forever = linear_relu_chain(traced, dims), list(boxes.values()), float('inf')
+        if chain is not None:
+            ways = [(partial(self._one_by_one, partial(self._on_the_chain, chain, search)), share, forever)
+                    for _, search, share in decide.searches(chain)]
+            try:
+                graph, share = decide.graph_of(traced, dims, every, chain)
+            except UnsupportedError:
+                return ways
+            return [(partial(self._over_the_graph, graph.on(device)), share, forever)] + ways
+        ways, reasons, graph = [], [], None
+        try:
+            graph = decide.read_graph(traced, dims, every).on(device)
+            ways.append((partial(self._over_the_graph, graph), decide.graph_share(graph, every), forever))
+        except UnsupportedError as reason:
+            reasons.append(str(reason))
+        try:
+            if graph is not None:
+                search = decide.layers_of(graph, every, device)
+                ways.append((partial(self._one_by_one, partial(decide.split_layers, search)), 1.0, forever))
+        except UnsupportedError as reason:
+            reasons.append(str(reason))
+        if not ways:
+            raise UnsupportedError(f"'split' does not take this network: {'; '.join(reasons)}")
+        index = self.open[0]
+        if len(boxes) < decide.MANY_REGIONS and graph.kinds & {"product", "square"} and decide.prove_in_ellipsoid(
+                graph, *boxes[index], self._unsafe(index), 0.0) is not None:
+            ways[:0] = [(ways[0][0], 1.0, decide.GRAPH_EASY),
+                        (partial(self._one_by_one, partial(decide.prove_in_ellipsoid, graph)), decide.SIGNS_SHARE,
+                         forever)]
+        return ways
+
+    def _unsafe(self, index: int) -> list:
+        """The unsafe set of a region that a proof reads, in groups."""
+        return unsafe_groups(self.spec.regions[index].proved.prop)
+
+    @staticmethod
+    def _on_the_chain(chain, search, lb, ub, groups, seconds):
+        return search(chain, _box_star(lb, ub), groups, seconds)
+
+    def _one_by_one(self, search, boxes: dict, end: float, last: bool):
         """Close the regions that `search` proves, one after the other. Yields (candidate, region)."""
         waiting = len(self.open)
         for turn, index in enumerate(list(self.open)):
             # Each open region gets an equal share of the time that is left, and one that stays open does not end
             # the search: a later one can hold the counterexample.
             seconds = (end - time.monotonic()) / (waiting - turn)
-            outcome, x = search(chain, _box_star(*boxes[index]), unsafe_groups(self.spec.regions[index].proved.prop),
-                                max(0.0, seconds))
+            outcome, x = search(*boxes[index], self._unsafe(index), max(0.0, seconds)) or ('UNKNOWN', None)
             if outcome == 'UNSAT':
                 self.open.remove(index)
             elif outcome == 'SAT':
@@ -376,8 +427,7 @@ class _Linear:
 
     def _over_the_graph(self, graph, boxes: dict, end: float, last: bool):
         """Close the regions that splits over the graph prove, all in one search. Yields (candidate, region)."""
-        regions = {index: decide.graph_region(*boxes[index], unsafe_groups(self.spec.regions[index].proved.prop))
-                   for index in self.open}
+        regions = {index: decide.graph_region(*boxes[index], self._unsafe(index)) for index in self.open}
         taken = [index for index in self.open if regions[index] is not None]
         if not taken:
             return
@@ -611,18 +661,21 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
             function of the property back to the input, through the errors of
             all layers, and answers UNSAT or UNKNOWN. It solves no linear
             program, it has no options, and it takes linear properties of one
-            network. 'split' halves the input box, with linear bounds of the
+            network. Without a `timeout` it ends after 20 seconds if another
+            method follows. 'split' halves the input box, with linear bounds of the
             network on every part, until every part is proved or holds a
-            counterexample that the network confirms. For Linear and ReLU
-            layers in a row it also splits ReLUs, with one linear program per
-            case. It takes properties of one network, also those kept as
-            expression trees, and most networks without attention layers
+            counterexample that the network confirms. It also splits ReLUs:
+            for Linear and ReLU layers in a row with one linear program per
+            case, and for other networks of linear operations and ReLUs, such
+            as those with convolutions, if more than 8 inputs change. It
+            takes properties of one network, also those kept as expression
+            trees, and most networks without attention layers
             (`n2v.refine.graph` lists the operations). It answers SAT, UNSAT
             or UNKNOWN and has no options. Without a `timeout` it ends after
-            60 seconds. With one, it uses its whole share. `verify` runs no method that is not named. For a
-            property kept as expression trees and for a property over two
-            networks the search draws `n_samples` points and reads no other
-            option of a FalsifyConfig.
+            20 seconds. With one, it uses its whole share. `verify` runs no
+            method that is not named. For a property kept as expression trees
+            and for a property over two networks the search draws `n_samples`
+            points and reads no other option of a FalsifyConfig.
         proof_box: The box over which an UNSAT is proved. 'outer' (the
             default): each end of the box is moved to its rounding in the
             input type of the network where that lies outside the box.
@@ -709,12 +762,16 @@ def _verify(model, spec, configs: list, proof_box: str, counterexample_box: str,
     for position, config in enumerate(configs, 1):
         searching = isinstance(config, FalsifyConfig)
         name = 'falsify' if searching else config if isinstance(config, str) else config.method
-        began = time.perf_counter()
+        began, stopped = time.perf_counter(), "stopped"
         try:
             left = check_time()
             if name in _PLAIN and isinstance(backend, _Relational):
                 raise UnsupportedError(f"{name!r} takes properties of one network only")
-            with time_limit(None if position == len(configs) or left == float('inf') else left / 2):
+            share = None if position == len(configs) else left / 2
+            if share == float('inf'):
+                share = _OWN_SECONDS if name == 'backward' else None
+                stopped = f"stopped after {_OWN_SECONDS:g} s, {_OWN_TIME}"
+            with time_limit(share):
                 outcome, note, found = _on_batches(backend).search(config) if searching else backend.prove(config)
                 if outcome == 'UNSAT':
                     # SOUNDNESS: a rule that was stopped lacks sets. Time that is over stays over, so the limit that
@@ -724,7 +781,7 @@ def _verify(model, spec, configs: list, proof_box: str, counterexample_box: str,
         except NotImplementedError as error:
             outcome, note, found = 'unsupported', str(error), None
         except TimeIsUp:
-            outcome, note, found = 'timeout', "stopped", None
+            outcome, note, found = 'timeout', stopped, None
         stages.append(Stage(name, outcome, time.perf_counter() - began, note))
         if found is not None and tensors is not None:
             # Behind the outputs follow the hidden nodes and the inputs.

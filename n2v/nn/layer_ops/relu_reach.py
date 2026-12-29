@@ -739,6 +739,7 @@ def _apply_triangle_approx_multi(
     # Construct new basis array
     V1 = I.V.copy()
     V1[indices, :] = 0  # Zero out original representations
+    check_time()        # on a large layer each of these arrays takes seconds
 
     # Create basis for new predicates (one per neuron)
     V2 = np.zeros((N, m))
@@ -746,7 +747,7 @@ def _apply_triangle_approx_multi(
         V2[idx, i] = 1
 
     new_V = np.hstack([V1, V2])
-    check_time()        # on a large layer each of these arrays takes seconds
+    check_time()
 
     # The rows of I, with no coefficient on the new variables.
     C0 = np.hstack([I.C, np.zeros((I.C.shape[0], m))])

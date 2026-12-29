@@ -201,7 +201,8 @@ class _Power(nn.Module):
 
 @pytest.mark.parametrize("net, size, reason", [
     (_Power(), 2, "Softmax"),
-    (nn.Sequential(nn.Unflatten(1, (1, 21, 21)), nn.Conv2d(1, 1, 2), nn.Flatten()), 441, "441 inputs change"),
+    (nn.Sequential(nn.Unflatten(1, (1, 21, 21)), nn.Conv2d(1, 1, 2), nn.Sigmoid(), nn.Flatten()), 441,
+     "441 inputs change"),
 ], ids=["softmax", "many inputs"])
 def test_what_it_does_not_take_is_named_and_the_next_method_runs(net, size, reason):
     outputs = net(torch.zeros(1, size)).numel()
@@ -229,3 +230,22 @@ def test_a_network_in_training_mode_is_refused():
     spec = Spec.from_box(np.zeros(2), np.ones(2), HalfSpace(np.eye(2)[:1], np.array([-0.5])))
     with pytest.raises(n2v.UnsupportedError, match="training mode"):
         n2v.verify(net, spec, methods="split")
+
+
+def test_inputs_that_only_rounding_moves_do_not_count_as_changing():
+    """0.1 is no number of 32 bits, so the box of a proof is wider than the point there. The search over the graph is
+    still the right one: only two inputs change, and only it finds counterexamples."""
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(600, 40), nn.ReLU(), nn.Linear(40, 1), nn.Sigmoid()).eval()
+    lb, ub = np.full(600, 0.1), np.full(600, 0.1)
+    lb[[3, 7]], ub[[3, 7]] = -1.0, 1.0
+    axis = torch.linspace(-1, 1, 81)
+    x = torch.full((81 * 81, 600), 0.1)
+    x[:, [3, 7]] = torch.cartesian_prod(axis, axis)
+    with torch.no_grad():
+        y = net(x).ravel().double().numpy()
+    room = y.max() - y.min()
+    for limit, verdict in ((y.min() + 1e-3 * room, "SAT"), (y.min() - 0.05 * room, "UNSAT")):
+        spec = n2v.Spec.from_box(lb, ub, n2v.HalfSpace(np.ones((1, 1)), np.array([limit])))
+        result = n2v.verify(net, spec, methods="split", timeout=60, counterexample_box="input_type")
+        assert result.verdict == verdict

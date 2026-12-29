@@ -20,6 +20,7 @@ from n2v import FalsifyConfig, HalfSpace, ReachConfig, Spec
 from n2v import _budget
 from n2v._budget import TimeIsUp, check_time, time_limit
 from n2v.nn.reach import trace_model
+from n2v.reachability.layers import _image_maps
 from n2v.refine.crown_bounds import CrownBatch, prepare_layers
 from n2v.refine.graph import lower_graph
 from n2v.refine.graph_bounds import GraphBatch
@@ -353,6 +354,23 @@ def test_a_method_leaves_half_of_the_time_to_the_ones_after_it(ticking):
     assert result.verdict == "UNKNOWN" and [stage.outcome for stage in result.stages] == ["timeout", "timeout"]
 
 
+def test_a_backward_pass_ends_by_itself_where_another_method_follows(ticking, monkeypatch):
+    """Without a time limit of the call. The last method, so also one that is asked for alone, runs to its end."""
+    net = _smooth()
+    question = net, _box(3, _above(_greatest(net, (3,)) + 50.0))
+    alone = _seconds_of(ticking, *question, methods="backward")
+    for seconds, first in ((alone / 2, "timeout"), (2.0 * alone, "UNSAT")):
+        monkeypatch.setattr(n2v._api.verify, "_OWN_SECONDS", seconds)
+        ticking()
+        result = n2v.verify(*question, methods=("backward", "approx"))
+        assert result.verdict == "UNSAT" and result.stages[0].outcome == first, str(result)
+        assert ("without a time limit" in result.stages[0].note) == (first == "timeout")
+        assert len(result.stages) == (2 if first == "timeout" else 1)
+    monkeypatch.setattr(n2v._api.verify, "_OWN_SECONDS", alone / 2)
+    ticking()
+    assert n2v.verify(*question, methods="backward").verdict == "UNSAT"
+
+
 @pytest.mark.parametrize("workers", ["threads", "processes"])
 @pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="the pool of processes needs fork")
 def test_the_workers_of_the_next_method_do_not_see_the_end_of_the_first_share(workers, clock):
@@ -546,3 +564,19 @@ def test_a_solve_that_reaches_its_iteration_limit_did_not_run_out_of_time():
         result = lpsolver._scipy_linprog(draw.normal(size=30), options={"maxiter": 1}, A_ub=draw.normal(size=(30, 30)),
                                          b_ub=np.ones(30), bounds=(-10, 10), method="highs")
     assert result.status == 1
+
+
+def test_a_convolution_of_many_columns_stops_between_two_batches(monkeypatch):
+    """The columns of a large image star take many seconds, and the walk over the layers looks only between layers."""
+    monkeypatch.setattr(_image_maps, "_COLUMN_BATCH_BYTES", 1)          # one column in a batch
+    batches = []
+
+    def slow(x):
+        batches.append(len(x))
+        time.sleep(0.02 if len(x) else 0.0)
+        return x
+    V = np.zeros((2, 2, 1, 500))
+    began = time.monotonic()
+    with pytest.raises(TimeIsUp), time_limit(0.1):
+        _image_maps.map_basis_columns(slow, V)
+    assert time.monotonic() - began < 2.0 and 1 < len(batches) < 100

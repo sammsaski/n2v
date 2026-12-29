@@ -413,3 +413,16 @@ def test_inplace_first_layer_keeps_nonlinear_witness(tmp_path):
     assert result.verdict == "SAT"
     assert result.counterexample.x.item() == -1.
     assert result.counterexample.y.item() == -0.5
+
+
+@pytest.mark.parametrize("dtype, box, said", [
+    (torch.float32, "as_written", True), (torch.float32, "input_type", False), (torch.float64, "as_written", False)])
+def test_a_box_without_an_input_of_the_network_is_named(dtype, box, said):
+    """No number of 32 bits is 0.1, so no input lies in a box that fixes an entry to 0.1. The search cannot find
+    anything there, and that is no sign of a safe network."""
+    net = nn.Linear(2, 1).to(dtype).eval()
+    here = n2v.InputRegion(np.array([0.0, 0.1]), np.array([1.0, 0.1]), n2v.HalfSpace(np.ones((1, 1)), np.array([-9.0])))
+    there = n2v.InputRegion(np.zeros(2), np.ones(2), n2v.HalfSpace(np.ones((1, 1)), np.array([-9.0])))
+    note = n2v.verify(net, n2v.Spec([there, here]), methods="falsify", counterexample_box=box).stages[0].note
+    assert ("counterexample_box='input_type'" in note) == said
+    assert not said or "1 of 2 regions" in note and "input 1" in note and "float32" in note

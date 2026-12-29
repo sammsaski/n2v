@@ -1,6 +1,6 @@
 # Proofs by splits
 
-A star describes all outputs of a network at once. For one question, whether any input of a box has an unsafe output, this is often more than needed, and one approximate star can be too coarse to answer it. n2v therefore has engines that bound only the rows of the unsafe region, very fast, and that split the problem into parts until each part is easy. The runner for VNN-COMP uses them before the star methods. [`n2v.verify`](#n2v.verify) runs the two engines for networks of Linear and ReLU layers as the stage `'split'`.
+A star describes all outputs of a network at once. For one question, whether any input of a box has an unsafe output, this is often more than needed, and one approximate star can be too coarse to answer it. n2v therefore has engines that bound only the rows of the unsafe region, very fast, and that split the problem into parts until each part is easy. The runner for VNN-COMP uses them before the star methods. [`n2v.verify`](#n2v.verify) runs five of them as the stage `'split'`.
 
 This chapter explains what the engines share, what each one does, and why its proofs hold.
 
@@ -47,10 +47,12 @@ print(n2v.verify(model, spec, methods="split").verdict)
 UNSAT
 ```
 
-The stage chooses among three of the engines below by the network and the property. What one of them leaves open goes to the next:
+The stage chooses among five of the engines below by the network and the property. What one of them leaves open goes to the next:
 
 - **Splits over the graph** take every network whose [layers they know](#splits-over-the-graph), if at most 400 inputs change in a region. They come first. A chain of Linear and ReLU layers goes there only if its matrices are sparse or the property has ten regions or more.
 - **Splits of the input box and of ReLUs** take a chain of Linear and ReLU layers. With one hidden layer the ReLUs are split first, otherwise the box.
+- **[Convolutions](#convolutions-and-residual-sums)** take any other network whose operations are linear or ReLUs, if more than 8 inputs change. This is the engine for images.
+- **[Signs inside an ellipsoid](#signs-inside-an-ellipsoid)** take a network with a quadratic function of the state, if the unsafe region bounds this function. They come after two seconds of splits over the graph, and what they leave open goes back there.
 
 A property with products, such as $x_1 y_1 \le y_2^2$, always goes over the graph. The two sides of each comparison become the last operations of the network.
 
@@ -110,6 +112,8 @@ The solver only proposes here as well. A part is closed by the bound of Neumaier
 Over a small box most ReLUs have a known sign. `n2v.nn.conv_bounds` numbers the open ones layer by layer. The argument of each open ReLU, and each row of the property, is a linear function of the input and of the outputs of the open ReLUs before it. One backward pass through the layers gives its coefficients. After that the layers are not needed any more: all slopes, multipliers and splits work with this small system, thousands of parts at a time.
 
 A part also gets better bounds from the question itself. Only inputs with an unsafe output matter, and for these $q = G_r f(x) - g_r \le 0$. So $h \ge h + \lambda q$ holds for them for every $\lambda \ge 0$, and a bound of the right side bounds $h$ on all inputs that matter. When the range of some $h$ becomes empty, the part has no unsafe output. Bounds that use the output are known from [8].
+
+The runner for VNN-COMP reads the layers from the ONNX file. The stage `'split'` takes them from the list of operations of the [splits over the graph](#splits-over-the-graph), so it works for PyTorch models as well (`n2v.refine.layers`). There a weight can be the result of a computation, for example of a normalization that was multiplied into a matrix. The pass allows for more rounding than it needs, and the rounding behind such a weight has to fit into the rest. A network with a weight that lost more digits than that is refused.
 
 ### Forward passes for few changing inputs
 

@@ -84,10 +84,12 @@ def test_stdout_holds_the_answer_alone(run, capfd):
     assert capfd.readouterr().out == "afterwards\n"
 
 
-def test_the_options_reach_the_work(run):
-    """An option that is parsed and dropped."""
+def test_the_options_reach_the_work(run, monkeypatch):
+    """An option that is parsed and dropped. The limit counts from the start of the process, so its age goes off."""
+    monkeypatch.setattr(vnnlib_cli, "_process_age", lambda: 30.0)
+
     def echo(query, networks, workers, folder, scratch, methods, deadline):
-        left = None if deadline is None else 80 < deadline - time.monotonic() < 100
+        left = None if deadline is None else 50 < deadline - time.monotonic() < 70
         return [query, *networks, str(workers), folder, str(os.path.isdir(scratch)), str(methods), str(left)]
     _, out, _ = run(echo, "--network", "f=a=b.onnx", "--network", "g=c", "--workers", "3",
                     "--serialise-assignments", "out", "--methods", "falsify, split", "--timeout", "100")

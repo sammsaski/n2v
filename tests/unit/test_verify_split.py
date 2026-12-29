@@ -245,13 +245,13 @@ def test_the_limit_of_the_call_is_the_time_of_the_searches(monkeypatch, chain_on
 def test_without_a_limit_the_method_has_its_own(monkeypatch, chain_only):
     calls = _record(monkeypatch, "UNKNOWN")
     result = _split(_hat(), _regions(-1.0))
-    assert result.verdict == "UNKNOWN" and "in 60 s" in result.stages[0].note
-    assert 47.0 < calls[0][2] <= 48.0 and 58.0 < calls[1][2] <= 60.0
+    assert result.verdict == "UNKNOWN" and "in 20 s" in result.stages[0].note
+    assert 15.0 < calls[0][2] <= 16.0 and 18.0 < calls[1][2] <= 20.0
 
 
 def test_both_engines_stop_when_the_time_of_the_method_is_over(monkeypatch, chain_only):
     """A network with 120 ReLUs whose largest output lies just below the limit. No time limit is given."""
-    monkeypatch.setattr("n2v._api.verify._SPLIT_SECONDS", 1.0)
+    monkeypatch.setattr("n2v._api.verify._OWN_SECONDS", 1.0)
     torch.manual_seed(0)
     layers = [nn.Linear(8, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(), nn.Linear(40, 1)]
     net = nn.Sequential(*layers).double().eval()

@@ -26,6 +26,7 @@ from onnx2torch.node_converters.reshape import OnnxReshape
 from onnx2torch.node_converters.squeeze import OnnxSqueezeDynamicAxes, OnnxSqueezeStaticAxes
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeDynamicAxes, OnnxUnsqueezeStaticAxes
 
+from n2v.nn.function_calls import MemoryWatch
 from n2v.utils.onnx_modules import OnnxFlatten
 
 # These keep the entries and their row-major order.
@@ -44,7 +45,7 @@ class _NoChain(Exception):
     """The network is no chain of Linear and ReLU layers."""
 
 
-class _Values(fx.Interpreter):
+class _Values(MemoryWatch):
     """Runs a graph and keeps the value of every node."""
 
     def __init__(self, model: fx.GraphModule):
@@ -174,6 +175,8 @@ def linear_relu_chain(model: nn.Module, input_shape) -> Optional[nn.Sequential]:
         with torch.no_grad():
             run.run(torch.zeros(tuple(input_shape), dtype=kinds.pop() if len(kinds) == 1 else torch.float32))
     except (RuntimeError, TypeError, ValueError, IndexError):
+        return None
+    if run.overwrote is not None:
         return None
     x, chain = inputs[0], _Chain(run.of[inputs[0]].numel())
     depends = {x}                               # the nodes whose value depends on the input
