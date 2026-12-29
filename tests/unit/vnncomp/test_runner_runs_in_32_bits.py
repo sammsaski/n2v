@@ -9,6 +9,7 @@ from onnx import helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "vnncomp"))
 import vnncomp_runner as R  # noqa: E402
+from n2v.refine import decide  # noqa: E402
 from tests.cell_support import save_onnx  # noqa: E402
 from tests.unit.vnncomp.test_runner_formula_splits import curved, save, write  # noqa: E402, F401
 
@@ -70,7 +71,7 @@ def test_only_methods_that_cover_such_a_run_may_prove(limited, tmp_path, monkeyp
         return lambda *a, **k: called.append(name) or value
     methods = [("split", {}), ("approx", {})]
     monkeypatch.setattr(R, "get_config", lambda *a, **k: {"reach_methods": methods, "n_rand": 1})
-    monkeypatch.setattr(R, "_GRAPH_SPARSER", 0)                 # splits over the graph also for this chain
+    monkeypatch.setattr(decide, "_GRAPH_SPARSER", 0)            # splits over the graph also for this chain
     monkeypatch.setattr(R, "falsify", lambda *a, **k: (2, None))
     monkeypatch.setattr(R, "_split_graph", lambda *a, **k: ([], {}, 1))
     monkeypatch.setattr(R, "_engine_stage", other("engine", {"method": "split", "outcome": "UNKNOWN", "note": ""}))

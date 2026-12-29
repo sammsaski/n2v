@@ -67,7 +67,7 @@ The number of stars of the exact method can grow quickly with the number of ReLU
 
 ## Let n2v split the problem
 
-For a network of Linear and ReLU layers in a row, the stage `'split'` cuts the problem into parts by itself, and it is often faster than the exact stage:
+The stage `'split'` cuts the problem into parts by itself, and it is often faster than the exact stage. It takes most networks without attention layers ([which layers](../../overview/proofs-by-splits.md#splits-over-the-graph)):
 
 ```python
 print(n2v.verify(model, spec, methods=("falsify", "approx", "split")))

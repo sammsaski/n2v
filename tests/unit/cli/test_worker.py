@@ -1,6 +1,7 @@
 """The verdicts of `n2v verify`, on networks small enough to decide each query by hand."""
 
 import os
+import time
 
 import numpy as np
 import pytest
@@ -25,11 +26,11 @@ def restore_settings():
 @pytest.fixture
 def decide(tmp_path):
     """Run the worker on one network N, or on a list of --network options."""
-    def run(query, networks, folder=None):
+    def run(query, networks, folder=None, **options_of_verify):
         options = [f"N={networks}"] if isinstance(networks, str) else networks
         scratch = tmp_path / "scratch"
         scratch.mkdir(exist_ok=True)
-        return _worker.verify(query, options, 1, folder, str(scratch))
+        return _worker.verify(query, options, 1, folder, str(scratch), **options_of_verify)
     return run
 
 
@@ -69,6 +70,56 @@ def test_verdicts(decide, make_query, relu_net, asserts, verdict):
         assert np.allclose(values["Y"][0], [max(x0 - x1, 0), max(x0 + x1, 0)], rtol=0, atol=1e-15)
     else:
         assert lines == [verdict]
+
+
+@pytest.mark.parametrize("asserts, methods, verdict", [
+    ("(assert (>= Y[0,1] 2.5))", ["split"], "unsat"),
+    ("(assert (>= Y[0,1] 1.5))", ["split"], "sat"),
+    ("(assert (>= Y[0,1] 2.5))", ["falsify", "exact"], "unsat"),
+    ("(assert (>= Y[0,1] 2.5))", ["falsify"], "unknown"),
+])
+def test_the_named_methods_run_in_their_order(decide, make_query, relu_net, capfd, asserts, methods, verdict):
+    lines = decide(make_query(BOX + asserts), relu_net, methods=methods)
+    notes = capfd.readouterr().err.splitlines()
+    assert lines[0] == verdict and [n.split()[1].rstrip(":") for n in notes if " in " in n] == methods
+
+
+def test_every_method_gets_the_time_that_is_left(decide, make_query, relu_net, monkeypatch):
+    """'split' plans its searches with the time it has. Without a limit it plans with 60 seconds of its own."""
+    real, given = _worker.n2v.verify, []
+
+    def watched(*args, timeout=None, **options):
+        given.append(timeout)
+        return real(*args, timeout=timeout, **options)
+    monkeypatch.setattr(_worker.n2v, "verify", watched)
+    query = make_query(BOX + "(assert (>= Y[0,1] 2.5))")
+    assert decide(query, relu_net, methods=["falsify", "split"], deadline=time.monotonic() + 500) == ["unsat"]
+    assert 400 < given[1] < given[0] <= 500
+    assert decide(query, relu_net, methods=["split"]) == ["unsat"] and given[2] is None
+
+
+def test_a_method_that_ran_out_of_time_is_no_unknown(decide, make_query, relu_net):
+    query = make_query(BOX + "(assert (>= Y[0,1] 2.5))")
+    assert decide(query, relu_net, deadline=time.monotonic() - 1.0) == ["timed-out"]
+
+
+def test_exact_splits_the_relus_of_a_network_with_a_layer_that_has_no_exact_rule(decide, make_query, make_onnx):
+    """y = sigmoid(relu(t) - relu(t - 0.5)) with t = x0 - x1 in [-1, 1] is at most sigmoid(0.5) = 0.62. The
+    approximate method bounds the difference by 0.75, and sigmoid(0.75) = 0.68."""
+    path = make_onnx([helper.make_node("Gemm", ["x", "W", "b"], ["h"], transB=1),
+                      helper.make_node("Relu", ["h"], ["r"]),
+                      helper.make_node("Gemm", ["r", "V"], ["d"], transB=1), helper.make_node("Sigmoid", ["d"], ["y"])],
+                     {"W": [[1, -1], [1, -1]], "b": [0, -0.5], "V": [[1, -1]]}, [1, 2], [1, 1], "clip")
+    query = make_query(BOX + "(assert (>= Y[0,0] 0.65))", y="[1,1]")
+    assert decide(query, path, methods=["approx"]) == ["unknown"]
+    assert decide(query, path, methods=["exact"]) == ["unsat"]
+
+
+def test_an_open_box_is_only_searched_and_never_proved(decide, make_query, relu_net, capfd):
+    """Without the search among the methods nothing is left to run."""
+    query = make_query("(assert (>= X[0,0] 0.0))\n(assert (>= Y[0,1] 1.5))\n(assert (<= Y[0,0] -1.0))")
+    assert decide(query, relu_net, methods=["split", "approx"]) == ["unknown"]
+    assert "only a counterexample is searched" in capfd.readouterr().err
 
 
 def test_a_query_without_asserts_is_satisfiable(decide, make_query, relu_net):
@@ -209,7 +260,7 @@ def test_a_method_that_fails_leaves_the_others(decide, make_query, relu_net, mon
     real = _worker.n2v.verify
 
     def broken_search(model, prop, *, methods, **options):
-        if isinstance(methods, _worker.FalsifyConfig):
+        if methods == "falsify":
             raise RuntimeError("planted")
         return real(model, prop, methods=methods, **options)
     monkeypatch.setattr(_worker.n2v, "verify", broken_search)

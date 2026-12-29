@@ -63,7 +63,7 @@ n2v: exact: UNSAT in 16.29 s, every region proved (1)
 
 ## Why it works
 
-The command runs the stages of [`n2v.verify`](#n2v.verify) in the order search, approximate method, exact method, and stops at the first answer. In the exact stage, a layer without an exact rule runs its approximate one.
+The command runs the stages of [`n2v.verify`](#n2v.verify) in the order search, approximate method, exact method, and stops at the first answer. `--methods` chooses others. For small networks with ReLU, `--methods falsify,approx,split` often decides far more within the same time. [Proofs by splits](../../overview/proofs-by-splits.md) lists the networks that it takes. In the exact stage, a layer without an exact rule runs its approximate one.
 
 - An `unsat` holds for every real number that the query accepts. The decimals of the query are read exactly and rounded outward.
 - A `sat` is checked before it is printed. The original ONNX file runs again in float64 on the input that was found, and every assert is evaluated on the printed decimals in exact arithmetic. A counterexample that does not pass is dropped, and the next stage runs.
@@ -76,6 +76,7 @@ The command runs the stages of [`n2v.verify`](#n2v.verify) in the order search, 
 | `--timeout SECONDS` | A whole number of seconds for the entire run. Without it the exact method runs until it is done, which can take very long on a large network. |
 | `--serialise-assignments FOLDER` | Writes each variable of a `sat` as `FOLDER/<variable>.pb`, a TensorProto, in place of the printed values. ONNX has no real type, so the values are float64. |
 | `--workers N` | The number of parallel workers. The default is every core that the process may use. This option is not part of the standard. |
+| `--methods NAMES` | The stages and their order, with commas between them: `falsify`, `approx`, `exact`, `backward` and `split`. The default is `falsify,approx,exact`. Without `--timeout`, `split` stops after 60 seconds. This option is not part of the standard. |
 
 The exit code is 0 for all four verdicts, 1 for an error, such as a file that does not match the query, and 2 for wrong options. An error prints a message on stderr and nothing on stdout.
 

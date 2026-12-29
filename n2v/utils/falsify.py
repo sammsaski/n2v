@@ -574,13 +574,14 @@ def _falsify_impl(
     return 2, None
 
 
-def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property: Property, *,
+def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property: Optional[Property], *,
              box: str = 'as_written', assertions: Optional[dict] = None
              ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """The candidate `x` as a counterexample `(x, y)`, both flat, when
     `check_witness` accepts it on the model run alone, at batch size 1 and in
     the model's own number type. None otherwise. `lb`, `ub`, `property`,
-    `box` and `assertions` are those of `falsify`.
+    `box` and `assertions` are those of `falsify`. `property` is None for one
+    that its assertions alone state.
 
     Raises:
         UnsupportedError: A model of another type than float64, float32 and
@@ -595,7 +596,7 @@ def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property
             out = model(torch.as_tensor(fed, dtype=dtype, device=device).reshape(1, *lb.shape))
         return out.detach().cpu().numpy()
 
-    return check_witness(forward, x, lb, ub, unsafe_groups(property),
+    return check_witness(forward, x, lb, ub, None if property is None else unsafe_groups(property),
                          assertions=assertions, input_type=np_type, box=box)
 
 

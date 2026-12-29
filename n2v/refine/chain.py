@@ -29,7 +29,7 @@ from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeDynamicAxes, OnnxU
 from n2v.utils.onnx_modules import OnnxFlatten
 
 # These keep the entries and their row-major order.
-_SAME_ENTRIES = (nn.Flatten, nn.Identity, OnnxCopyIdentity, ConverterFlatten, OnnxFlatten, OnnxReshape,
+_SAME_ENTRIES = (nn.Flatten, nn.Unflatten, nn.Identity, OnnxCopyIdentity, ConverterFlatten, OnnxFlatten, OnnxReshape,
                  OnnxSqueezeStaticAxes, OnnxSqueezeDynamicAxes,
                  OnnxUnsqueezeStaticAxes, OnnxUnsqueezeDynamicAxes)
 

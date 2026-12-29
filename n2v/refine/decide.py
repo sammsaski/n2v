@@ -1,6 +1,5 @@
 """
-Whether a network of Linear and ReLU layers meets a property on one input set,
-by splits.
+Whether a network meets a property on its input sets, by splits.
 
 The unsafe set is given in groups of HalfSpaces, as `n2v.specs.types` states
 it: an unsafe output lies in at least one HalfSpace of every group. So the
@@ -12,7 +11,14 @@ choice.
 Both return ('UNSAT', None), ('SAT', x) with a candidate `x` that is still to
 be run through the network as it is given, or ('UNKNOWN', None). An UNSAT is
 that of `verify_refine_input_crown` and `verify_refine_phases`: a proof for
-the function of the stored weights over the real numbers.
+the function of the stored weights over the real numbers. They take a network of
+Linear and ReLU layers in a row.
+
+`graph_of` reads any network as a graph of operations, for the splits of
+`n2v.refine.graph_split.verify_regions`, which decide all input sets of a
+property at once. `graph_region` states an input set and its unsafe set for it.
+`split_formula` decides a property with products of inputs and outputs in the
+same way.
 """
 
 import itertools
@@ -23,6 +29,10 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
+from n2v.errors import UnsupportedError
+from n2v.refine.formula import TooManySets, lower_rows, unsafe_sets
+from n2v.refine.graph import GraphNet, agrees, lower_graph
+from n2v.refine.graph_split import Region, verify_regions
 from n2v.refine.input_split import verify_refine_input_crown
 from n2v.refine.phase_split import verify_refine_phases
 from n2v.refine.types import LinearSpec, Status
@@ -41,6 +51,17 @@ _WAVE, _WAVE_BYTES = 1024, 2**29
 _INPUT_SHARE = ((50, 0.5), (float("inf"), 0.1))
 # The share for the splits of ReLUs. With one hidden layer they describe the network exactly and run first.
 _PHASE_SHARE_SHALLOW, _PHASE_SHARE_DEEP = 0.8, 0.25
+# The share for splits over a graph, up to the given number of inputs that change in one region. With few of them
+# halving always converges, and the reach methods gain little after it. With many of them the first bounds decide, or
+# the splits of a few inputs.
+_GRAPH_SHARE = ((8, 0.9), (50, 0.5), (400, 0.2))
+# The choices of one region over a graph, and the most entries in the maps of a graph. More are too slow to split.
+GRAPH_CHOICES, _GRAPH_ENTRIES = 1024, 2**27
+# A chain has its own splits, with dense matrices. It goes over the graph only if its matrices have this many times
+# more entries than numbers that are not zero, or from this number of regions on.
+_GRAPH_SPARSER, MANY_REGIONS = 2, 10
+# After this part of their time splits over a graph stop if they would not end in time and another search follows.
+GRAPH_TRIAL = 0.25
 
 
 def searches(chain: torch.nn.Sequential) -> List[Tuple[str, Callable, float]]:
@@ -107,3 +128,92 @@ def split_phases(chain: torch.nn.Sequential, box: Star, groups: Groups, seconds:
     if result.status is Status.SAT:
         return "SAT", np.asarray(result.counterexample_x, dtype=np.float64).reshape(-1)
     return ("UNSAT" if result.status is Status.UNSAT else "UNKNOWN"), None
+
+
+def graph_region(lb: np.ndarray, ub: np.ndarray, groups: Groups) -> Optional[Region]:
+    """A box and its unsafe set, or None when it has more than GRAPH_CHOICES choices."""
+    if math.prod(len(group) for group in groups) > GRAPH_CHOICES:
+        return None
+    return Region(lb, ub, _regions(itertools.product(*groups)))
+
+
+def graph_of(model: torch.nn.Module, input_shape: Sequence[int], boxes: Sequence[Tuple[np.ndarray, np.ndarray]],
+             chain: Optional[torch.nn.Sequential] = None) -> Tuple[GraphNet, float]:
+    """The operations of the network, and the share of the time left that splits over them get.
+
+    Args:
+        model: A graph as `load_onnx` or `trace_model` returns it, in eval mode and on the processor.
+        input_shape: The shape of the input tensor, with its batch axis.
+        boxes: The input box (lb, ub) of every region.
+        chain: The network as a chain, if it is one. Its own splits are then preferred for a few regions.
+
+    Raises:
+        UnsupportedError: Splits over the graph would not pay, or a part of the network has no bounds here.
+    """
+    changing = max((int(np.count_nonzero(np.ravel(high) > np.ravel(low))) for low, high in boxes), default=0)
+    share = next((share for most, share in _GRAPH_SHARE if changing <= most), None)
+    if share is None:
+        raise UnsupportedError(f"{changing} inputs change in one region, and splits take at most {_GRAPH_SHARE[-1][0]}")
+    reasons: List[str] = []
+    net = lower_graph(model, input_shape, reasons)
+    if net is None:
+        raise UnsupportedError("; ".join(reasons))
+    if sum(linear.entries for op in net.ops for linear in op.maps) > _GRAPH_ENTRIES:
+        raise UnsupportedError("the maps of the network are too large to split")
+    if chain is not None and len(boxes) < MANY_REGIONS:
+        dense = sum(layer.weight.numel() for layer in chain if isinstance(layer, torch.nn.Linear))
+        filled = sum(len(linear.entry_list()[0]) if hasattr(linear, "entry_list") else linear.entries
+                     for op in net.ops for linear in op.maps)
+        if filled * _GRAPH_SPARSER > dense:
+            raise UnsupportedError("the splits of a chain do the same")
+    for low, high in (*boxes[:1], *boxes[-1:]):
+        if not (np.isfinite(low).all() and np.isfinite(high).all() and agrees(net, model, input_shape, low, high)):
+            raise UnsupportedError("the values of the graph differ from those of the network")
+    return net, share
+
+
+def split_formula(model: torch.nn.Module, input_shape: Sequence[int], assertions: Sequence[tuple], lb: np.ndarray,
+                  ub: np.ndarray, seconds: float, device="cpu") -> Tuple[str, Optional[np.ndarray], str]:
+    """Decide a property with products by splits of the box over the graph of the network, with the sides of its
+    comparisons as outputs (`n2v.refine.formula`).
+
+    Args:
+        model: A graph as `load_onnx` or `trace_model` returns it, in eval mode and on the processor.
+        input_shape: The shape of the input tensor, with its batch axis.
+        assertions: The trees of the assertions. A point is unsafe when all hold.
+        lb: The lower bounds of the inputs.
+        ub: The upper bounds.
+        seconds: The search stops when they are over.
+        device: Where the bounds are computed.
+
+    Returns:
+        "UNSAT", "SAT" or "UNKNOWN", for "SAT" a candidate, and one line on the outcome. A proof also covers a run of
+        the network in 32 bits. The candidate is still to be checked with the formula itself.
+
+    Raises:
+        UnsupportedError: The network or the property has a part without bounds here, or too many choices.
+    """
+    try:
+        rows, sets = unsafe_sets(assertions, lb, ub, GRAPH_CHOICES)
+    except TooManySets as reason:
+        raise UnsupportedError(str(reason)) from reason
+    if not sets:
+        return "UNSAT", None, "the comparisons of the property contradict each other"
+    if not all(sets):
+        return "UNKNOWN", None, "a part of the property has no comparison that could be refuted"
+    reasons: List[str] = []
+    lowered = lower_rows(model, input_shape, rows, reasons)
+    if lowered is None:
+        raise UnsupportedError("; ".join(reasons))
+    net, both = lowered
+    if not agrees(net, both, input_shape, lb, ub):
+        return "UNKNOWN", None, "the values of the graph differ from those of the network"
+    choose = np.eye(len(rows))
+    region = Region(lb, ub, [LinearSpec(choose[list(chosen)], np.zeros(len(chosen))) for chosen in sets])
+    found = verify_regions(net.on(device), [region], seconds)
+    parts = f"{found.boxes} parts of the input box"
+    if found.status[0] is Status.UNSAT:
+        return "UNSAT", None, f"{parts} are free of unsafe points"
+    if found.points[0] is not None:
+        return "SAT", found.points[0], f"a counterexample after {parts}"
+    return "UNKNOWN", None, parts

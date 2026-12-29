@@ -21,9 +21,11 @@ import tempfile
 import threading
 import time
 import traceback
+from typing import Tuple
 
 from n2v.cli import batch, compare, reach
 from n2v.cli.capabilities import CAPABILITIES
+from n2v.cli.settings import DEFAULT_METHODS, UsageError, read_methods
 
 NAME = "n2v: Neural Network Verification Tool for Python/PyTorch"
 
@@ -40,6 +42,15 @@ def _count(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of at least 1")
     return value
+
+
+def _methods(text: str) -> Tuple[str, ...]:
+    names = tuple(name.strip() for name in text.split(","))
+    try:
+        read_methods(names)
+    except UsageError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return names
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,6 +72,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="write a satisfying assignment as FOLDER/<variable>.pb instead of printing it")
     verify.add_argument("--workers", type=_count, metavar="N",
                         help="not part of the standard: the number of parallel workers; every core by default")
+    verify.add_argument("--methods", type=_methods, metavar="NAMES", default=DEFAULT_METHODS,
+                        help="not part of the standard: falsify, approx, exact, backward and split, with commas, in "
+                             "the order in which they run; falsify,approx,exact by default")
 
     supports = commands.add_parser("supports", allow_abbrev=False, help="print what n2v supports",
                                    description="Print one capability, as section 6.4 of the standard defines it.")
@@ -230,7 +244,8 @@ def _verify(args) -> int:
 
     def work(scratch):
         from n2v.cli._worker import verify
-        return verify(args.query, args.network, workers, args.serialise_assignments, scratch)
+        return verify(args.query, args.network, workers, args.serialise_assignments, scratch, args.methods,
+                      deadline)
 
     with _own_stdout() as out, tempfile.TemporaryDirectory(prefix="n2v-") as scratch:
         try:

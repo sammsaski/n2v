@@ -36,7 +36,7 @@ one star proves it: False
 splits: UNSAT with 27 parts
 ```
 
-The stage `'split'` of `n2v.verify` asks the same question. It builds the input set and the unsafe region from the specification, and moves the ends of the box outward for a float32 network. A network with one hidden layer goes to the splits of ReLUs first, any other to the splits of the box, and what one of them leaves open goes to the other:
+The stage `'split'` of `n2v.verify` asks the same question. It builds the input set and the unsafe region from the specification, and moves the ends of the box outward for a float32 network:
 
 ```python
 spec = n2v.Spec.from_box(-np.ones(2), np.ones(2), n2v.HalfSpace(np.array([[-1.0]]), np.array([-threshold])))
@@ -46,6 +46,13 @@ print(n2v.verify(model, spec, methods="split").verdict)
 ```text
 UNSAT
 ```
+
+The stage chooses among three of the engines below by the network and the property. What one of them leaves open goes to the next:
+
+- **Splits over the graph** take every network whose [layers they know](#splits-over-the-graph), if at most 400 inputs change in a region. They come first. A chain of Linear and ReLU layers goes there only if its matrices are sparse or the property has ten regions or more.
+- **Splits of the input box and of ReLUs** take a chain of Linear and ReLU layers. With one hidden layer the ReLUs are split first, otherwise the box.
+
+A property with products, such as $x_1 y_1 \le y_2^2$, always goes over the graph. The two sides of each comparison become the last operations of the network.
 
 ## What all engines share
 
@@ -130,6 +137,16 @@ so it needs no product of two unknown numbers. Its lines touch at points that th
 
 Many files are no chain: a controller joined with a plant, a power grid, a clause of a SAT problem, a detector. `n2v.refine.graph.lower_graph` reads such a file as a short list of operations. Everything linear between two nonlinear operations becomes one matrix, whose entries carry the errors of that step.
 
+It reads these layers, as modules, as functions and methods of PyTorch, or as ONNX operators:
+
+- Linear layers, convolutions, batch normalization, means, average pooling, and the product with a constant matrix.
+- ReLU, LeakyReLU, limits (`clamp`, `Hardtanh`, `ReLU6`), absolute values, the larger or smaller of two tensors, and max pooling. All of these are sums of ReLUs. For example, $\max(a, b) = b + \mathrm{relu}(a - b)$.
+- Sigmoid, tanh, SiLU, sine, cosine and floor.
+- Sums, products and quotients of two tensors, sums over axes, squares and cubes.
+- Everything that only moves entries: reshaping, transposing, slicing, stacking, repeating.
+
+It does not read Softmax, GELU, layer normalization or a product of two matrices that both depend on the input. For transformers there is the method [`'backward'`](from-sets-to-a-verdict.md#the-stages-of-n2vverify).
+
 `GraphBatch` bounds the list over many boxes at once, in two steps. A forward pass gives each value $v$ a form $c + A e + d$ with $e \in [-1, 1]^k$ and $|d| \le r$, with one column of $A$ per changing input. Then a backward pass bounds the rows of the property, and on request the arguments of operations that are still undecided. For a few changing inputs it also bounds all products together. With both factors written around their centers, what the lines leave of a row is $e^\top Q e$ for one matrix $Q$. If the products belong to $x^\top P x$ with a positive definite $P$, this is never negative, while the products one by one lose the sum of all their radii.
 
 `verify_regions` decides many regions in the same search:
@@ -142,7 +159,7 @@ Many files are no chain: a controller joined with a plant, a power grid, a claus
 
 **Properties with products and quotients.** `n2v.refine.formula` writes such a property as a union of systems $e(x, y) \le 0$ and appends the expressions $e$ to the network as further outputs. The union may only be larger than the unsafe points: a strict comparison counts as "or equal". So a proof holds for the property, and a point of the union is checked with the property itself before it counts as a counterexample.
 
-**Runs in 32 bits.** `n2v.refine.graph.with_errors_of_a_run` adds to each operation the error that a run in 32 bits can make, for sums in any order. A proof then covers the exact network and every such run. This is an option of the runner, off by default.
+**Runs in 32 bits.** `n2v.refine.graph.with_errors_of_a_run` adds to each operation the error that a run in 32 bits can make, for sums in any order. A proof then covers the exact network and every such run. For linear properties this is an option of the runner, off by default. For properties with products it is always on, also in `n2v.verify`.
 
 ### Two networks
 

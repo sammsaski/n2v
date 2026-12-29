@@ -13,6 +13,7 @@ from onnx import helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
+from n2v.refine import decide  # noqa: E402
 from n2v.refine.graph import GraphNet  # noqa: E402
 from tests.cell_support import replay_onnx, save_onnx  # noqa: E402
 
@@ -158,13 +159,13 @@ def test_a_candidate_that_the_replay_refuses_is_no_answer(net, tmp_path, only, m
 
 
 def test_a_graph_with_other_values_is_not_used(net, tmp_path, only, monkeypatch):
-    lower = R.lower_graph
+    lower = decide.lower_graph
 
     def wrong(*args):
         graph = lower(*args)
         graph.ops[-1].b = graph.ops[-1].b + 0.01
         return graph
-    monkeypatch.setattr(R, "lower_graph", wrong)
+    monkeypatch.setattr(decide, "lower_graph", wrong)
     answer = R.verify_instance(net, _spec(tmp_path, "(assert (<= Y_0 -0.2501))"), "any")
     assert answer["result"] == "unknown" and [s["method"] for s in answer["stages"]] == ["falsify"]
 
@@ -194,7 +195,7 @@ def test_a_chain_with_many_zeros_goes_over_the_graph(tmp_path, only):
     path = save_onnx(tmp_path, [helper.make_node("MatMul", ["X", "W"], ["a"]), helper.make_node("Relu", ["a"], ["b"]),
                                 helper.make_node("MatMul", ["b", "V"], ["Y"])], (1, 1), (1, 1), inits={"W": W, "V": V})
     model = R.load_onnx(path)
-    net = R.lower_graph(model, (1, 1), [])
+    net = decide.lower_graph(model, (1, 1), [])
     assert all(linear.dense for op in net.ops for linear in op.maps)
     answer = R.verify_instance(path, _spec(tmp_path, "(assert (<= Y_0 -100))"), "any")
     assert answer["result"] == "unsat" and [s["method"] for s in answer["stages"]] == ["graph splits"]

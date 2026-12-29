@@ -34,6 +34,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import torch
 
+from n2v._budget import check_time
 from n2v.refine.reach_relaxed import Layer, LinearLayer, ReluLayer
 # Rigorous rounding bounds: Higham's gamma_k = k u / (1 - k u) and a safety
 # factor absorbing the second-order terms of the first-order bound.
@@ -126,6 +127,7 @@ def _backward(prepared: list, upto: int,
     mb = C.new_zeros((B, rows))
     zero = C.new_zeros(())
     for idx in range(upto - 1, -1, -1):
+        check_time()
         entry = prepared[idx]
         if entry is not None:                          # Linear layer
             W, b = entry

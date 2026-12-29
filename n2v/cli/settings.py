@@ -20,6 +20,8 @@ from n2v.utils.falsify import FalsifyConfig
 
 Method = Union[str, FalsifyConfig, ReachConfig]
 
+DEFAULT_METHODS = ("falsify", "approx", "exact")
+
 
 class UsageError(ValueError):
     """A flag, a settings file or a list of questions that a command cannot take."""
@@ -89,7 +91,7 @@ def verify_options(entries: Mapping[str, Any], *, timeout: Optional[float] = Non
         options["seed"] = seed
     if methods is not None:
         options["methods"] = [name.strip() for name in methods.split(",")]
-    options["methods"] = read_methods(options.get("methods", ("falsify", "approx", "exact")), workers)
+    options["methods"] = read_methods(options.get("methods", DEFAULT_METHODS), workers)
     limit = options.get("timeout", 1)
     if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit < float("inf"):
         raise UsageError(f"timeout is a positive number of seconds, got {limit!r}")

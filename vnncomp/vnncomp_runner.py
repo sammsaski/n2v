@@ -72,7 +72,7 @@ logger = logging.getLogger("vnncomp_runner")
 
 # --- repo-relative imports -------------------------------------------------
 import n2v  # noqa: E402
-from n2v.errors import SpecError  # noqa: E402
+from n2v.errors import SpecError, UnsupportedError  # noqa: E402
 from n2v.nn import NeuralNetwork  # noqa: E402
 from n2v.utils import load_vnnlib, falsify  # noqa: E402
 from n2v.utils.attack import attack  # noqa: E402
@@ -86,10 +86,10 @@ from n2v.utils.whole_inputs import reads_only_whole_part, whole_values  # noqa: 
 from n2v.refine import LinearSpec, Status  # noqa: E402
 from n2v.nn.relational import coupling_holds  # noqa: E402
 from n2v.refine.chain import linear_relu_chain  # noqa: E402
-from n2v.refine.decide import searches, split_inputs, split_phases  # noqa: E402
-from n2v.refine.formula import TooManySets, lower_rows, unsafe_sets  # noqa: E402
-from n2v.refine.graph import GraphNet, Unsupported, agrees, lower_graph, with_errors_of_a_run  # noqa: E402
-from n2v.refine.graph_split import Region, verify_regions  # noqa: E402
+from n2v.refine.decide import (GRAPH_CHOICES, GRAPH_TRIAL, MANY_REGIONS, graph_of, graph_region,  # noqa: E402
+                               searches, split_formula, split_inputs, split_phases)
+from n2v.refine.graph import GraphNet, Unsupported, with_errors_of_a_run  # noqa: E402
+from n2v.refine.graph_split import verify_regions  # noqa: E402
 from n2v.refine.pair import box_of_equal_inputs, coupled_chain  # noqa: E402
 from n2v.refine.sign_regions import prove_by_signs  # noqa: E402
 from n2v.specs import in_unsafe_region, unsafe_groups  # noqa: E402
@@ -488,15 +488,6 @@ _ATTACK_SHARE_LONG = 0.3
 # The parts of a box of two networks that are bounded at once, and the share of
 # the time left for their splits. Only a joint reach set comes after them.
 _PAIR_WAVE, _PAIR_WAVE_ON_A_CARD, _PAIR_SHARE = 256, 2048, 0.9
-# Splits over the graph of operations (`verify_regions`): the share of the time
-# left, up to the given number of inputs that change in one region. With few of
-# them halving always converges, and the reach methods gain little after it.
-# With many of them the first bounds decide, or the splits of a few inputs.
-_GRAPH_SHARE = ((8, 0.9), (50, 0.5), (400, 0.2))
-# The conditions on the output of one region for these splits.
-_GRAPH_CHOICES = 1024
-# After this part of their time the splits stop if they would not end in time.
-_GRAPH_TRIAL = 0.25
 # Forward passes with few symbols come before the splits over the graph when at
 # most this many inputs of a network with convolutions change, for this share
 # of the time left.
@@ -504,12 +495,6 @@ _FORWARD_INPUTS, _FORWARD_SHARE = 100, 0.5
 # Seconds on the processor before the long search, and before the splits go to a
 # graphics card. Easy regions are proved before the card has started.
 _GRAPH_EASY = 2.0
-# A chain has its own splits, with dense matrices. It goes over the graph only
-# if its matrices have this many times more entries than numbers that are not
-# zero, or for many regions.
-_GRAPH_SPARSER = 2
-# The most entries in the maps of a graph. More of them are too slow to split.
-_GRAPH_ENTRIES = 2**27
 # Seconds for the splits of a property with products. The proofs that are known take less than one.
 _FORMULA_SECONDS = 10.0
 _NOT_IN_32_BITS = "no proof for this kind of question covers a run in 32 bits"
@@ -517,7 +502,7 @@ _NOT_IN_32_BITS = "no proof for this kind of question covers a run in 32 bits"
 _SIGNS_SHARE = 0.4
 # From this number of regions on, the splits come before the search, and the
 # search in all regions that are left gets a share of the time.
-_MANY_REGIONS, _MANY_SHARE = 10, 0.3
+_MANY_SHARE = 0.3
 
 
 # The most cases of whole-number inputs that are calculated one by one, and the
@@ -829,29 +814,14 @@ def _graph_of(model, raw_dims, pairs, input_type, chain, runs_in_32_bits=False):
     the splits of a chain do the same. With `runs_in_32_bits` the bounds also
     hold for a run of the network in 32 bits; an operation whose error in such
     a run is not known raises `Unsupported`."""
-    boxes = [_proof_box(pair["lb"], pair["ub"], input_type) for pair in pairs]
-    changing = max((int(np.count_nonzero(np.ravel(high) > np.ravel(low))) for low, high in boxes), default=0)
-    share = next((share for most, share in _GRAPH_SHARE if changing <= most), None)
-    if not boxes or share is None:
+    if not pairs:
         return None
-    dims, reasons = [max(d, 1) for d in raw_dims], []
-    net = lower_graph(model, dims, reasons)
-    if net is None:
-        logger.info("no splits over the graph: %s", "; ".join(reasons))
+    try:
+        net, share = graph_of(model, [max(d, 1) for d in raw_dims],
+                              [_proof_box(pair["lb"], pair["ub"], input_type) for pair in pairs], chain)
+    except UnsupportedError as reason:
+        logger.info("no splits over the graph: %s", reason)
         return None
-    entries = sum(linear.entries for op in net.ops for linear in op.maps)
-    if entries > _GRAPH_ENTRIES:
-        return None
-    if chain is not None and len(pairs) < _MANY_REGIONS:
-        dense = sum(layer.weight.numel() for layer in chain if isinstance(layer, torch.nn.Linear))
-        filled = sum(len(linear.entry_list()[0]) if hasattr(linear, "entry_list") else linear.entries
-                     for op in net.ops for linear in op.maps)
-        if filled * _GRAPH_SPARSER > dense:
-            return None
-    for low, high in (boxes[0], boxes[-1]):
-        if not (np.isfinite(low).all() and np.isfinite(high).all() and agrees(net, model, dims, low, high)):
-            logger.warning("no splits over the graph: its values differ from those of the network")
-            return None
     if runs_in_32_bits:             # merged operations have no error of their own
         return GraphNet(with_errors_of_a_run((net.plain[0] if net.plain else net).ops)).eval(), _ALL_OF_THE_TIME
     return net, share
@@ -865,18 +835,16 @@ def _split_graph(net, open_pairs, input_type, seconds, steps=("easy", "rest")):
     counterexample, and the number of parts."""
     numbers, regions, began = [], [], time.time()
     for index, pair in open_pairs.items():
-        groups = unsafe_groups(pair["prop"])
-        if math.prod(len(group) for group in groups) <= _GRAPH_CHOICES:
+        region = graph_region(*_proof_box(pair["lb"], pair["ub"], input_type), unsafe_groups(pair["prop"]))
+        if region is not None:
             numbers.append(index)
-            regions.append(Region(*_proof_box(pair["lb"], pair["ub"], input_type), [
-                LinearSpec(np.vstack([h.G for h in chosen]), np.concatenate([np.ravel(h.g) for h in chosen]))
-                for chosen in itertools.product(*groups)]))
+            regions.append(region)
     card = torch.cuda.is_available()
     runs = []                   # the device, or None for the network as it is, the most seconds, and the trial
     if "easy" in steps and (card or "rest" not in steps):
         runs.append((None, _GRAPH_EASY, None))
     if "rest" in steps:
-        runs += [(device, seconds, _GRAPH_TRIAL) for device in (("cuda", "cpu") if card else (None,))]
+        runs += [(device, seconds, GRAPH_TRIAL) for device in (("cuda", "cpu") if card else (None,))]
     proved, candidates, boxes, left = [], {}, 0, list(range(len(regions)))
     for device, most, trial in runs:
         limit = min(most, seconds - (time.time() - began))
@@ -1105,7 +1073,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None, runs_in_32_b
         try:
             for index, pair in list(open_pairs.items()):
                 groups = unsafe_groups(pair["prop"])
-                if math.prod(len(group) for group in groups) > _GRAPH_CHOICES:
+                if math.prod(len(group) for group in groups) > GRAPH_CHOICES:
                     continue
                 sets = [LinearSpec(np.vstack([h.G for h in chosen]), np.concatenate([np.ravel(h.g) for h in chosen]))
                         for chosen in itertools.product(*groups)]
@@ -1125,7 +1093,7 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None, runs_in_32_b
                                  f"{len(open_pairs)} of {len(pairs)} regions not proved"))
         return None if open_pairs else _answer(RESULT_UNSAT, t0, stages)
 
-    many = len(pairs) >= _MANY_REGIONS
+    many = len(pairs) >= MANY_REGIONS
     if many and (answer := graph_stage()) is not None:
         return answer
 
@@ -1420,40 +1388,21 @@ def _proof_property(prop, input_type):
 
 @_restores_global_config
 def _split_formula(model, forward, prop, raw_dims, input_type, seconds):
-    """Decide a property with products by splits of the box over the graph of
-    operations, with the sides of its comparisons as outputs. Returns the
-    outcome, a checked witness (x, y) for SAT, and one line on the outcome.
-
-    A proof also covers a run of the network in 32 bits
-    (`n2v.refine.formula`), because the witnesses are judged by one."""
-    low, high = _proof_box(prop["lb"], prop["ub"], input_type)
+    """`n2v.refine.decide.split_formula` on the proof box of the property.
+    Returns the outcome, a checked witness (x, y) for SAT, and one line on the
+    outcome. A proof also covers a run of the network in 32 bits, because the
+    witnesses are judged by one."""
     try:
-        rows, sets = unsafe_sets(prop["assertions"], low, high, _GRAPH_CHOICES)
-    except TooManySets as reason:
+        outcome, x, note = split_formula(model, [max(d, 1) for d in raw_dims], prop["assertions"],
+                                         *_proof_box(prop["lb"], prop["ub"], input_type), seconds)
+    except UnsupportedError as reason:
         return "unsupported", None, str(reason)
-    if not sets:
-        return "UNSAT", None, "the comparisons of the property contradict each other"
-    if not all(sets):
-        return "UNKNOWN", None, "a part of the property has no comparison that could be refuted"
-    dims, reasons = [max(d, 1) for d in raw_dims], []
-    lowered = lower_rows(model, dims, rows, reasons)
-    if lowered is None:
-        return "unsupported", None, "; ".join(reasons)
-    net, both = lowered
-    if not agrees(net, both, dims, low, high):
-        return "UNKNOWN", None, "the values of the graph differ from those of the network"
-    choose = np.eye(len(rows))
-    found = verify_regions(net, [Region(low, high, [
-        LinearSpec(choose[list(chosen)], np.zeros(len(chosen))) for chosen in sets])], seconds)
-    parts = f"{found.boxes} parts of the input box"
-    if found.status[0] is Status.UNSAT:
-        return "UNSAT", None, f"{parts} are free of unsafe points"
-    if found.points[0] is not None:
-        witness = _replayed_witness(forward, prop, None, found.points[0], prop["lb"], prop["ub"])
-        if witness is not None:
-            return "SAT", witness, f"a counterexample after {parts}"
+    if outcome != "SAT":
+        return outcome, None, note
+    witness = _replayed_witness(forward, prop, None, x, prop["lb"], prop["ub"])
+    if witness is None:
         return "UNKNOWN", None, "a counterexample that the replay did not accept"
-    return "UNKNOWN", None, parts
+    return "SAT", witness, note
 
 
 def verify_nonlinear_instance(model, onnx_path, prop, input_shape, input_type,

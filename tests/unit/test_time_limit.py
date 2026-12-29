@@ -19,6 +19,11 @@ import n2v
 from n2v import FalsifyConfig, HalfSpace, ReachConfig, Spec
 from n2v import _budget
 from n2v._budget import TimeIsUp, check_time, time_limit
+from n2v.nn.reach import trace_model
+from n2v.refine.crown_bounds import CrownBatch, prepare_layers
+from n2v.refine.graph import lower_graph
+from n2v.refine.graph_bounds import GraphBatch
+from n2v.refine.reach_relaxed import extract_layers
 
 _PRODUCT = """(vnnlib-version <2.0>)
 (declare-network N (declare-input X real [3]) (declare-output Y real [2]))
@@ -238,6 +243,55 @@ def test_a_backward_pass_notices_the_end_of_the_time(clock):
     clock(3)
     with pytest.raises(TimeIsUp), time_limit(1.0):
         reached.function_bounds(rows)
+
+
+def test_the_bounds_of_a_wave_of_boxes_notice_the_end_of_the_time(clock):
+    """A wave of a thousand boxes takes seconds on a wide network, and the search looks at the time between waves."""
+    prepared, boxes = prepare_layers(extract_layers(_layers())), np.zeros((4, 3))
+    watched = clock()
+    with time_limit(1.0):
+        CrownBatch(prepared, boxes, boxes + 1.0)
+    assert watched.read > 4                         # once per layer of every pass, 1 + 3 of them
+    clock(3)
+    with pytest.raises(TimeIsUp), time_limit(1.0):
+        CrownBatch(prepared, boxes, boxes + 1.0)
+
+
+def _wave():
+    """y = x^2 - |x|, at least -1/4. No chain of layers, so 'split' goes over its graph."""
+    class Wave(nn.Module):
+        def forward(self, x):
+            return x * x - torch.relu(x) - torch.relu(-x)
+    return Wave().double().eval()
+
+
+def test_the_bounds_over_a_graph_notice_the_end_of_the_time(clock):
+    net = lower_graph(trace_model(_wave()), (1, 1), [])
+    low = np.full((4, 1), -1.0)
+    watched = clock()
+    with time_limit(1.0):
+        bounds = GraphBatch(net, low, low + 2.0)
+        forward = watched.read
+        bounds.backward(len(net.ops) - 1, torch.ones((4, 1, 1), dtype=torch.float64))
+    assert forward >= len(net.ops) - 1 and watched.read >= forward + 3
+    for readings in (2, forward + 2):
+        clock(readings)
+        with pytest.raises(TimeIsUp), time_limit(1.0):
+            bounds = GraphBatch(net, low, low + 2.0)
+            bounds.backward(len(net.ops) - 1, torch.ones((4, 1, 1), dtype=torch.float64))
+
+
+@pytest.mark.parametrize("limit, verdict", [(-0.26, "UNSAT"), (-0.24, "SAT")])
+def test_splits_over_a_graph_that_run_out_of_time_prove_nothing(clock, limit, verdict):
+    """The time ends at every reading of the clock in turn."""
+    net, spec = _wave(), Spec.from_box([-1.0], [1.0], HalfSpace(np.array([[1.0]]), np.array([limit])))
+    whole = clock()
+    assert n2v.verify(net, spec, methods="split", timeout=5.0).verdict == verdict
+    assert whole.read > 20
+    for readings in range(1, whole.read):
+        clock(readings)
+        result = n2v.verify(net, spec, methods="split", timeout=5.0)
+        assert result.verdict == "UNKNOWN" and result.stages[-1].outcome == "timeout", readings
 
 
 def test_without_a_limit_the_clock_is_not_read(clock):

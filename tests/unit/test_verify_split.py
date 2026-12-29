@@ -26,6 +26,14 @@ def _hat(dtype=torch.float64):
     return net
 
 
+@pytest.fixture
+def chain_only(monkeypatch):
+    """No splits over the graph, so that the searches of a chain decide."""
+    def refuse(*args):
+        raise n2v.UnsupportedError("not in this test")
+    monkeypatch.setattr(decide, "graph_of", refuse)
+
+
 def _at_least(limit):
     return HalfSpace(np.array([[-1.0]]), np.array([-limit]))
 
@@ -107,7 +115,7 @@ def test_a_proof_reads_the_outward_numbers_of_a_region():
     assert _split(_hat(), Spec([region(0.1, 0.3, region(0.25, 0.3))])).verdict != "UNSAT"
 
 
-def test_a_candidate_that_the_model_does_not_confirm_decides_nothing(monkeypatch):
+def test_a_candidate_that_the_model_does_not_confirm_decides_nothing(monkeypatch, chain_only):
     monkeypatch.setattr(decide, "split_inputs", lambda *args, **kwargs: ("SAT", np.array([0.9])))
     monkeypatch.setattr(decide, "split_phases", lambda *args, **kwargs: ("SAT", np.array([2.0])))
     result = _split(_hat(), _box(_at_least(0.45)))
@@ -187,17 +195,6 @@ def test_onnx_files(tmp_path, shape):
     assert _split(str(tmp_path / "m.onnx"), _box(_at_least(0.45))).verdict == "SAT"
 
 
-@pytest.mark.parametrize("net, size", [
-    (nn.Sequential(nn.Linear(1, 2), nn.Tanh(), nn.Linear(2, 1)), 1),
-    (nn.Sequential(nn.Unflatten(1, (1, 2, 2)), nn.Conv2d(1, 1, 2), nn.ReLU(), nn.Flatten()), 4),
-], ids=["tanh", "convolution"])
-def test_another_network_is_unsupported_and_the_next_method_runs(net, size):
-    spec = Spec.from_box(np.zeros(size), np.ones(size), _at_least(1e6))
-    result = n2v.verify(net.double().eval(), spec, methods=("split", "falsify"))
-    assert [(stage.method, stage.outcome) for stage in result.stages][0] == ("split", "unsupported")
-    assert "Linear and ReLU" in result.stages[0].note and len(result.stages) == 2
-
-
 def test_a_property_with_another_number_of_inputs_is_a_mistake(tmp_path):
     path = str(tmp_path / "m.onnx")
     torch.onnx.export(_hat(torch.float32), (torch.zeros(1, 1),), path, opset_version=17, dynamo=False)
@@ -205,11 +202,15 @@ def test_a_property_with_another_number_of_inputs_is_a_mistake(tmp_path):
         _split(path, Spec.from_box([0.0, 0.0], [1.0, 1.0], _at_least(0.6)))
 
 
-def test_a_property_of_another_form_is_unsupported(tmp_path):
-    (tmp_path / "p.vnnlib").write_text("""(declare-const X_0 Real)(declare-const Y_0 Real)
-(assert (>= X_0 0.0))(assert (<= X_0 1.0))(assert (>= (* Y_0 Y_0) 4.0))""")
-    result = _split(_hat(), str(tmp_path / "p.vnnlib"))
+def test_a_property_of_two_networks_is_unsupported(tmp_path):
+    (tmp_path / "p.vnnlib").write_text("""(vnnlib-version <2.0>)
+(declare-network f (declare-input X_f real [1]) (declare-output Y_f real [1]))
+(declare-network g (equal-to f) (declare-input X_g real [1]) (declare-output Y_g real [1]))
+(assert (and (>= X_f[0] 0.0) (<= X_f[0] 1.0) (== X_f[0] X_g[0])))
+(assert (>= Y_f[0] (+ Y_g[0] 1.0)))""")
+    result = n2v.verify({"f": _hat()}, str(tmp_path / "p.vnnlib"), methods="split")
     assert result.verdict == "UNKNOWN" and result.stages[0].outcome == "unsupported"
+    assert "one network" in result.stages[0].note
 
 
 def _record(monkeypatch, outcome):
@@ -230,7 +231,7 @@ def _regions(*lows):
     return Spec([InputRegion(np.array([low]), np.array([low + 1.0]), _at_least(0.6)) for low in lows])
 
 
-def test_the_limit_of_the_call_is_the_time_of_the_searches(monkeypatch):
+def test_the_limit_of_the_call_is_the_time_of_the_searches(monkeypatch, chain_only):
     """Two regions, two searches: each open region gets an equal share, and the last search all that is left."""
     calls = _record(monkeypatch, "UNKNOWN")
     result = _split(_hat(), _regions(-1.0, 0.0), timeout=100.0)
@@ -241,14 +242,14 @@ def test_the_limit_of_the_call_is_the_time_of_the_searches(monkeypatch):
     assert 48.0 < given[2] <= 50.0 and 98.0 < given[3] <= 100.0
 
 
-def test_without_a_limit_the_method_has_its_own(monkeypatch):
+def test_without_a_limit_the_method_has_its_own(monkeypatch, chain_only):
     calls = _record(monkeypatch, "UNKNOWN")
     result = _split(_hat(), _regions(-1.0))
     assert result.verdict == "UNKNOWN" and "in 60 s" in result.stages[0].note
     assert 47.0 < calls[0][2] <= 48.0 and 58.0 < calls[1][2] <= 60.0
 
 
-def test_both_engines_stop_when_the_time_of_the_method_is_over(monkeypatch):
+def test_both_engines_stop_when_the_time_of_the_method_is_over(monkeypatch, chain_only):
     """A network with 120 ReLUs whose largest output lies just below the limit. No time limit is given."""
     monkeypatch.setattr("n2v._api.verify._SPLIT_SECONDS", 1.0)
     torch.manual_seed(0)
@@ -261,13 +262,13 @@ def test_both_engines_stop_when_the_time_of_the_method_is_over(monkeypatch):
     assert 0.9 < result.stages[0].seconds < 5.0
 
 
-def test_the_first_search_sees_every_region(monkeypatch):
+def test_the_first_search_sees_every_region(monkeypatch, chain_only):
     calls = _record(monkeypatch, "UNSAT")
     assert _split(_hat(), _regions(-1.0, -0.5, 0.0, 0.5)).verdict == "UNSAT"
     assert [(name, round(low, 6)) for name, low, _ in calls] == [("phases", low) for low in (-1.0, -0.5, 0.0, 0.5)]
 
 
-def test_time_that_is_over_is_a_timeout(monkeypatch):
+def test_time_that_is_over_is_a_timeout(monkeypatch, chain_only):
     import time
     monkeypatch.setattr(decide, "split_inputs", lambda *args: (time.sleep(0.06), ("UNKNOWN", None))[1])
     monkeypatch.setattr(decide, "split_phases", lambda *args: (time.sleep(0.06), ("UNKNOWN", None))[1])

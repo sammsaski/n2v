@@ -48,7 +48,8 @@ def test_every_capability_of_the_standard_is_answered(capsys):
     ["supports", "--unsat-proofs", "--vnnlib-versions"], ["--version", "supports", "--unsat-proofs"],
     ["verify", "q", "--timeout", "0"], ["verify", "q", "--timeout", "nan"], ["verify", "q", "--time", "5"],
     ["verify", "q", "--workers", "-1"], ["verify", "q", "--serialise-assignments", ""],
-    ["verify", "q", "--unsat-proofs", "proof"]])
+    ["verify", "q", "--unsat-proofs", "proof"], ["verify", "q", "--methods", "guess"],
+    ["verify", "q", "--methods", ""]])
 def test_wrong_usage(arguments, capsys):
     """A guess at what was meant. A proof that is asked for and not written has to be an error as well."""
     with pytest.raises(SystemExit) as stop:
@@ -85,11 +86,14 @@ def test_stdout_holds_the_answer_alone(run, capfd):
 
 def test_the_options_reach_the_work(run):
     """An option that is parsed and dropped."""
-    def echo(query, networks, workers, folder, scratch):
-        return [query, *networks, str(workers), folder, str(os.path.isdir(scratch))]
+    def echo(query, networks, workers, folder, scratch, methods, deadline):
+        left = None if deadline is None else 80 < deadline - time.monotonic() < 100
+        return [query, *networks, str(workers), folder, str(os.path.isdir(scratch)), str(methods), str(left)]
     _, out, _ = run(echo, "--network", "f=a=b.onnx", "--network", "g=c", "--workers", "3",
-                    "--serialise-assignments", "out")
-    assert out.split() == ["query.vnnlib", "f=a=b.onnx", "g=c", "3", "out", "True"]
+                    "--serialise-assignments", "out", "--methods", "falsify, split", "--timeout", "100")
+    assert out.splitlines() == ["query.vnnlib", "f=a=b.onnx", "g=c", "3", "out", "True", "('falsify', 'split')", "True"]
+    assert run(echo, "--serialise-assignments", "out")[1].splitlines()[-2:] == \
+        ["('falsify', 'approx', 'exact')", "None"]
 
 
 def _user_error(*_):
