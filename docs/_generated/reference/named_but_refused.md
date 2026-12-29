@@ -14,8 +14,10 @@
 | MatMul, one branch | Octatope | exact, approx | `matmul_octatope_exact` |
 | MatMul, two branches | Hexatope | exact, approx | `matmul_hexatope_exact` |
 | MatMul, two branches | Octatope | exact, approx | `matmul_octatope_exact` |
-| Pow, exponent 0 | Zono, ImageZono | approx | `pow_zono_approx` |
-| Pow, exponent 0 | Box | exact, approx | `pow_box_exact` |
-| Pow, exponent 0.5 | Star, ImageStar | approx | `pow_star_approx` |
-| Pow, exponent 0.5 | Zono, ImageZono | approx | `pow_zono_approx` |
-| Pow, exponent 0.5 | Box | exact, approx | `pow_box_exact` |
+| Pow, x ** 0 | Zono, ImageZono | approx | `pow_zono_approx` |
+| Pow, x ** 0 | Box | exact, approx | `pow_box_exact` |
+| Pow, x ** 0.5 | Star, ImageStar | approx | `pow_star_approx` |
+| Pow, x ** 0.5 | Zono, ImageZono | approx | `pow_zono_approx` |
+| Pow, x ** 0.5 | Box | exact, approx | `pow_box_exact` |
+| Pow, 2 ** x | Star, ImageStar | exact | `pow_star_exact` |
+| Pow, 2 ** x | Zono, ImageZono | exact | `pow_zono_exact` |

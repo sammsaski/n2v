@@ -73,6 +73,8 @@ MOVES = {
     "n2v.utils.model_loader": "models",
     "n2v.utils.model_preprocessing": "models",
     "n2v.utils.onnx_modules": "models",
+    "n2v.utils.onnx_rewrites": "models",
+    "n2v.utils.onnx_tensors": "models",
     "n2v.utils.onnx_resize": "models",
     "n2v.utils.quant_converters": "models",
     "n2v.utils.gnn_loader": "models",

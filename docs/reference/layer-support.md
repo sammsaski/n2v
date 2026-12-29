@@ -85,6 +85,13 @@ The method `'exact'` for a whole run takes a Star or an ImageStar. With a Zono, 
 ```{include} ../_generated/reference/layer_support_arithmetic.md
 ```
 
+### Comparison and choice
+
+Compare is the layer type of Equal, Less, LessOrEqual, Greater, GreaterOrEqual and of a Cast to bool, which is `x != 0`. An entry that the bounds of the operands decide is 0 or 1, and any other entry is a number in [0, 1]. Where takes the chosen branch in an entry whose condition is decided, and the interval hull of both branches in any other entry. Both take operands that are computed or constant. An image set has no rule.
+
+```{include} ../_generated/reference/layer_support_comparison.md
+```
+
 ### Reductions
 
 ```{include} ../_generated/reference/layer_support_reductions.md
@@ -118,10 +125,16 @@ check_support names the rule of a layer type. Some rules refuse a layer of their
 
 ## Pow by its exponent
 
-A Pow layer with a constant exponent, from runs on an input set within [1, 2]:
+A Pow layer with a constant exponent, and with a constant base, from runs on an input set within [1, 2]:
 
 ```{include} ../_generated/reference/pow_exponents.md
 ```
+
+A constant base must be one positive number of a floating type. The rule keeps the range of each entry and drops its ties to the input.
+
+## The sum of a Softmax
+
+The entries of a softmax add up to 1. The star rule states this with two constraints per group of entries, so a property such as "the first two scores add up to at most 1.01" can be proved. Zonotopes and boxes hold the range of each entry only.
 
 ## Operations of two computed operands
 

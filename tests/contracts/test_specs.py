@@ -355,10 +355,17 @@ def _f(value):
     return value if math.isinf(value) else Fraction(value)
 
 
+def _numbered_outputs(result, x, y):
+    """The outputs as the parse numbers them: a file that compares inputs and
+    outputs has the inputs again behind the outputs."""
+    return tuple(y) + (tuple(x) if result.get("tensors", {}).get("inputs_read") else ())
+
+
 def _in_stored_region(result, x, y):
     """Is (x, y) in some stored pair: x in [lb, ub] and y in every group's
     union of polytopes ``G y <= g``? Decided in exact arithmetic on the
     stored float64 numbers."""
+    y = _numbered_outputs(result, x, y)
     for pair in result["pairs"]:
         lb = np.asarray(pair["lb"], dtype=np.float64).ravel()
         ub = np.asarray(pair["ub"], dtype=np.float64).ravel()
@@ -392,7 +399,7 @@ def _parse_accepts(result, x, y):
         return False
     if "assertions" in result:
         return bool(evaluate_nonlinear(result, np.array(x, dtype=np.float64),
-                                       np.array(y, dtype=np.float64)))
+                                       np.array(_numbered_outputs(result, x, y), dtype=np.float64)))
     return True
 
 
@@ -1230,26 +1237,28 @@ def test_unbounded_input_region_is_refused(tmp_path, text):
         _load(tmp_path, text)
 
 
-@pytest.mark.parametrize("text", [
-    pytest.param(_v1_header() + _B1 + _O1 + "(assert (<= Y_0 X_0))\n",
+@pytest.mark.parametrize("case", [
+    pytest.param(_Case("1.0", _B1 + "(assert (>= Y_0 0.25))\n(assert (<= Y_0 X_0))\n"),
                  id="v1-output-compared-with-an-input"),
-    pytest.param(_v1_header() + _B1 + "(assert (<= X_0 Y_0))\n" + _O1,
+    pytest.param(_Case("1.0", _B1 + "(assert (<= X_0 Y_0))\n" + _O1),
                  id="v1-input-compared-with-an-output"),
-    pytest.param(_v1_header() + _B1 + "(assert (or (and (<= X_0 0.5) "
-                 "(<= Y_0 X_0))))\n",
+    pytest.param(_Case("1.0", _B1 + "(assert (or (and (<= X_0 0.5) (<= Y_0 X_0))))\n"),
                  id="v1-output-compared-with-an-input-in-a-paired-or"),
 ])
-def test_comparison_of_an_input_with_an_output_is_refused(tmp_path, text):
-    """DESIGN section 5 refuses a comparison that mixes an input and an
-    output variable (``SpecError``): it is neither an input bound nor an
-    output row, so any reading of it states a property the file does not.
-    The 1.0 reader refuses these today only because ``float()`` of the other
-    name fails; a reader that took the other name for an output index, or
-    for the number 0, would answer instead. (The 2.0 reader refuses the same
-    form at two places, so no single wrong change shows a 2.0 case failing;
-    its cells belong to the 2.0 reader's own file.)"""
-    with pytest.raises(ValueError):
-        _load(tmp_path, text)
+def test_comparison_of_an_input_with_an_output_is_read_as_the_text_states(tmp_path, case):
+    """A comparison that mixes an input and an output variable is a row over
+    the outputs and the inputs. A reader that took the other name for an
+    output index, or for the number 0, would state another property. The
+    parse says that its rows read the inputs, so that a caller which knows
+    the outputs only does not take them for rows over the outputs."""
+    verdicts = _verdicts(case)
+    assert {accepted for _, _, accepted in verdicts} == {True, False}
+    result = _load(tmp_path, case.text)
+    assert result["tensors"]["inputs_read"]
+    left_out = [(x, y) for x, y, accepted in verdicts if accepted and not _in_stored_region(result, x, y)]
+    wrongly = [(x, y) for x, y, accepted in verdicts if not accepted and _parse_accepts(result, x, y)]
+    assert left_out == [], f"counterexamples left out: {left_out[:3]}"
+    assert wrongly == [], f"rejected points accepted: {wrongly[:3]}"
 
 
 @pytest.mark.parametrize("case", [

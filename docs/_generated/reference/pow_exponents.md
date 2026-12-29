@@ -1,7 +1,8 @@
-| Exponent | Star, ImageStar | Zono, ImageZono | Box |
+| Operation | Star, ImageStar | Zono, ImageZono | Box |
 |---|---|---|---|
-| 0 | exact, approx | – | – |
-| 1 | exact, approx | exact, approx | exact |
-| 2 | approx | approx | exact |
-| 3 | approx | approx | exact |
-| 0.5 | – | – | – |
+| x ** 0 | exact, approx | – | – |
+| x ** 1 | exact, approx | exact, approx | exact |
+| x ** 2 | approx | approx | exact |
+| x ** 3 | approx | approx | exact |
+| x ** 0.5 | – | – | – |
+| 2 ** x | approx | approx | exact |

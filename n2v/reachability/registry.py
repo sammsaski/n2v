@@ -20,6 +20,7 @@ import torch.nn as nn
 from onnx2torch.node_converters.activations import OnnxSoftmaxV1V11
 from onnx2torch.node_converters.binary_math_operations import OnnxBinaryMathOperation
 from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.comparisons import OnnxCompare
 from onnx2torch.node_converters.concat import OnnxConcat
 from onnx2torch.node_converters.dropout import OnnxDropoutDynamic
 from onnx2torch.node_converters.flatten import OnnxFlatten
@@ -42,6 +43,7 @@ from onnx2torch.node_converters.split import OnnxSplit, OnnxSplit13
 from onnx2torch.node_converters.squeeze import OnnxSqueezeDynamicAxes, OnnxSqueezeStaticAxes
 from onnx2torch.node_converters.transpose import OnnxTranspose
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeDynamicAxes, OnnxUnsqueezeStaticAxes
+from onnx2torch.node_converters.where import OnnxWhere
 
 from n2v.nn.layer_ops.avgpool2d_reach import avgpool2d_star_exact, avgpool2d_zono_exact
 from n2v.nn.layer_ops.bilinear_matmul_reach import (
@@ -130,6 +132,7 @@ from n2v.reachability.layers.cast import (
     cast_zono_exact,
 )
 from n2v.reachability.layers.ceil import ceil_box_approx, ceil_star_approx, ceil_zono_approx
+from n2v.reachability.layers.compare import compare_box_approx, compare_star_approx, compare_zono_approx
 from n2v.reachability.layers.concat import (
     concat_box_approx,
     concat_star_approx,
@@ -232,6 +235,7 @@ from n2v.reachability.layers.unsqueeze import (
     unsqueeze_star_exact,
     unsqueeze_zono_exact,
 )
+from n2v.reachability.layers.where import where_box_approx, where_star_approx, where_zono_approx
 from n2v.nn.kan import KANLinear
 from n2v.nn.neural_ode import NeuralODE
 from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
@@ -341,7 +345,12 @@ def layer_word(layer) -> Optional[str]:
     if isinstance(layer, OnnxRound):
         return _ROUNDING_WORDS.get(getattr(layer.round_function, '__name__', None))
     if isinstance(layer, OnnxCast):
-        return 'Cast'
+        # A cast to bool is x != 0, not a change of the number type.
+        return 'Compare' if layer.torch_dtype is torch.bool else 'Cast'
+    if isinstance(layer, OnnxCompare):
+        return 'Compare'
+    if isinstance(layer, OnnxWhere):
+        return 'Where'
     if isinstance(layer, OnnxTranspose):
         return 'Transpose'
     if isinstance(layer, (OnnxSqueezeStaticAxes, OnnxSqueezeDynamicAxes)):
@@ -695,6 +704,14 @@ RULES: Dict[Tuple[str, type, str], Callable] = {
     ('Pow', ImageZono, 'exact'): pow_zono_exact,
     ('Pow', ImageZono, 'approx'): pow_zono_approx,
     ('Pow', Box, 'exact'): pow_box_exact,
+
+    ('Compare', Star, 'approx'): compare_star_approx,
+    ('Compare', Zono, 'approx'): compare_zono_approx,
+    ('Compare', Box, 'approx'): compare_box_approx,
+
+    ('Where', Star, 'approx'): where_star_approx,
+    ('Where', Zono, 'approx'): where_zono_approx,
+    ('Where', Box, 'approx'): where_box_approx,
 
     ('GCNConv', GraphStar, 'exact'): gcn_star_exact,
     ('SAGEConv', GraphStar, 'exact'): sage_star_exact,

@@ -19,10 +19,11 @@ CAPABILITIES = {
     # fails when a layer type gets a rule in n2v and no operator here. Resize has a rule from opset 11 on.
     "onnx-operators": [
         "Add", "AveragePool", "BatchNormalization", "Cast", "Ceil", "Concat", "Constant", "ConstantOfShape", "Conv",
-        "ConvTranspose", "Cos", "Div", "Dropout", "Flatten", "Floor", "Gather", "Gemm", "GlobalAveragePool",
-        "Identity", "LeakyRelu", "MatMul", "MaxPool", "Mul", "Neg", "Pad", "Pow", "ReduceMean", "ReduceSum", "Relu",
-        "Reshape", "Resize", "Round", "Shape", "Sigmoid", "Sign", "Sin", "Slice", "Softmax", "Split", "Squeeze",
-        "Sub", "Tanh", "Transpose", "Unsqueeze", "Upsample",
+        "ConvTranspose", "Cos", "Div", "Dropout", "Equal", "Expand", "Flatten", "Floor", "Gather", "Gemm",
+        "GlobalAveragePool", "Greater", "GreaterOrEqual", "Identity", "LeakyRelu", "Less", "LessOrEqual", "MatMul",
+        "MaxPool", "Mul", "Neg", "Pad", "Pow", "ReduceMean", "ReduceSum", "Relu", "Reshape", "Resize", "Round",
+        "Shape", "Sigmoid", "Sign", "Sin", "Slice", "Softmax", "Split", "Squeeze", "Sub", "Tanh", "Transpose",
+        "Unsqueeze", "Upsample", "Where",
     ],
     # --- 6.4.2 VNN-LIB query capabilities ---
     "vnnlib-versions": ["2.0", "2.1"],

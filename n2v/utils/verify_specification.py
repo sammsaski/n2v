@@ -20,6 +20,7 @@ found) is produced only by the falsifier lane
 (:func:`n2v.utils.falsify.falsify`), never by ``verify_specification``.
 """
 
+from fractions import Fraction
 import itertools
 import logging
 import math
@@ -945,6 +946,20 @@ def _verify_specification_box(box: Box, halfspace: HalfSpace) -> bool:
     )
 
 
+def _strict_row_is_missed(star: Star, row: np.ndarray, bound: float) -> bool:
+    """Is row . y >= bound for every y of the predicate box of a star, widened
+    by its rounding radius? Then no point of the star has row . y < bound.
+    Exact: every stored number is a fraction."""
+    used = np.flatnonzero(row)
+    weights = [Fraction(float(row[i])) for i in used]
+    least = sum((w * Fraction(float(star.V[i, 0])) - abs(w) * Fraction(float(star.rounding_radius[i]))
+                 for w, i in zip(weights, used)), Fraction(0))
+    for j in np.flatnonzero(np.any(star.V[used, 1:] != 0.0, axis=0)):
+        slope = sum((w * Fraction(float(star.V[i, 1 + j])) for w, i in zip(weights, used)), Fraction(0))
+        least += slope * Fraction(float((star.predicate_lb if slope > 0 else star.predicate_ub)[j, 0]))
+    return least >= Fraction(bound)
+
+
 def _verify_specification_star(star: Star, halfspace: HalfSpace) -> bool:
     """
     Check if a Star is disjoint from a halfspace using LP-based intersection.
@@ -991,6 +1006,12 @@ def _verify_specification_star(star: Star, halfspace: HalfSpace) -> bool:
     lo, _ = outward_interval_bounds(np.zeros(H_alpha.shape[0]), H_alpha,
                                     np.ravel(plb), np.ravel(pub))
     if np.any(lo > rhs):
+        return True
+    # A strict row that the box only touches is missed as well. The outward
+    # numbers above cannot show it, so a near tie is decided in fractions.
+    near = lo >= np.ravel(rhs) - 1e-9 * (1.0 + np.abs(np.ravel(rhs)))
+    if any(_strict_row_is_missed(star, G[i], float(g[i, 0]))
+           for i in np.flatnonzero(halfspace.strict & near)):
         return True
 
     # intersect_half_space widens the rows by the rounding radius itself.

@@ -125,16 +125,11 @@ def test_maxpool_kernels_answer_a_padded_pool_that_fits_the_image(kernel, pool):
 def test_maxpool_ceil_pool_whose_one_window_is_partial():
     """API unit test: MaxPool2d(5, ceil_mode=True) on a 3 by 4 image has one
     window, which only ceil mode adds (torch's output is 1 by 1; in floor
-    mode no window fits). The zonotope kernel answers torch's shape; the
-    star kernels, which build floor-mode windows only, refuse with
-    NotImplementedError, not with torch's error from a floor-mode probe."""
+    mode no window fits). Every kernel answers torch's shape."""
     layer = nn.MaxPool2d(5, ceil_mode=True)
-    out = maxpool2d_reach.maxpool2d_zono_approx(layer, [_image("ImageZono")], NodeInputs(),
-                                                RuleOptions())
-    assert [(s.height, s.width) for s in out] == [(1, 1)]
-    for rule in (maxpool2d_reach.maxpool2d_star_exact, maxpool2d_reach.maxpool2d_star_approx):
-        with pytest.raises(NotImplementedError, match="ceil_mode"):
-            rule(layer, [_image("ImageStar")], NodeInputs(), RuleOptions())
+    for kind, rule in _MAXPOOL_KERNELS.values():
+        out = rule(layer, [_image(kind)], NodeInputs(), RuleOptions())
+        assert out and all((s.height, s.width) == (1, 1) for s in out)
 
 
 def _flat(kind):

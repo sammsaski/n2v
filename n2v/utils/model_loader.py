@@ -23,6 +23,8 @@ from n2v.utils.onnx_resize import COORDINATE_RULES, NEAREST_RULES, is_block_copy
 # ships none), letting QDQ-quantized models convert. Import for side effect.
 from n2v.utils import onnx_modules  # noqa: F401
 from n2v.utils import quant_converters  # noqa: F401
+from n2v.utils.onnx_rewrites import spell_out
+from n2v.utils.onnx_tensors import join_tensors
 
 # Opset to upgrade old models to when onnx2torch lacks a converter for
 # their version (onnx2torch's converters target modern opsets, ~9-17).
@@ -408,10 +410,6 @@ def _refuse_misread_nodes(onnx_model) -> None:
             raise UnsupportedError(
                 f"ONNX graph output {name!r} is a graph input or an initializer, which the "
                 f"converter cannot return")
-        if len(node.output) > 1 and outputs != list(node.output):
-            refuse(node, f"the graph outputs {outputs} are not this node's outputs "
-                         f"{list(node.output)} in its order, and the converter returns the "
-                         f"node's whole tuple")
 
 
 # The floating input types an ONNX model can declare, as numpy types.
@@ -419,7 +417,7 @@ _ORT_INPUT_TYPES = {'tensor(float)': np.float32, 'tensor(double)': np.float64,
                     'tensor(float16)': np.float16}
 
 
-def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
+def compare_with_onnxruntime(onnx_path: Union[str, Path, bytes], model: nn.Module,
                              n_points: int = 4, seed: int = 0) -> float:
     """
     The largest difference between a loaded module and onnxruntime on
@@ -430,7 +428,7 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
     onnxruntime (CPU, one thread) run on the same inputs.
 
     Args:
-        onnx_path: The ONNX file the module was loaded from.
+        onnx_path: The ONNX file the module was loaded from, or its content.
         model: The module load_onnx returned for it.
         n_points: Number of random inputs.
         seed: Seed of the random inputs.
@@ -449,8 +447,11 @@ def compare_with_onnxruntime(onnx_path: Union[str, Path], model: nn.Module,
     """
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
+    source = onnx_path if isinstance(onnx_path, bytes) else str(onnx_path)
+    if isinstance(onnx_path, bytes):
+        onnx_path = "the network with one input and one output"      # for the messages
     try:
-        session = ort.InferenceSession(str(onnx_path), options, providers=['CPUExecutionProvider'])
+        session = ort.InferenceSession(source, options, providers=['CPUExecutionProvider'])
     except Exception as exc:  # noqa: BLE001 — onnxruntime raises classes of its own
         first = str(exc).partition("\n")[0]
         raise UnsupportedError(f"onnxruntime cannot run {onnx_path}: {first}") from exc
@@ -514,9 +515,56 @@ def _weights_to_initializers(onnx_model) -> None:
             graph.node.remove(node)
 
 
+# The operators with optional outputs whose converters return the first
+# output alone, whatever the node names.
+_FIRST_OUTPUT_ONLY = frozenset({'Dropout', 'LayerNormalization', 'MaxPool'})
+
+
+def _convert(onnx_model) -> nn.Module:
+    """The model as a torch module.
+
+    Two forms of a node with several outputs are changed first, in the model
+    given. The function of the graph stays the same.
+
+    - Optional outputs that nobody reads (the mask of a Dropout) are dropped.
+      The converter's module returns the first output alone, and the graph
+      around it would take the first entry of the batch for it.
+    - onnx2torch returns the whole tuple of a node (Split) where one of its
+      outputs is a graph output. Unless the graph outputs are these outputs,
+      all of them and in their order, each one goes through an Identity node,
+      which has one output, and gets a new name.
+
+    Raises:
+        UnsupportedError: An optional output that is read.
+    """
+    graph = onnx_model.graph
+    outputs = [value.name for value in graph.output]
+    read = {name for node in graph.node for name in node.input if name}.union(outputs)
+    for node in graph.node:
+        if node.op_type in _FIRST_OUTPUT_ONLY and len(node.output) > 1:
+            if read.intersection(node.output[1:]):
+                raise UnsupportedError(
+                    f"ONNX node {node.name or node.output[0]!r} ({node.op_type}): the graph reads an "
+                    f"output besides the first, and the converter returns the first one only")
+            del node.output[1:]
+    pieces = {name for node in graph.node for name in node.output
+              if len(node.output) > 1 and list(node.output) != outputs}
+    used = {name for node in graph.node for name in (*node.input, *node.output)}
+    for value in graph.output:
+        if value.name in pieces:
+            piece, name = value.name, f"{value.name}_alone"
+            while name in used:
+                name += "_"
+            used.add(name)
+            graph.node.append(helper.make_node("Identity", [piece], [name], name=name))
+            value.name = name
+    return convert(onnx_model)
+
+
 def load_onnx(
     onnx_path: Union[str, Path],
     check_onnxruntime: bool = True,
+    tensors: Optional[dict] = None,
 ) -> nn.Module:
     """
     Load an ONNX model and convert it to a PyTorch module in eval mode.
@@ -534,6 +582,10 @@ def load_onnx(
         check_onnxruntime: Compare the loaded module with onnxruntime on
             random inputs (compare_with_onnxruntime) and refuse a module
             that differs by more than float32 rounding. On by default.
+        tensors: What load_vnnlib returns under 'tensors', for a property
+            over several inputs, several outputs or hidden nodes. The module
+            then has one input vector and one output vector
+            (n2v.utils.onnx_tensors.join_tensors).
 
     Returns:
         The module, in eval mode. Its `meta['onnx_input_shape']` is the
@@ -548,6 +600,7 @@ def load_onnx(
             onnxruntime or raises where onnxruntime answers.
         UnsupportedError: With check_onnxruntime, a file that onnxruntime
             cannot run or with an input that is not a floating tensor.
+        SpecError: `tensors` that the file does not have.
     """
     onnx_path = Path(onnx_path)
     if not onnx_path.exists():
@@ -557,6 +610,10 @@ def load_onnx(
     onnx_model = onnx.load(str(onnx_path))
     onnx.checker.check_model(onnx_model)
     _refuse_misread_nodes(onnx_model)
+    source = onnx_path
+    if tensors is not None:
+        onnx_model = join_tensors(onnx_model, tensors)
+        source = onnx_model.SerializeToString()          # the steps below change the model
     initializers = {init.name for init in onnx_model.graph.initializer}
     inputs = [value for value in onnx_model.graph.input if value.name not in initializers]
     declared = [tuple(d.dim_value if d.dim_value > 0 else None for d in value.type.tensor_type.shape.dim)
@@ -577,6 +634,9 @@ def load_onnx(
     # when the graph has no Q/DQ nodes.
     onnx_model = quant_converters.fold_constant_qdq(onnx_model)
 
+    # Forms without a converter or with a loose rule, such as auto_pad.
+    onnx_model = spell_out(onnx_model)
+
     # Convert to PyTorch. onnx2torch registers converters per opset
     # version; old models (e.g. vgg16-7 is opset 8, but onnx2torch's Gemm
     # only covers 9/11/13) raise "Converter is not implemented (... Gemm,
@@ -584,7 +644,7 @@ def load_onnx(
     # no converter either. Upgrade such models to a supported opset and
     # retry — an n2v-side compatibility shim, not a change to the converter.
     try:
-        pytorch_model = convert(onnx_model)
+        pytorch_model = _convert(onnx_model)
     except (NotImplementedError, RuntimeError) as exc:
         if not _is_upgradeable_conversion_error(exc):
             raise
@@ -601,7 +661,7 @@ def load_onnx(
         # RuntimeError ("Got unexpected input value type (ValueType.UNKNOWN)").
         # Constant-fold the upgraded graph first to remove those bare
         # Constants, then retry the conversion.
-        pytorch_model = convert(_simplify(upgraded))
+        pytorch_model = _convert(_simplify(upgraded))
     pytorch_model.eval()
     # The input shape the file declares, None for an open axis. The reach
     # reads it for the tensor an input set stands for.
@@ -614,7 +674,7 @@ def load_onnx(
     if check_onnxruntime:
         without = f"load_onnx({str(onnx_path)!r}, check_onnxruntime=False) loads it without the comparison"
         try:
-            difference = compare_with_onnxruntime(onnx_path, pytorch_model)
+            difference = compare_with_onnxruntime(source, pytorch_model)
         except (UnsupportedError, ModelError) as exc:
             raise type(exc)(f"{exc}. {without}") from exc
         if not difference <= _ONNXRUNTIME_TOLERANCE:

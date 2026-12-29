@@ -144,7 +144,10 @@ def _mp_layer(kwargs):
 # --------------------------------------------------------------------------- #
 # name: ((C, H, W), MaxPool2d keywords). Kernels and strides differ between
 # the two axes; padding on one axis only; overlapping windows; ceil_mode where
-# it does not change the output shape (the star kernels accept it there).
+# it does not change the output shape, and where it adds windows along both
+# axes or along the width only. The dilated shapes are chosen so that the
+# undilated pool has the same output shape: a dilation that is dropped gives a
+# set of the right size.
 _MP_CONFIGS = {
     "k1x2-s1x2": ((2, 3, 5), dict(kernel_size=(1, 2), stride=(1, 2))),
     "k2x1-s2x1-p1x0": ((2, 4, 3), dict(kernel_size=(2, 1), stride=(2, 1),
@@ -155,16 +158,12 @@ _MP_CONFIGS = {
                                      padding=1)),
     "k3x2-s2x1-p1x0-ceil": ((2, 3, 4), dict(kernel_size=(3, 2), stride=(2, 1),
                                            padding=(1, 0), ceil_mode=True)),
-}
-
-# Accepted by the ImageZono kernel (it pools the bounds with torch itself),
-# refused by the star kernels: dilation, and ceil_mode where it adds windows.
-# The dilated shapes are chosen so that the undilated pool has the same
-# output shape: a dilation that is dropped gives a set of the right size.
-_MP_ZONO_ONLY = {
     "k2-s2-d2": ((2, 3, 5), dict(kernel_size=2, stride=2, dilation=2)),
     "k2-s2-d1x2": ((2, 3, 5), dict(kernel_size=2, stride=2, dilation=(1, 2))),
     "k2-s2-ceil": ((2, 3, 5), dict(kernel_size=2, stride=2, ceil_mode=True)),
+    "k2-s2-ceil-width": ((2, 4, 5), dict(kernel_size=2, stride=2, ceil_mode=True)),
+    "k3x2-s2x1-p1-d2x3-ceil": ((1, 5, 6), dict(kernel_size=(3, 2), stride=(2, 1), padding=1,
+                                               dilation=(2, 3), ceil_mode=True)),
 }
 
 
@@ -229,9 +228,6 @@ def _mp_cells():
             for variant in variants:
                 cells.append(pytest.param(kind, variant, chw, kw,
                                           id=f"{kind}-{name}-{variant}"))
-    for name, (chw, kw) in _MP_ZONO_ONLY.items():
-        cells.append(pytest.param("ImageZono", "box", chw, kw,
-                                  id=f"ImageZono-{name}-box"))
     return cells
 
 
@@ -268,6 +264,8 @@ _MP_EXACT_BOX = [
     ("k3-s3-p1x0", (2, 4, 3), "const"), ("k3-s3-p1x0", (2, 4, 3), "split"),
     ("k2-s1", (2, 3, 2), "box"), ("k2-s1", (2, 3, 2), "const"),
     ("k2x3-s1x2-p1", (2, 2, 3), "box"), ("k2x3-s1x2-p1", (2, 2, 3), "split"),
+    ("k2-s2-d2", (2, 3, 3), "box"), ("k2-s2-d1x2", (1, 3, 5), "box"),
+    ("k2-s2-ceil", (1, 3, 3), "box"), ("k3x2-s2x1-p1-d2x3-ceil", (1, 4, 4), "box"),
 ]
 
 
@@ -861,9 +859,10 @@ _MP_UNEQUAL_RADII = {
 }
 
 
+@pytest.mark.parametrize("rule", [maxpool2d_star_exact, maxpool2d_star_approx], ids=["exact", "approx"])
 @pytest.mark.parametrize("case", sorted(_MP_UNEQUAL_RADII))
-def test_maxpool_exact_holds_every_output_within_unequal_radii(case):
-    """Soundness test. Exact MaxPool2d((1, 2)) on one window of two pixels
+def test_maxpool_holds_every_output_within_unequal_radii(case, rule):
+    """Soundness test. MaxPool2d((1, 2)) on one window of two pixels
     beside a copy of a (_mp_window_with_copies), with rounding radii of the
     two pixels set by hand and unequal, the window in channel 0 or, with
     the copy of a in channel 0, in channel 1: for a in {-1, -1/2, 0, 1/2, 1}
@@ -885,7 +884,7 @@ def test_maxpool_exact_holds_every_output_within_unequal_radii(case):
     radius[0, :, channel] = radii
     star = ImageStar._trusted(V, star.C, star.d, star.predicate_lb, star.predicate_ub,
                               rounding_radius=radius)
-    out = maxpool2d_star_exact(nn.MaxPool2d((1, 2)), [star], NodeInputs(), RuleOptions())
+    out = rule(nn.MaxPool2d((1, 2)), [star], NodeInputs(), RuleOptions())
     tests = [rational.Membership(rational.star(s)) for s in out]
     for a in (Fraction(k, 2) for k in range(-2, 3)):
         for moves in ((s0, s1) for s0 in (-1, 0, 1) for s1 in (-1, 0, 1)):
@@ -893,7 +892,7 @@ def test_maxpool_exact_holds_every_output_within_unequal_radii(case):
                       for c, g, r, s in zip(centers, gens, radii, moves)]
             y = (max(pixels), a) if channel == 0 else (a, max(pixels))
             assert any(t(y) for t in tests), (
-                f"exact MaxPool2d((1, 2)), {case}: the output {[float(v) for v in y]} of the "
+                f"{rule.__name__}, {case}: the output {[float(v) for v in y]} of the "
                 f"pixels moved by {moves} times their radii is in none of the {len(out)} "
                 f"returned pieces; returned radius "
                 f"{[np.asarray(s.rounding_radius).ravel().tolist() for s in out]}")
@@ -1218,27 +1217,14 @@ def test_maxpool_on_a_wide_zonotope_with_more_generators_than_entries(route):
 # --------------------------------------------------------------------------- #
 # Refusals                                                                       #
 # --------------------------------------------------------------------------- #
-# The star kernels refuse what _MP_ZONO_ONLY holds, and a ceil_mode pool that
-# adds a window along the width only (the height keeps its floor-mode count).
-_MP_STAR_REFUSED = dict(_MP_ZONO_ONLY, **{
-    "k2-s2-ceil-width": ((2, 4, 5), dict(kernel_size=2, stride=2,
-                                         ceil_mode=True))})
-
-
 @pytest.mark.parametrize("method", ["approx", "exact"])
-@pytest.mark.parametrize("name", sorted(_MP_STAR_REFUSED))
-def test_maxpool_star_refuses_dilation_and_extra_ceil_windows(name, method):
-    """The star kernels build undilated floor-mode windows only, so a dilated
-    pool (on both axes or one) and a ceil_mode pool that adds windows (on
-    both axes, or along the width only) must raise. The dilated shapes are
-    such that the undilated pool has the layer's output shape, so answering
-    would give a set of the right size over the wrong pixels. Catches a
-    dilation check that needs both axes dilated, and a ceil_mode check that
-    compares one axis of the output shape only."""
-    chw, kw = _MP_STAR_REFUSED[name]
-    lo, hi = pixel_box(*chw)
-    with pytest.raises(NotImplementedError):
-        reach_layer(_mp_layer(kw), [image_set("ImageStar", lo, hi)], method)
+def test_a_window_that_holds_padding_alone_is_refused(method):
+    """The two entries of the kernel lie on both sides of the image, so torch
+    answers -inf, which no star holds."""
+    layer = _mp_layer(dict(kernel_size=2, stride=1, padding=1, dilation=3))
+    assert torch.isneginf(layer(torch.zeros(1, 1, 2, 2))).all()
+    with pytest.raises(NotImplementedError, match="holds no entry"):
+        reach_layer(layer, [image_set("ImageStar", *pixel_box(1, 2, 2))], method)
 
 
 def test_maxpool_with_asymmetric_onnx_pads_is_refused(tmp_path):

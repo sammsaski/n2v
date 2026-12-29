@@ -91,6 +91,32 @@ def expand_operands(layer, sets: List, others: List, node: NodeInputs) -> Tuple[
     return expand(sets, shape_a), expand(others, shape_b)
 
 
+def aligned_operands(sets: List, node: NodeInputs) -> List[Any]:
+    """Every operand of the node, in the order of the node, brought to the
+    broadcast shape of all of them: a list of flat sets, or a constant as a
+    flat array of its own type, in tensor order.
+
+    Raises:
+        NotImplementedError: The tensor shape of an operand is not tracked.
+    """
+    operands, shapes = list(node.operands), list(node.shapes[1:])
+    if len(node.shapes) != len(operands) + 1:
+        raise NotImplementedError(
+            "the operands broadcast by their tensor shapes, and one is not tracked; give input_shape")
+    operands.insert(node.position, sets)
+    shapes.insert(node.position, node.shapes[0])
+    out_shape = np.broadcast_shapes(*(tuple(shape) for shape in shapes))
+    aligned = []
+    for operand, shape in zip(operands, shapes):
+        if isinstance(operand, list):
+            size = int(np.prod(shape))
+            rows = np.broadcast_to(np.arange(size).reshape(shape), out_shape).flatten()
+            aligned.append(select_entries(operand, rows, size))
+        else:
+            aligned.append(np.broadcast_to(np.asarray(operand), out_shape).flatten())
+    return aligned
+
+
 def constant_per_entry(layer, sets: List, node: NodeInputs) -> Tuple[List, np.ndarray]:
     """The constant operand of the node as float64 values that fit the sets:
     one entry, or one value per entry in tensor order. Where the broadcast

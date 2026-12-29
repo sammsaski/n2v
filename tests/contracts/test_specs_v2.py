@@ -258,9 +258,11 @@ def _disagreements(result, text, points):
     pairs = _stored_pairs(result)
     out = {"missed": [], "accepted": [], "beyond": []}
     for x, y in points:
+        truth, closed = text.accepts(x, y), text.accepts(x, y, closed=True)
+        if result.get("tensors", {}).get("inputs_read"):     # the inputs again behind the outputs
+            y = (*y, *x)
         xq = [Fraction(v) for v in x]
         yq = [Fraction(v) for v in y]
-        truth = text.accepts(x, y)
         rows = _rows_accept(pairs, xq, yq)
         parse = rows and ("assertions" not in result or bool(evaluate_nonlinear(
             result, np.array(x, dtype=np.float64), np.array(y, dtype=np.float64))))
@@ -268,7 +270,7 @@ def _disagreements(result, text, points):
             out["missed"].append((x, y))
         if parse and not truth:
             out["accepted"].append((x, y))
-        if rows and not text.accepts(x, y, closed=True):
+        if rows and not closed:
             out["beyond"].append((x, y))
     return out
 
@@ -502,6 +504,16 @@ _CASES = {
           "(assert (>=\nY[0] 0.5))\n",
         _grid(tuple(k / 4 for k in range(-5, 6))),
         _grid((0.25, 0.5, 0.75))),
+    # Comparisons that are neither a bound of one input nor a row over the outputs.
+    "input-sum-of-two-inputs": _Case(
+        _header() + _B01 + "(assert (<= (+ X[0,0] X[0,1]) 1.0))\n(assert (>= Y[0,0] 0.5))\n",
+        _grid((0.0, 0.5, 1.0), (0.0, 0.25, 0.5, 0.75)), _grid((0.25, 0.5), (0.0,))),
+    "input-compared-with-an-input": _Case(
+        _header() + _B01 + "(assert (<= X[0,0] X[0,1]))\n(assert (>= Y[0,0] 0.5))\n",
+        _grid((0.0, 0.5, 1.0), (0.0, 0.25, 0.5, 0.75)), _grid((0.25, 0.5), (0.0,))),
+    "input-compared-with-an-output": _Case(
+        _header() + _B01 + "(assert (< (* 2.0 X[0,1]) (+ Y[0,1] 0.25)))\n",
+        _grid((0.0, 1.0), (0.0, 0.25, 0.5)), _grid((0.0, 1.0), (-0.25, 0.0, 0.25, 0.75, 1.0))),
 }
 
 
@@ -544,11 +556,6 @@ def test_file_read_by_load_vnnlib_v2_itself_is_read_as_the_text_states(tmp_path,
 # =========================================================================== #
 _O = "(assert (>= Y[0,0] 0.5))\n"
 _REFUSED = {
-    # An input constraint over two inputs is not a box bound.
-    "input-sum-of-two-inputs": _header() + _B01 + "(assert (<= (+ X[0,0] X[0,1]) 1.0))\n" + _O,
-    "input-compared-with-an-input": _header() + _B01 + "(assert (<= X[0,0] X[0,1]))\n" + _O,
-    # One comparison of an input with an output.
-    "input-compared-with-an-output": _header() + _B01 + "(assert (<= X[0,0] Y[0,0]))\n",
     # A comparison of two numbers inside a combined disjunct.
     "number-comparison-in-a-combined-disjunct": _header() + _B01
     + "(assert (or (and (<= X[0,0] 0.5) (>= Y[0,0] 0.5) (<= 1.0 0.5))))\n",
@@ -588,7 +595,7 @@ _REFUSED = {
 @pytest.mark.parametrize("text", [v if not isinstance(v, str) else pytest.param(v) for v in _REFUSED.values()],
                          ids=list(_REFUSED))
 def test_form_outside_the_linear_fragment_is_refused(tmp_path, text):
-    """A form the linear lowering does not support (two combined asserts, a combined assert beside an input 'or', two input 'or's, a constraint over two inputs, a comparison of an input with an output, a comparison of two numbers inside a combined disjunct), a file with no output property, a malformed file (unbalanced parentheses, an empty assert, malformed arithmetic, a name or form outside the language), and a file whose input region is empty or unbounded must raise ``ValueError`` through ``load_vnnlib``. Catches a refusal that is removed (the unsupported part is then dropped or overwritten without a message and the stored region is wider or narrower than the text), a parse error that falls back to the faithful nonlinear loader or is swallowed, an equality that overwrites an earlier bound instead of intersecting with it, and a crash of another exception type."""
+    """A form the linear lowering does not support (two combined asserts, a combined assert beside an input 'or', two input 'or's, a comparison of two numbers inside a combined disjunct), a file with no output property, a malformed file (unbalanced parentheses, an empty assert, malformed arithmetic, a name or form outside the language), and a file whose input region is empty or unbounded must raise ``ValueError`` through ``load_vnnlib``. Catches a refusal that is removed (the unsupported part is then dropped or overwritten without a message and the stored region is wider or narrower than the text), a parse error that falls back to the faithful nonlinear loader or is swallowed, an equality that overwrites an earlier bound instead of intersecting with it, and a crash of another exception type."""
     with pytest.raises(ValueError):
         load_vnnlib(_write(tmp_path, text))
 

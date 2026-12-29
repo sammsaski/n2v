@@ -55,6 +55,7 @@ GROUPS = (
     ("shape_and_selection", ("Flatten", "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Slice", "Gather",
                              "Split", "Concat", "Identity", "Dropout", "Cast")),
     ("arithmetic", ("Neg", "Add", "Sub", "Mul", "Div", "MatMul", "Pow")),
+    ("comparison", ("Compare", "Where")),
     ("reductions", ("ReduceSum", "ReduceMean", "ReduceMax", "ReduceMin", "ReduceProd", "ReduceLogSumExp")),
     ("rounding", ("Round", "Floor", "Ceil")),
 )
@@ -180,6 +181,7 @@ def onnx_operators(folder):
               [floats("S", [1, 1, 2, 2])], opset=9),
         flat("Flatten", [node("Flatten", ["X"], ["Y"], axis=1)], (1, 4), in_shape=(1, 2, 2)),
         flat("Reshape", [node("Reshape", ["X", "S"], ["Y"])], (1, 2, 2), [ints("S", [1, 2, 2])]),
+        flat("Expand", [node("Expand", ["X", "S"], ["Y"])], (1, 2, 4), [ints("S", [1, 2, 4])], in_shape=(1, 1, 4)),
         flat("Transpose", [node("Transpose", ["X"], ["Y"], perm=[0, 2, 1])], (1, 3, 2), in_shape=(1, 2, 3)),
         flat("Squeeze", [node("Squeeze", ["X", "A"], ["Y"])], (1, 4), [ints("A", [1])], in_shape=(1, 1, 4)),
         flat("Unsqueeze", [node("Unsqueeze", ["X", "A"], ["Y"])], (1, 1, 4), [ints("A", [1])]),
@@ -195,11 +197,18 @@ def onnx_operators(folder):
         flat("Div", [node("Div", ["X", "K"], ["Y"])], (1, 4), [floats("K", [1, 2, 3, 4])]),
         flat("MatMul", [node("MatMul", ["X", "W"], ["Y"])], (1, 3), [floats("W", rng.normal(size=(4, 3)))]),
         flat("Pow", [node("Pow", ["X", "K"], ["Y"])], (1, 4), [floats("K", 2.0)]),
+        flat("Cast to bool", [node("Cast", ["X"], ["B"], to=TensorProto.BOOL),
+                              node("Cast", ["B"], ["Y"], to=TensorProto.FLOAT)], (1, 4)),
+        flat("Where", [node("Where", ["M", "X", "K"], ["Y"])], (1, 4),
+             [numpy_helper.from_array(np.array([[True, False, True, False]]), "M"), floats("K", [1, 2, 3, 4])]),
         flat("ReduceSum", [node("ReduceSum", ["X", "A"], ["Y"], keepdims=1)], (1, 1), [ints("A", [1])]),
         flat("ReduceMean", [node("ReduceMean", ["X"], ["Y"], axes=[1], keepdims=1)], (1, 1)),
     ]
     for op in ("ReduceMax", "ReduceMin", "ReduceProd", "ReduceLogSumExp"):
         probes.append(flat(op, [node(op, ["X"], ["Y"], axes=[1], keepdims=1)], (1, 1, 4), in_shape=(1, 1, 4)))
+    for op in ("Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual"):
+        probes.append(flat(op, [node(op, ["X", "K"], ["B"]), node("Cast", ["B"], ["Y"], to=TensorProto.FLOAT)],
+                           (1, 4), [floats("K", [1, 2, 3, 4])]))
     probes += [flat(op, [unary_node], (1, 4)) for op, unary_node in unary]
     return probes
 
@@ -216,7 +225,6 @@ def onnx_operators_without_rule(folder):
         flat("Clip", [node("Clip", ["X", "lo", "hi"], ["Y"])], constants=[floats("lo", 0.0), floats("hi", 1.0)]),
         flat("Max", [node("Max", ["X", "K"], ["Y"])], constants=[floats("K", np.zeros(4))]),
         flat("Min", [node("Min", ["X", "K"], ["Y"])], constants=[floats("K", np.zeros(4))]),
-        flat("Expand", [node("Expand", ["X", "S"], ["Y"])], (2, 4), [ints("S", [2, 4])]),
         flat("Tile", [node("Tile", ["X", "S"], ["Y"])], (1, 8), [ints("S", [1, 2])]),
         flat("LayerNormalization", [node("LayerNormalization", ["X", "s", "b"], ["Y"], axis=-1)],
              constants=[floats("s", np.ones(4)), floats("b", np.zeros(4))], opset=17),
@@ -254,10 +262,12 @@ POW_SET_TYPES = (n2v.Star, n2v.Zono, n2v.Box)
 
 
 def pow_probes(folder):
-    """(exponent, network) for a Pow layer with a constant exponent."""
-    return [(exponent, onnx_probe(folder, f"Pow {exponent}", [node("Pow", ["X", "K"], ["Y"])], [1, 4], [1, 4],
-                                  [floats("K", exponent)]))
-            for exponent in POW_EXPONENTS]
+    """(operation, network) for a Pow layer with a constant exponent, and with a constant base."""
+    probes = [(f"x ** {exponent:g}", onnx_probe(folder, f"Pow {exponent}", [node("Pow", ["X", "K"], ["Y"])],
+                                                [1, 4], [1, 4], [floats("K", exponent)]))
+              for exponent in POW_EXPONENTS]
+    return probes + [("2 ** x", onnx_probe(folder, "Pow base 2", [node("Pow", ["K", "X"], ["Y"])], [1, 4], [1, 4],
+                                           [floats("K", 2.0)]))]
 
 
 # The calls in a forward that the table of calls shows: each answered by a run.
@@ -520,9 +530,9 @@ def write_two_operands(out, probes, refused):
 
 
 def write_pow(out, probes, refused):
-    rows = [[f"{exponent:g}"] + run_cells(f"Pow, exponent {exponent:g}", net, POW_SET_TYPES, 0, refused)
-            for exponent, net in probes]
-    write(out, "pow_exponents.md", table(["Exponent"] + [HEADERS[s] for s in POW_SET_TYPES], rows))
+    rows = [[operation] + run_cells(f"Pow, {operation}", net, POW_SET_TYPES, 0, refused)
+            for operation, net in probes]
+    write(out, "pow_exponents.md", table(["Operation"] + [HEADERS[s] for s in POW_SET_TYPES], rows))
 
 
 def write(out, name, text):

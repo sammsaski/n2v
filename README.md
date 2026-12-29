@@ -236,6 +236,7 @@ The site is <https://sammsaski.github.io/n2v/>. Its sources are in [docs/](docs/
 - **Smooth and rounding layers** (approximate rules on a star): Sigmoid, Tanh, Sin, Cos, Softmax, Round, Floor, Ceil
 - **Neural ODEs** (`n2v.nn.NeuralODE`): exact for linear dynamics, approximate for dynamics with Tanh or Sigmoid layers
 - **Operations of two operands in ONNX graphs**: Add, Sub, Mul, Div, MatMul, Pow, Concat
+- **Comparison and choice in ONNX graphs** (approximate rules on a flat star, zonotope or box): Equal, Less, LessOrEqual, Greater, GreaterOrEqual, Where, and Cast to bool
 - **Graph layers** (through `GraphNeuralNetwork`): GCNConv, SAGEConv and sum and mean pooling over the nodes with exact rules, and GINEConv with an approximate rule. `GraphNeuralNetwork.from_pyg` reads a PyTorch Geometric model. See the extended tutorial in [docs/getting-started/extended-tutorials/](docs/getting-started/extended-tutorials/graph-neural-network.md) and [examples/GNN](examples/GNN/)
 - **Kolmogorov-Arnold layers** (`n2v.nn.KANLinear`): B-splines of any order on the edges, with an exact rule on a star for order 1 without base branch and approximate rules for all. `n2v.utils.convert_kan` reads efficient-kan and pykan models
 

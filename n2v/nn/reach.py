@@ -65,7 +65,7 @@ _CONFIG_FIELDS = ('lp_solver', 'verbose', 'parallel', 'n_workers', 'relax_factor
                   'kan_split', 'kan_max_stars', 'kan_tighten')
 # The layer words whose node has several operands: every argument of the call
 # is a list of sets or a constant of the graph.
-_OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow')
+_OPERAND_WORDS = ('Add', 'Sub', 'Mul', 'Div', 'MatMul', 'Concat', 'Pow', 'Compare', 'Where')
 # The layer words whose rules return sets over the predicate variables of
 # their input: affine maps and selections of entries.
 _KEEPS_PREDICATES = frozenset({

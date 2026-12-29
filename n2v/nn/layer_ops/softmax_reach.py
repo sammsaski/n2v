@@ -21,6 +21,9 @@ gives every entry of its group the bounds [0, 1], and a group of one entry
 gets [1, 1]. Crossed or NaN ranges, which only an empty set gives, are read
 as unbounded. The returned set has the rounding radius 0.
 
+The sum. The entries of a group add up to 1. A star states this with two rows
+per group over the variables of its box; a zonotope and a box cannot.
+
 The tensor. Where `node.shapes` is given, `node.shapes[0]` is the shape of
 the logit tensor, which the set holds in row-major order, and the axis is
 `node.arguments['axis']`, else the layer's own: the `dim` of an nn.Softmax
@@ -39,6 +42,7 @@ otherwise; and that subnormal numbers are not flushed to zero. NumPy does
 not document a bound on the error of `np.exp`, so this is an assumption.
 """
 
+import math
 from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -243,15 +247,48 @@ def _bounds(lo, hi, shape: Optional[Tuple[int, ...]], axis: int) -> Tuple[np.nda
     return a_lb.reshape(-1), a_ub.reshape(-1)
 
 
+def _adds_up_to_one(star: Star, shape: Optional[Tuple[int, ...]], axis: int) -> Star:
+    """A star of `Star.fresh_from_bounds` over the softmax tensor, with the
+    rows that every group along `axis` adds up to 1.
+
+    An entry of the star is c + r a, with a stored center c, a stored width r
+    and a variable a of its own (or r = 0). So a group adds up to 1 exactly
+    where sum(r a) = 1 - sum(c). The coefficients are the stored widths, and
+    the right-hand side is the correctly rounded sum (math.fsum) moved up by
+    one number, in each of the two directions. No softmax value is cut off.
+    Each side gets 2**-52 per entry more, so that softmax values rounded to
+    float64, which do not add up to exactly 1, lie in the set as well.
+    """
+    shape = (1, star.dim) if shape is None else tuple(shape)
+    axis = _resolve_axis(axis, len(shape))
+    groups = np.moveaxis(np.arange(star.dim).reshape(shape), axis, -1).reshape(-1, shape[axis])
+    rows, ends = [], []
+    for members in groups:
+        # Each column has its one nonzero number in one entry: the sum is exact.
+        row = star.V[members, 1:].sum(axis=0)
+        if not np.any(row):
+            continue
+        rest = math.fsum([1.0, *(-star.V[members, 0])])
+        room = len(members) * 2.0 ** -52
+        rows += [row, -row]
+        ends += [np.nextafter(rest, np.inf) + room, np.nextafter(-rest, np.inf) + room]
+    if not rows:
+        return star
+    return Star(star.V, np.vstack([star.C, *rows]), np.vstack([star.d, np.reshape(ends, (-1, 1))]),
+                star.predicate_lb, star.predicate_ub)
+
+
 def softmax_star_approx(
     layer: Any, sets: List[Star], node: NodeInputs, options: RuleOptions,
 ) -> List[Star]:
     """Star reachability for Softmax: the box of the softmax bounds over the
-    logit ranges of each star, on new predicate variables.
+    logit ranges of each star, on new predicate variables, cut down to the
+    points whose groups add up to 1.
 
     The logit ranges hold the star's rounding radius and every step of the
     bounds is rounded outward, so the box holds the softmax of every member
-    of the set the star stands for, and its rounding radius is 0.
+    of the set the star stands for, and its rounding radius is 0. The rows of
+    the sum hold for every softmax in real arithmetic (_adds_up_to_one).
 
     Args:
         layer: The Softmax module, or None. Its `dim` is the axis where
@@ -294,7 +331,7 @@ def softmax_star_approx(
             lo, hi = star._stored_estimate()
         lo, hi = widened(lo, hi, star.rounding_radius)
         a_lb, a_ub = _bounds(lo, hi, shape, axis)
-        out.append(Star.fresh_from_bounds(a_lb, a_ub))
+        out.append(_adds_up_to_one(Star.fresh_from_bounds(a_lb, a_ub), shape, axis))
     return out
 
 
