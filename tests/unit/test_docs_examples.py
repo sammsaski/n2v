@@ -24,6 +24,7 @@ BLOCK = re.compile(r"^( *)```python[^\n]*\n(.*?)^ *```", re.S | re.M)
 FRAGMENTS = {
     "docs/getting-started/user-guide.md": "the model of the reader",
     "docs/how-to/control-systems/handle-a-long-run.md": "the control loop of the page before",
+    "docs/how-to/verification/verify-a-list-of-questions.md": "the table that the command before wrote",
     "docs/how-to/verification/verify-from-the-command-line.md": "the files of the reader",
     "examples/CaseStudies/README.md": "a sketch of the call that the four studies share",
     "examples/GNN/README.md": "a PyTorch Geometric model of the reader",

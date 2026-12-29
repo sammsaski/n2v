@@ -40,6 +40,7 @@ import copy
 import gzip
 import os
 import pathlib
+import warnings
 
 import numpy as np
 import onnx
@@ -1251,7 +1252,10 @@ def test_load_pytorch_loads_a_torchscript_archive(tmp_path):
     saved = _small_net()
     saved.train()
     path = os.path.join(str(tmp_path), "scripted.pt")
-    torch.jit.save(torch.jit.script(saved), path)
+    with warnings.catch_warnings():
+        # Newer versions of torch call TorchScript deprecated. Archives of it still exist and still load.
+        warnings.filterwarnings("ignore", message=".*torch.jit.*deprecated")
+        torch.jit.save(torch.jit.script(saved), path)
     loaded = load_pytorch(path)
     x = np.stack([p.reshape(-1) for p in _points((3,), n=4, seed=20)])
     with torch.no_grad():

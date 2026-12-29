@@ -158,6 +158,8 @@ ALLOWLIST = [
     ("layer", "n2v.nn.relational", "n2v.nn", "eager",
      "NeuralNetwork imported through the n2v.nn package init, which pulls reach; re-point to n2v.models", "step 24"),
     # --- private names across packages -------------------------------------
+    ("private", "n2v.cli.reach", "n2v._api.verify", "eager",
+     "`n2v reach` takes the same step from a region to its sets as n2v.verify", "permanent"),
     ("private", "n2v.refine.reach_relaxed", "n2v.nn.layer_ops.avgpool2d_reach", "lazy",
      "_check_ceil_mode_divisor shared with the AvgPool kernel; becomes a public helper of the layer registry", "step 23"),
     ("private", "n2v.utils.verify_nonlinear", "n2v.utils.vnnlib2", "eager",

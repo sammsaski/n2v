@@ -4,6 +4,8 @@
     n2v verify QUERY --network NAME=PATH [--timeout SECONDS] [--serialise-assignments FOLDER] [--workers N]
     n2v supports --CAPABILITY
 
+`n2v reach`, `n2v batch` and `n2v compare` (modules of these names) are no part of the standard.
+
 `verify` does its work in a forked child process (n2v.cli._worker). The parent waits, stops the child and everything
 the child started when the time is up, and prints. While it waits, file descriptor 1 is stderr, so nothing that a
 library prints can reach stdout.
@@ -20,6 +22,7 @@ import threading
 import time
 import traceback
 
+from n2v.cli import batch, compare, reach
 from n2v.cli.capabilities import CAPABILITIES
 
 NAME = "n2v: Neural Network Verification Tool for Python/PyTorch"
@@ -64,6 +67,23 @@ def build_parser() -> argparse.ArgumentParser:
     group = supports.add_mutually_exclusive_group(required=True)
     for capability in CAPABILITIES:
         group.add_argument(f"--{capability}", dest="capability", action="store_const", const=capability)
+
+    sets = commands.add_parser("reach", allow_abbrev=False, help="bound the outputs of a network",
+                               description="Bound the outputs of a network over the input regions of a property. "
+                                           "Not part of the standard.")
+    reach.add_arguments(sets)
+    sets.set_defaults(parser=sets, run=reach.command)
+
+    many = commands.add_parser("batch", allow_abbrev=False, help="decide every question of a list",
+                               description="Decide every question of a list, each in a process of its own. "
+                                           "Not part of the standard.")
+    batch.add_arguments(many)
+    many.set_defaults(parser=many, run=batch.command)
+
+    two = commands.add_parser("compare", allow_abbrev=False, help="compare two tables of n2v batch",
+                              description="Say what changed between two tables of n2v batch. Not part of the standard.")
+    compare.add_arguments(two)
+    two.set_defaults(parser=two, run=compare.command)
     return parser
 
 
@@ -245,7 +265,12 @@ def main(argv=None) -> int:
         if args.serialise_assignments == "":
             parser.error("--serialise-assignments needs a folder")
         return _verify(args)
-    parser.error("a command is missing: verify or supports")
+    if args.command in ("reach", "batch", "compare"):
+        try:
+            return args.run(args)
+        except batch.UsageError as error:
+            args.parser.error(str(error))
+    parser.error("a command is missing: verify, supports, reach, batch or compare")
 
 
 if __name__ == "__main__":

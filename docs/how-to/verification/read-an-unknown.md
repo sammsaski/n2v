@@ -65,6 +65,23 @@ UNSAT: exact: every region proved (1) (0.30 s)
 
 The number of stars of the exact method can grow quickly with the number of ReLU neurons whose input changes sign, so the exact stage comes last, after the cheaper stages. A network with a layer that has no exact rule, such as a Sigmoid, needs `layer_methods` for that layer, as [How to accept an approximation at one layer](../reachability/accept-an-approximation-at-one-layer.md) shows.
 
+## Let n2v split the problem
+
+For a network of Linear and ReLU layers in a row, the stage `'split'` cuts the problem into parts by itself, and it is often faster than the exact stage:
+
+```python
+print(n2v.verify(model, spec, methods=("falsify", "approx", "split")))
+```
+
+```text
+UNSAT: split: every region proved (1) (0.26 s)
+  falsify  UNKNOWN         0.24 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.01 s  1 of 1 regions not proved
+  split    UNSAT           0.01 s  every region proved (1)
+```
+
+[Proofs by splits](../../overview/proofs-by-splits.md) explains how. For other networks, the next step does the same by hand.
+
 ## Split the input region
 
 An approximate set is tighter on a smaller box. A specification of several input regions whose union is the box states the same as the specification of the box, and each region is proved on its own. Four quarters of the box are enough here:
@@ -143,6 +160,10 @@ SAT: exact: a counterexample in region 0 (0.04 s)
 ## A stage that is unsupported
 
 A stage whose outcome is `'unsupported'` stopped at a refusal. A layer of the network has no rule for that method, and the note is the message of the refusal. [How to check support before a run](../reachability/check-support-before-a-run.md) lists the rule of each layer before a run, and the [troubleshooting page](../../reference/troubleshooting.md) gives the usual refusals with their fixes.
+
+## A stage that the time limit stopped
+
+A stage whose outcome is `'timeout'` was stopped by the `timeout=` of the call, and the reason of the verdict starts with "the time limit". A stopped stage proves nothing, so the verdict is `UNKNOWN`. Give the call more time, or leave out the stage that takes it. `stage.seconds` in `result.stages` tells which one that is. [How to verify a specification](verify-a-specification.md#limit-the-time) describes the limit.
 
 ## Where to go next
 

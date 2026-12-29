@@ -119,6 +119,8 @@ n2v verify examples/tutorial/data/acasxu/prop_2_v2.vnnlib --network acasxu=examp
 
 It prints `sat` with an assignment, `unsat`, `unknown` or `timed-out`. More in [How to verify from the command line](docs/how-to/verification/verify-from-the-command-line.md).
 
+`n2v batch` decides every question of a list, such as the `instances.csv` files of VNN-COMP, with a time and a memory limit for each, and writes one table. `n2v compare` tells what changed between two tables. More in [How to verify a list of questions](docs/how-to/verification/verify-a-list-of-questions.md).
+
 The [user guide](docs/getting-started/user-guide.md) says how to verify your own network, how to choose a method, what to do about `UNKNOWN`, and how to add a layer.
 
 ## Documentation

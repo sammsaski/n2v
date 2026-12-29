@@ -5,6 +5,7 @@ Model loading utilities for PyTorch and ONNX models.
 import inspect
 import itertools
 import math
+import warnings
 from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, Union
@@ -157,7 +158,11 @@ def _load_torchscript(path: Path) -> Optional[nn.Module]:
     """The module of a file written by torch.jit.save, or None for any
     other file."""
     try:
-        return torch.jit.load(str(path), map_location='cpu')
+        with warnings.catch_warnings():
+            # Newer versions of torch call TorchScript deprecated. As an error, the notice would make this archive
+            # look like another file.
+            warnings.filterwarnings('ignore', message='.*torch.jit.*deprecated')
+            return torch.jit.load(str(path), map_location='cpu')
     except Exception:  # noqa: BLE001 - any other file
         return None
 

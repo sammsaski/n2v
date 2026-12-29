@@ -1,6 +1,6 @@
 # Proofs by splits
 
-A star describes all outputs of a network at once. For one question, whether any input of a box has an unsafe output, this is often more than needed, and one approximate star can be too coarse to answer it. n2v therefore has engines that bound only the rows of the unsafe region, very fast, and that split the problem into parts until each part is easy. The runner for VNN-COMP uses them before the star methods.
+A star describes all outputs of a network at once. For one question, whether any input of a box has an unsafe output, this is often more than needed, and one approximate star can be too coarse to answer it. n2v therefore has engines that bound only the rows of the unsafe region, very fast, and that split the problem into parts until each part is easy. The runner for VNN-COMP uses them before the star methods. [`n2v.verify`](#n2v.verify) runs the two engines for networks of Linear and ReLU layers as the stage `'split'`.
 
 This chapter explains what the engines share, what each one does, and why its proofs hold.
 
@@ -34,6 +34,17 @@ print("splits:", result.status.name, "with", result.nodes, "parts")
 ```text
 one star proves it: False
 splits: UNSAT with 27 parts
+```
+
+The stage `'split'` of `n2v.verify` asks the same question. It builds the input set and the unsafe region from the specification, and moves the ends of the box outward for a float32 network. A network with one hidden layer goes to the splits of ReLUs first, any other to the splits of the box, and what one of them leaves open goes to the other:
+
+```python
+spec = n2v.Spec.from_box(-np.ones(2), np.ones(2), n2v.HalfSpace(np.array([[-1.0]]), np.array([-threshold])))
+print(n2v.verify(model, spec, methods="split").verdict)
+```
+
+```text
+UNSAT
 ```
 
 ## What all engines share

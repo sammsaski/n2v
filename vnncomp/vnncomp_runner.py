@@ -83,9 +83,10 @@ from n2v.utils.onnx_validate import check_witness, make_onnx_forward  # noqa: E4
 from n2v.utils.dequantized import without_rounding  # noqa: E402
 from n2v.utils.eight_bit import EightBitNetwork  # noqa: E402
 from n2v.utils.whole_inputs import reads_only_whole_part, whole_values  # noqa: E402
-from n2v.refine import LinearSpec, Status, verify_refine_input_crown, verify_refine_phases  # noqa: E402
+from n2v.refine import LinearSpec, Status  # noqa: E402
 from n2v.nn.relational import coupling_holds  # noqa: E402
 from n2v.refine.chain import linear_relu_chain  # noqa: E402
+from n2v.refine.decide import searches, split_inputs, split_phases  # noqa: E402
 from n2v.refine.formula import TooManySets, lower_rows, unsafe_sets  # noqa: E402
 from n2v.refine.graph import GraphNet, Unsupported, agrees, lower_graph, with_errors_of_a_run  # noqa: E402
 from n2v.refine.graph_split import Region, verify_regions  # noqa: E402
@@ -471,20 +472,7 @@ def _reach_options(method, kwargs):
     return options
 
 
-# The share of the time left that the input splits may use, up to the given
-# number of inputs. With many inputs a split of one of them changes little, and
-# the first bounds decide or nothing does.
-_SPLIT_SHARE = ((50, 0.5), (float("inf"), 0.1))
 _SPLIT_SECONDS_WITHOUT_ALARM = 60.0
-# The parts of the box that are bounded at once, and the memory their largest
-# coefficient array may take.
-_SPLIT_WAVE = 1024
-_SPLIT_WAVE_BYTES = 2**29
-# The conditions on the output that share one tree of parts.
-_SPLIT_CHOICES = 256
-# The share of the time left for the splits of ReLU phases. With one hidden
-# layer they describe the network exactly and run first.
-_PHASE_SHARE_SHALLOW, _PHASE_SHARE_DEEP = 0.8, 0.25
 # The share for the engine on the graphics card when another method follows it,
 # and the share of the last method, which leaves the time to report.
 _ENGINE_SHARE, _ALL_OF_THE_TIME = 0.6, 0.97
@@ -808,68 +796,24 @@ def _share_of_time(share):
     return share * left if left > 0.0 else _SPLIT_SECONDS_WITHOUT_ALARM
 
 
-def _input_share(n_inputs):
-    """The share of the time left for the splits of a box with n inputs."""
-    return next(share for most, share in _SPLIT_SHARE if n_inputs <= most)
-
-
 def _split_stages(chain):
     """The searches for a chain, in their order: (name, function, share of
     the time left)."""
-    inputs = ("input splits", _split_inputs, _input_share(chain[0].in_features))
-    if sum(isinstance(layer, torch.nn.ReLU) for layer in chain) == 1:
-        return [("phase splits", _split_phases, _PHASE_SHARE_SHALLOW), inputs]
-    return [inputs, ("phase splits", _split_phases, _PHASE_SHARE_DEEP)]
-
-
-def _split_wave(chain, conditions=0):
-    """The number of parts of the box to bound at once. The bounds of one
-    part hold a matrix from the widest layer, or from the conditions on the
-    output, to the widest layer or the input."""
-    widths = [layer.weight.shape for layer in chain if isinstance(layer, torch.nn.Linear)]
-    widest = max(rows for rows, _ in widths)
-    entries = max(widest, conditions) * max(widest, widths[0][1])
-    return max(1, min(_SPLIT_WAVE, _SPLIT_WAVE_BYTES // (8 * entries)))
+    own = {split_inputs: _split_inputs, split_phases: _split_phases}
+    return [(name, own[search], share) for name, search, share in searches(chain)]
 
 
 def _split_inputs(chain, lb, ub, groups, seconds, rows=None, bounds=None, wave=None):
-    """Decide one region by splits of its box, with linear bounds of the
-    network on each part (`verify_refine_input_crown`). `rows` are linear
-    constraints (C, d) on the input, C x <= d. A candidate satisfies them,
-    and a proof holds for the whole box. `bounds` replaces the bounds of the
-    parts, see there, and `wave` is how many of these it takes at once.
-
-    An unsafe output lies in one HalfSpace of every group. So the region is
-    safe when no choice of one HalfSpace per group has an output in all of
-    them. Up to _SPLIT_CHOICES choices share one tree of parts, and each
-    such batch gets an equal share of the time that is left. Returns
-    ('UNSAT', None), ('SAT', x) with a candidate that is still to be
-    replayed, or ('UNKNOWN', None).
-    """
-    end = time.monotonic() + seconds
+    """`n2v.refine.decide.split_inputs` on the box [lb, ub]. `rows` are linear
+    constraints (C, d) on the input, C x <= d. A candidate satisfies them, and
+    is still to be replayed. A proof holds for the whole box."""
     if rows is not None and len(rows[0]):
         n = np.size(lb)
         box = Star(np.eye(n, n + 1, 1), rows[0], np.reshape(rows[1], (-1, 1)),
                    np.reshape(lb, (-1, 1)), np.reshape(ub, (-1, 1)))
     else:
         box = create_input_set(lb, ub, (np.size(lb),))
-    proved = True
-    choices = itertools.product(*groups)
-    left = math.ceil(math.prod(len(group) for group in groups) / _SPLIT_CHOICES)
-    while batch := list(itertools.islice(choices, _SPLIT_CHOICES)):
-        specs = [LinearSpec(np.vstack([h.G for h in chosen]), np.concatenate([np.ravel(h.g) for h in chosen]))
-                 for chosen in batch]
-        result = verify_refine_input_crown(
-            box, chain, specs, time_budget=max(0.0, end - time.monotonic()) / left,
-            wave=wave or _split_wave(chain, sum(spec.g.size for spec in specs)),
-            bounds=bounds)
-        if result.status is Status.SAT:
-            return "SAT", np.asarray(result.counterexample_x, dtype=np.float64).reshape(-1)
-        proved &= result.status is Status.UNSAT
-        left -= 1
-        if not proved and time.monotonic() > end:
-            break
-    return ("UNSAT" if proved else "UNKNOWN"), None
+    return split_inputs(chain, box, groups, seconds, bounds=bounds, wave=wave)
 
 
 def _few_inputs_of_convolutions(onnx_path, pairs):
@@ -959,17 +903,8 @@ def _split_graph(net, open_pairs, input_type, seconds, steps=("easy", "rest")):
 
 
 def _split_phases(chain, lb, ub, groups, seconds):
-    """As `_split_inputs`, by splits of the ReLU phases with one linear
-    program per node (`verify_refine_phases`). Every choice of one HalfSpace
-    per group has its own tree, so many choices are left to the others."""
-    if math.prod(len(group) for group in groups) > _SPLIT_CHOICES:
-        return "UNKNOWN", None
-    specs = [LinearSpec(np.vstack([h.G for h in chosen]), np.concatenate([np.ravel(h.g) for h in chosen]))
-             for chosen in itertools.product(*groups)]
-    result = verify_refine_phases(create_input_set(lb, ub, (np.size(lb),)), chain, specs, time_budget=seconds)
-    if result.status is Status.SAT:
-        return "SAT", np.asarray(result.counterexample_x, dtype=np.float64).reshape(-1)
-    return ("UNSAT" if result.status is Status.UNSAT else "UNKNOWN"), None
+    """`n2v.refine.decide.split_phases` on the box [lb, ub]."""
+    return split_phases(chain, create_input_set(lb, ub, (np.size(lb),)), groups, seconds)
 
 
 @_restores_global_config

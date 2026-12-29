@@ -13,6 +13,7 @@ from onnx import helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
+from n2v.refine import decide  # noqa: E402
 from n2v.refine.pair import coupled_chain  # noqa: E402
 from n2v.sets.halfspace import HalfSpace  # noqa: E402
 from tests.cell_support import save_onnx  # noqa: E402
@@ -123,9 +124,9 @@ def test_a_card_gets_the_splits_and_the_processor_when_it_fails(tmp_path, monkey
             if device == "cuda" and not memory:
                 raise RuntimeError("no memory")
             return self.pair.bounds()
-    split = R.verify_refine_input_crown
+    split = decide.verify_refine_input_crown
     monkeypatch.setattr(R, "coupled_chain", lambda *a, **k: Pair(coupled_chain(*a, **k)))
-    monkeypatch.setattr(R, "verify_refine_input_crown", lambda *a, **k: (waves.append(k["wave"]), split(*a, **k))[1])
+    monkeypatch.setattr(decide, "verify_refine_input_crown", lambda *a, **k: (waves.append(k["wave"]), split(*a, **k))[1])
     monkeypatch.setattr(R, "_card_for_the_search", lambda: "cuda")
     out = R.verify_relational_instance(*_instance(tmp_path, _FAR.format(0.03), shift=0.02), "any")
     assert out["result"] == R.RESULT_UNSAT and out["stages"][-1]["method"] == "input splits"

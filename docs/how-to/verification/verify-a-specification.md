@@ -100,7 +100,7 @@ UNSAT: exact: every region proved (1) (0.29 s)
   exact    UNSAT           0.02 s  every region proved (1)
 ```
 
-`methods` takes the names `'falsify'`, `'approx'`, `'exact'` and `'backward'` in any order, one name alone (`methods="exact"`), or option objects in place of names. A [`n2v.FalsifyConfig`](#n2v.FalsifyConfig) runs the search with its options, and a [`n2v.ReachConfig`](#n2v.ReachConfig) runs a reach stage with its options. `n2v.verify` runs no stage that is not named.
+`methods` takes the names `'falsify'`, `'approx'`, `'exact'`, `'split'` and `'backward'` in any order, one name alone (`methods="exact"`), or option objects in place of names. A [`n2v.FalsifyConfig`](#n2v.FalsifyConfig) runs the search with its options, and a [`n2v.ReachConfig`](#n2v.ReachConfig) runs a reach stage with its options. `n2v.verify` runs no stage that is not named.
 
 ```python
 stages = (
@@ -120,17 +120,32 @@ UNSAT: exact: every region proved (1) (0.06 s)
 
 A stage that has no rule for a layer of the network is recorded with the outcome `'unsupported'` and the refusal as its note, and the next stage runs. [How to read an `UNKNOWN`](read-an-unknown.md) goes through what to try when no stage decides.
 
-For a transformer, add `'backward'`. The approximate sets of a softmax, a normalization or a product of two sets lose how their entries depend on the input. The stage `'backward'` keeps this dependence: it bounds each linear function of the property by a pass from the output back to the input ([Reachability, layer by layer](../../overview/reachability.md)). It has no options, takes linear properties of one network, and answers `UNSAT` or `UNKNOWN`. A network with a layer that it has no rule for, such as a LeakyReLU, is recorded as `unsupported`, and the next stage runs.
-
-## Limit the time
-
-The exact stage can take hours on a network with many ReLU neurons. `timeout` limits the whole call to a number of seconds, the loading of the files included:
+For a network of Linear and ReLU layers in a row, `'split'` is often much faster than `'exact'`. It does not compute the reachable set. It cuts the question into parts and bounds only what the property asks for on each part ([Proofs by splits](../../overview/proofs-by-splits.md)). The network below has 120 ReLU neurons:
 
 ```python
 torch.manual_seed(0)
 large = nn.Sequential(nn.Linear(8, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(),
                       nn.Linear(40, 2)).eval()
-large_spec = n2v.Spec.from_box(-np.ones(8), np.ones(8), n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([-3.0])))
+large_spec = n2v.Spec.from_box(-np.ones(8), np.ones(8), n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([-1.0])))
+print(n2v.verify(large, large_spec, methods=("falsify", "approx", "split")))
+```
+
+```text
+UNSAT: split: every region proved (1) (0.39 s)
+  falsify  UNKNOWN         0.32 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.02 s  1 of 1 regions not proved
+  split    UNSAT           0.06 s  every region proved (1)
+```
+
+The stage takes linear properties of one network and has no options. A `SAT` comes with a counterexample that the network confirmed. A property that holds with little room can need very many parts, so without a `timeout` the stage gives up after 60 seconds. With a `timeout` it uses all the time that is left, so name it last. For another network it is recorded as `unsupported`.
+
+For a transformer, add `'backward'`. The approximate sets of a softmax, a normalization or a product of two sets lose how their entries depend on the input. The stage `'backward'` keeps this dependence: it bounds each linear function of the property by a pass from the output back to the input ([Reachability, layer by layer](../../overview/reachability.md)). It has no options, takes linear properties of one network, and answers `UNSAT` or `UNKNOWN`. A network with a layer that it has no rule for, such as a LeakyReLU, is recorded as `unsupported`, and the next stage runs.
+
+## Limit the time
+
+The exact stage can take hours on a network with many ReLU neurons, such as the one above. `timeout` limits the whole call to a number of seconds, the loading of the files included:
+
+```python
 print(n2v.verify(large, large_spec, methods=("falsify", "exact"), timeout=2))
 ```
 

@@ -126,5 +126,7 @@ Some queries run and end in `unknown` more often than others:
 ## Related pages
 
 - [How to verify a specification](verify-a-specification.md) does the same from Python.
+- [How to verify a list of questions](verify-a-list-of-questions.md) runs many queries with one command.
+- [How to bound the outputs from the command line](../reachability/bound-the-outputs-from-the-command-line.md) shows `n2v reach`.
 - [ONNX and VNN-LIB support](../../reference/onnx-and-vnnlib-support.md) lists the operators and the statements that n2v reads.
 - [How to read an `UNKNOWN`](read-an-unknown.md) goes through what to try next.

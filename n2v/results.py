@@ -205,7 +205,7 @@ class Stage:
     """What one method of a `verify` call did.
 
     Attributes:
-        method: 'falsify', 'approx', 'exact' or 'backward'.
+        method: 'falsify', 'approx', 'exact', 'backward' or 'split'.
         outcome: 'SAT', 'UNSAT' or 'UNKNOWN', 'unsupported' where the
             method has no rule for the network or the property, or 'timeout'
             where the time limit of the call stopped it.
