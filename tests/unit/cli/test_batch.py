@@ -115,6 +115,22 @@ def test_a_wrong_list_is_refused_with_its_line(text, words, folder):
 # Real runs
 # ---------------------------------------------------------------------------
 
+def test_an_input_fixed_at_a_decimal_is_rounded_like_the_checker_of_the_competition(folder):
+    """No number of 32 bits is 0.1, so no input of the network lies in the box as it is written."""
+    text = _property(1.0).replace("(assert (>= X_0 0.0)) (assert (<= X_0 1.0))", "(assert (= X_0 0.1))")
+    assert "(assert (= X_0 0.1))" in text
+    (folder / "vnnlib" / "fixed.vnnlib").write_text(text)
+    (folder / "instances.csv").write_text("onnx/net.onnx,vnnlib/fixed.vnnlib,30\n")
+    (folder / "written.toml").write_text('counterexample_box = "as_written"\n')
+    verdicts = {}
+    for name, flags in (("rounded", []), ("written", ["--config", str(folder / "written.toml")])):
+        out = folder / f"{name}.csv"
+        vnnlib_cli.main(["batch", str(folder / "instances.csv"), "--out", str(out), "--workers", "1", *flags])
+        (row,) = _rows(out)
+        verdicts[name] = row["verdict"]
+    assert verdicts == {"rounded": "sat", "written": "unknown"}
+
+
 def test_a_run_writes_one_row_per_question_with_its_settings(folder, capfd):
     out = folder / "results.csv"
     assert vnnlib_cli.main(["batch", str(folder / "instances.csv"), "--out", str(out), "--jobs", "2",
@@ -122,7 +138,7 @@ def test_a_run_writes_one_row_per_question_with_its_settings(folder, capfd):
     rows = {row["vnnlib"]: row for row in _rows(out)}
     assert {name: row["verdict"] for name, row in rows.items()} == {
         "vnnlib/holds.vnnlib": "unsat", "./vnnlib/violated.vnnlib": "sat", "vnnlib/edge.vnnlib": "sat"}
-    assert rows["vnnlib/holds.vnnlib"]["method"] == "approx" and rows["./vnnlib/violated.vnnlib"]["method"] == "falsify"
+    assert rows["vnnlib/holds.vnnlib"]["method"] == "split" and rows["./vnnlib/violated.vnnlib"]["method"] == "falsify"
     assert all(0 < float(row["seconds"]) < 30 and row["repeat"] == "0" for row in rows.values())
     assert rows["vnnlib/holds.vnnlib"]["counterexample"] == ""
     with np.load(folder / rows["./vnnlib/violated.vnnlib"]["counterexample"], allow_pickle=False) as found:
@@ -130,7 +146,8 @@ def test_a_run_writes_one_row_per_question_with_its_settings(folder, capfd):
         assert np.allclose(found["y"], [max(found["x"][0] - found["x"][1], 0), found["x"].sum()], atol=1e-6)
     settings = json.loads((folder / "results.settings.json").read_text())
     assert [list(m)[0] if isinstance(m, dict) else m for m in settings["verify"]["methods"]] == [
-        "falsify", "approx", "exact"] and settings["n2v"]["version"]
+        "falsify", "split", "backward", "approx", "exact"] and settings["n2v"]["version"]
+    assert settings["verify"]["counterexample_box"] == "input_type"
     printed = capfd.readouterr().out
     assert "3 questions" in printed and "2 sat" in printed and "1 unsat" in printed and "results.csv" in printed
 

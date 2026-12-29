@@ -10,6 +10,11 @@ The same calls, run in both versions, showed these differences. The list may not
 - `contains` of a star accepted points up to about 1e-9 outside the set, and `contains` of a hexatope or an octatope points up to 1e-7 outside. No set does that now. `tol=` gives the tolerance.
 - `contains` answers with an array for points given as rows, also for a single row. For a vector it answers with one `bool`, as before.
 
+`n2v.verify` came after the July version, and its defaults changed once:
+
+- Without `methods` it runs the search, `'split'`, `'backward'` and `'approx'`. At first it ran only the search and `'approx'`. The new default decides more questions, and some calls take longer before they end with `UNKNOWN`. `methods=("falsify", "approx")` gives the old order.
+- The search uses the attacks `'random+apgd'` instead of `'random+pgd'`. `n2v.FalsifyConfig(method="random+pgd")` gives the old search.
+
 ## Sets
 
 | Before | Now |

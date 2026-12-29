@@ -193,7 +193,8 @@ The site is <https://sammsaski.github.io/n2v/>. Its sources are in [docs/](docs/
 | [`n2v.utils.solve_lp`](https://sammsaski.github.io/n2v/how-to/performance/choose-an-lp-solver.html) | One interface to HiGHS and the solvers of CVXPY | [n2v/utils/lpsolver.py](https://github.com/sammsaski/n2v/blob/main/n2v/utils/lpsolver.py) |
 | [Cone programs](https://sammsaski.github.io/n2v/overview/cone-linear-programs.html) | Linear programs with only the variables that an output depends on | [n2v/utils/predicate_cone.py](https://github.com/sammsaski/n2v/blob/main/n2v/utils/predicate_cone.py) |
 | [Checked bounds](https://sammsaski.github.io/n2v/overview/what-a-result-means.html) | Bounds from LP multipliers that hold in exact arithmetic | [n2v/utils/ns_certificate.py](https://github.com/sammsaski/n2v/blob/main/n2v/utils/ns_certificate.py) |
-| Branch and bound | Splits neurons or inputs. Experimental, called on its own, not a stage of n2v.verify | [n2v/refine/bab.py](https://github.com/sammsaski/n2v/blob/main/n2v/refine/bab.py) |
+| [Splits](https://sammsaski.github.io/n2v/overview/proofs-by-splits.html) | The method 'split' of n2v.verify. Cuts the input box or the activations until linear bounds decide every part | [n2v/refine/decide.py](https://github.com/sammsaski/n2v/blob/main/n2v/refine/decide.py) |
+| [Backward bounds](https://sammsaski.github.io/n2v/overview/from-sets-to-a-verdict.html) | The method 'backward' of n2v.verify. Bounds the property from the last layer to the first, also through attention | [n2v/sets/implicit_star.py](https://github.com/sammsaski/n2v/blob/main/n2v/sets/implicit_star.py) |
 | [`n2v.nncs.NNCS`](https://sammsaski.github.io/n2v/overview/control-systems.html) | A network that steers a linear or nonlinear plant: simulate, reach and verify over many steps | [n2v/nncs/closed_loop.py](https://github.com/sammsaski/n2v/blob/main/n2v/nncs/closed_loop.py) |
 
 **Bound the outputs of random inputs**

@@ -74,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="not part of the standard: the number of parallel workers; every core by default")
     verify.add_argument("--methods", type=_methods, metavar="NAMES", default=DEFAULT_METHODS,
                         help="not part of the standard: falsify, approx, exact, backward and split, with commas, in "
-                             "the order in which they run; falsify,approx,exact by default")
+                             "the order in which they run; falsify,split,backward,approx,exact by default")
 
     supports = commands.add_parser("supports", allow_abbrev=False, help="print what n2v supports",
                                    description="Print one capability, as section 6.4 of the standard defines it.")

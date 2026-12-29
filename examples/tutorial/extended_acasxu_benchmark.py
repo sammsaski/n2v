@@ -2,7 +2,7 @@
 
 Verifies two instances of the ACAS Xu benchmark, each given as an ONNX file (the network) and a VNN-LIB file (the
 specification). Network 2_1 violates property 2, and the search finds a counterexample. Network 1_5 satisfies
-property 3: the default stages leave it open, and an exact stage proves it. Then the same instance piece by piece:
+property 3: the default stages prove it by splits, and the exact method proves it as well. Then the same instance piece by piece:
 the network as n2v loads it and the specification as n2v reads it.
 
 Run:
@@ -108,10 +108,10 @@ def main():
     # [onnxruntime-end]
 
     heading("network 1_5, property 3, the default stages")
-    # [verify-unknown]
+    # [verify-unsat]
     answer = n2v.verify(NETWORK_1_5, PROPERTY_3)
     print(answer)
-    # [verify-unknown-end]
+    # [verify-unsat-end]
 
     heading("network 1_5, property 3, with an exact stage")
     # [verify-exact]

@@ -41,12 +41,11 @@ The first line of stdout is the verdict:
 
 After `sat`, each variable has a line with its name, element type and shape, and then one line per value in row-major order.
 
-The second query has no such input. The proof takes the exact method, about 20 seconds with 16 workers.
+The second query has no such input. n2v proves it by splits, in less than a second.
 
 ```bash
 n2v verify examples/tutorial/data/acasxu/prop_3_v2.vnnlib \
-    --network acasxu=examples/tutorial/data/acasxu/ACASXU_run2a_1_5_batch_2000.onnx \
-    --workers 16
+    --network acasxu=examples/tutorial/data/acasxu/ACASXU_run2a_1_5_batch_2000.onnx
 ```
 
 ```text
@@ -56,14 +55,13 @@ unsat
 stderr tells what each stage did:
 
 ```text
-n2v: falsify: UNKNOWN in 0.53 s, no counterexample in 1 of 1 regions
-n2v: approx: UNKNOWN in 0.05 s, 1 of 1 regions not proved
-n2v: exact: UNSAT in 16.29 s, every region proved (1)
+n2v: falsify: UNKNOWN in 0.46 s, no counterexample in 1 of 1 regions
+n2v: split: UNSAT in 0.16 s, every region proved (1)
 ```
 
 ## Why it works
 
-The command runs the stages of [`n2v.verify`](#n2v.verify) in the order search, approximate method, exact method, and stops at the first answer. `--methods` chooses others. For small networks with ReLU, `--methods falsify,approx,split` often decides far more within the same time. [Proofs by splits](../../overview/proofs-by-splits.md) lists the networks that it takes. In the exact stage, a layer without an exact rule runs its approximate one.
+The command runs the stages of [`n2v.verify`](#n2v.verify) in the order search, splits, backward pass, approximate method, exact method, and stops at the first answer. `--methods` chooses others. [Proofs by splits](../../overview/proofs-by-splits.md) lists the networks that `split` takes. In the exact stage, a layer without an exact rule runs its approximate one.
 
 - An `unsat` holds for every real number that the query accepts. The decimals of the query are read exactly and rounded outward.
 - A `sat` is checked before it is printed. The original ONNX file runs again in float64 on the input that was found, and every assert is evaluated on the printed decimals in exact arithmetic. A counterexample that does not pass is dropped, and the next stage runs.
@@ -76,7 +74,7 @@ The command runs the stages of [`n2v.verify`](#n2v.verify) in the order search, 
 | `--timeout SECONDS` | A whole number of seconds for the entire run. Every stage but the last gets at most half of the time that is left. Without it the exact method runs until it is done, which can take very long on a large network. |
 | `--serialise-assignments FOLDER` | Writes each variable of a `sat` as `FOLDER/<variable>.pb`, a TensorProto, in place of the printed values. ONNX has no real type, so the values are float64. |
 | `--workers N` | The number of parallel workers. The default is every core that the process may use. This option is not part of the standard. |
-| `--methods NAMES` | The stages and their order, with commas between them: `falsify`, `approx`, `exact`, `backward` and `split`. The default is `falsify,approx,exact`. Without `--timeout`, `split` stops after 20 seconds, and so does `backward` if another stage follows. This option is not part of the standard. |
+| `--methods NAMES` | The stages and their order, with commas between them: `falsify`, `approx`, `exact`, `backward` and `split`. The default is `falsify,split,backward,approx,exact`. Without `--timeout`, `split` stops after 20 seconds, and so does `backward` if another stage follows. This option is not part of the standard. |
 
 The exit code is 0 for all four verdicts, 1 for an error, such as a file that does not match the query, and 2 for wrong options. An error prints a message on stderr and nothing on stdout.
 

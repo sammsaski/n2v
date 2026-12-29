@@ -2,9 +2,9 @@
 
 The network is the fully connected MNIST classifier of mnist.py: 784 pixels, two hidden layers of 30 ReLU neurons,
 10 class scores. The specification is the robustness of one test image: every image within L-infinity distance
-`radius` of it gets the same class. The script verifies it with n2v.verify at four radii and meets all three verdicts: UNSAT
-(proved), SAT (with a counterexample) and UNKNOWN. Then it settles the two UNKNOWNs, one with the exact method and
-one with a stronger search for a counterexample.
+`radius` of it gets the same class. The script verifies it with n2v.verify at four radii: UNSAT (proved) at two of
+them and SAT (with a counterexample) at the other two. Then it picks weaker methods, which answer UNKNOWN at two
+radii, and settles these UNKNOWNs, one with the exact method and one with a stronger search for a counterexample.
 
 Run: python step_4_verify_a_specification.py [--save-dir DIR]
 Figures go to DIR, or to outputs/ beside this script.
@@ -105,6 +105,14 @@ def main():
     # [counterexample-end]
     draw_counterexample(image, label, adversarial, predict(model, adversarial), 0.03, save_dir)
 
+    section("Two radii with weaker methods")
+    # [unknown]
+    weaker = (n2v.FalsifyConfig(method="random+pgd"), "approx")
+    for radius in (0.015, 0.02):
+        result = n2v.verify(net, robustness_property(image, label, radius), methods=weaker)
+        print(f"radius {radius}: {result}")
+    # [unknown-end]
+
     section("Radius 0.015 with the exact stage")
     # [exact]
     spec = robustness_property(image, label, 0.015)
@@ -130,7 +138,7 @@ def main():
     # [search]
     spec = robustness_property(image, label, 0.02)
     searches = {
-        "default (random+pgd)": n2v.FalsifyConfig(),
+        "default (random+apgd)": n2v.FalsifyConfig(),
         "random": n2v.FalsifyConfig(method="random"),
         "pgd": n2v.FalsifyConfig(method="pgd"),
         "pgd, n_steps=200": n2v.FalsifyConfig(method="pgd", n_steps=200),
@@ -145,7 +153,7 @@ def main():
 
     section("A stronger search inside n2v.verify")
     # [strong]
-    result = n2v.verify(net, spec, methods=(n2v.FalsifyConfig(method="strong"), "approx"))
+    result = n2v.verify(net, spec, methods=(n2v.FalsifyConfig(method="strong"), "split"))
     print(result)
     print(f"the model classifies the counterexample as {predict(model, result.counterexample.x)}")
     # [strong-end]

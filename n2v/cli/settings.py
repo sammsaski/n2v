@@ -20,7 +20,7 @@ from n2v.utils.falsify import FalsifyConfig
 
 Method = Union[str, FalsifyConfig, ReachConfig]
 
-DEFAULT_METHODS = ("falsify", "approx", "exact")
+DEFAULT_METHODS = ("falsify", "split", "backward", "approx", "exact")
 
 
 class UsageError(ValueError):
@@ -81,10 +81,12 @@ def _method(entry, workers: int) -> Method:
 def verify_options(entries: Mapping[str, Any], *, timeout: Optional[float] = None, seed: Optional[int] = None,
                    methods: Optional[str] = None, workers: int = 1) -> Dict[str, Any]:
     """The keywords for `n2v.verify`, from the entries of a file and from the flags, which win where they are given.
-    `methods` of a flag is a list of names with commas. Without methods, these are the search, the approximate and
-    the exact method."""
-    options = {name: entries[name] for name in ("timeout", "seed", "methods", "proof_box", "counterexample_box")
-               if name in entries}
+    `methods` of a flag is a list of names with commas. Without methods, these are the ones of `n2v.verify` and then
+    the exact method. A box is rounded to the input type of the network, as the checker of VNN-COMP 2026 does it,
+    unless the file says otherwise."""
+    options = {"counterexample_box": "input_type"}
+    options.update({name: entries[name] for name in ("timeout", "seed", "methods", "proof_box", "counterexample_box")
+                    if name in entries})
     if timeout is not None:
         options["timeout"] = timeout
     if seed is not None:

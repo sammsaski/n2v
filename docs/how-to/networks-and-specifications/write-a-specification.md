@@ -29,7 +29,7 @@ print(n2v.verify(model, spec).verdict)
 ```
 
 ```text
-Spec(regions=(InputRegion(lb=array([-1., -1.]), ub=array([1., 1.]), unsafe=((HalfSpace(dim=2, constraints=1),),)),), assertions=None)
+Spec(regions=(InputRegion(lb=array([-1., -1.]), ub=array([1., 1.]), unsafe=((HalfSpace(dim=2, constraints=1),),), outward=None),), assertions=None, tensors=None)
 UNSAT
 ```
 

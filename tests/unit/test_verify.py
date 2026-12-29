@@ -12,6 +12,7 @@ Convention: SAT = unsafe (the unsafe region is `G y <= g`), UNSAT = safe.
 
 from fractions import Fraction
 
+import inspect
 import numpy as np
 import pytest
 import torch
@@ -98,7 +99,17 @@ def test_verify_decides_a_property_of_each_kind(tmp_path, kind):
         result = n2v.verify(models, path)
     assert result.verdict == "UNSAT", str(result)
     assert result.counterexample is None
-    assert [stage.method for stage in result.stages] == ["falsify", "approx"]
+    # 'split' and 'backward' take one network, so a property over two goes on to the approximate method.
+    assert [(stage.method, stage.outcome) for stage in result.stages] == [("falsify", "UNKNOWN")] + (
+        [("split", "unsupported"), ("backward", "unsupported"), ("approx", "UNSAT")]
+        if kind == "two-networks-unsat" else [("split", "UNSAT")])
+
+
+def test_the_default_methods_and_the_default_attack():
+    defaults = {name: p.default for name, p in inspect.signature(n2v.verify).parameters.items()}
+    assert defaults["methods"] == ("falsify", "split", "backward", "approx")
+    assert defaults["counterexample_box"] == "as_written"
+    assert n2v.FalsifyConfig().method == "random+apgd"
 
 
 def test_verify_builds_an_image_star_for_a_convolutional_network():

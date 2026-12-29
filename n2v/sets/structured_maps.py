@@ -228,13 +228,13 @@ class ConvMap:
 
     def _through(self, X: np.ndarray, weight: torch.Tensor) -> np.ndarray:
         """The convolution of every row of X."""
-        x = torch.from_numpy(np.require(X, requirements='CW')).reshape(-1, *self.image)
+        x = torch.from_numpy(np.require(X, requirements=['C', 'W'])).reshape(-1, *self.image)
         made = F.conv2d(x, weight, **self._how)[:, :, :self.made[1], :self.made[2]]
         return made.numpy().reshape(X.shape[0], -1)
 
     def _from(self, G: np.ndarray, weight: torch.Tensor) -> np.ndarray:
         """The transposed convolution of every row of G."""
-        g = torch.from_numpy(np.require(G, requirements='CW')).reshape(-1, *self.made)
+        g = torch.from_numpy(np.require(G, requirements=['C', 'W'])).reshape(-1, *self.made)
         return F.conv_transpose2d(g, weight, output_padding=self._unread, **self._how).numpy().reshape(G.shape[0], -1)
 
     def dense(self) -> np.ndarray:

@@ -54,7 +54,7 @@ The same switch exists as a setting of the process and as two fields of [`n2v.Re
 | `n2v.reach(model, input_set, "exact", config=n2v.ReachConfig(...))` | The fields `parallel` and `n_workers` of the config, with the defaults `False` and 1. The settings are not read. |
 | The stage `'exact'` of `n2v.verify` | A `ReachConfig(method="exact")` with its defaults, so no worker processes. Pass `n2v.ReachConfig(method="exact", parallel=True, n_workers=4)` as the stage instead. |
 
-The specification below calls output 1 unsafe where it is at least 0. The default stages leave it `UNKNOWN`, so the exact stage is added, with worker processes:
+The specification below calls output 1 unsafe where it is at least 0. The search and the approximate method leave it open, and an exact stage with worker processes proves it. (The stage `'split'`, which the default runs, proves it as well.)
 
 ```python
 spec = n2v.Spec.from_box(-np.ones(3), np.ones(3), n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([0.0])))

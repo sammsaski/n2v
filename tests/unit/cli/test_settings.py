@@ -1,11 +1,13 @@
 """The settings of a command: flags and a TOML file fill the settings classes of the Python API."""
 
+import inspect
 import json
 
 import pytest
 
+import n2v
 from n2v import FalsifyConfig, ReachConfig
-from n2v.cli.settings import UsageError, read_config, read_methods, to_json, verify_options
+from n2v.cli.settings import DEFAULT_METHODS, UsageError, read_config, read_methods, to_json, verify_options
 
 
 @pytest.fixture
@@ -18,6 +20,7 @@ def toml(tmp_path):
 
 
 EXACT = ReachConfig(method="exact", bounds_prepass="interval")
+BOX = {"counterexample_box": "input_type"}      # as the checker of the competition reads a box
 
 
 def test_a_method_is_a_name_or_a_name_with_the_options_of_its_class():
@@ -51,11 +54,15 @@ def test_a_flag_overrides_the_file(toml):
     path = toml('timeout = 60\nseed = 3\nmethods = ["approx", "exact"]\nproof_box = "as_written"\n')
     options = verify_options(read_config(path, {"timeout", "seed", "methods", "proof_box"}), timeout=5.0, seed=None,
                              methods=None)
-    assert options == {"timeout": 5.0, "seed": 3, "proof_box": "as_written",
+    assert options == {**BOX, "timeout": 5.0, "seed": 3, "proof_box": "as_written",
                        "methods": (ReachConfig(method="approx"), EXACT)}
     assert verify_options({}, timeout=None, seed=None, methods="falsify, exact") == {
-        "methods": (FalsifyConfig(), EXACT)}
-    assert verify_options({}) == {"methods": (FalsifyConfig(), ReachConfig(method="approx"), EXACT)}
+        **BOX, "methods": (FalsifyConfig(), EXACT)}
+    assert verify_options({"counterexample_box": "as_written"}, methods="exact") == {
+        "counterexample_box": "as_written", "methods": (EXACT,)}
+    assert verify_options({}) == {
+        **BOX, "methods": (FalsifyConfig(), "split", "backward", ReachConfig(method="approx"), EXACT)}
+    assert DEFAULT_METHODS == (*inspect.signature(n2v.verify).parameters["methods"].default, "exact")
 
 
 @pytest.mark.parametrize("text, words", [

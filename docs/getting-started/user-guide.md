@@ -54,9 +54,9 @@ With files, one line is enough: `n2v.verify("model.onnx", "specification.vnnlib"
 | Your situation | Use |
 |---|---|
 | You expect a violation | `n2v.falsify`, with [a stronger attack](../how-to/verification/search-for-a-counterexample.md) if the default finds nothing |
-| You want a proof | `n2v.verify` with its default stages, the search and the approximate method |
-| The answer is `UNKNOWN` and the network is small and piecewise linear | Add the exact stage, `methods=("falsify", "approx", "exact")` |
-| The answer is `UNKNOWN` and the network is larger | [Split the input box or bound more neurons by linear programs](../how-to/verification/read-an-unknown.md) |
+| You want a proof | `n2v.verify` with its default stages: the search, splits, the backward pass and the approximate method |
+| The answer is `UNKNOWN` and the network is small and piecewise linear | Add the exact stage, `methods=("falsify", "split", "backward", "approx", "exact")` |
+| The answer is `UNKNOWN` and the network is larger | [Give the call more time, split the input box yourself or bound more neurons by linear programs](../how-to/verification/read-an-unknown.md) |
 | A smooth layer blocks the exact method | [Accept an approximation at that layer](../how-to/reachability/accept-an-approximation-at-one-layer.md) |
 | A layer has no rule, the model is too large, or you can only call it | `n2v.conformal_reach`, or `n2v.flow_reach` when a box is too coarse |
 | The run is slow | [Run in parallel](../how-to/performance/run-in-parallel.md) and [choose the LP solver](../how-to/performance/choose-an-lp-solver.md) |

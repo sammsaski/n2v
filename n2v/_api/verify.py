@@ -627,7 +627,8 @@ def _on_batches(backend):
     return searched
 
 
-def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify', 'approx'),
+def verify(model, spec, *,
+           methods: Union[Method, Sequence[Method]] = ('falsify', 'split', 'backward', 'approx'),
            proof_box: str = 'outer', counterexample_box: str = 'as_written',
            seed: int = 0, timeout: Optional[float] = None) -> VerifyResult:
     """
@@ -672,8 +673,8 @@ def verify(model, spec, *, methods: Union[Method, Sequence[Method]] = ('falsify'
             trees, and most networks without attention layers
             (`n2v.refine.graph` lists the operations). It answers SAT, UNSAT
             or UNKNOWN and has no options. Without a `timeout` it ends after
-            20 seconds. With one, it uses its whole share. `verify` runs no
-            method that is not named. For a property kept as expression trees
+            20 seconds. With one, it uses its whole share. The default runs
+            all of these but 'exact'. For a property kept as expression trees
             and for a property over two networks the search draws `n_samples`
             points and reads no other option of a FalsifyConfig.
         proof_box: The box over which an UNSAT is proved. 'outer' (the

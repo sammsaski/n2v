@@ -449,7 +449,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repeat", type=int, metavar="K", help="run every question K times with different seeds")
     parser.add_argument("--methods", metavar="NAMES",
                         help="falsify, approx, exact, backward and split, with commas, in the order in which they run; "
-                             "falsify,approx,exact by default")
+                             "falsify,split,backward,approx,exact by default")
     parser.add_argument("--seed", type=int, metavar="N", help="the seed of the search; 0 by default")
 
 

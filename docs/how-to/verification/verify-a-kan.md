@@ -26,10 +26,12 @@ every layer has a rule
   KANLinear_2  approx  kan_star_approx
 UNSAT: approx: every region proved (1) (1.20 s)
   falsify  UNKNOWN         1.17 s  no counterexample in 1 of 1 regions
+  split    unsupported     0.00 s  'split' does not take this network: the module KANLinear
+  backward unsupported     0.01 s  ImplicitStar reachability not implemented for layer type: KANLinear
   approx   UNSAT           0.04 s  every region proved (1)
 ```
 
-The unsafe region is written as for every network, see [How to write a specification](../networks-and-specifications/write-a-specification.md).
+The default stages `'split'` and `'backward'` have no rule for a KAN layer, so they are skipped, and the approximate method proves the specification. The unsafe region is written as for every network, see [How to write a specification](../networks-and-specifications/write-a-specification.md).
 
 ## Use the methods made for KANs
 

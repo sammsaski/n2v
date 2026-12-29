@@ -136,7 +136,7 @@ A specification can also be written in code, as [How to write a specification](.
 :end-before: "== Property 2 =="
 ```
 
-The verdict is `UNSAT`, which means that the specification holds. No input of the box has a first output of 3.5 or more. The lines below the verdict list the stages that `n2v.verify` ran. By default it first searches for a counterexample (`falsify`), which found none here, and then computes an approximate reachable set (`approx`), which proved the property.
+The verdict is `UNSAT`, which means that the specification holds. No input of the box has a first output of 3.5 or more. The lines below the verdict list the stages that `n2v.verify` ran. By default it first searches for a counterexample (`falsify`), which found none here. Then it tries to prove the property. The first kind of proof bounds the output on the input box and, where that is not enough, on smaller and smaller parts of it (`split`). Here it proved the property at once.
 
 `n2v.verify` also takes the path of a VNN-LIB file directly. The file `property_2.vnnlib` states the same input set with a stricter property, that the first output stays below 2.0. This property is violated, since the first output reaches 2.5.
 

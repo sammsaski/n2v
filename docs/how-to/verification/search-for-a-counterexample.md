@@ -39,7 +39,7 @@ The verdict is `SAT`, and the counterexample is the corner, whose output 1 is 2.
 
 ## Why it works
 
-Without a config the search runs the attacks `'random+pgd'`: 500 inputs drawn uniformly from the box, then projected gradient descent from 10 random starting points with 50 steps each. Gradient descent lowers a margin of the output that is at most 0 exactly inside the unsafe region, which leads it to the corner that the samples miss.
+Without a config the search runs the attacks `'random+apgd'`: 500 inputs drawn uniformly from the box, then projected gradient descent from 10 random starting points with 50 steps each, whose length halves when the search stops improving. Gradient descent lowers a margin of the output that is at most 0 exactly inside the unsafe region, which leads it to the corner that the samples miss.
 
 A point that an attack finds is run through the model again alone, at batch size 1 and in the model's own number type. It is returned only when that output lies in the unsafe region, with no tolerance. So a `SAT` is a real counterexample of the model. The search only looks for counterexamples. When it finds nothing the verdict is `UNKNOWN`, and `n2v.falsify` never answers `UNSAT`. The result is the same [`n2v.VerifyResult`](#n2v.VerifyResult) that [`n2v.verify`](#n2v.verify) returns, with one stage.
 
@@ -66,7 +66,7 @@ square  SAT
 | `'apgd'` | The same descent with a step that halves when the margin has not improved for a while |
 | `'square'` | A search without gradients, where each candidate sets a random share of the inputs to the ends of the box or to uniform values inside it, and what improves the margin is kept. It suits models whose gradient vanishes. |
 | `'strong'` | `'random'`, then `'apgd'`, then `'square'` |
-| `'random+pgd'` (the default), `'random+pgd+apgd'`, `'random+square'`, `'random+apgd'` | These attacks in this order, up to the first counterexample |
+| `'random+apgd'` (the default), `'random+pgd'`, `'random+pgd+apgd'`, `'random+square'` | These attacks in this order, up to the first counterexample |
 
 These nine names are the only ones accepted. Another name, such as `'pgd+square'`, is refused with the list.
 

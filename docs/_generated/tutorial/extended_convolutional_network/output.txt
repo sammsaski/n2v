@@ -17,13 +17,13 @@ number of inputs: 784
 pixel values between 0 and 1, each within 0.01 of the image
 
 == Verifying the specification ==
-UNSAT: approx: every region proved (1) (2.38 s)
-  falsify  UNKNOWN         1.04 s  no counterexample in 1 of 1 regions
-  approx   UNSAT           1.33 s  every region proved (1)
+UNSAT: split: every region proved (1) (3.90 s)
+  falsify  UNKNOWN         1.27 s  no counterexample in 1 of 1 regions
+  split    UNSAT           2.63 s  every region proved (1)
 
 == A larger radius ==
-SAT: falsify: a counterexample in region 0 (0.21 s)
-  falsify  SAT             0.21 s  a counterexample in region 0
+SAT: falsify: a counterexample in region 0 (0.28 s)
+  falsify  SAT             0.28 s  a counterexample in region 0
 The counterexample is classified as 8.
 
 == The input set of the reach stage ==
@@ -32,16 +32,16 @@ ImageStar(height=28, width=28, channels=1, num_generators=784)
 == The reach set ==
 reach: method 'approx'; input ImageStar, 784 dimensions; run precision float64; weights float32
   ref          rule                  sets in  sets out  seconds
-  Conv2d_1     conv2d_star_exact           1         1    0.067
-  ReLU_2       relu_star_approx            1         1    0.178
-  AvgPool2d_3  avgpool2d_star_exact        1         1    0.113
-  Conv2d_4     conv2d_star_exact           1         1    0.146
-  ReLU_5       relu_star_approx            1         1    0.166
-  AvgPool2d_6  avgpool2d_star_exact        1         1    0.072
-  Flatten_7    flatten_star_exact          1         1    0.006
+  Conv2d_1     conv2d_star_exact           1         1    0.055
+  ReLU_2       relu_star_approx            1         1    0.123
+  AvgPool2d_3  avgpool2d_star_exact        1         1    0.092
+  Conv2d_4     conv2d_star_exact           1         1    0.142
+  ReLU_5       relu_star_approx            1         1    0.117
+  AvgPool2d_6  avgpool2d_star_exact        1         1    0.058
+  Flatten_7    flatten_star_exact          1         1    0.003
   Linear_8     linear_star_exact           1         1    0.010
 result: 1 Star, over-approximation at 2 of 8 layers
-ReachResult(1 Star, method='approx', exact=False, seconds=0.761)
+ReachResult(1 Star, method='approx', exact=False, seconds=0.603)
 
 == The property on the reach set ==
 class 0: score in [-11.346,  -9.414]

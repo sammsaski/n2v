@@ -65,7 +65,7 @@ On the tiny network over $[-1, 1]^2$, these shapes give different specifications
 | $y_1 \ge 3.5$ or $y_2 \ge 1.9$ | a list of two `HalfSpace`s | `SAT`: output 2 reaches 1.9 (its largest value is 2.0), output 1 never reaches 3.5 |
 | $y_1 \ge 2$ and $y_2 \ge 1$ | a list of two dicts, or one `HalfSpace` with two rows | `UNSAT`, proved by the exact stage |
 
-The second specification holds although each condition alone fails, and only the exact method proves it. The default stages, without `'exact'`, answer `UNKNOWN`. The reason is that $y_1 + y_2 = 2 \operatorname{ReLU}(z_1)$ reaches 3 only at $x = (1, 1)$, where $y = (1, 2)$, so the two outputs cannot reach 2 and 1 at once.
+The second specification holds although each condition alone fails. The approximate method cannot prove it, while the exact method and the default stage `'split'` can. The reason is that $y_1 + y_2 = 2 \operatorname{ReLU}(z_1)$ reaches 3 only at $x = (1, 1)$, where $y = (1, 2)$, so the two outputs cannot reach 2 and 1 at once.
 
 ## Local robustness
 

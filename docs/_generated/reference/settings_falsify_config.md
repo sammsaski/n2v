@@ -1,6 +1,6 @@
 | Field | Default | Values | Meaning |
 |---|---|---|---|
-| `method` | `'random+pgd'` | a name of the method table | The attacks of the search, run in order up to the first counterexample. |
+| `method` | `'random+apgd'` | a name of the method table | The attacks of the search, run in order up to the first counterexample. |
 | `n_samples` | `500` | an integer of at least 0 | The uniform draws of the attack 'random'. With 0 it draws nothing. |
 | `n_restarts` | `10` | an integer of at least 0 | The starting points of 'pgd' and of 'apgd'. |
 | `n_steps` | `50` | an integer of at least 0 | The steps of 'pgd' and of 'apgd' from each starting point. |

@@ -51,24 +51,26 @@ With exact sets, the union of the sets is $Y$ in real arithmetic, so a common po
 
 ## The stages of n2v.verify
 
-[`n2v.verify`](#n2v.verify) verifies a specification by running stages, by default `methods=('falsify', 'approx')`, in order up to the first that decides:
+[`n2v.verify`](#n2v.verify) verifies a specification by running stages, by default `methods=('falsify', 'split', 'backward', 'approx')`, in order up to the first that decides:
 
 - `'falsify'` searches the input region for a counterexample and answers `SAT`, with the counterexample, or `UNKNOWN`.
 - `'approx'` and `'exact'` compute reachable sets with that method, test them against the unsafe region as above, and answer `UNSAT` or `UNKNOWN`. The exact stage can also answer `SAT`, with the counterexample. They start from a star built from the box of each input region. How this box treats floating-point numbers is described in [What a result means](what-a-result-means.md).
 - `'backward'` is for transformers. It bounds each linear function of the property by a pass from the output back to the input, over the same box, and answers `UNSAT` when the bounds rule out the unsafe region, otherwise `UNKNOWN`. It needs no linear program. [Reachability, layer by layer](reachability.md) describes the set it uses.
 - `'split'` cuts the input box, or the two phases of a ReLU, into parts and bounds each part, until every part is proved or holds a counterexample. It answers `SAT`, `UNSAT` or, when its time is over, `UNKNOWN`. It takes most networks without attention layers, and also properties with products of inputs and outputs. [Proofs by splits](proofs-by-splits.md) explains it and names the layers.
 
-A [`FalsifyConfig`](#n2v.FalsifyConfig) or a [`ReachConfig`](#n2v.ReachConfig) in place of a name runs that stage with its options. `n2v.verify` runs no stage that is not named, so the exact method runs only when it is asked for.
+A [`FalsifyConfig`](#n2v.FalsifyConfig) or a [`ReachConfig`](#n2v.ReachConfig) in place of a name runs that stage with its options. With `methods`, only the named stages run. The exact method runs only when it is asked for.
 
-A specification can have several input regions. A reach stage proves them one by one, and a region that one stage proves stays proved, so the later stages work only on the regions left open. The answer is `UNSAT` when every region is proved. A stage that has no rule for a layer of the network is recorded with the outcome `unsupported` and the message of the refusal, and the next stage runs.
+A specification can have several input regions. The stages `'backward'`, `'approx'` and `'exact'` prove them one by one, and a region that one stage proves stays proved, so the later stages work only on the regions left open. The answer is `UNSAT` when every region is proved. A stage that has no rule for a layer of the network is recorded with the outcome `unsupported` and the message of the refusal, and the next stage runs.
 
 The answer is a [`VerifyResult`](#n2v.VerifyResult): the verdict, the counterexample of a `SAT`, a one-line reason, the time of the call, and one record per stage that ran (its method, outcome, time and a note).
 
 The order follows the cost and the kind of answer of each stage:
 
 1. The search comes first. When the specification fails, no proof can succeed, and the search can end the run with a counterexample. When it finds nothing, it uses its whole budget.
-2. The approximate method comes next. It returns one set per input set, so its cost grows with the size of the network, and when it proves the specification the run is over.
-3. The exact method comes last, when it is named. In real arithmetic its sets are the reachable set, so on a network where every layer has an exact rule it proves every specification that holds. But its number of sets can grow exponentially with the number of neurons that change sign.
+2. Splits come next. They bound only what the property asks for, first on the whole box and then on smaller and smaller parts. They decide many specifications of small networks within seconds, and give up after 20 seconds unless the call has a `timeout`.
+3. The backward pass follows. It is one pass per linear function of the property, and it is the stage for transformers, which `'split'` does not take.
+4. The approximate method has a rule for the most kinds of layers, so it takes many networks that the two stages before it refuse. It returns one set per input set, so its cost grows with the size of the network.
+5. The exact method comes last, when it is named. In real arithmetic its sets are the reachable set, so on a network where every layer has an exact rule it proves every specification that holds. But its number of sets can grow exponentially with the number of neurons that change sign.
 
 The rule of a convolution takes an image star. For a network that has a convolution or a pooling layer, the star of a reach stage is therefore an `ImageStar`. `n2v.verify` reads the shape of the image from the network, which is the input size given as `n2v.NeuralNetwork(model, input_size=...)` or the declaration of an ONNX file. The extended tutorial [A convolutional network](../getting-started/extended-tutorials/convolutional-network.md) verifies a convolutional classifier this way.
 
@@ -76,10 +78,10 @@ The rule of a convolution takes an image star. For a network that has a convolut
 
 On the tiny network with the input box $[-1, 1]^2$, take the property "no input has output 1 of at least $c$", whose unsafe region is $U_c = \{\, y : -y_1 \le -c \,\}$. The previous chapter found that output 1 reaches 2.5 on the exact sets and 3.0 on the approximate star. Three thresholds give three different answers:
 
-| $c$ | Approximate star (output 1 up to 3.0) | Exact sets (output 1 up to 2.5) | Default stages | With `methods=('falsify', 'approx', 'exact')` |
+| $c$ | Approximate star (output 1 up to 3.0) | Exact sets (output 1 up to 2.5) | `methods=('falsify', 'approx')` | Default stages |
 |---|---|---|---|---|
-| 3.5 | misses $U_c$ | miss $U_c$ | `UNSAT`, proved by `approx` | `UNSAT`, proved by `approx` |
-| 2.75 | meets $U_c$ | miss $U_c$ | `UNKNOWN` | `UNSAT`, proved by `exact` |
+| 3.5 | misses $U_c$ | miss $U_c$ | `UNSAT`, proved by `approx` | `UNSAT`, proved by `split` |
+| 2.75 | meets $U_c$ | miss $U_c$ | `UNKNOWN` | `UNSAT`, proved by `split` |
 | 2.0 | meets $U_c$ | meet $U_c$ | `SAT`, found by `falsify` | `SAT`, found by `falsify` |
 
 ```{figure} ../_static/figures/o2_thresholds.svg
@@ -89,8 +91,8 @@ On the tiny network with the input box $[-1, 1]^2$, take the property "no input 
 The unsafe region $y_1 \ge c$ (red) against the approximate star (orange) and the exact output sets (blue) of the tiny network. At $c = 3.5$ both miss it. At $c = 2.75$ only the approximate star meets it. At $c = 2.0$ both meet it, and the red dot is the output $(2.150, -1.302)$ of the counterexample that the search found.
 ```
 
-- $c = 3.5$: the approximate star misses the unsafe region, so the `approx` stage proves the specification and the answer is `UNSAT`.
-- $c = 2.75$: the approximate star meets the unsafe region only through points that no input reaches, so the `approx` stage answers `UNKNOWN`, and with the default stages so does `n2v.verify`. Its reason reads: `no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved`. With the `exact` stage added, the six exact stars miss the region and the answer is `UNSAT`.
+- $c = 3.5$: the approximate star misses the unsafe region, so the `approx` stage proves the specification. With the default stages `split` comes first and proves it as well.
+- $c = 2.75$: the approximate star meets the unsafe region only through points that no input reaches, so the `approx` stage answers `UNKNOWN`. With `methods=('falsify', 'approx')` so does `n2v.verify`, and its reason reads: `no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved`. The default stages prove the specification by splits. The exact method proves it too, since the six exact stars miss the region.
 - $c = 2.0$: the exact sets meet the unsafe region, so the specification fails. The `falsify` stage finds the input $x \approx (0.858, -0.868)$ with output $y \approx (2.150, -1.302)$, checks it on the model, and the answer is `SAT`. With `methods="exact"` alone the answer is `SAT` as well: the exact sets lie farthest inside the unsafe region at output 1 equal to 2.5, the output of the corner $(1, -1)$.
 
 ## Where to go next

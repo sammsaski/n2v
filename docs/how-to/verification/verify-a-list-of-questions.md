@@ -19,7 +19,7 @@ n2v batch examples/tutorial/data/acasxu/questions.csv --out results.csv --jobs 2
 
 ```text
 [1/2] sat           0.1 s  ACASXU_run2a_2_1_batch_2000.onnx prop_2.vnnlib
-[2/2] unsat        28.2 s  ACASXU_run2a_1_5_batch_2000.onnx prop_3.vnnlib
+[2/2] unsat         0.8 s  ACASXU_run2a_1_5_batch_2000.onnx prop_3.vnnlib
 2 of 2 questions: 1 sat, 1 unsat
 results.csv
 ```
@@ -47,7 +47,7 @@ for row in csv.DictReader(open("results.csv", newline="")):
 ```text
 prop_2.vnnlib sat 0.10 falsify
 [ 0.65063542 -0.00342831 -0.33645657  0.48368666 -0.48409912]
-prop_3.vnnlib unsat 28.23 exact
+prop_3.vnnlib unsat 0.79 split
 ```
 
 | Verdict | Meaning |
@@ -63,7 +63,7 @@ The exit code is 0, or 1 when a question ended with `error`.
 
 ## Change the settings
 
-Common settings are flags. `n2v batch --help` lists them. `--timeout` replaces the limits of the list, `--methods` chooses the methods of [`n2v.verify`](verify-a-specification.md) (for networks of Linear and ReLU layers, `falsify,approx,split` is a good choice), and `--repeat 5` runs every question five times with the seeds 0 to 4.
+Common settings are flags. `n2v batch --help` lists them. `--timeout` replaces the limits of the list, `--methods` chooses the methods of [`n2v.verify`](verify-a-specification.md) (by default `falsify,split,backward,approx,exact`), and `--repeat 5` runs every question five times with the seeds 0 to 4.
 
 A TOML file takes the same settings and also the options of a method. They are the fields of `FalsifyConfig` and of `ReachConfig`:
 
@@ -71,14 +71,14 @@ A TOML file takes the same settings and also the options of a method. They are t
 timeout = 60
 jobs = 2
 workers = 4
-methods = [{falsify = {method = "strong", n_restarts = 30}}, "approx", "exact"]
+methods = [{falsify = {method = "strong", n_restarts = 30}}, "split", "backward", "approx", "exact"]
 ```
 
 ```bash
 n2v batch examples/tutorial/data/acasxu/questions.csv --out strong.csv --config run.toml --seed 7
 ```
 
-A flag overrides the file. The exact method uses the cores of `--workers`, unless its table sets `n_workers`.
+A flag overrides the file. The box of each input region is rounded to the input type of the network before a counterexample is accepted, as the checker of the VNN-COMP 2026 competition compares it. `counterexample_box = "as_written"` in the file turns this off ([What a result means](../../overview/what-a-result-means.md)). The exact method uses the cores of `--workers`, unless its table sets `n_workers`.
 
 ## Compare two runs
 
@@ -98,10 +98,10 @@ unsat           1     1
 
 0 lost
 
-2 answered in both: 29.0 s, now 32.2 s
+2 answered in both: 0.9 s, now 1.9 s
 
 other settings
-  methods 1 falsify method: 'random+pgd', now 'strong'
+  methods 1 falsify method: 'random+apgd', now 'strong'
   methods 1 falsify n_restarts: 10, now 30
   timeout: None, now 60
   seed: None, now 7

@@ -46,7 +46,7 @@ A VNN-LIB file can state its specification over real numbers (the type `real` of
 
 ## What `SAT` promises
 
-A `SAT` comes from the search of the `'falsify'` stage ([Falsification](falsification.md)) or from the `'exact'` stage, with a counterexample attached, which holds its input `x`, its output `y`, and the index of the input region it lies in. Before n2v reports it, the input is fed to the model once more, at batch size 1 and in the model's own number type, and the output of that run must be finite and lie in the unsafe region at tolerance 0 (a row with a strict inequality, which a VNN-LIB file can state, must hold strictly). The output `y` is the output of that run.
+A `SAT` comes from the search of the `'falsify'` stage ([Falsification](falsification.md)), from the `'split'` stage or from the `'exact'` stage, with a counterexample attached, which holds its input `x`, its output `y`, and the index of the input region it lies in. Before n2v reports it, the input is fed to the model once more, at batch size 1 and in the model's own number type, and the output of that run must be finite and lie in the unsafe region at tolerance 0 (a row with a strict inequality, which a VNN-LIB file can state, must hold strictly). The output `y` is the output of that run.
 
 The argument `counterexample_box` sets where the input must lie:
 
@@ -55,7 +55,7 @@ The argument `counterexample_box` sets where the input must lie:
 
 A `SAT` is about the network as it computes, in its number type. An `UNSAT` is about the real-valued function of its weights. The two differ only by rounding, so the difference matters only for outputs within rounding distance of the boundary of $U$.
 
-The exact stage finds its counterexample in its sets ([From sets to a verdict](from-sets-to-a-verdict.md)). A point of an exact set is the output of an input in real arithmetic, which is not enough for a `SAT`: the point goes through the same check as a point that the search finds, and only the output that the model computes counts. On the tiny network, the exact sets meet the unsafe region "output 1 $\ge 2.0$", and `n2v.verify` with `methods=('exact',)` alone answers `SAT` with the input $(1, -1)$, whose output 1 is 2.5. This covers a property in linear form of one network and a run in which every layer ran an exact rule. In all other cases a `SAT` comes from the search.
+The exact stage finds its counterexample in its sets ([From sets to a verdict](from-sets-to-a-verdict.md)). A point of an exact set is the output of an input in real arithmetic, which is not enough for a `SAT`: the point goes through the same check as a point that the search finds, and only the output that the model computes counts. On the tiny network, the exact sets meet the unsafe region "output 1 $\ge 2.0$", and `n2v.verify` with `methods=('exact',)` alone answers `SAT` with the input $(1, -1)$, whose output 1 is 2.5. This covers a property in linear form of one network and a run in which every layer ran an exact rule. In all other cases a `SAT` comes from the search or from the `'split'` stage, whose points go through the same check.
 
 ## What `UNKNOWN` means
 

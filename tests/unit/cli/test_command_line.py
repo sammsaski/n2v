@@ -95,7 +95,7 @@ def test_the_options_reach_the_work(run, monkeypatch):
                     "--serialise-assignments", "out", "--methods", "falsify, split", "--timeout", "100")
     assert out.splitlines() == ["query.vnnlib", "f=a=b.onnx", "g=c", "3", "out", "True", "('falsify', 'split')", "True"]
     assert run(echo, "--serialise-assignments", "out")[1].splitlines()[-2:] == \
-        ["('falsify', 'approx', 'exact')", "None"]
+        ["('falsify', 'split', 'backward', 'approx', 'exact')", "None"]
 
 
 def _user_error(*_):

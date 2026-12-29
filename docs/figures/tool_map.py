@@ -55,7 +55,8 @@ PARTS = {
         "lp": ("linear programs", "n2v.utils.solve_lp", "n2v/utils/lpsolver.py", "how-to/performance/choose-an-lp-solver", "One interface to HiGHS and the solvers of CVXPY"),
         "cones": ("cone programs", None, "n2v/utils/predicate_cone.py", "overview/cone-linear-programs", "Linear programs with only the variables that an output depends on"),
         "certificate": ("checked bounds", None, "n2v/utils/ns_certificate.py", "overview/what-a-result-means", "Bounds from LP multipliers that hold in exact arithmetic"),
-        "refine": ("branch and bound", None, "n2v/refine/bab.py", None, "Splits neurons or inputs. Experimental, called on its own, not a stage of n2v.verify"),
+        "split": ("splits", None, "n2v/refine/decide.py", "overview/proofs-by-splits", "The method 'split' of n2v.verify. Cuts the input box or the activations until linear bounds decide every part"),
+        "backward": ("backward bounds", None, "n2v/sets/implicit_star.py", "overview/from-sets-to-a-verdict", "The method 'backward' of n2v.verify. Bounds the property from the last layer to the first, also through attention"),
         "loop": ("NNCS", "n2v.nncs.NNCS", "n2v/nncs/closed_loop.py", "overview/control-systems", "A network that steers a linear or nonlinear plant: simulate, reach and verify over many steps"),
     },
     "Bound the outputs of random inputs": {
@@ -135,10 +136,9 @@ def names(x, y, keys, color, mono=False, size=13.5, gap=20):
     for key in keys:
         name = PART[key][0]
         width = size * (0.602 * len(name) if mono else sum(WIDTHS.get(c, 556) for c in name) / 1000)
-        dash = ' stroke-dasharray="3 3"' if key == "refine" else ""
         out.append(link(source(key), f'<title>{escape(PART[key][4])}. {escape(PART[key][2])}</title>'
                         + text(x, y, name, size, INK, mono=mono)
-                        + f'<line x1="{x:g}" y1="{y + 4.5:g}" x2="{x + width:.1f}" y2="{y + 4.5:g}" stroke="{color}" stroke-width="1.6"{dash}/>'))
+                        + f'<line x1="{x:g}" y1="{y + 4.5:g}" x2="{x + width:.1f}" y2="{y + 4.5:g}" stroke="{color}" stroke-width="1.6"/>'))
         x += width + gap
     return "".join(out)
 
@@ -255,7 +255,7 @@ def draw(shapes):
             arrow([(trunk, 154), (286, 154)]), arrow([(trunk, 410), (286, 410)]), arrow([(trunk, 718), (286, 718)])]
 
     # search
-    out += [names(290, 46, ["verify"], SOFT, mono=True), text(400, 46, "runs these two in order, up to the first that decides", 13.5, SOFT)]
+    out += [names(290, 46, ["verify"], SOFT, mono=True), text(400, 46, "searches first and then tries the proofs, up to the first that decides", 13.5, SOFT)]
     hit = search.at(shapes["counterexample"])
     out += [search.frame(UNSAFE_SEARCH), search.dots(shapes["samples"]),
             '<circle cx="%.1f" cy="%.1f" r="7" fill="none" stroke="%s" stroke-width="1.8"/><circle cx="%.1f" cy="%.1f" r="3" fill="%s"/>' % (*hit, UNSAFE, *hit, UNSAFE),
@@ -271,8 +271,9 @@ def draw(shapes):
             f'<rect x="350" y="502" width="10" height="10" fill="{APPROX}" fill-opacity="0.3" stroke="{APPROX}"/>', text(365, 511, "approximate", 12, SOFT)]
     out += [title(lane, 318, "Compute a set that holds every output"),
             paragraph(lane, 344, ["One rule per layer maps the input set through the network. Linear", "programs compare the output sets with the unsafe outputs."]),
-            names(lane, 400, ["reach", "reachconfig", "reachresult", "support"], EXACT, mono=True), symbols(lane - 8, 444), names(lane, 516, ["rules", "lp", "cones", "certificate"], EXACT, gap=24),
-            names(lane, 550, ["loop"], EXACT, mono=True), text(lane + 44, 550, "the same for a network that steers a plant", 13, SOFT), names(lane + 330, 550, ["refine"], EXACT)]
+            names(lane, 400, ["reach", "reachconfig", "reachresult", "support"], EXACT, mono=True), symbols(lane - 8, 438), names(lane, 506, ["rules", "lp", "cones", "certificate"], EXACT, gap=24),
+            names(lane, 536, ["split", "backward"], EXACT, gap=24), text(lane + 178, 536, "bound only the question, without a set", 13, SOFT),
+            names(lane, 566, ["loop"], EXACT, mono=True), text(lane + 44, 566, "the same for a network that steers a plant", 13, SOFT)]
 
     # sample
     low, high = shapes["box"]
@@ -286,7 +287,7 @@ def draw(shapes):
             paragraph(result, 130, ["An input that breaks the", "property, checked once more", "on the network."]), text(result, 210, "Each verdict comes as a", 13, SOFT), names(result, 232, ["verifyresult"], SOFT, mono=True)]
     out += [arrow([(976, 410), (result - 8, 410)]), text(result, 352, "UNSAT", 24, EXACT, "bold"),
             paragraph(result, 378, ["A proof that the property holds", "for every input of the box."]),
-            paragraph(result, 424, ["Or UNKNOWN, when the sets", "are too wide to tell."])]
+            paragraph(result, 424, ["Or UNKNOWN, when the", "bounds are too wide to tell."])]
     out += [arrow([(976, 718), (result - 8, 718)]), text(result, 668, "Coverage", 24, "#007d64", "bold"),
             paragraph(result, 694, ["The output of a random input", "is in the set with at least the", "stated probability, at the", "stated confidence."]),
             names(result, 780, ["probbox"], PROBABILISTIC, mono=True), names(result, 806, ["probset"], PROBABILISTIC, mono=True)]

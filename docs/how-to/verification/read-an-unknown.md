@@ -1,6 +1,6 @@
 # How to read an `UNKNOWN`
 
-An `UNKNOWN` [verdict](../../reference/glossary.md#verdict) says that n2v established neither a counterexample nor a proof. This guide reads why from the result and tries the next steps one by one, on the [tiny network](../../getting-started/tutorial/step-1-load-a-network.md) of the tutorial with the unsafe region "output 1 is at least 2.75".
+An `UNKNOWN` [verdict](../../reference/glossary.md#verdict) says that n2v established neither a counterexample nor a proof. This guide reads why from the result and tries the next steps one by one, on the [tiny network](../../getting-started/tutorial/step-1-load-a-network.md) of the tutorial with the unsafe region "output 1 is at least 2.75". The default stages prove this specification at once. To meet an `UNKNOWN` on a network this small, the guide starts with the search and the approximate method alone.
 
 ## Read the reason
 
@@ -23,7 +23,7 @@ lb, ub = np.array([-1.0, -1.0]), np.array([1.0, 1.0])
 unsafe = n2v.HalfSpace(np.array([[-1.0, 0.0]]), np.array([-2.75]))
 spec = n2v.Spec.from_box(lb, ub, unsafe)
 
-result = n2v.verify(model, spec)
+result = n2v.verify(model, spec, methods=("falsify", "approx"))
 print(result)
 ```
 
@@ -48,6 +48,22 @@ output 1 at most 3.0
 
 The approximate sets reach 3.0, above the threshold 2.75. The largest output 1 that an input of the box gives is 2.5, so the specification holds, and the next steps show it.
 
+## Let n2v split the problem
+
+The stage `'split'` cuts the problem into parts by itself. It is one of the default stages, so a call without `methods` runs it. It takes most networks without attention layers ([which layers](../../overview/proofs-by-splits.md#splits-over-the-graph)):
+
+```python
+print(n2v.verify(model, spec))
+```
+
+```text
+UNSAT: split: every region proved (1) (0.26 s)
+  falsify  UNKNOWN         0.25 s  no counterexample in 1 of 1 regions
+  split    UNSAT           0.01 s  every region proved (1)
+```
+
+Without a `timeout` this stage gives up after 20 seconds. If its outcome is `'timeout'`, a call with a longer `timeout=` gives it more time. [Proofs by splits](../../overview/proofs-by-splits.md) explains how it works.
+
 ## Add the exact stage
 
 The exact method computes the reachable set itself, as a union of stars. On this network it takes six stars and proves the specification:
@@ -63,28 +79,11 @@ UNSAT: exact: every region proved (1) (0.30 s)
   exact    UNSAT           0.02 s  every region proved (1)
 ```
 
-The number of stars of the exact method can grow quickly with the number of ReLU neurons whose input changes sign, so the exact stage comes last, after the cheaper stages. A network with a layer that has no exact rule, such as a Sigmoid, needs `layer_methods` for that layer, as [How to accept an approximation at one layer](../reachability/accept-an-approximation-at-one-layer.md) shows.
+The number of stars of the exact method can grow quickly with the number of ReLU neurons whose input changes sign, so it is not one of the default stages. Name it last, after the cheaper ones: `methods=("falsify", "split", "backward", "approx", "exact")`. A network with a layer that has no exact rule, such as a Sigmoid, needs `layer_methods` for that layer, as [How to accept an approximation at one layer](../reachability/accept-an-approximation-at-one-layer.md) shows.
 
-## Let n2v split the problem
+## Split the input region by hand
 
-The stage `'split'` cuts the problem into parts by itself, and it is often faster than the exact stage. It takes most networks without attention layers ([which layers](../../overview/proofs-by-splits.md#splits-over-the-graph)):
-
-```python
-print(n2v.verify(model, spec, methods=("falsify", "approx", "split")))
-```
-
-```text
-UNSAT: split: every region proved (1) (0.26 s)
-  falsify  UNKNOWN         0.24 s  no counterexample in 1 of 1 regions
-  approx   UNKNOWN         0.01 s  1 of 1 regions not proved
-  split    UNSAT           0.01 s  every region proved (1)
-```
-
-[Proofs by splits](../../overview/proofs-by-splits.md) explains how. For other networks, the next step does the same by hand.
-
-## Split the input region
-
-An approximate set is tighter on a smaller box. A specification of several input regions whose union is the box states the same as the specification of the box, and each region is proved on its own. Four quarters of the box are enough here:
+For a network that `'split'` does not take, you can cut the box yourself. An approximate set is tighter on a smaller box. A specification of several input regions whose union is the box states the same as the specification of the box, and each region is proved on its own. Four quarters of the box are enough here:
 
 ```python
 edges = [(-1.0, 0.0), (0.0, 1.0)]

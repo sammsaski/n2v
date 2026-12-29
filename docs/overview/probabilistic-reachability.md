@@ -210,7 +210,7 @@ Prefer Clopper-Pearson for a property that was fixed before sampling. If the inp
 UnsupportedError: ProbabilisticBox has no to_star: the result would be a sound set, and a probabilistic box may miss a fraction epsilon of the outputs. To check a specification, give the box itself to verify_specification.
 ```
 
-- It is not a stage of [`n2v.verify`](#n2v.verify), whose stages are `'falsify'`, `'approx'` and `'exact'`. What a probabilistic box says about a specification is the subject of [What a result means](what-a-result-means.md#probabilistic-results).
+- It is not a stage of [`n2v.verify`](#n2v.verify), whose stages search for a counterexample or prove. What a probabilistic box says about a specification is the subject of [What a result means](what-a-result-means.md#probabilistic-results).
 
 ## When to use it
 
