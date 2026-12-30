@@ -180,7 +180,8 @@ def _boxes(prop, sizes):
 
 def _worst(ours, theirs):
     """The largest difference against the largest output of ONNX Runtime."""
-    return float(np.abs(ours - theirs).max() / max(1.0, np.abs(theirs).max()))
+    worst = float(np.abs(ours - theirs).max() / max(1.0, np.abs(theirs).max()))
+    return worst if np.isfinite(worst) else float("inf")           # an output that is no number is a difference
 
 
 def small_box(lb, ub):
@@ -210,7 +211,7 @@ def reach_contains(model, shape, lb, ub, rng):
         for x in points:
             y = model(torch.as_tensor(x).reshape(declared)).numpy().ravel()
             out = np.maximum(low - y, y - high).max(axis=1).min()
-            if out > 1e-9 * max(1.0, np.abs(y).max()):
+            if not out <= 1e-9 * max(1.0, np.abs(y).max()):        # also for a bound that is no number
                 return f"NO, by {out:.1e}"
     return "yes"
 

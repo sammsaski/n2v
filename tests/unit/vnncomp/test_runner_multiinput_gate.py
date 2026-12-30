@@ -356,11 +356,13 @@ def _entry_box(n):
     ((1, 3, 4), "ImageStar", (3, 4, 1)),
     ((2, 1, 3, 4), "ImageStar", (3, 4, 2)),
     ((2, 2, 3, 4), "ImageStar", (3, 4, 4)),
+    ((3, 1, 2), "ImageStar", (1, 2, 3)),
+    ((3, 2, 1), "ImageStar", (2, 1, 3)),
     ((1, 1, 5), "Star", None),
     ((3, 4), "Star", None),
     ((6,), "Star", None),
 ], ids=["chw-2x3x5", "grayscale-1x3x4", "singleton-inside-2x1x3x4",
-        "rank-4-2x2x3x4", "acasxu-1x1x5", "rank-2-3x4", "flat-6"])
+        "rank-4-2x2x3x4", "height-1-3x1x2", "width-1-3x2x1", "acasxu-1x1x5", "rank-2-3x4", "flat-6"])
 def test_the_input_set_is_exactly_the_box_in_its_stored_order(
         shape, kind, stored):
     """``create_input_set`` on bounds given in the ONNX tensor's row-major
@@ -372,6 +374,7 @@ def test_the_input_set_is_exactly_the_box_in_its_stored_order(
     LP on the set's own rows after converting to the stored order, and no
     point one step outside any face is. Catches the (C, H, W) to (H, W, C)
     move left out, height and width swapped, a grayscale image built flat,
+    an image of height or width 1 built with its channels as the height,
     and a degenerate shape such as ACAS Xu's (1, 1, 5) built as a 1x5
     image."""
     n = int(np.prod(shape))

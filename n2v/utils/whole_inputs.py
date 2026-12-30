@@ -8,6 +8,7 @@ finitely many cases, and a verifier can go through all of them.
 `reads_only_whole_part` shows this on the ONNX graph.
 """
 
+import math
 from typing import Dict, Optional
 
 import numpy as np
@@ -91,7 +92,10 @@ def reads_only_whole_part(path: str, marked) -> bool:
 def whole_values(low: float, high: float, kind=np.float32) -> np.ndarray:
     """For each whole part of the numbers of a type in [low, high] one of
     these numbers, in the type."""
-    low, high = kind(low), kind(high)
-    values = np.clip(np.arange(np.trunc(low), np.trunc(high) + 1), low, high).astype(kind)
-    assert np.array_equal(np.trunc(values), np.arange(np.trunc(low), np.trunc(high) + 1))
+    low, high = float(kind(low)), float(kind(high))
+    # Counted with whole numbers of Python: a count in the type itself repeats a number from 2^24 on.
+    whole = np.array(range(math.trunc(low), math.trunc(high) + 1), dtype=np.float64)
+    values = np.unique(np.clip(whole, low, high).astype(kind))
+    if max(abs(low), abs(high)) < 2.0 ** 24:            # below it every whole number is a number of the type
+        assert np.array_equal(np.trunc(values), whole)
     return values

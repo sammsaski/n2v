@@ -85,6 +85,19 @@ def test_a_contradiction_needs_no_network(curved, tmp_path):
     assert res["stages"][-1]["method"] == "formula splits"
 
 
+def test_an_input_fixed_at_a_decimal_is_no_contradiction(tmp_path, blind, monkeypatch):
+    """The box of a proof holds x0 at the float32 number next to 0.1, which is above 0.1. y is 1 at x1 = 0.3217, on a
+    tent that is 0.0002 wide."""
+    monkeypatch.setattr(R, "_FORMULA_SECONDS", 10.0)
+    k, peak, half = 1e4, 0.3217, 1e-4
+    tent = save(tmp_path / "n.onnx", [([[0, k]] * 3, [-(peak - half) * k, -peak * k, -(peak + half) * k]),
+                                      ([[1, -2, 1]], [0.0])])
+    spec = write(tmp_path / "p.vnnlib", "(assert (== X[0,0] 0.1))", "(assert (>= (* Y[0,0] Y[0,0]) 0.25))")
+    res = run(tent, spec)
+    assert res["result"] == R.RESULT_SAT and res["counterexample"]
+    assert [(s["method"], s["outcome"]) for s in res["stages"]] == [("falsify", "UNKNOWN"), ("formula splits", "SAT")]
+
+
 @pytest.fixture
 def limited(tmp_path):
     """relu(v) - relu(v - 100.1) is at most 100.1. In 32 bits it is above that for many inputs."""

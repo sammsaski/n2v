@@ -80,6 +80,15 @@ def test_each_whole_part_has_a_number_of_the_box(low, high, expected):
     np.testing.assert_array_equal(whole_values(low, high), np.array(expected, np.float32))
 
 
+def test_every_whole_number_from_2_to_the_24_on_is_a_case():
+    """From 16777216 on, float32 holds every second whole number. A count in float32 stops there."""
+    cases = np.trunc(whole_values(16777210.0, 16777232.0))
+    number = np.float32(16777210.0)
+    while number <= 16777232.0:
+        assert np.trunc(number) in cases
+        number = np.nextafter(number, np.float32(np.inf))
+
+
 def test_all_cases_are_calculated(tmp_path, no_search):
     """The least output is 1, at k = 3 and m = 0. 7 times 3 cases."""
     _, out = _decide(tmp_path, "(assert (<= Y_0 0.99))")

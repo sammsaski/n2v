@@ -274,8 +274,9 @@ def create_input_set(lb, ub, input_shape):
 
     nontrivial = [d for d in input_shape if d != 1]
     if len(input_shape) >= 3 and len(nontrivial) >= 2:
-        H, W = nontrivial[-2], nontrivial[-1]
-        C = int(np.prod(nontrivial[:-2])) if len(nontrivial) > 2 else 1
+        # The last two axes are the height and the width, also when one of them is 1.
+        H, W = input_shape[-2], input_shape[-1]
+        C = int(np.prod(input_shape[:-2]))
         # VNN-LIB X variables follow the ONNX input tensor order, i.e.
         # (C, H, W) row-major; ImageStar.from_bounds expects HWC. For
         # C == 1 the permutation is the identity.
@@ -1035,8 +1036,12 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None, runs_in_32_b
             return _answer(RESULT_UNSAT, t0, stages)
         for index, x in witnesses:
             pair = prop["pairs"][index]
-            checked = _replayed_witness(make_onnx_forward(onnx_path), prop, unsafe_groups(pair["prop"]), x,
-                                        pair["lb"], pair["ub"])
+            try:
+                checked = _replayed_witness(make_onnx_forward(onnx_path), prop, unsafe_groups(pair["prop"]), x,
+                                            pair["lb"], pair["ub"])
+            except Exception as e:  # noqa: BLE001
+                logger.warning("error in the replay of a counterexample: %s", e)
+                continue
             if checked is not None:
                 stages[-1].update(outcome="SAT", note=f"a counterexample in region {index}")
                 return _answer(RESULT_SAT, t0, stages, format_counterexample(*checked, vnnlib_path))
@@ -1451,6 +1456,33 @@ def verify_instance(onnx_path, vnnlib_path, category, workers=None, runs_in_32_b
 _NONLINEAR_FALSIFY_SAMPLES = 2000
 
 
+def _as_the_checker_reads(node, input_type):
+    """A formula whose constants also stand for their rounding in the input type of the file.
+
+    The checker computes a formula in that type, so `X_0 <= 0.1` is a comparison with the float32 number next
+    to 0.1 there. A constant gets the distance between the two numbers as its error, and a proof then holds for
+    both. Returns None for a constant beyond the numbers of the type."""
+    if node[0] == "var":
+        return node
+    if node[0] == "const":
+        with np.errstate(over="ignore"):
+            read = float(input_type(node[1]))
+        if not math.isfinite(read):
+            return None
+        error = abs(read - node[1]) + (node[2] if len(node) == 3 else 0.0)
+        return ("const", node[1], float(np.nextafter(error, np.inf))) if error else node
+    parts = [_as_the_checker_reads(part, input_type) for part in node[1:]]
+    return None if any(part is None for part in parts) else (node[0], *parts)
+
+
+def _proof_property(prop, input_type):
+    """The property over which a formula is proved for a file of this input type, or None if it has none."""
+    if input_type not in (np.float32, np.float16):
+        return prop
+    assertions = [_as_the_checker_reads(node, input_type) for node in prop["assertions"]]
+    return None if any(node is None for node in assertions) else {**prop, "assertions": assertions}
+
+
 @_restores_global_config
 def _split_formula(model, forward, prop, raw_dims, input_type, seconds):
     """Decide a property with products by splits of the box over the graph of
@@ -1571,11 +1603,18 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, input_type,
         logger.warning("nonlinear falsification failed: %s", e)
     stages.append(_stage("falsify", "UNKNOWN", began, note))
 
+    # A proof is over the box in the input type of the file (_proof_box), so it reads the constants of the
+    # formula in that type as well.
+    proved = _proof_property(prop, input_type)
+    if proved is None:
+        return _answer(RESULT_UNKNOWN, t0, stages,
+                       reason="a constant of the property is beyond the numbers of the input type")
+
     # Stage 2: splits of the input box, with the property as part of the network.
     began, checked = time.time(), None
     try:
         outcome, checked, note = _split_formula(
-            model, make_onnx_forward(onnx_path), prop, input_shape, input_type, _FORMULA_SECONDS)
+            model, make_onnx_forward(onnx_path), proved, _onnx_input(onnx_path)[0], input_type, _FORMULA_SECONDS)
     except Exception as e:  # noqa: BLE001
         logger.warning("error in the splits: %s", e)
         outcome, note = "error", f"{type(e).__name__}: {e}"
@@ -1605,7 +1644,7 @@ def verify_nonlinear_instance(model, onnx_path, prop, input_shape, input_type,
             extra["bounds_prepass"] = "interval"
             reach_sets = net.reach(input_set, method=method, **extra)
             verdict = verify_nonlinear_reach(
-                reach_sets, input_set, prop, input_predicates_shared=shared)
+                reach_sets, input_set, proved, input_predicates_shared=shared)
             if verdict == "UNSAT":
                 stages.append(_stage(method, "UNSAT", began,
                                      "every reach set is free of the unsafe region"))
@@ -1707,6 +1746,9 @@ def _engine_stage(method, onnx_path, open_pairs, input_type, options, share=_ALL
     except NotImplementedError as e:
         logger.warning("the method %s does not cover this network: %s", method, e)
         return _stage(method, "unsupported", began, str(e))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("the method %s stopped with an error: %s", method, e)
+        return _stage(method, "error", began, f"{type(e).__name__}: {e}")
     if not open_pairs:
         return _stage(method, "UNKNOWN", began, "the property has no region")
     regions = len(open_pairs)
