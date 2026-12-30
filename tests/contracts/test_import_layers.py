@@ -102,6 +102,7 @@ MOVES = {
     "n2v.nn.kan_verify": "verification",
     "n2v.utils.kan_loader": "models",
     "n2v.nn.reach": "reachability",
+    "n2v.nn.function_calls": "reachability",   # the layer of a call; reads the graph only
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path
     "n2v.nn.relational": "verification",
@@ -130,7 +131,7 @@ ALLOWLIST = [
     ("layer", "n2v.sets", "n2v.sets.probabilistic_box", "eager",
      "ProbabilisticBox re-exported from n2v.sets; a deprecated name until 0.3", "step 28"),
     ("layer", "n2v.nn.neural_network", "n2v.nn.reach", "eager",
-     "NeuralNetwork.reach forwards to reach_pytorch_model until 0.3; _function_node_to_module needs a home at L2 or below", "step 24"),
+     "NeuralNetwork.reach forwards to reach_pytorch_model until 0.3", "step 24"),
     ("layer", "n2v.nn.reach", "n2v.probabilistic.conformal_reach", "eager",
      "reach imports the probabilistic methods eagerly; the permanent exception is a lazy import", "step 16"),
     ("layer", "n2v.nn.reach", "n2v.probabilistic.clopper_pearson", "eager",
@@ -156,8 +157,6 @@ ALLOWLIST = [
     ("layer", "n2v.nn.relational", "n2v.nn", "eager",
      "NeuralNetwork imported through the n2v.nn package init, which pulls reach; re-point to n2v.models", "step 24"),
     # --- private names across packages -------------------------------------
-    ("private", "n2v.nn.neural_network", "n2v.nn.reach", "eager",
-     "_function_node_to_module (models -> reachability) needs a home at L2 or below", "step 24"),
     ("private", "n2v.refine.reach_relaxed", "n2v.nn.layer_ops.avgpool2d_reach", "lazy",
      "_check_ceil_mode_divisor shared with the AvgPool kernel; becomes a public helper of the layer registry", "step 23"),
     ("private", "n2v.utils.verify_nonlinear", "n2v.utils.vnnlib2", "eager",

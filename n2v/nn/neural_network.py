@@ -13,7 +13,7 @@ import torch.nn as nn
 import torch.fx as fx
 
 from n2v.nn.reach import (
-    _function_node_to_module, network_breakdown, reach_pytorch_model, trace_model,
+    network_breakdown, reach_pytorch_model, trace_model,
 )
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.utils.model_loader import load_onnx
@@ -151,12 +151,6 @@ class NeuralNetwork:
             layer = None
             if node.op == 'call_module':
                 layer = named_modules.get(node.target)
-            elif node.op == 'call_function':
-                layer = _function_node_to_module(node)
-            elif node.op == 'call_method' and node.target == 'flatten':
-                layer = nn.Flatten(
-                    start_dim=node.args[1] if len(node.args) > 1 else node.kwargs.get('start_dim', 0),
-                    end_dim=node.args[2] if len(node.args) > 2 else node.kwargs.get('end_dim', -1))
             if layer is None:
                 raise NotImplementedError(
                     f"layers has no layer for node {node.name!r} ({node.op} {node.target})")

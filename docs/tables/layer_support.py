@@ -296,6 +296,20 @@ ANSWERED_CALLS = (
     ("F.leaky_relu(x, 0.1)", lambda x: F.leaky_relu(x, 0.1)),
     ("F.gelu(x)", lambda x: F.gelu(x)),
     ("F.silu(x)", lambda x: F.silu(x)),
+    ("F.sigmoid(x)", lambda x: F.sigmoid(x)),
+    ("F.softmax(x, dim=1)", lambda x: F.softmax(x, dim=1)),
+    ("torch.clamp(x, 0, 1)", lambda x: torch.clamp(x, 0, 1)),
+    ("F.relu6(x)", lambda x: F.relu6(x)),
+    ("x + 1", lambda x: x + 1),
+    ("0.1 * x", lambda x: 0.1 * x),
+    ("x / 2", lambda x: x / 2),
+    ("-x", lambda x: -x),
+    ("x ** 2", lambda x: x ** 2),
+    ("x + F.relu(x)", lambda x: x + F.relu(x)),
+    ("x * torch.sigmoid(x)", lambda x: x * torch.sigmoid(x)),
+    ("torch.cat((x, -x), dim=1)", lambda x: torch.cat((x, -x), dim=1)),
+    ("x.mean(dim=1, keepdim=True)", lambda x: x.mean(dim=1, keepdim=True)),
+    ("x.unsqueeze(1)", lambda x: x.unsqueeze(1)),
     ("torch.flatten(x, 1)", lambda x: torch.flatten(x, 1)),
     ("x.flatten(1)", lambda x: x.flatten(1)),
     ("x.view(x.size(0), -1)", lambda x: x.view(x.size(0), -1)),
@@ -311,11 +325,12 @@ ANSWERED_CALLS = (
 
 # Calls that a run refuses, as examples.
 REFUSED_CALLS = (
-    ("x + 1", lambda x: x + 1),
-    ("x * 2", lambda x: x * 2),
-    ("torch.clamp(x, 0, 1)", lambda x: torch.clamp(x, 0, 1)),
-    ("F.sigmoid(x)", lambda x: F.sigmoid(x)),
-    ("F.softmax(x, dim=1)", lambda x: F.softmax(x, dim=1)),
+    ("x[:, :2]", lambda x: x[:, :2]),
+    ("torch.exp(x)", lambda x: torch.exp(x)),
+    ("torch.maximum(x, -x)", lambda x: torch.maximum(x, -x)),
+    ("torch.add(x, x, alpha=2)", lambda x: torch.add(x, x, alpha=2)),
+    ("F.softplus(x)", lambda x: F.softplus(x)),
+    ("x.add_(1)", lambda x: x.add_(1)),
     ("F.linear(x, w)", lambda x: F.linear(x, torch.ones(2, 4))),
 )
 
@@ -513,8 +528,8 @@ def write_calls(out):
     rows = []
     for label, function in REFUSED_CALLS:
         net = n2v.NeuralNetwork(Call(function).eval(), input_size=FLAT)
-        if not n2v.check_support(net).supported:
-            raise SystemExit(f"check_support finds a gap in {label}; the page says it lists none")
+        if n2v.check_support(net).supported:
+            raise SystemExit(f"check_support finds no gap in {label}")
         try:
             n2v.reach(net, n2v.Star.from_bounds(-np.ones(4), np.ones(4)), "approx")
         except NotImplementedError as error:

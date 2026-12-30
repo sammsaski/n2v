@@ -746,7 +746,7 @@ def test_printing_a_network_lists_its_layers_with_their_references():
     lines = [line.split() for line in text.splitlines()]
     assert "4 layers" in text.splitlines()[0]
     assert lines[1] == ["ref", "layer", "output", "shape", "reads"]
-    assert [line[0] for line in lines[2:]] == ["Linear_1", "ReLU_2", "Linear_3", "add_4"]
+    assert [line[0] for line in lines[2:]] == ["Linear_1", "ReLU_2", "Linear_3", "Add_4"]
     assert text.splitlines()[2].endswith("input")
     assert text.splitlines()[3].endswith("Linear_1")
     assert text.splitlines()[5].endswith("Linear_3, input")
@@ -1033,7 +1033,7 @@ def _nested():
 
 
 def _functional():
-    """Every functional activation ``_function_node_to_module`` maps, the
+    """Functional activations, which become layers of the graph, the
     LeakyReLU slope given positionally, by keyword and left out."""
     def forward(m, x):
         x = torch.tanh(F.relu(m.a(x)))

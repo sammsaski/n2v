@@ -491,8 +491,8 @@ class _Calls(nn.Module):
         return self.fn(x)
 
 
-# The relatives of F.relu, torch.sigmoid and torch.tanh, which the graph walk
-# converts into layers (FUNCTION_TO_MODULE_CLS in n2v/nn/reach.py).
+# The relatives of F.relu, torch.sigmoid and torch.tanh. The trace makes a layer
+# of some of them (n2v/nn/function_calls.py).
 _RELATIVES = {
     "F.relu6": F.relu6,
     "F.hardtanh": F.hardtanh,

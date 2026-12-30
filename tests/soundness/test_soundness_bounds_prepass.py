@@ -67,7 +67,7 @@ import torch.fx as fx
 import torch.nn as nn
 from onnx import TensorProto, helper, numpy_helper
 
-from n2v.nn.reach import layer_references
+from n2v.nn.reach import layer_references, trace_model
 from n2v.sets import Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
@@ -1973,9 +1973,9 @@ def _functional_refs(model, traced, points):
     reference of its node, in the order of the forward pass."""
     order = []
     for node in traced.graph.nodes:
-        if node.op == "call_function" and node.target in (
-                torch.nn.functional.relu, torch.nn.functional.leaky_relu,
-                torch.sigmoid, torch.tanh):
+        if node.op == "call_module" and isinstance(
+                traced.get_submodule(node.target),
+                (nn.ReLU, nn.LeakyReLU, nn.Sigmoid, nn.Tanh)):
             order.append(_reference(traced, node.name))
     if len(order) != 6:
         pytest.fail(f"test data: functional activations {order}")
@@ -2011,8 +2011,8 @@ def test_traced_functional_layers_record_bounds_that_hold(kind, method):
     entries in (height, width, channel) order; the four in front of the
     ``view`` must be recorded by the interval pass.
 
-    Catches the call_function branch of the graph walk converting a
-    functional activation wrongly (a LeakyReLU slope lost), ``contiguous``
+    Catches the trace converting a functional activation wrongly (a
+    LeakyReLU slope lost), ``contiguous``
     or ``flatten`` methods and ``torch.flatten`` that move or drop the
     bounds, and a consumer of a node the pass has no rule for (``view``,
     ``operator.add``) recorded with the network input box. The tight
@@ -2021,7 +2021,7 @@ def test_traced_functional_layers_record_bounds_that_hold(kind, method):
     input_set, points = _image_input(kind, n=32)
     for model in (_Functional().eval(), _FunctionalTight().eval()):
         traced = fx.symbolic_trace(model)
-        refs = _functional_refs(model, traced, points)
+        refs = _functional_refs(model, trace_model(traced), points)
         bounds = compute_intermediate_bounds(traced, input_set, method=method,
                                              input_shape=IMG_CHW)
         what = (f"{method} pre-pass, traced {type(model).__name__} module, "
@@ -2519,7 +2519,7 @@ def test_a_getitem_on_a_tensor_records_no_wrong_bounds(index):
     traced = fx.symbolic_trace(model)
     lo, hi = np.array([-1.0, 0.5]), np.array([0.75, 1.5])
     points = samples(lo, hi, 32)
-    act = _reference(traced, "relu")
+    act = _reference(trace_model(traced), "relu")
     refs = {act: []}
     for x in points:
         a, z = _exact_layer(model.fc, _qarr(x), _qarr(x))

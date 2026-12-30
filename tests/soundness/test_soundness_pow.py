@@ -799,12 +799,15 @@ class _Cube(nn.Module):
 
 @pytest.mark.parametrize("module", [_Square, _Cube], ids=["x ** 2",
                                                           "torch.pow(x, 3)"])
-def test_pow_in_a_torch_model_is_refused(module):
-    """The torch power operator traces to a function node with no reach
-    rule; it must raise, not pass its input through."""
-    with pytest.raises(NotImplementedError):
-        reach_model(module(), flat_set("Star", _LO, _HI), "approx",
-                    module.__name__)
+def test_pow_in_a_torch_model_is_the_pow_layer(module):
+    """The power operator of torch runs the rule of the Pow layer. The sets
+    hold the powers of sampled inputs; passing the input through would not."""
+    points = samples(np.ravel(_LO), np.ravel(_HI), 64)
+    with torch.no_grad():
+        powers = module()(torch.tensor(np.stack([np.ravel(x) for x in points]))).numpy()
+    lo, hi = (np.ravel(b) for b in reach_model(module(), flat_set("Star", _LO, _HI), "approx",
+                                               module.__name__)[0].bounds())
+    assert (powers >= lo - 1e-12).all() and (powers <= hi + 1e-12).all()
 
 
 # --------------------------------------------------------------------------- #

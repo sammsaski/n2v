@@ -824,8 +824,8 @@ def _torch_chain(slope):
 class _FunctionalChain(nn.Module):
     """Linear, ``F.leaky_relu`` with the slope as a keyword, Linear. torch.fx
     records the call as a function node whose keyword arguments hold the
-    slope (it does so for a positional slope as well), and the graph walker
-    maps the node to ``nn.LeakyReLU`` (``_function_node_to_module``)."""
+    slope (it does so for a positional slope as well), and the trace makes
+    an ``nn.LeakyReLU`` of the node."""
 
     def __init__(self, slope):
         super().__init__()

@@ -3,7 +3,7 @@
 from typing import Mapping, Optional
 
 from n2v.nn.neural_network import NeuralNetwork
-from n2v.nn.reach import layer_methods_and_gaps, layer_references, set_family
+from n2v.nn.reach import calls_without_rule, layer_methods_and_gaps, layer_references, set_family
 from n2v.reachability.registry import RULES
 from n2v.results import SupportReport
 from n2v.sets import Star
@@ -23,8 +23,9 @@ def check_support(model, *, method: str = 'approx', set_type: type = Star,
 
     The rule is looked up for `set_type` and for its image form, since a
     set changes between the two on its way. A function or a method call
+    that has a layer with the same meaning is listed as that layer. A call
     that the walk answers itself (a reshape, an identity) is listed without
-    a rule and is no gap. A rule can still refuse the sets that reach it.
+    a rule and is no gap, and any other call is a gap. A rule can still refuse the sets that reach it.
 
     Args:
         model: A torch module or a NeuralNetwork.
@@ -50,6 +51,7 @@ def check_support(model, *, method: str = 'approx', set_type: type = Star,
         graph, references, set_type, method, layer_methods or {})
     family = set_family(set_type)
     modules = {node.name for node in graph.graph.nodes if node.op == 'call_module'}
+    refused = calls_without_rule(graph)
     layers, gaps = [], []
     for name, (reference, word) in references.items():
         asked = methods[name]
@@ -65,5 +67,7 @@ def check_support(model, *, method: str = 'approx', set_type: type = Star,
                 f"layer_methods={{'{reference}': 'approx'}}")
         elif rule is None and name in modules:
             gaps.append(f"{reference}: no rule for {word} on a {set_type.__name__}")
+        elif name in refused:
+            gaps.append(f"{reference}: no rule for the call of {word}{refused[name]}")
         layers.append((reference, word, asked, None if rule is None else rule.__name__))
     return SupportReport(not gaps, tuple(layers), tuple(gaps))

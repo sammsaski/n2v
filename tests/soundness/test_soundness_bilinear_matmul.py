@@ -411,7 +411,7 @@ _REFUSALS = {
     "unknown mode": (dict(mode="interval"), ValueError),
     "mode mccormick": (dict(mode="mccormick"), NotImplementedError),
     "shape of another size": (dict(left_shape=(2, 2)), ValueError),
-    "one-axis shape": (dict(left_shape=(6,), right_shape=(6,)), ValueError),
+    "one-axis shape": (dict(left_shape=(6,), right_shape=(6,)), NotImplementedError),
     "operand lists of different lengths": (dict(lists=(2, 1)), ValueError),
     "unknown bounds mode": (dict(bounds="interval"), ValueError),
 }
@@ -429,7 +429,8 @@ def test_bilinear_kernel_refuses_unknown_options_and_wrong_shapes(kind, case):
     the set, a shape with fewer than two axes, or operand lists that cannot
     be paired must raise, never return a set computed for something else
     (``bounds`` exists only on the Star kernel; ``mode='mccormick'`` is
-    documented as not implemented and raises ``NotImplementedError``)."""
+    documented as not implemented and raises ``NotImplementedError``, and so
+    does a shape of one axis, which is a product that has no rule)."""
     options, error = _REFUSALS[case]
     options = dict(options)
     lo, hi = flat_box(6, seed=8)
