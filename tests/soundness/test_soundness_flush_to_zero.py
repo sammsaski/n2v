@@ -5,8 +5,10 @@ numbers to zero.
 Each example below has an unsafe point. In the normal mode the function does
 not claim safety. With tiny numbers flushed to zero, the products of the
 example are 0 instead of about 2^-1050, the later large weights cannot bring
-them back, and without the check four of the five functions reported a proof
-(``verify_refine_input_crown`` answered UNKNOWN here).
+them back, and without the check four of the first five functions reported a
+proof (``verify_refine_input_crown`` answered UNKNOWN here). The engines for
+graphs and for the signs of the ReLUs refuse networks with such small numbers,
+so their example is a plain one.
 """
 
 import numpy as np
@@ -15,9 +17,13 @@ import torch
 import torch.nn as nn
 
 from n2v.errors import N2VError
+from n2v.nn import conv_bounds, forward_bounds, vit_bounds
 from n2v.nn.bab import verify_bab_relu
-from n2v.nn.vit_crown import _affine_op, verify_halfspace_group_safe
+from n2v.nn.vit_crown import _affine_op, _build_torch_vit, verify_halfspace_group_safe
 from n2v.refine import LinearSpec, verify_refine, verify_refine_input_crown
+from n2v.refine.graph import lower_graph
+from n2v.refine.graph_split import Region, verify_regions
+from n2v.refine.sign_regions import prove_by_signs
 from n2v.sets import HalfSpace, Star
 from n2v.utils.verify_nonlinear import verify_nonlinear_reach
 from n2v.utils.verify_specification import verify_specification
@@ -78,12 +84,64 @@ def _crown():
     return safe
 
 
+def _layers():
+    """The network of ``_identity_through_tiny_numbers`` for ``conv_bounds`` and ``forward_bounds``."""
+    ops = []
+    for layer in _identity_through_tiny_numbers():
+        k = len(ops)
+        if isinstance(layer, nn.Linear):
+            ops.append(conv_bounds.Op("linear", k + 1, (k,), W=layer.weight.data, b=layer.bias.data,
+                                      size=layer.bias.data.abs()))
+        else:
+            ops.append(conv_bounds.Op("relu", k + 1, (k,)))
+    return conv_bounds.ConvNet(ops, [(1,)] * (len(ops) + 1))
+
+
+def _search(engine):
+    # To prove: -y > -0.25. The output is at least 0.5.
+    return engine.Search(_layers()).prove(LB, UB, np.array([[-1.0]]), np.array([-0.25]), seconds=5)
+
+
+def _forward_search():
+    return forward_bounds.ForwardSearch(_layers()).prove(LB, UB, np.array([[-1.0]]), np.array([-0.25]), seconds=5)
+
+
+def _vit_search():
+    # All weights are 0, so the outputs are 0, and y > 0 is wrong.
+    model = _build_torch_vit(16, 1).double().eval()
+    for weights in model.parameters():
+        weights.data.zero_()
+    box = np.zeros(3072)
+    return vit_bounds.Search(model).prove(box, box, np.eye(10)[:1], np.zeros(1), seconds=5)
+
+
+def _plain_graph():
+    layer = nn.Linear(1, 1, dtype=torch.float64)
+    layer.weight.data[:], layer.bias.data[:] = 1.0, 0.0
+    return lower_graph(torch.fx.symbolic_trace(nn.Sequential(layer, nn.ReLU())).eval(), (1, 1))
+
+
+def _graph_splits():
+    unsafe = LinearSpec(np.array([[-1.0]]), np.array([-0.25]))
+    return verify_regions(_plain_graph(), [Region(LB, UB, [unsafe])], 5.0).status[0].name == "UNSAT"
+
+
+def _signs():
+    unsafe = LinearSpec(np.array([[-1.0]]), np.array([-0.25]))
+    return prove_by_signs(_plain_graph(), LB, UB, [unsafe], 5.0)
+
+
 ENTRIES = {
     "verify_specification": _specification,
     "verify_bab_relu": _bab_relu,
     "verify_refine": lambda: _refine(verify_refine),
     "verify_refine_input_crown": lambda: _refine(verify_refine_input_crown),
     "verify_halfspace_group_safe": _crown,
+    "conv_bounds.Search": lambda: _search(conv_bounds),
+    "forward_bounds.ForwardSearch": _forward_search,
+    "vit_bounds.Search": _vit_search,
+    "graph_split.verify_regions": _graph_splits,
+    "sign_regions.prove_by_signs": _signs,
 }
 
 
