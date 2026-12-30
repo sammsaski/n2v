@@ -25,7 +25,7 @@ import torch.utils._pytree as pytree
 
 from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
-from n2v.sets import Star, Zono, Box, Hexatope, Octatope
+from n2v.sets import Star, Zono, Box, Hexatope, ImplicitStar, Octatope
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.sets.star import fresh_predicate_tag
@@ -46,7 +46,7 @@ from n2v.probabilistic.scenario import ScenarioReachConfig, scenario_reach
 from n2v.reachability.layers._layout import entry_count
 from n2v.reachability.layers.reshape import TensorReshape
 from n2v.reachability.registry import RULES, layer_word
-from n2v.reachability.rule import NodeInputs, RuleOptions, check_kan_options, check_relaxation
+from n2v.reachability.rule import NodeInputs, RuleOptions, check_kan_options, check_relaxation, check_smooth_method
 from n2v.results import LayerRecord, ProvenEmpty, ReachResult, RunRecord
 from n2v.utils.predicate_cone import append_rows
 
@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 # The fields of ReachConfig that are options of a run.
 _CONFIG_FIELDS = ('lp_solver', 'verbose', 'parallel', 'n_workers', 'relax_factor',
-                  'relax_method', 'solver', 'layer_methods', 'bounds_prepass',
+                  'relax_method', 'smooth_method', 'solver', 'layer_methods', 'bounds_prepass',
                   'kan_split', 'kan_max_stars', 'kan_tighten')
 # The layer words whose node has several operands: every argument of the call
 # is a list of sets or a constant of the graph.
@@ -266,6 +266,15 @@ class ReachConfig:
             there, and refused with 'standard', which never reads it. A
             warning says so when the two options are given and no layer
             runs under 'approx'.
+        smooth_method: How the approximate rules of a star enclose smooth
+            functions. 'standard' (the default): each layer in its own way;
+            a product of two sets by MatMul and a Softmax return a box over
+            new variables. 'band': the affine map around the middle of the
+            input ranges plus a bound of the rest, for MatMul and Mul of two
+            sets, Softmax, LayerNorm, RMSNorm, Sigmoid, Tanh, GELU, SiLU, Erf
+            and Clip. It keeps what ties the outputs to the inputs, so it is much
+            tighter on attention blocks with a small input set, and it solves
+            no LP.
         solver: The range query with which the ReLU rule of a Hexatope or
             an Octatope decides the side of a neuron: None for the interval
             estimate, 'lp' for an LP per neuron.
@@ -313,6 +322,7 @@ class ReachConfig:
     n_workers: int = 1
     relax_factor: Optional[float] = None
     relax_method: str = 'standard'
+    smooth_method: str = 'standard'
     solver: Optional[str] = None
     layer_methods: Mapping[str, str] = field(default_factory=dict)
     bounds_prepass: str = 'none'
@@ -328,6 +338,7 @@ class ReachConfig:
             )
         check_relaxation(self.relax_method, self.relax_factor)
         check_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)
+        check_smooth_method(self.smooth_method)
         for key, value in dict(self.layer_methods).items():
             if not isinstance(key, str) or value not in ('exact', 'approx'):
                 raise ValueError(
@@ -437,6 +448,7 @@ FUNCTION_TO_MODULE_CLS: dict[type, type[nn.Module]] = {
     torch.relu: nn.ReLU,
     torch.sigmoid: nn.Sigmoid,
     torch.tanh: nn.Tanh,
+    F.silu: nn.SiLU,
 }
 
 
@@ -477,6 +489,7 @@ def reach_pytorch_model(
             - n_workers: Number of parallel workers
             - relax_factor: Relaxation factor for approx methods
             - relax_method: Relaxation strategy
+            - smooth_method: 'standard' or 'band', see ReachConfig
 
             For the probabilistic methods: the fields of
             ConformalReachConfig, ClopperPearsonReachConfig,
@@ -593,10 +606,10 @@ def reach_pytorch_model(
     refuse_training_mode(model)
 
     # The set type and the method.
-    if not isinstance(input_set, (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope)):
+    if not isinstance(input_set, (Star, ImageStar, ImplicitStar, Zono, ImageZono, Box, Hexatope, Octatope)):
         raise TypeError(
             f"Unsupported input set type: {type(input_set).__name__}. "
-            f"Supported types: Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope"
+            f"Supported types: Star, ImageStar, ImplicitStar, Zono, ImageZono, Box, Hexatope, Octatope"
         )
     if method == 'exact' and not isinstance(input_set, (Star, ImageStar)):
         raise UnsupportedError(
@@ -712,6 +725,9 @@ def _function_node_to_module(
                 and not isinstance(node.args[1], fx.Node)):
             slope = node.args[1]
         return nn.LeakyReLU(negative_slope=slope)
+
+    if fn is F.gelu:
+        return nn.GELU(approximate=node.kwargs.get('approximate', 'none'))
 
     if fn is torch.flatten:
         start_dim = node.kwargs.get('start_dim', 0)   # torch's default
@@ -988,23 +1004,21 @@ def _handle_graphmodule(
     # those ops raise loudly — never guess.
     input_shape = kwargs.pop('input_shape', None)
     _refuse_reads_after_inplace(graph_module)
-    node_shapes = _propagate_shapes(graph_module, input_sets, input_shape)
+    node_dtypes = {}
+    node_shapes = _propagate_shapes(graph_module, input_sets, input_shape, node_dtypes=node_dtypes)
     const_names = _constant_node_names(graph_module)
     # The method of every layer, resolved before the first layer runs.
     references = layer_references(graph_module)
     layer_methods = kwargs.pop('layer_methods', None) or {}
     node_methods = _resolve_layer_methods(
         graph_module, references, input_sets[0], method, layer_methods)
-    # The floating type of the network, read once: the type every tensor of
-    # the forward has when all parameters and buffers share it.
-    dtypes = {str(t.dtype).replace('torch.', '') for t in itertools.chain(
-        graph_module.parameters(), graph_module.buffers()) if t.is_floating_point()}
     if record is not None:
+        dtypes = {str(t.dtype).replace('torch.', '') for t in itertools.chain(
+            graph_module.parameters(), graph_module.buffers()) if t.is_floating_point()}
         record.header = _run_header(
             input_sets[0], method, layer_methods, sorted(dtypes),
             getattr(graph_module, 'meta', {}).get('onnx_input_dtype'))
         logger.info(record.header)
-    kwargs['network_dtype'] = dtypes.pop() if len(dtypes) == 1 else None
 
     # The bounds of the bounds pass, by the reference of their layer.
     layer_bounds = {}
@@ -1141,6 +1155,7 @@ def _handle_graphmodule(
                 # stays flat.
                 layer_node, layer_options = _layer_call_inputs(
                     kwargs, () if shape is None else (shape,), constants, arguments,
+                    dtype=node_dtypes.get(first_arg.name),
                     feeds_image=word == 'Reshape' and _reshape_feeds_spatial(node, graph_module),
                     bounds=layer_bounds.get(references[node.name][0]))
             if on_layer_input is not None:
@@ -1611,6 +1626,7 @@ class _ShapeRecorder(fx.Interpreter):
     def __init__(self, module: fx.GraphModule):
         super().__init__(module)
         self.shapes: Dict[str, Tuple[int, ...]] = {}
+        self.dtypes: Dict[str, str] = {}
         self.last_node: Optional[fx.Node] = None
         # The first node that wrote into the value of an earlier node which
         # is read again, and that earlier node.
@@ -1629,6 +1645,7 @@ class _ShapeRecorder(fx.Interpreter):
                                    if t._version != version), None)
         if isinstance(result, torch.Tensor):
             self.shapes[n.name] = tuple(int(x) for x in result.shape)
+            self.dtypes[n.name] = str(result.dtype).removeprefix('torch.')
         return result
 
 
@@ -1730,7 +1747,7 @@ def _declared_input_shape(declared: Tuple, input_set, input_shape) -> Tuple[int,
 
 
 def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
-                      input_shape=None) -> Dict[str, Tuple[int, ...]]:
+                      input_shape=None, *, node_dtypes=None) -> Dict[str, Tuple[int, ...]]:
     """Tensor shape of every fx node, from one forward on a dummy input.
 
     Runs the model's REAL forward on a dummy input. A model loaded from ONNX
@@ -1738,7 +1755,8 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
     shape. For any other model ``input_shape`` is the batch-stripped model
     input shape. Without either the shape of the dummy is a guess from the
     input set, and when the forward raises on every guess the result is {}
-    (consumers then raise when they need a shape).
+    (consumers then raise when they need a shape). When requested, record
+    the tensor types from the successful run only if its input type is known.
 
     The same forward shows every write into a value that a later node still
     reads, also one through a view of its memory.
@@ -1782,10 +1800,15 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
                 candidates = [(1, int(s0.dim)), (int(s0.dim),)]
         # The dummy must match the model's floating dtype (a float64 ONNX
         # model rejects a float32 input).
-        dtype = next((t.dtype for t in itertools.chain(
+        weight_dtype = next((t.dtype for t in itertools.chain(
             graph_module.parameters(), graph_module.buffers())
-            if t.is_floating_point()), torch.float32)
-        dtypes = [dtype] if dtype == torch.float32 else [dtype, torch.float32]
+            if t.is_floating_point()), None)
+        declared_dtype = getattr(graph_module, 'meta', {}).get('onnx_input_dtype')
+        declared_dtype = getattr(torch, declared_dtype) if declared_dtype in ('float32', 'float64') else None
+        # The type that the file declares, then that of the weights: they
+        # differ after model.double(), where the first no longer runs.
+        input_dtypes = [d for d in (declared_dtype, weight_dtype) if d is not None]
+        dtypes = list(dict.fromkeys([*input_dtypes, torch.float32]))
         # The forward runs on a copy: some converted modules write what
         # they resolve at a call into themselves, and the caller's model
         # must come back as it was given.
@@ -1801,6 +1824,8 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
                     failure = (recorder.last_node, exc)
                 recorder = None
                 continue
+            if node_dtypes is not None and dtype in input_dtypes:
+                node_dtypes.update(recorder.dtypes)
             break
     except Exception:  # noqa: BLE001 — absence is handled loudly downstream
         return {}
@@ -2023,22 +2048,20 @@ def _layer_call_inputs(layer_kwargs: dict, shapes: Tuple = (),
                        constants: Optional[Dict[str, Any]] = None,
                        arguments: Optional[Dict[str, Any]] = None, *,
                        operands: Tuple = (), position: int = 0,
+                       dtype: Optional[str] = None,
                        feeds_image: bool = False,
                        bounds: Optional[Tuple] = None) -> Tuple[NodeInputs, RuleOptions]:
-    """The node inputs and the rule options of a reach_layer call. The
-    floating type of the network comes from the keywords of the walk; the
-    operands, the tracked shapes, the constants, the plain arguments of the
-    call and the bounds of the bounds pass are given where the node has
-    them. The options of the run go to the rules."""
+    """The node inputs and the rule options of a reach_layer call. A cast
+    preserves real values but can change the type of the layer's input."""
     node = NodeInputs(operands=operands, position=position,
                       constants=constants or {}, arguments=arguments or {},
                       bounds=bounds,
                       shapes=tuple(tuple(int(v) for v in shape) for shape in shapes),
                       feeds_image=feeds_image,
-                      dtype=layer_kwargs.get('network_dtype'))
+                      dtype=dtype)
     options = RuleOptions(**{name: layer_kwargs[name] for name in (
-        'lp_solver', 'parallel', 'n_workers', 'relax_factor', 'relax_method', 'solver', 'verbose',
-        'kan_split', 'kan_max_stars', 'kan_tighten',
+        'lp_solver', 'parallel', 'n_workers', 'relax_factor', 'relax_method', 'smooth_method',
+        'solver', 'verbose', 'kan_split', 'kan_max_stars', 'kan_tighten',
     ) if name in layer_kwargs})
     return node, options
 
@@ -2111,7 +2134,7 @@ _SPATIAL_CONSUMERS = frozenset({
 # toward "keep flat" is soundness-safe (an actual conv reached with a flat set
 # raises loudly), so only well-understood layout-preserving ops are listed.
 _SPATIAL_PASSTHROUGH = frozenset({
-    'ReLU', 'ReLU6', 'LeakyReLU', 'Sigmoid', 'Tanh', 'GELU', 'ELU',
+    'ReLU', 'ReLU6', 'LeakyReLU', 'Sigmoid', 'Tanh', 'GELU', 'ErfGELU', 'ELU',
     'BatchNorm1d', 'BatchNorm2d', 'BatchNorm3d', 'Dropout', 'Dropout2d', 'Identity',
     'ZeroPad2d', 'ConstantPad2d',
     'OnnxBinaryMathOperation', 'OnnxClip', 'OnnxPadStatic', 'OnnxPadDynamic',

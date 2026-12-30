@@ -137,6 +137,30 @@ def test_allowzero_with_a_0_is_refused(tmp_path):
         load_onnx(path)
 
 
+def test_an_attention_block_is_not_merged(tmp_path):
+    """softmax(Q K^T) V with Q, K, V from one input, brought back to the
+    shape of the input with a Shape node, so that the file goes through
+    onnx-simplifier. Catches the merge into one com.microsoft node, which has
+    no converter."""
+    rng = np.random.default_rng(7)
+    weights = {k: rng.integers(-8, 9, size=(4, 4)).astype(np.float32) / 8 for k in ("WQ", "WK", "WV")}
+    nodes = [helper.make_node("Shape", ["X"], ["back"])]
+    for k in "QKV":
+        nodes += [helper.make_node("MatMul", ["X", f"W{k}"], [f"{k}0"]),
+                  helper.make_node("Reshape", [f"{k}0", "heads"], [f"{k}1"]),
+                  helper.make_node("Transpose", [f"{k}1"], [k], perm=[0, 2, 3, 1] if k == "K" else [0, 2, 1, 3])]
+    nodes += [helper.make_node("MatMul", ["Q", "K"], ["S"]), helper.make_node("Div", ["S", "r"], ["D"]),
+              helper.make_node("Softmax", ["D"], ["P"], axis=-1), helper.make_node("MatMul", ["P", "V"], ["O"]),
+              helper.make_node("Transpose", ["O"], ["T"], perm=[0, 2, 1, 3]),
+              helper.make_node("Reshape", ["T", "back"], ["Y"])]
+    path = save_onnx(tmp_path, nodes, [1, 3, 4], [1, 3, 4], opset=16, inits={
+        **weights, "heads": np.array([1, 3, 2, 2]), "r": np.float32(2 ** 0.5)})
+    model = load_onnx(path)
+    x = rng.integers(-8, 9, size=(1, 3, 4)).astype(np.float32) / 8
+    want = replay_onnx(path, [x], [1, 3, 4])[0]
+    np.testing.assert_allclose(model(torch.from_numpy(x)).numpy().ravel(), np.ravel(want), rtol=1e-5, atol=1e-6)
+
+
 @pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
 def test_a_file_of_opset_18_is_reached(tmp_path, kind):
     """x - mean(x) over the last axis, then a Reshape and a Gemm: the outputs

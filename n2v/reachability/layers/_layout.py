@@ -13,7 +13,7 @@ from typing import List, Tuple, Union
 
 import numpy as np
 
-from n2v.sets import Box, Star, Zono
+from n2v.sets import Box, ImplicitStar, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 
@@ -304,6 +304,8 @@ def select_entries(input_sets: List, rows: np.ndarray, expected_size: int) -> Li
                                         rounding_radius=s.rounding_radius[rows]))
         elif isinstance(s, Box):
             output.append(Box(s.lb[rows, :], s.ub[rows, :]))
+        elif isinstance(s, ImplicitStar):
+            output.append(s.selected(rows))
         else:
             raise NotImplementedError(
                 f"index selection not supported for {type(s).__name__}")

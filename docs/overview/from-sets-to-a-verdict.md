@@ -55,6 +55,7 @@ With exact sets, the union of the sets is $Y$ in real arithmetic, so a common po
 
 - `'falsify'` searches the input region for a counterexample and answers `SAT`, with the counterexample, or `UNKNOWN`.
 - `'approx'` and `'exact'` compute reachable sets with that method, test them against the unsafe region as above, and answer `UNSAT` or `UNKNOWN`. The exact stage can also answer `SAT`, with the counterexample. They start from a star built from the box of each input region. How this box treats floating-point numbers is described in [What a result means](what-a-result-means.md).
+- `'backward'` is for transformers. It bounds each linear function of the property by a pass from the output back to the input, over the same box, and answers `UNSAT` when the bounds rule out the unsafe region, otherwise `UNKNOWN`. It needs no linear program. [Reachability, layer by layer](reachability.md) describes the set it uses.
 
 A [`FalsifyConfig`](#n2v.FalsifyConfig) or a [`ReachConfig`](#n2v.ReachConfig) in place of a name runs that stage with its options. `n2v.verify` runs no stage that is not named, so the exact method runs only when it is asked for.
 

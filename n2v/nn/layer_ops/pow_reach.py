@@ -76,7 +76,7 @@ from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Star, Zono, Box
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
+from n2v.utils.lpsolver import _outward_lp_ranges
 from n2v.utils.ns_certificate import (_ETA, _SAFETY, _add_dir, _gamma, _mul_dir,
                                       _widen_relative, outward_center_radius,
                                       stored_row_slack)
@@ -406,7 +406,7 @@ def pow_star_approx(layer, sets: List, node: NodeInputs,
 
 def _entry_ranges(I: Star, lp_solver: Optional[str]):
     """The range of every entry of the stored star: its LP range, padded
-    outward (_bound_lp_solver, _outward_lp_ranges); an entry with no
+    outward (Star._stored_ranges, _outward_lp_ranges); an entry with no
     generator is its center exactly.
 
     Where an LP gives no optimum (the star is empty, the LP is unbounded, or
@@ -416,19 +416,7 @@ def _entry_ranges(I: Star, lp_solver: Optional[str]):
     Raises:
         ValueError: An entry has no finite range.
     """
-    solver = _bound_lp_solver(lp_solver)
-    N = I.dim
-    lbs = np.zeros(N)
-    ubs = np.zeros(N)
-    estimate = None
-    for i in range(N):
-        lo, hi = I._stored_range(i, solver)
-        if lo is None or hi is None:
-            if estimate is None:
-                estimate = I.estimate_bounds()
-            lo, hi = estimate[0][i], estimate[1][i]
-        lbs[i], ubs[i] = lo, hi
-    lbs, ubs = _outward_lp_ranges(lbs, ubs, I.V)
+    lbs, ubs = _outward_lp_ranges(*I._stored_ranges(lp_solver), I.V)
     unbounded = np.flatnonzero(~(np.isfinite(lbs) & np.isfinite(ubs)))
     if unbounded.size:
         i = int(unbounded[0])
@@ -445,11 +433,12 @@ def _beyond_float64(p: int, i: int, l: float, u: float) -> ValueError:
         f"needs a number beyond float64")
 
 
-def _pow_single_star(I: Star, p: int, lp_solver: str) -> Optional[Star]:
+def _pow_single_star(I: Star, p: int, lp_solver: str, ranges=None) -> Optional[Star]:
+    """`ranges` are those of _entry_ranges, for a caller that has them."""
     if I is None or I.dim == 0:
         return I
     N, n = I.dim, I.num_generators
-    lbs, ubs = _entry_ranges(I, lp_solver)
+    lbs, ubs = _entry_ranges(I, lp_solver) if ranges is None else ranges
     radius_in = np.asarray(I.rounding_radius, dtype=np.float64).reshape(-1)
 
     # Only an entry with no generator has a range of width 0: every other

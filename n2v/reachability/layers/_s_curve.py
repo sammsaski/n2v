@@ -25,7 +25,7 @@ from n2v.sets import Box, Star, Zono
 from n2v.sets._rounding import radius_after_scaling, widened
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
-from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
+from n2v.utils.lpsolver import _outward_lp_ranges
 from n2v.utils.ns_certificate import (_add_dir, _div_dir, _mul_dir, outward_center_radius,
                                       stored_row_slack)
 from n2v.utils.predicate_cone import append_rows
@@ -210,15 +210,7 @@ def _relaxed_star(I: Star, curve: SCurve, lp_solver: str) -> Star:
 def _ranges(I: Star, lp_solver: str) -> Tuple[np.ndarray, np.ndarray]:
     """[l, u] per entry: LP ranges of the stored star, padded outward, then
     widened by the rounding radius, so that they hold every exact input."""
-    lb_est, ub_est = I._stored_estimate()
-    solver = _bound_lp_solver(lp_solver)
-    l = np.empty(I.dim)
-    u = np.empty(I.dim)
-    for i in range(I.dim):
-        low, high = I._stored_range(i, solver)
-        l[i] = lb_est[i] if low is None else low
-        u[i] = ub_est[i] if high is None else high
-    l, u = _outward_lp_ranges(l, u, I.V)
+    l, u = _outward_lp_ranges(*I._stored_ranges(lp_solver), I.V)
     return widened(l, u, I.rounding_radius)
 
 

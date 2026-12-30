@@ -62,6 +62,15 @@ def fresh_predicate_tag() -> float:
                   + next(_FRESH_TAGS) % (1 << 30)) * 2.0 ** -52
 
 
+def is_predicate_tag(value: float) -> bool:
+    """Does the number have the form of a tag of this process
+    (:func:`fresh_predicate_tag`)? A tag of another process, for example of a
+    worker, is not recognized."""
+    if not 1.0 <= value < 2.0:
+        return False
+    return int((value - 1.0) * 2.0 ** 52) >> 30 == os.getpid() % (1 << 22)
+
+
 class Star(ReachableSet):
     """
     Star set class.
@@ -995,18 +1004,22 @@ class Star(ReachableSet):
         return lb, ub
 
     def _stored_optima_threaded(self, lp_solver: str, n_workers: int) -> List[Optional[float]]:
-        """The minimum and the maximum of every entry (_stored_optima), one
-        task per entry on a thread pool (an LP solve releases the
-        interpreter lock). An entry whose solve raises has no optimum."""
-        def both_sides(i):
+        """The minimum and the maximum of every entry (_stored_optima) on a
+        thread pool (an LP solve releases the interpreter lock). A task is a
+        run of entries, which share one model of the rows: two tasks per
+        thread, so that a thread that is done early takes over work. An
+        entry whose solve raises has no optimum."""
+        def both_sides(entries):
             try:
-                return self._stored_optima([i, i], [True, False], lp_solver)
+                return self._stored_optima(np.repeat(entries, 2), [True, False] * len(entries), lp_solver)
             except Exception:
-                return [None, None]
+                if len(entries) == 1:
+                    return [None, None]
+                return [value for i in entries for value in both_sides([i])]
 
+        tasks = np.array_split(np.arange(self.dim), min(self.dim, 2 * n_workers))
         with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            pairs = list(executor.map(both_sides, range(self.dim)))
-        return [value for pair in pairs for value in pair]
+            return [value for values in executor.map(both_sides, tasks) for value in values]
 
     def _stored_estimate(self, rows=None) -> Tuple[np.ndarray, np.ndarray]:
         """

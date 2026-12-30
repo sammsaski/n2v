@@ -194,8 +194,8 @@ Soundness test coverage exists for: Linear, ReLU, LeakyReLU, Sigmoid, Tanh, Conv
 ### Missing Layers
 
 #### High Priority
-- [ ] **LayerNorm** (`nn.LayerNorm`) — Used in transformers. Involves mean/variance computation over features.
-- [ ] **GELU** (`nn.GELU`) — Common in transformers. Smooth nonlinearity; needs S-curve-style relaxation.
+- [x] **LayerNorm** (`nn.LayerNorm`) and RMSNorm — Used in transformers. One rule for the whole quotient.
+- [x] **GELU** (`nn.GELU`), SiLU — Common in transformers. Lines above and below the curve.
 
 #### Medium Priority
 - [ ] **Conv3D** (`nn.Conv3d`) — 3D convolutions for volumetric data.

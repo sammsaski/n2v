@@ -44,10 +44,9 @@ class NodeInputs:
             name.
         arguments: The arguments of the call that are not tensors, by name.
         bounds: Bounds of the node's input from the bounds pass, or None.
-        dtype: The floating type of the network, 'float32' or 'float64',
-            when all its parameters and buffers share one; None when they
-            do not or the caller does not know it. A rule reads it where
-            the network writes a constant of its own into the tensor.
+        dtype: The type of the input tensor at this node, or None if
+            unknown. A rule reads it when the network writes a constant
+            of its own into the tensor.
     """
 
     operands: Tuple = ()
@@ -62,6 +61,14 @@ class NodeInputs:
 
 # The relaxations of the approximate ReLU rule of a star.
 RELAX_METHODS = ('standard', 'range', 'area', 'bound')
+# How the approximate rules of a star enclose a smooth function.
+SMOOTH_METHODS = ('standard', 'band')
+
+
+def check_smooth_method(smooth_method: str) -> None:
+    """Raise ValueError for a smooth_method that is not one of SMOOTH_METHODS."""
+    if smooth_method not in SMOOTH_METHODS:
+        raise ValueError(f"smooth_method must be one of {SMOOTH_METHODS}, got {smooth_method!r}")
 
 
 def check_relaxation(relax_method: str, relax_factor: Optional[float]) -> None:
@@ -128,11 +135,16 @@ class RuleOptions:
         relax_factor: With 'range', 'area' or 'bound', the share of the
             crossing neurons relaxed without an LP, in (0, 1]. None with
             'standard', which solves no LP.
+        smooth_method: How the approximate rules of a star enclose a smooth
+            function: 'standard', each rule in its own way, or 'band', the
+            affine map around the middle of the ranges plus a bound of the
+            rest (n2v.reachability.layers._band).
         solver: The range query that the ReLU rule of a Hexatope or an
             Octatope uses to decide the side of a neuron; None for the
             interval estimate.
-        ranges: How the rule of a product of two sets and the softmax rule
-            of an attention block read the range of each entry of a star:
+        ranges: How the rule of a product of two sets, the softmax rule of
+            an attention block and the rules under smooth_method 'band'
+            read the range of each entry of a star:
             'estimate' for the interval estimate over the bounds of the
             star's variables, 'lp' for one pair of LPs per entry.
         kan_split: Whether the approximate rule of a KAN layer cuts a star
@@ -150,6 +162,7 @@ class RuleOptions:
     n_workers: Optional[int] = None
     relax_factor: Optional[float] = None
     relax_method: str = 'standard'
+    smooth_method: str = 'standard'
     solver: Optional[str] = None
     ranges: str = 'estimate'
     kan_split: Optional[bool] = None
@@ -160,3 +173,4 @@ class RuleOptions:
     def __post_init__(self):
         check_relaxation(self.relax_method, self.relax_factor)
         check_kan_options(self.kan_split, self.kan_max_stars, self.kan_tighten)
+        check_smooth_method(self.smooth_method)

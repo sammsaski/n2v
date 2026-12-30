@@ -12,16 +12,20 @@ define.
 An empty set is mapped like any other, and a set of dimension 0 under a
 Linear with no input features goes to the point b.
 
-An image set is refused: torch applies a Linear to the last axis of the
-(1, C, H, W) tensor that the set stands for, and no rule maps that axis. A
-tracked input shape with more than one row over its last axis is refused
-for the same reason: torch applies the layer to each row, or cannot apply
-it at all, and no rule maps row by row.
+A tracked input shape with several rows over its last axis stands for a
+tensor of which torch maps every row. The flat set holds the rows one after
+the other, so the map of the set is the block diagonal matrix with W once
+per row, with b repeated.
+
+An image set is refused: it stores its entries in height, width, channel
+order, and torch applies a Linear to the last axis of the (1, C, H, W)
+tensor that the set stands for.
 """
 
 from math import prod
 from typing import List
 
+import numpy as np
 import torch.nn as nn
 
 from n2v.errors import UnsupportedError
@@ -30,28 +34,42 @@ from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Hexatope, ImageStar, ImageZono, Octatope, Star, Zono
 
 
-def _refuse_rows(sets: List, node: NodeInputs, in_features: int, out_features: int,
-                 rule: str) -> None:
-    """Refuse a tracked input shape with more than one row over its last
-    axis. A shape whose entry count is not the dimension of every set does
-    not describe these sets and is not read, nor is a shape on an empty
-    list."""
+def _row_count(sets: List, node: NodeInputs, in_features: int, out_features: int,
+               rule: str) -> int:
+    """The number of rows over the last axis of the tracked input shape, each
+    of which the layer maps. 1 for a set without a shape, and for a shape
+    whose entry count is not the dimension of every set, which does not
+    describe these sets.
+
+    Raises:
+        UnsupportedError: Several rows whose length is not in_features, on
+            which torch cannot apply the layer.
+    """
     shape = node.shapes[0] if node.shapes else None
     if not shape or not sets:
-        return
+        return 1
     shape = tuple(int(size) for size in shape)
     rows = prod(shape[:-1])
     if rows <= 1 or any(s.dim != prod(shape) for s in sets):
-        return
+        return 1
     if shape[-1] != in_features:
-        reason = (f"torch cannot apply it, since the last axis has {shape[-1]} entries and "
-                  f"the layer takes {in_features}")
-    else:
-        reason = (f"torch applies it to each of the {rows} rows of the last axis, which no "
-                  f"rule models")
-    raise UnsupportedError(
-        f"{rule} does not answer Linear({in_features}, {out_features}) on a "
-        f"{type(sets[0]).__name__} of the tensor of shape {shape}: {reason}.")
+        raise UnsupportedError(
+            f"{rule} does not answer Linear({in_features}, {out_features}) on a "
+            f"{type(sets[0]).__name__} of the tensor of shape {shape}: torch cannot apply it, "
+            f"since the last axis has {shape[-1]} entries and the layer takes {in_features}.")
+    return rows
+
+
+def _refuse_rows(sets: List, node: NodeInputs, in_features: int, out_features: int,
+                 rule: str) -> None:
+    """Refuse a tracked input shape with several rows over its last axis, for
+    a layer whose rule maps one row (a KAN layer, a neural ODE)."""
+    rows = _row_count(sets, node, in_features, out_features, rule)
+    if rows > 1:
+        raise UnsupportedError(
+            f"{rule} does not answer a layer from {in_features} to {out_features} entries on a "
+            f"{type(sets[0]).__name__} of the tensor of shape {tuple(node.shapes[0])}: torch applies "
+            f"it to each of the {rows} rows of the last axis, which the rule does not model.")
 
 
 def _map_each(layer: nn.Linear, sets: List, node: NodeInputs, rule: str) -> List:
@@ -73,7 +91,10 @@ def _map_each(layer: nn.Linear, sets: List, node: NodeInputs, rule: str) -> List
                 f"axis of the (1, C, H, W) tensor the set stands for, which no rule models. Put "
                 f"a Flatten in front of the Linear, or give a flat set of the tensor in torch's "
                 f"order.")
-    _refuse_rows(sets, node, in_features, out_features, rule)
+    rows = _row_count(sets, node, in_features, out_features, rule)
+    if rows > 1:
+        W = np.kron(np.eye(rows), W)
+        b = None if b is None else np.tile(b, rows)
     # A list of stars maps in one pass, which prepares the rounding of W
     # and b once.
     if sets and all(type(s) is Star for s in sets):
@@ -102,7 +123,8 @@ def linear_star_exact(layer: nn.Linear, sets: List[Star], node: NodeInputs,
 
     Raises:
         UnsupportedError: A set of the list is an ImageStar or an ImageZono,
-            or the tracked shape has more than one row over its last axis.
+            or the tracked shape has several rows of another length than the
+            layer takes.
         ValueError: The weight does not have one column per entry of a
             star, the weight or the bias holds NaN or an infinite entry, or
             an entry of the image overflows.
@@ -132,7 +154,8 @@ def linear_zono_exact(layer: nn.Linear, sets: List[Zono], node: NodeInputs,
 
     Raises:
         UnsupportedError: A set of the list is an ImageStar or an ImageZono,
-            or the tracked shape has more than one row over its last axis.
+            or the tracked shape has several rows of another length than the
+            layer takes.
         ValueError: The weight does not have one column per entry of a
             zonotope, the weight or the bias holds NaN or an infinite entry,
             or an entry of the image overflows.
@@ -168,7 +191,8 @@ def linear_box_approx(layer: nn.Linear, sets: List[Box], node: NodeInputs,
 
     Raises:
         UnsupportedError: A set of the list is an ImageStar or an ImageZono,
-            or the tracked shape has more than one row over its last axis.
+            or the tracked shape has several rows of another length than the
+            layer takes.
         ValueError: The weight does not have one column per entry of a box,
             or the weight or the bias holds NaN.
 
@@ -197,7 +221,8 @@ def linear_hexatope_exact(layer: nn.Linear, sets: List[Hexatope], node: NodeInpu
 
     Raises:
         UnsupportedError: A set of the list is an ImageStar or an ImageZono,
-            or the tracked shape has more than one row over its last axis.
+            or the tracked shape has several rows of another length than the
+            layer takes.
         ValueError: The weight does not have one column per entry of a
             Hexatope, the weight or the bias holds NaN or an infinite entry,
             or an entry of the image overflows.
@@ -228,7 +253,8 @@ def linear_octatope_exact(layer: nn.Linear, sets: List[Octatope], node: NodeInpu
 
     Raises:
         UnsupportedError: A set of the list is an ImageStar or an ImageZono,
-            or the tracked shape has more than one row over its last axis.
+            or the tracked shape has several rows of another length than the
+            layer takes.
         ValueError: The weight does not have one column per entry of an
             Octatope, the weight or the bias holds NaN or an infinite entry,
             or an entry of the image overflows.

@@ -23,10 +23,11 @@ that no bound becomes wider rests on that.
 
 `ConstraintMatrix` carries the owner of each row with the rows of a star. Every
 array operation gives an array without owners, for which the whole LP is solved.
-Rules that add rows name the owners with `append_rows`, `stack_blocks` and
-`box_rows`, and rules that drop rows keep them with `select`. `lp_bounds`, `solve_lp_batch`, `solve_lp` and `check_feasibility` take the
-arguments of their namesakes in `n2v.utils.lpsolver` and solve cone LPs where
-this saves time.
+Rules that add rows name the owners with `append_rows`, `stack_blocks`,
+`stack_after_start` and `box_rows`, and rules that drop rows keep them with
+`select`. `lp_bounds`, `solve_lp_batch`, `solve_lp` and `check_feasibility` take
+the arguments of their namesakes in `n2v.utils.lpsolver` and solve cone LPs
+where this saves time.
 """
 
 import contextlib
@@ -148,6 +149,22 @@ def stack_blocks(new_C, blocks: Sequence[Tuple[np.ndarray, int]]) -> ConstraintM
         o = _owners(C, np.asarray(C).shape[0] if np.asarray(C).size else 0)
         owner.append(np.where(o == SHARED, SHARED, o + offset))
     return ConstraintMatrix(new_C, np.concatenate(owner) if owner else [])
+
+
+def stack_after_start(new_C, first, second, rows: np.ndarray, start: int) -> ConstraintMatrix:
+    """Tag the matrix of two systems with the same first variables.
+
+    Args:
+        new_C: The rows of ``first``, then the chosen ones of ``second``. Its
+            columns are the variables of ``first``, then those of ``second``
+            after the common ones.
+        first, second: The matrices of the two systems.
+        rows: Which rows of ``second`` are in ``new_C``, as a mask.
+        start: The number of common variables.
+    """
+    owner = _owners(second, len(rows))[rows]
+    moved = np.where(owner < start, owner, owner + np.shape(first)[1] - start)      # SHARED stays
+    return ConstraintMatrix(new_C, np.concatenate([_owners(first, new_C.shape[0] - owner.size), moved]))
 
 
 def select(C, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:

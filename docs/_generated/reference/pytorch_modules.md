@@ -14,6 +14,11 @@
 | `nn.Tanh` | Tanh |
 | `n2v.nn.NeuralODE, nonlinear` | NeuralODE |
 | `n2v.nn.NeuralODE, linear` | LinearNeuralODE |
+| `nn.GELU` | GELU |
+| `nn.SiLU` | SiLU |
+| `nn.ReLU6` | Clip |
+| `nn.Hardtanh` | Clip |
+| `nn.LayerNorm` | LayerNorm |
 | `nn.Softmax` | Softmax |
 | `n2v.nn.KANLinear, order 1 without base branch` | PiecewiseLinearKAN |
 | `n2v.nn.KANLinear, any other` | KANLinear |

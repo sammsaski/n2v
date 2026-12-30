@@ -864,7 +864,7 @@ _NUMERATORS = {"crossing": (False, _BA), "relu": (True, _BA),
 
 @pytest.mark.parametrize("order", ["A/B", "B/A"])
 @pytest.mark.parametrize("numerator", sorted(_NUMERATORS))
-@pytest.mark.parametrize("kind", ["Star", "Star+row", "Box"])
+@pytest.mark.parametrize("kind", ["Star", "Star+row", "Zono", "Box"])
 def test_div_of_two_branches_is_proved_or_refused(tmp_path, kind, numerator,
                                                   order):
     """A / B on neurons 0 and 1, then the affine tail, with the divisor B
@@ -882,7 +882,7 @@ def test_div_of_two_branches_is_proved_or_refused(tmp_path, kind, numerator,
     if swap and numerator != "away":
         path = _two_branch_model(tmp_path, "Div", relu_a, False, bb=_BB_DIV,
                                  swap=True, ba=ba, cols=(0, 1))
-        with pytest.raises(NotImplementedError, match="straddles zero"):
+        with pytest.raises(NotImplementedError, match="straddles zero|holds 0"):
             _reach(load_onnx(path), _input(kind)[0], "approx", what)
         return
     _bilinear_cell(tmp_path, kind, "Div", relu_a, False, ba, _BB_DIV, (0, 1),
@@ -913,6 +913,7 @@ _SIGNS = {"mixed": (_BA, _BB, (0, 1, 2)), "same": (_BA, _BB_SAME, (0, 1, 2)),
     ("Mul", "Box", "same", "affine-affine"),
     ("Div", "Star", "negative", "affine-affine"),
     ("Div", "Star+vars", "negative", "affine-affine"),
+    ("Div", "Zono+gens", "negative", "affine-affine"),
     ("Div", "Box", "negative", "affine-affine")])
 def test_product_or_quotient_on_a_wide_box(tmp_path, op, kind, signs, regime):
     """A * B and A / B on the box times 8 (x0 in [-8, 8], x1 in [-4, 6]) with
@@ -1622,7 +1623,8 @@ def test_exact_add_or_sub_is_the_exact_image(tmp_path, kind, op, split):
 def test_product_or_quotient_of_two_image_branches(tmp_path, op, kind,
                                                    method):
     """Conv_(1,3)(X) op Conv_(3,1)(X) on a (2, 3, 5) image. The ImageStar
-    product and both quotients are refused (``NotImplementedError``), under
+    product and both quotients are refused (``NotImplementedError``; for the
+    ImageZono because the divisor's range holds 0), under
     both methods for the ImageStar (an exact reach of an ImageZono is
     refused at the entry); the ImageZono product is answered and must hold
     every replayed output in the tensor's order (a flat result) or the
@@ -1636,7 +1638,8 @@ def test_product_or_quotient_of_two_image_branches(tmp_path, op, kind,
     what = f"{method} {op} of two convolution branches on an {kind}"
     model = load_onnx(path)
     if not (op == "Mul" and kind == "ImageZono"):
-        with pytest.raises(NotImplementedError, match="not supported"):
+        with pytest.raises(NotImplementedError,
+                           match="holds 0" if kind == "ImageZono" else "not supported"):
             _reach(model, image_set(kind, lo, hi), method, what,
                    **joins_as_approx(method, op))
         return
@@ -1963,19 +1966,11 @@ def test_opset6_broadcast_of_a_computed_operand_follows_its_axis(tmp_path,
 # Refusals                                                                   #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("kind, op", [
-    (kind, op) for kind in ("Hexatope", "Octatope", "Zono")
-    for op in ("Add", "Sub", "Mul", "Div")
-    if not (kind == "Zono" and op != "Div")])
+    (kind, op) for kind in ("Hexatope", "Octatope")
+    for op in ("Add", "Sub", "Mul", "Div")])
 def test_unsupported_two_set_operations_are_refused(tmp_path, kind, op):
-    """Every operation between two computed Hexatopes or Octatopes, and the
-    quotient of two Zonos, has no rule and must raise
-    ``NotImplementedError``. The Zono's Add, Sub and Mul items, which
-    answered and were replayed on 16 points, were removed: the
-    affine-affine Zono items of
-    :func:`test_add_or_sub_of_two_branches_holds_the_exact_image` hold the
-    exact image of the same model, and :func:`test_mul_of_two_branches_is_proved`
-    and :func:`test_product_or_quotient_on_a_wide_box` (the same three
-    neurons) prove the product. Catches an operation that answers with one
+    """Every operation between two computed Hexatopes or Octatopes has no
+    rule and must raise ``NotImplementedError``. Catches an operation that answers with one
     operand, or with a set of a type nobody handles, where it must refuse."""
     path = _two_branch_model(tmp_path, op, False, False,
                              bb=_BB_DIV if op == "Div" else _BB)

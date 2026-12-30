@@ -73,6 +73,11 @@ for _name, _first in (("Relu", 1), ("LeakyRelu", 1), ("Sigmoid", 1), ("Tanh", 1)
                       ("Neg", 1), ("Round", 11), ("Floor", 1), ("Ceil", 1), ("Identity", 1), ("Dropout", 1)):
     plain(_name, "flat", FLAT, first=_first)
     plain(_name, "image", IMAGE, first=_first)
+plain("Erf", "flat", FLAT, first=9)
+for _name in ("Sqrt", "Reciprocal"):                          # of values above 0
+    form(_name, "of a sigmoid", IMAGE, lambda opset, name=_name: (
+        [node("Sigmoid", ["X"], ["s"]), node(name, ["s"], ["Y"])], []))
+moved("Clip", "two ends", FLAT, 11, [floats("low", -0.25), floats("high", 0.5)], {"min": -0.25, "max": 0.5})
 plain("Pow", "square", FLAT, [floats("K", 2.0)])
 plain("Softmax", "flat", FLAT, axis=1)
 plain("Softmax", "channels of an image", IMAGE, axis=1)
@@ -99,6 +104,18 @@ form("Equal", "of a rounded value", FLAT, lambda opset: (
 form("Where", "between two computed values", FLAT, lambda opset: (
     [node("Less", ["X", "K"], ["c"]), node("Neg", ["X"], ["m"]), node("Where", ["c", "m", "X"], ["Y"])],
     [floats("K", 0.25)]), 9)
+
+# The sums of a normalization and of a GELU, as exporters write them out
+form("Erf", "of a GELU", FLAT, lambda opset: (
+    [node("Div", ["X", "root"], ["d"]), node("Erf", ["d"], ["e"]), node("Add", ["e", "one"], ["a"]),
+     node("Mul", ["X", "a"], ["m"]), node("Mul", ["m", "half"], ["Y"])],
+    [floats("root", 2 ** 0.5), floats("one", 1.0), floats("half", 0.5)]), 9)
+form("Sqrt", "of an RMSNorm", SEQUENCE, lambda opset: (
+    [node("Pow", ["X", "two"], ["p"]), node("ReduceMean", ["p"], ["m"], axes=[-1], keepdims=1),
+     node("Add", ["m", "eps"], ["a"]), node("Sqrt", ["a"], ["r"]), node("Div", ["X", "r"], ["Y"])],
+    [floats("two", 2.0), floats("eps", 1e-2)]), 7, 17)
+plain("LayerNormalization", "sequence", SEQUENCE, [floats("scale", [1.5, 2, -1]), floats("bias", [0.5, -1, 0])],
+      first=17, axis=-1, epsilon=1e-2)
 
 # Linear layers
 plain("Gemm", "weight and bias", FLAT, [floats("W", weight(6, 3)), floats("B", [0.5, 1, -1])])

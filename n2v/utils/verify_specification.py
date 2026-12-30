@@ -32,7 +32,7 @@ from scipy.optimize import linprog
 
 from n2v.probabilistic.flow.sets import ProbabilisticSet
 from n2v.results import ProvenEmpty, ReachResult
-from n2v.sets import Star, Box, HalfSpace, ImageZono, ProbabilisticBox
+from n2v.sets import Star, Box, HalfSpace, ImageZono, ImplicitStar, ProbabilisticBox
 from n2v.sets._rounding import abs_times
 from n2v.specs.types import unsafe_groups
 from n2v.utils.lpsolver import LPFailure, confirm_infeasible
@@ -327,6 +327,8 @@ def verify_specification(
       * ``list[Star]`` / ``list[Box]`` (or anything with ``.to_star()`` /
         Box-shaped ``.lb``/``.ub``) — uses interval arithmetic + LP-based
         disjointness, returns a deterministic verdict.
+      * ``list[ImplicitStar]`` — bounds each row of the spec by a pass back
+        to the input, returns a deterministic verdict.
 
     Args:
         reach_set: Either a single :class:`ProbabilisticSet`, or the sound
@@ -839,10 +841,28 @@ def _is_disjoint(S: Union[Star, Box], halfspace: HalfSpace) -> bool:
         return _verify_specification_box(S, halfspace)
     elif isinstance(S, Star):
         return _verify_specification_star(S, halfspace)
+    elif isinstance(S, ImplicitStar):
+        return _verify_specification_implicit_star(S, halfspace)
     elif hasattr(S, 'to_star'):
         return _verify_specification_star(S.to_star(), halfspace)
     else:
         raise TypeError(f"Cannot verify specification for {type(S)}")
+
+
+def _verify_specification_implicit_star(s: ImplicitStar, halfspace: HalfSpace) -> bool:
+    """
+    Whether one row of G y <= g is proved false on the whole set.
+
+    `function_bounds` returns a lower bound of each G_i y that includes the
+    rounding errors of its pass. Rows that exclude the set only together are
+    not found.
+    """
+    if halfspace.dim != s.dim:
+        raise ValueError(
+            f"The property is over {halfspace.dim} outputs, the reach set "
+            f"has {s.dim}")
+    low, _ = s.function_bounds(halfspace.G)
+    return bool((low > halfspace.g.reshape(-1)).any())       # a NaN proves nothing
 
 
 def _verify_specification_box(box: Box, halfspace: HalfSpace) -> bool:

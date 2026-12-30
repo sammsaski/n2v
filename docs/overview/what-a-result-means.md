@@ -9,14 +9,14 @@ This chapter states exactly what each answer of n2v promises and what it does no
 | Verdict | What n2v established | Which stage answers it |
 |---|---|---|
 | `SAT` | A counterexample, an input of the region whose output, computed by the model, lies in the unsafe region. The specification is violated. | `'falsify'` or `'exact'` |
-| `UNSAT` | No input of the region (more precisely, of the proof box below) has an output in the unsafe region. The specification is proved. | `'approx'` or `'exact'` |
+| `UNSAT` | No input of the region (more precisely, of the proof box below) has an output in the unsafe region. The specification is proved. | `'approx'`, `'exact'` or `'backward'` |
 | `UNKNOWN` | Neither. The field `reason` says why, and `stages` shows what each stage did. | any stage that did not decide |
 
-The search of the `'falsify'` stage answers `SAT` or `UNKNOWN`, never `UNSAT`. The stage `'approx'` answers `UNSAT` or `UNKNOWN`, never `SAT`. The stage `'exact'` can give all three answers. A `SAT` always comes with a concrete input that the model confirmed, whether the search or the exact stage found it, and an `UNSAT` always comes from reachable sets.
+The search of the `'falsify'` stage answers `SAT` or `UNKNOWN`, never `UNSAT`. The stages `'approx'` and `'backward'` answer `UNSAT` or `UNKNOWN`, never `SAT`. The stage `'exact'` can give all three answers. A `SAT` always comes with a concrete input that the model confirmed, whether the search or the exact stage found it, and an `UNSAT` always comes from reachable sets or, for `'backward'`, from bounds of the output over the whole region.
 
 ## What `UNSAT` promises
 
-A reach stage computes sound reachable sets over the input region and tests them against the unsafe region $U$ with linear programs ([From sets to a verdict](from-sets-to-a-verdict.md)). Sound means that every output lies inside the sets. If the sets miss $U$, every output misses $U$, and the specification holds.
+A reach stage computes sound reachable sets over the input region and tests them against the unsafe region $U$ with linear programs ([From sets to a verdict](from-sets-to-a-verdict.md)). The stage `'backward'` uses sound bounds of the linear functions that describe $U$ in place of the linear programs. Sound means that every output lies inside the sets. If the sets miss $U$, every output misses $U$, and the specification holds.
 
 This argument is the same for both methods. An `UNSAT` of the approximate method is as much a proof as one of the exact method. An over-approximation $\hat{Y} \supseteq Y$ that misses $U$ shows that $Y$ misses $U$. The two methods differ in how often they can prove. On the tiny network with the unsafe region "output 1 $\ge 2.75$", the approximate star reaches 3.0 and cannot prove the specification, while the exact sets end at 2.5 and do.
 
@@ -38,6 +38,7 @@ A VNN-LIB file can state its specification over real numbers (the type `real` of
 - Every set type except the box carries a rounding radius, one number per entry that bounds how far the rounding of the operations behind the set may have moved a point. The bound is proven for IEEE double precision with rounding to nearest. The arithmetic of a box rounds its bounds outward instead.
 - The bounds of a star come from linear programs, and an optimum counts only with its proof. It is moved outward to the value that the solver's multipliers prove and then by a safety margin of $10^{-7}(1 + |v|)$ for a value $v$. Where no optimum is proved, or where the cheaper interval estimate is tighter, the bound is the interval estimate. Both are then moved outward by the rounding radius. On the tiny network the largest output 1 of the approximate star is 3.0, and its bounds report 3.0000004, which is $3 + 10^{-7}(1 + 3)$.
 - Where one end of the range of a neuron lies within that margin of 0 and the other does not, a linear program cannot tell whether the neuron reaches the other side of 0. The exact rules of ReLU and LeakyReLU then keep one piece instead of splitting it, and give the output of that neuron a band as wide as that end, which holds both cases. Such a piece is wider than the image by at most the width of the band, in that entry. On the tiny network two of the six exact stars carry such a band, of width about $10^{-7}$, and this is why the exact upper bound 2.5 of output 1 is reported as 2.5000001.
+- The bounds of the stage `'backward'` include the rounding errors of its own pass. No linear program is behind them.
 - The test against $U$ widens $U$ by the rounding radius and rounds its rows outward. `UNSAT` is answered only on a proof. A linear program that the solver does not decide leaves the answer at `UNKNOWN`.
 
 **What `UNSAT` does not cover.** Inputs outside the proof box. Rounding in a floating-point evaluation of the network, as above. And any other network. n2v proves the specification for the network it is given, with every layer kept as it is.

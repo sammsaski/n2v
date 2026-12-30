@@ -468,20 +468,23 @@ def _corner_range(w):
     return min(values), max(values)
 
 
-@pytest.mark.parametrize("pairing", ["joined", "shared"])
+@pytest.mark.parametrize("pairing", ["joined", "shared", "extended"])
 def test_product_of_two_stars_holds_each_operand_pair_with_its_product(
         tmp_path, pairing):
     """``_mul_sets`` called on two operand Stars of one entry each, both
     reached through the model entry: x = P = Pow(X w1, 2) and, for "joined",
-    y = X w2 (another predicate system: the kernel joins the two
-    block-diagonally, so x and y range independently over their sets), for
-    "shared", y = -P (the same system: y = -x). The triple (x, y, x y) must
+    y = X w2 with the rows of its system scaled by two (the same set over
+    another predicate system: the kernel joins the two block-diagonally, so
+    x and y range independently over their sets), for "shared", y = -P (the
+    same system: y = -x), for "extended", y = X w2 as it is reached (the
+    system of P extends that of y, so both read one X). The triple (x, y, x y) must
     lie in the result read over its predicate variables
     [operand variables; z]: x and y through the operands' own bases, z
     through the new variable. Checked in exact arithmetic, with no slack,
     for the four corners of the box of the true ranges of x and y and for
-    points along its diagonal and anti-diagonal ("joined"), and for points
-    along x = -y ("shared"). The product of two values of a box is extreme
+    points along its diagonal and anti-diagonal ("joined"), for points
+    along x = -y ("shared"), and for the pairs that inputs on the diagonals
+    of the input box give ("extended"). The product of two values of a box is extreme
     at a corner, and a point on a diagonal lies strictly between the
     envelope planes, so a plane with the wrong corner or sign, or a box of
     z that misses a corner product, leaves a triple out while every true
@@ -495,6 +498,11 @@ def test_product_of_two_stars_holds_each_operand_pair_with_its_product(
                    helper.make_node("Pow", ["U", "two"], ["Y"])],
         {"w1": w1, "two": np.array(2.0)}, "pow-operand")
     if pairing == "joined":
+        Q = _single_output_star(
+            tmp_path, [helper.make_node("MatMul", ["X", "w2"], ["Y"])],
+            {"w2": w2}, "linear-operand")
+        Q = Star(Q.V, 2.0 * Q.C, 2.0 * Q.d, Q.predicate_lb, Q.predicate_ub)
+    elif pairing == "extended":
         Q = _single_output_star(
             tmp_path, [helper.make_node("MatMul", ["X", "w2"], ["Y"])],
             {"w2": w2}, "linear-operand")
@@ -520,7 +528,7 @@ def test_product_of_two_stars_holds_each_operand_pair_with_its_product(
         G = [gP + [zero] * nQ + [zero], [zero] * nP + gQ + [zero],
              [zero] * n + [Fraction(1)]]
     else:
-        G = [gP + [zero], gQ + [zero], [zero] * n + [Fraction(1)]]
+        G = [gP + [zero], gQ + [zero] * (n - nQ) + [zero], [zero] * n + [Fraction(1)]]
     holder = rational.Membership(([cP[0], cQ[0], zero], G, C, d, lb, ub))
     ul, uu = _corner_range(w1)
     xl = zero if ul < 0 < uu else min(ul * ul, uu * uu)
@@ -532,6 +540,9 @@ def test_product_of_two_stars_holds_each_operand_pair_with_its_product(
             t = Fraction(k, 8)
             pairs.append((xl + t * (xu - xl), yl + t * (yu - yl)))
             pairs.append((xl + t * (xu - xl), yu - t * (yu - yl)))
+    elif pairing == "extended":
+        points = [_fractions(p) for p in _diagonal_points(_PLO, _PHI)]
+        pairs = [(_times(p, w1)[0] ** 2, _times(p, w2)[0]) for p in points]
     else:
         pairs = [(xl + Fraction(k, 8) * (xu - xl),
                   -(xl + Fraction(k, 8) * (xu - xl))) for k in range(9)]

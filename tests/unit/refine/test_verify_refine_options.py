@@ -1102,6 +1102,8 @@ def test_lp_solver_reaches_every_lp_of_the_search(monkeypatch):
     # Built before the spies are set, because its oracle solves LPs of its own.
     net, lb, ub, S_in, spec, truth = _tau_instance(0, "near")
     _gpu_engine_on_cpu_torch(monkeypatch)
+    # before the spies: it runs a reach of its own, with the default solver
+    net, lb, ub, S_in, spec, truth = _tau_instance(0, "near")
     seen = {}
 
     def spy(name):

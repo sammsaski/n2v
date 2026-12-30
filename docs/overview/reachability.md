@@ -96,6 +96,24 @@ The approximate rule never splits, so one star comes in and one star goes out, a
 
 By default the ends $l_i$ and $u_i$ of each triangle are the interval estimate, and the rule solves no linear program. The options `relax_method` and `relax_factor` of [`ReachConfig`](#n2v.ReachConfig) compute the ranges by linear programs for a share of the neurons that cross 0, which gives them smaller triangles at the cost of those programs.
 
+## Smooth layers and products of two sets
+
+A softmax, a normalization, a smooth activation and a product of two computed sets have no exact rule. By default the star rule of a softmax and of a matrix product of two sets returns the interval of each entry, over new variables, so the result no longer knows how its entries depend on the input. With `smooth_method='band'` in [`ReachConfig`](#n2v.ReachConfig), these layers return the affine map around the middle of the input ranges plus one new variable per entry, which covers the rest. The rest is of second order in the width of the input set. For a small input set, the output of a transformer layer is then close to that of its linearization, and the run solves no linear program. An entry passes an end of its interval by at most a tenth of the width of the interval.
+
+How much this gains depends on the network and on the size of the input set. On one small random transformer layer, the band gave about 0.3 times the output width of the default for small input sets, and between 0.8 and 1.1 times for large ones. On small random networks of linear layers and one activation, with linear programs for the final bounds, it gave 0.8 to 1.0 times the width with Tanh and Sigmoid, and 1.0 to 1.2 times with GELU, where the default's rows follow the graph more closely. Where the result matters, run both.
+
+A star stores one column for each of its variables, and every one of these layers adds variables, so the memory of a run grows with the depth of the network. `n2v.sets.ImplicitStar` holds the same kind of set without the columns. It records the steps of the network and computes a bound by a pass from the output back to the input. Each bound includes the rounding errors of that pass. For a product of two sets it also uses the variables that both factors share, which gives smaller rests than the star's rule. Its input set is a box:
+
+```python
+from n2v.sets import ImplicitStar
+
+(output,) = n2v.reach(network, ImplicitStar.from_box(lb, ub), "approx")
+low, high = output.bounds()
+low, high = output.function_bounds(C)     # bounds of C y, one per row of C
+```
+
+An implicit star has no constraints. So there is no linear program, and a ReLU returns two parallel lines in place of the triangle. [`n2v.verify`](#n2v.verify) uses it for the method `'backward'`, which bounds each linear function of the property by such a pass. It has rules for the layers of a transformer and for those of a convolutional network: convolution, pooling, batch normalization, padding and nearest upsampling. `n2v.check_support` with `set_type=ImplicitStar` tells whether a network can be run.
+
 ## ReLU on the other set types
 
 Each set type has its own rule for ReLU. The rule names below are those that `n2v.check_support` reports.

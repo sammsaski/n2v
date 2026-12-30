@@ -61,6 +61,8 @@ REACH = {
                      "With `relax_method` 'range', 'area' or 'bound': the share of the crossing neurons that are relaxed without an LP. Required there and refused with 'standard'."),
     "relax_method": ("`'standard'`, `'range'`, `'area'`, `'bound'`",
                      "How the approximate ReLU rule of a star bounds the neurons whose input range crosses 0: 'standard' from the interval estimate alone, the other three with LP bounds for a share of them, ranked by that measure."),
+    "smooth_method": ("`'standard'`, `'band'`",
+                      "How the approximate rules of a star enclose smooth functions. 'standard': each layer in its own way; a MatMul of two sets and a Softmax return a box over new variables. 'band': the affine map around the middle of the input ranges plus a bound of the rest, for MatMul and Mul of two sets, Softmax, LayerNorm, RMSNorm, Sigmoid, Tanh, GELU, SiLU, Erf and Clip. It keeps what ties the outputs to the inputs and solves no LP."),
     "solver": ("`None`, `'lp'`",
                "How the ReLU rule of a Hexatope or an Octatope decides the side of a neuron: `None` by the interval estimate, `'lp'` by an LP per neuron. Another value is refused when the rule runs."),
     "layer_methods": ("a dict from a layer reference or a layer type to `'exact'` or `'approx'`",
@@ -112,6 +114,7 @@ CONFORMAL = {
 # Values that each table names as refused, tried below.
 REFUSED_REACH = [dict(method="x"), dict(relax_method="x"), dict(relax_method="range"),
                  dict(relax_method="range", relax_factor=1.5), dict(relax_factor=0.5),
+                 dict(smooth_method="x"),
                  dict(layer_methods={"ReLU": "x"}), dict(bounds_prepass="x"), dict(n_workers=0),
                  dict(kan_split=1), dict(kan_max_stars=0), dict(kan_tighten="x")]
 REFUSED_FALSIFY = [dict(method="x"), dict(n_samples=-1), dict(n_restarts=-1), dict(n_steps=-1),

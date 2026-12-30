@@ -12,11 +12,11 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from n2v.reachability.layers._join import block_system, same_predicate_system
+from n2v.reachability.layers._join import over_one_system
 from n2v.sets import Star
 from n2v.sets._rounding import widened
 from n2v.utils.lpsolver import _bound_lp_solver, _outward_lp_ranges
-from n2v.utils.ns_certificate import _ETA, _div_dir, _mul_dir
+from n2v.utils.ns_certificate import _ETA, _div_dir, _mul_dir, outward_center_radius
 from n2v.utils.predicate_cone import append_rows, with_owners_of
 
 
@@ -104,10 +104,9 @@ def mccormick_product(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -
     """
     Element-wise multiplication of two Stars using McCormick relaxation.
 
-    If the two Stars constrain the identical predicate system (see
-    :func:`same_predicate_system`), the shared coupling is kept exactly;
-    otherwise their predicate systems are joined block-diagonally
-    (`block_system`) — sound, over-approximate.
+    The predicate variables that the two Stars share are kept once, with the
+    coupling they carry; what they do not share is put side by side
+    (`over_one_system`).
 
     For z_i = x_i * y_i with x_i in [a_i, b_i], y_i in [c_i, d_i]:
       z >= a*y + c*x - a*c   (lower envelope 1)
@@ -123,37 +122,20 @@ def mccormick_product(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -
             f"McCormick mul: operand dims differ ({sa.dim} vs {sb.dim}); "
             f"broadcasting must be resolved by the caller")
 
-    if same_predicate_system(sa, sb):
-        # Identical predicate systems: keep the shared (exact) coupling.
-        n = sa.num_generators
-        sa_V, sb_V = sa.V, sb.V
-        joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
-                   if np.asarray(sa.C).size else np.zeros((0, n)))
-        joint_C = with_owners_of(joint_C, sa.C)
-        joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
-                   if np.asarray(sa.d).size else np.zeros((0, 1)))
-        joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
-    else:
-        # Different predicate systems (e.g. approx-star ReLU appended
-        # relaxation predicates on one branch): block-diagonal join —
-        # sound, over-approximate (inter-branch correlation dropped).
-        # Zero-padding the smaller system instead would silently
-        # identify UNRELATED predicate variables and can produce an
-        # under-approximation.
-        joint_C, joint_d, joint_pred_lb, joint_pred_ub = \
-            block_system([sa, sb])
-        n1, n2 = sa.num_generators, sb.num_generators
-        n = n1 + n2
-        sa_V = np.hstack([sa.V, np.zeros((sa.V.shape[0], n2))])
-        sb_V = np.hstack([sb.V[:, :1],
-                          np.zeros((sb.V.shape[0], n1)),
-                          sb.V[:, 1:]])
+    # The ranges below are those of the operands on their own systems.
+    first, second = sa, sb
+    sa, sb = over_one_system(sa, sb)
+    n = sa.num_generators
+    sa_V, sb_V = sa.V, sb.V
+    joint_d = np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
+    joint_C = with_owners_of(np.asarray(sa.C, dtype=np.float64).reshape(joint_d.size, n), sa.C)
+    joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
 
     # Get bounds for both operands via LP (HiGHS whatever lp_solver is: the
     # outward pad is sized for it, see _bound_lp_solver)
     solver = _bound_lp_solver(lp_solver)
-    a, b = _mccormick_operand_ranges(sa, solver, "first operand")
-    c, d = _mccormick_operand_ranges(sb, solver, "second operand")
+    a, b = _mccormick_operand_ranges(first, solver, "first operand")
+    c, d = _mccormick_operand_ranges(second, solver, "second operand")
 
     # Interval arithmetic for z predicate bounds (rounded outward: the
     # verification LP enforces the predicate box without slack)
@@ -255,7 +237,8 @@ def mccormick_product(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -
     return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
 
 
-def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) -> 'Star':
+def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None, *,
+                       ranges: Optional[Tuple] = None, within: Optional[Tuple] = None) -> 'Star':
     """
     Element-wise division z = x / y of two Stars.
 
@@ -266,8 +249,17 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
     [z_lb, z_ub] x [y_lb, y_ub] couple x, y and z. Sound
     over-approximation; raises if any denominator range straddles zero.
 
-    Predicate systems are kept shared when identical and joined
-    block-diagonally otherwise (same policy as mccormick_product).
+    The predicate systems are joined as in mccormick_product.
+
+    Args:
+        sa: The numerator.
+        sb: The denominator.
+        lp_solver: LP solver for the ranges of the operands.
+        ranges: Four arrays, the bounds of every exact numerator (low, high)
+            and denominator (low, high), where the caller has them. No LP is
+            solved then.
+        within: Two arrays, bounds of the exact quotients that the caller
+            knows. The quotients and their planes are cut to them.
     """
     N = sa.dim
     if sb.dim != N:
@@ -275,30 +267,23 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
             f"McCormick div: operand dims differ ({sa.dim} vs {sb.dim}); "
             f"broadcasting must be resolved by the caller")
 
-    if same_predicate_system(sa, sb):
-        n = sa.num_generators
-        sa_V, sb_V = sa.V, sb.V
-        joint_C = (np.asarray(sa.C, dtype=np.float64).reshape(-1, n)
-                   if np.asarray(sa.C).size else np.zeros((0, n)))
-        joint_C = with_owners_of(joint_C, sa.C)
-        joint_d = (np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
-                   if np.asarray(sa.d).size else np.zeros((0, 1)))
-        joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
-    else:
-        joint_C, joint_d, joint_pred_lb, joint_pred_ub = \
-            block_system([sa, sb])
-        n1, n2 = sa.num_generators, sb.num_generators
-        n = n1 + n2
-        sa_V = np.hstack([sa.V, np.zeros((sa.V.shape[0], n2))])
-        sb_V = np.hstack([sb.V[:, :1],
-                          np.zeros((sb.V.shape[0], n1)),
-                          sb.V[:, 1:]])
+    # The ranges below are those of the operands on their own systems.
+    first, second = sa, sb
+    sa, sb = over_one_system(sa, sb)
+    n = sa.num_generators
+    sa_V, sb_V = sa.V, sb.V
+    joint_d = np.asarray(sa.d, dtype=np.float64).reshape(-1, 1)
+    joint_C = with_owners_of(np.asarray(sa.C, dtype=np.float64).reshape(joint_d.size, n), sa.C)
+    joint_pred_lb, joint_pred_ub = sa.predicate_lb, sa.predicate_ub
 
     # Per-dimension ranges of numerator x and denominator y via LP (HiGHS,
     # see mccormick_product)
-    solver = _bound_lp_solver(lp_solver)
-    a, b = _mccormick_operand_ranges(sa, solver, "numerator")
-    c, d = _mccormick_operand_ranges(sb, solver, "denominator")
+    if ranges is None:
+        solver = _bound_lp_solver(lp_solver)
+        a, b = _mccormick_operand_ranges(first, solver, "numerator")
+        c, d = _mccormick_operand_ranges(second, solver, "denominator")
+    else:
+        a, b, c, d = ranges
 
     if np.any((c <= 0) & (d >= 0)):
         bad = int(np.argmax((c <= 0) & (d >= 0)))
@@ -310,15 +295,25 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
     pairs = [(a, c), (a, d), (b, c), (b, d)]
     z_lb = np.min([_div_dir(x, y, -1.0) for x, y in pairs], axis=0)
     z_ub = np.max([_div_dir(x, y, 1.0) for x, y in pairs], axis=0)
+    if within is not None:
+        z_lb, z_ub = np.maximum(z_lb, within[0]), np.minimum(z_ub, within[1])
 
-    # Output star: z variables only
-    new_V = np.hstack([np.zeros((N, n + 1)), np.eye(N)])
+    # An entry with no generator in either operand is one number up to
+    # rounding: the middle of its range, with a radius. It gets no variable.
+    free = np.flatnonzero(np.any(sa_V[:, 1:] != 0.0, axis=1) | np.any(sb_V[:, 1:] != 0.0, axis=1))
+    fixed = np.ones(N, dtype=bool)
+    fixed[free] = False
+    middle, half = outward_center_radius(z_lb, z_ub)
+    new_V = np.zeros((N, n + 1 + free.size))
+    new_V[fixed, 0] = middle[fixed]
+    new_V[free, n + 1 + np.arange(free.size)] = 1.0
+    radius = np.where(fixed, half, 0.0)
 
     constraint_blocks_C = []
     constraint_blocks_d = []
     if joint_C.size > 0:
         constraint_blocks_C.append(
-            np.hstack([joint_C, np.zeros((joint_C.shape[0], N))]))
+            np.hstack([joint_C, np.zeros((joint_C.shape[0], free.size))]))
         constraint_blocks_d.append(joint_d)
 
     Vx = sa_V[:, 1:n + 1]
@@ -339,38 +334,38 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
 
     C_rows = []
     d_rows = []
-    for i in range(N):
+    for k, i in enumerate(free):
         zl, zu = z_lb[i], z_ub[i]
 
         # x >= zl*y + c*z - zl*c  =>  zl*y + c*z - x <= zl*c
-        row = np.zeros(n + N)
+        row = np.zeros(n + free.size)
         row[:n] = zl * Vy[i] - Vx[i]
-        row[n + i] = c[i]
+        row[n + k] = c[i]
         C_rows.append(row)
         d_rows.append(zl * c[i] - zl * cy[i] + cx[i] + slack(i, zl, c[i]))
 
         # x >= zu*y + d*z - zu*d  =>  zu*y + d*z - x <= zu*d
-        row = np.zeros(n + N)
+        row = np.zeros(n + free.size)
         row[:n] = zu * Vy[i] - Vx[i]
-        row[n + i] = d[i]
+        row[n + k] = d[i]
         C_rows.append(row)
         d_rows.append(zu * d[i] - zu * cy[i] + cx[i] + slack(i, zu, d[i]))
 
         # x <= zl*y + d*z - zl*d  =>  x - zl*y - d*z <= -zl*d
-        row = np.zeros(n + N)
+        row = np.zeros(n + free.size)
         row[:n] = Vx[i] - zl * Vy[i]
-        row[n + i] = -d[i]
+        row[n + k] = -d[i]
         C_rows.append(row)
         d_rows.append(-zl * d[i] + zl * cy[i] - cx[i] + slack(i, zl, d[i]))
 
         # x <= zu*y + c*z - zu*c  =>  x - zu*y - c*z <= -zu*c
-        row = np.zeros(n + N)
+        row = np.zeros(n + free.size)
         row[:n] = Vx[i] - zu * Vy[i]
-        row[n + i] = -c[i]
+        row[n + k] = -c[i]
         C_rows.append(row)
         d_rows.append(-zu * c[i] + zu * cy[i] - cx[i] + slack(i, zu, c[i]))
 
-    constraint_blocks_C.append(np.array(C_rows))
+    constraint_blocks_C.append(np.array(C_rows).reshape(len(C_rows), n + free.size))
     constraint_blocks_d.append(np.array(d_rows).reshape(-1, 1))
 
     new_C = append_rows(np.vstack(constraint_blocks_C), joint_C)
@@ -379,14 +374,14 @@ def mccormick_quotient(sa: 'Star', sb: 'Star', lp_solver: Optional[str] = None) 
     if joint_pred_lb is not None:
         new_pred_lb = np.vstack([
             np.asarray(joint_pred_lb, dtype=np.float64).reshape(-1, 1),
-            z_lb.reshape(-1, 1)])
+            z_lb[free].reshape(-1, 1)])
         new_pred_ub = np.vstack([
             np.asarray(joint_pred_ub, dtype=np.float64).reshape(-1, 1),
-            z_ub.reshape(-1, 1)])
+            z_ub[free].reshape(-1, 1)])
     else:
         new_pred_lb = np.vstack([np.full((n, 1), -np.inf),
-                                 z_lb.reshape(-1, 1)])
+                                 z_lb[free].reshape(-1, 1)])
         new_pred_ub = np.vstack([np.full((n, 1), np.inf),
-                                 z_ub.reshape(-1, 1)])
+                                 z_ub[free].reshape(-1, 1)])
 
-    return Star(new_V, new_C, new_d, new_pred_lb, new_pred_ub)
+    return Star._trusted(new_V, new_C, new_d, new_pred_lb, new_pred_ub, rounding_radius=radius)

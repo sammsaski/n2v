@@ -274,4 +274,5 @@ def test_mccormick_constant_row_keeps_its_rounding_radius(op):
     x = one.affine_map(w, b).affine_map(w, -b)
     assert x.V[0, 0] == 0 and x.rounding_radius.item() >= 1
     out = op([x], [one])[0]
-    assert out.predicate_lb[-1, 0] <= 1 <= out.predicate_ub[-1, 0]
+    low, high = out.bounds()
+    assert low.item() <= 1 <= high.item()

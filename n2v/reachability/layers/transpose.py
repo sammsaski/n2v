@@ -21,7 +21,7 @@ import numpy as np
 
 from n2v.errors import UnsupportedError
 from n2v.reachability.rule import NodeInputs, RuleOptions
-from n2v.sets import Box, Star, Zono
+from n2v.sets import Box, ImplicitStar, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 
@@ -115,6 +115,8 @@ def transpose_star_exact(layer, sets: List, node: NodeInputs, options: RuleOptio
             output_sets.append(ImageStar._trusted(
                 np.ascontiguousarray(V_hwc), s.C, s.d, s.predicate_lb, s.predicate_ub,
                 rounding_radius=np.ascontiguousarray(radius_hwc)))
+        elif isinstance(s, ImplicitStar):
+            output_sets.append(s.selected(_flat_order(layer, node, s)))
         else:
             order = _flat_order(layer, node, s)
             output_sets.append(Star._trusted(

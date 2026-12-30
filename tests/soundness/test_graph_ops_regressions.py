@@ -520,7 +520,9 @@ def _gate_model(tmp_path, tail):
     last = 'Y' if tail == 'g' else 'g'
     nodes.append(helper.make_node('Add', ['t2', 'b1'], [last]))
     if tail == 'mul_sigmoid':
-        nodes += [helper.make_node('Sigmoid', ['g'], ['s']),
+        # The sigmoid of -g: load_onnx reads g * sigmoid(g) as one SiLU layer.
+        nodes += [helper.make_node('Neg', ['g'], ['n']),
+                  helper.make_node('Sigmoid', ['n'], ['s']),
                   helper.make_node('Mul', ['g', 's'], ['Y'])]
     elif tail == 'add_relu':
         nodes += [helper.make_node('Relu', ['g'], ['r']),
@@ -535,7 +537,7 @@ def _gate_truth(x, inits, tail):
     h = np.maximum(x @ inits['W0'].astype(float) + inits['b0'], 0)
     g = h @ inits['W1'].astype(float) + inits['b1']
     if tail == 'mul_sigmoid':
-        return g / (1.0 + np.exp(-g))
+        return g / (1.0 + np.exp(g))
     return g + np.maximum(g, 0)
 
 
@@ -543,7 +545,7 @@ def _gate_truth(x, inits, tail):
                                             ('add_relu', 'relu')])
 def test_descendant_pieces_are_paired_with_their_ancestor(tmp_path, tail,
                                                           pieces_of):
-    # g * sigmoid(g): the sigmoid relaxation appends predicate variables to
+    # g * sigmoid(-g): the sigmoid relaxation appends predicate variables to
     # each piece of g. g + relu(g): each piece of relu(g) is a split child of
     # a piece of g. Either way every piece meets only its own ancestor; the
     # cartesian product formed N^2 (or N*M) looser sets.
@@ -1025,6 +1027,48 @@ def test_descendants_of_new_predicates_still_pair(tmp_path, caplog, first):
         ys = model(torch.tensor(xs, dtype=torch.float32)).numpy()
     for y in ys.astype(np.float64):
         assert _covered(out, y, tol=1e-5), y
+
+
+def test_a_file_that_was_converted_to_float64_is_reached(tmp_path):
+    """load_onnx notes that the input of the file is float32. After
+    model.double() the network runs on float64 only."""
+    graph = helper.make_graph(
+        [helper.make_node("MatMul", ["X", "W"], ["a"]), helper.make_node("Relu", ["a"], ["Y"])], "g",
+        [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 2])],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2])],
+        [numpy_helper.from_array(np.array([[1.0, -2.0], [3.0, 0.5]], dtype=np.float32), "W")])
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8), tmp_path / "f.onnx")
+    for model in (load_onnx(tmp_path / "f.onnx"), load_onnx(tmp_path / "f.onnx").double()):
+        (out,) = reach_pytorch_model(model, Star.from_bounds(-np.ones(2), np.ones(2)), "approx", input_shape=(2,))
+        low, high = (np.ravel(end) for end in out.bounds())
+        assert np.allclose(high, [4.0, 2.5]) and (low <= 1e-9).all()
+
+
+@pytest.mark.parametrize("double", [False, True])
+def test_the_epsilon_of_a_normalization_has_the_type_of_the_run(tmp_path, double):
+    """The rule of a LayerNormalization rounds its epsilon as the network does, so it needs the number type of the
+    run: that of the file, or float64 after model.double(). The inputs are so small that epsilon decides."""
+    graph = helper.make_graph(
+        [helper.make_node("MatMul", ["X", "W"], ["a"]),
+         helper.make_node("LayerNormalization", ["a", "S", "B"], ["Y"], axis=-1, epsilon=1e-5)], "g",
+        [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3])],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 3])],
+        [numpy_helper.from_array(np.array(v, dtype=np.float32), n) for n, v in (
+            ("W", [[1, -2, 0.5], [3, 0.5, 1], [0, 1, 1]]), ("S", [1, 2, 3]), ("B", [0, 1, -1]))])
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8), tmp_path / "f.onnx")
+    model = load_onnx(tmp_path / "f.onnx")
+    model, dtype = (model.double(), torch.float64) if double else (model, torch.float32)
+    lb, ub = np.array([0.001, -0.002, 0.0]), np.array([0.0015, -0.001, 0.001])
+    types = {}
+    _propagate_shapes(model, [Star.from_bounds(lb, ub)], (3,), node_dtypes=types)
+    assert set(types.values()) == {"float64" if double else "float32"}
+    (out,) = reach_pytorch_model(model, Star.from_bounds(lb, ub), "approx", input_shape=(3,))
+    low, high = (np.ravel(end) for end in out.bounds())
+    x = lb + (ub - lb) * np.vstack([np.random.default_rng(0).random((200, 3)), np.indices((2, 2, 2)).reshape(3, -1).T])
+    with torch.no_grad():
+        y = model(torch.tensor(x, dtype=dtype)).double().numpy()
+    room = 0.0 if double else 1e-5
+    assert (y >= low - room).all() and (y <= high + room).all()
 
 
 def test_only_graphs_that_join_branches_tag_new_predicates():

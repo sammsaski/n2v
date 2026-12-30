@@ -34,7 +34,7 @@ from n2v.nn.bab import verify_bab
 from n2v.nn.layer_ops.dispatcher import reach_layer
 from n2v.nn.reach import layer_references, network_breakdown, reach_pytorch_model
 from n2v.probabilistic import ConformalReachConfig
-from n2v.sets import Box, HalfSpace, Star
+from n2v.sets import Box, HalfSpace, ImplicitStar, Star
 from n2v.utils import lpsolver
 from n2v.utils.falsify import falsify
 from n2v.utils.load_vnnlib import load_vnnlib
@@ -1423,7 +1423,7 @@ def test_one_handle_of_a_float64_model_answers_every_reach_for_its_weights():
             what)
 
 
-@pytest.mark.parametrize("entry", ["reach", "verify"])
+@pytest.mark.parametrize("entry", ["reach", "reach_backward", "verify", "verify_backward"])
 def test_sound_methods_refuse_flush_to_zero(entry):
     """The exact gain is one, but the intermediate 2**-1024 can vanish."""
     from n2v.errors import N2VError
@@ -1437,7 +1437,9 @@ def test_sound_methods_refuse_flush_to_zero(entry):
         with pytest.raises(N2VError, match="flush"):
             if entry == "reach":
                 n2v.reach(model, point, "approx")
+            elif entry == "reach_backward":
+                n2v.reach(model, ImplicitStar.from_box([0.25], [0.25]), "approx")
             else:
-                n2v.verify(model, spec, methods="approx")
+                n2v.verify(model, spec, methods="backward" if entry == "verify_backward" else "approx")
     finally:
         torch.set_flush_denormal(False)

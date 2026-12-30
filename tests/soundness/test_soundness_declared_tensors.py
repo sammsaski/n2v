@@ -10,6 +10,8 @@ them. load_onnx gives the network that output, and one input vector
 saved, with the hidden nodes added to its outputs.
 """
 
+from fractions import Fraction
+
 import numpy as np
 import onnx
 import onnxruntime as ort
@@ -21,6 +23,7 @@ from onnx import TensorProto, helper, numpy_helper
 import n2v
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.model_loader import load_onnx
+from n2v.utils.vnnlib2 import read_property
 
 FLOAT = TensorProto.FLOAT
 
@@ -278,3 +281,22 @@ def test_a_property_of_one_input_and_one_output_declares_no_more(tmp_path):
     spec = _text(tmp_path, ["(declare-input X float32 [1,2])", "(declare-output Y float32 [1,2])"],
                  _box(["X[0,0]", "X[0,1]"], [0.0] * 2, [1.0] * 2) + ["(<= Y[0,0] 0.0)"])
     assert "tensors" not in load_vnnlib(spec)
+
+
+def test_a_decimal_of_a_real_hidden_node_is_read_outward():
+    """0.1 is no float64 number. A proof has to cover every hidden value up to the real 0.1."""
+    text = """(vnnlib-version <2.0>)
+    (declare-network N (declare-input X real [2]) (declare-hidden H real [2] "h") (declare-output Y real [1]))
+    (assert (and (>= X[0] 0.1) (<= X[0] 0.3) (>= X[1] 0.0) (<= X[1] 1.0)))
+    (assert (<= H[1] 0.1))
+    (assert (>= H[0] 0.3))
+    (assert (<= Y[0] 0.5))
+    """
+    wide = read_property(text)["pairs"][0]["outward"]
+    rows = wide["prop"][0]["Hg"]
+    for column, sign, decimal in ((2, 1, "0.1"), (1, -1, "0.3")):       # the hidden values follow the output
+        at, = np.flatnonzero(rows.G[:, column])
+        assert rows.G[at, column] == sign
+        assert Fraction(float(rows.g[at, 0])) >= sign * Fraction(decimal)
+    assert Fraction(float(wide["lb"][0])) <= Fraction("0.1")
+    assert Fraction(float(wide["ub"][0])) >= Fraction("0.3")

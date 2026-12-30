@@ -8,8 +8,6 @@
 | Sub, one branch | Octatope | exact, approx | `sub_octatope_exact` |
 | Sub, two branches | Hexatope | exact, approx | `sub_hexatope_exact` |
 | Sub, two branches | Octatope | exact, approx | `sub_octatope_exact` |
-| Div, one branch | Zono, ImageZono | exact, approx | `div_zono_exact` |
-| Div, two branches | Zono, ImageZono | exact, approx | `div_zono_exact` |
 | MatMul, one branch | Hexatope | exact, approx | `matmul_hexatope_exact` |
 | MatMul, one branch | Octatope | exact, approx | `matmul_octatope_exact` |
 | MatMul, two branches | Hexatope | exact, approx | `matmul_hexatope_exact` |

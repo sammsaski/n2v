@@ -233,6 +233,7 @@ Compare the two runs. Because $\tanh$ is increasing, the true ranges of the two 
 | `method` | `'exact'` or `'approx'` | The method of every layer that `layer_methods` does not name. |
 | `layer_methods` | a dict from a layer reference or a layer type to a method | The method of single layers. |
 | `relax_method`, `relax_factor` | `'standard'`, `'area'`, `'range'` or `'bound'`, with a share in $(0, 1]$ | How the approximate ReLU rule bounds the unstable neurons, by an interval estimate or by linear programs for a share of them. |
+| `smooth_method` | `'standard'` or `'band'` | How the approximate star rules enclose smooth functions. `'band'` keeps what ties the outputs of attention, softmax, normalization and smooth activations to the input. |
 | `parallel`, `n_workers` | `True` or `False`, with a number of processes | Runs the exact ReLU rule on several processes. |
 | `lp_solver` | the name of an LP solver | The solver of the linear programs of the run. |
 

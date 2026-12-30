@@ -7,7 +7,8 @@ Translated from MATLAB NNV LogSig.m (multiStepLogSig_NoSplit).
 Sigmoid is smooth and not piecewise linear, so a Star or a Zono has no
 exact image under it. The rules for those sets are the ones Sigmoid shares
 with Tanh (n2v.reachability.layers._s_curve); this file states the function
-as they read it, SIGMOID.
+as they read it, SIGMOID. Under smooth_method 'band' a Star goes through the
+curve rule of n2v.reachability.layers._curve instead.
 
 Accuracy assumed: numpy's exp is accurate to a few units in the last place,
 not correctly rounded. With the addition and the division of `sigmoid`,
@@ -21,6 +22,7 @@ import numpy as np
 
 from n2v.config import resolve_lp_solver
 from n2v.nn.layer_ops._profiling import record_layer_neurons
+from n2v.reachability.layers._curve import SmoothFunction, curve_star
 from n2v.reachability.layers._s_curve import SCurve, s_curve_box, s_curve_star, s_curve_zono
 from n2v.reachability.rule import NodeInputs, RuleOptions
 from n2v.sets import Box, Star, Zono
@@ -68,6 +70,22 @@ SIGMOID = SCurve(value=sigmoid, enclosure=_enclosure, slope=_slope,
                  at_zero=0.5, slope_at_zero=0.25, low=0.0, high=1.0)
 
 
+def sigmoid_curvature(p: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """An upper bound of ``|sigmoid''|`` on [p, q]. With ``e = exp(-|x|)`` the size of
+    the second derivative is e (1 - e) / (1 + e)^3. It is largest at
+    ``|x|`` = log(2 + sqrt(3)) = 1.3170, where it is 1 / (6 sqrt(3)) = 0.096225,
+    and falls after that."""
+    near = np.where((p <= 0.0) & (q >= 0.0), 0.0, np.minimum(np.abs(p), np.abs(q)))
+    with np.errstate(under='ignore'):
+        e = np.exp(-near)
+    return np.where(near >= 1.3170, e * (1.0 - e) / (1.0 + e) ** 3, 0.09623)
+
+
+# The same function for the rules of _curve.py, which the band reads.
+_SMOOTH = SmoothFunction(value=sigmoid, enclosure=_enclosure, curvature=sigmoid_curvature,
+                         steepness=0.25, low=0.0, high=1.0, increasing=True)
+
+
 def sigmoid_star_approx(
     layer,
     sets: List[Star],
@@ -84,7 +102,8 @@ def sigmoid_star_approx(
         sets: The input Stars; an ImageStar comes back as an ImageStar of
             its shape.
         node: Not read.
-        options: Only `lp_solver` is read: the solver of the LPs that give
+        options: `smooth_method` and, with 'band', `ranges` are read as in
+            _band.py. `lp_solver` is the solver of the LPs that give
             the range of each entry, None for the solver of the settings. A
             name that is not a solver is refused before any set is read, and
             a solver that is not a HiGHS method is replaced by HiGHS for
@@ -106,6 +125,8 @@ def sigmoid_star_approx(
     lp_solver = resolve_lp_solver(options.lp_solver)
     # Profiler: static neuron count, once per layer (no-op when disabled)
     record_layer_neurons(sets)
+    if options.smooth_method == 'band':
+        return [curve_star(star, _SMOOTH, lp_solver, options) for star in sets]
     return [s_curve_star(star, SIGMOID, lp_solver) for star in sets]
 
 

@@ -13,9 +13,8 @@ answers; any other cell is refused with UnsupportedError. A change of what
 n2v supports changes that table.
 
 It also holds the refusals that no operation's own cells hold: an operation
-for which n2v has no rule at all (ONNX Clip, which ``load_onnx`` turns into
-``nn.ReLU6`` or ``OnnxClip``; torch functions next to the ones the graph walk
-converts, such as ``F.relu6`` and ``torch.clamp``), and ``method='exact'`` on
+for which n2v has no rule at all (torch functions next to the ones the graph
+walk converts, such as ``F.relu6`` and ``torch.clamp``), and ``method='exact'`` on
 a set type that has no exact rules. Each is checked on every set type: the
 promise is a refusal, or an answer that holds every true output.
 
@@ -33,16 +32,19 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from onnx import TensorProto, helper
+from onnx2torch.node_converters.activations import OnnxErf
 from onnx2torch.node_converters.binary_math_operations import (
     OnnxBinaryMathOperation)
 from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.clip import OnnxClip
 from onnx2torch.node_converters.comparisons import OnnxCompare
 from onnx2torch.node_converters.concat import OnnxConcat
 from onnx2torch.node_converters.functions import OnnxFunction
 from onnx2torch.node_converters.gather import OnnxGather
 from onnx2torch.node_converters.matmul import OnnxMatMul
 from onnx2torch.node_converters.neg import OnnxNeg
-from onnx2torch.node_converters.pow import OnnxPow
+from onnx2torch.node_converters.pow import OnnxPow, OnnxSqrt
+from onnx2torch.node_converters.reciprocal import OnnxReciprocal
 from onnx2torch.node_converters.reduce import (OnnxReduceStaticAxes,
                                                OnnxReduceSumStaticAxes)
 from onnx2torch.node_converters.reshape import OnnxReshape
@@ -61,12 +63,13 @@ from n2v.nn.neural_ode import NeuralODE
 from n2v.nn.reach import reach_pytorch_model
 from n2v.reachability.registry import RULES, support_table
 from n2v.reachability.rule import NodeInputs
-from n2v.sets import Box, GraphStar, Hexatope, Octatope, Star, Zono
+from n2v.sets import Box, GraphStar, Hexatope, ImplicitStar, Octatope, Star, Zono
 from n2v.sets.image_star import ImageStar
 from n2v.sets.image_zono import ImageZono
 from n2v.utils import (GCNLayerSpec, GINELayerSpec, GlobalAddPoolSpec,
                        GlobalMeanPoolSpec, SAGELayerSpec)
 from n2v.utils.model_loader import load_onnx
+from n2v.utils.rms_norm import RMSNorm
 from tests._oracles.membership import hwc
 from tests.cell_support import (assert_covered, flat_set, image_set, pixel_box,
                                 reach_model, reach_one_layer, replay_onnx,
@@ -446,10 +449,10 @@ def _clip_cells():
 @pytest.mark.parametrize("variant,kind,method,route", _clip_cells())
 def test_onnx_clip_refuses_or_is_sound(tmp_path, variant, kind, method,
                                        route):
-    """ONNX Clip has no reach rule: ``load_onnx`` turns Clip(0, 6) into
+    """The rule for ONNX Clip has only the approx method: ``load_onnx`` turns Clip(0, 6) into
     ``nn.ReLU6`` and other bounds into ``OnnxClip`` (Clip with min 0 and no
     max becomes ``nn.ReLU`` and belongs to the ReLU cells). Catches a lane of
-    the dispatcher that answers a layer type it has no rule for (with the
+    the dispatcher that answers a cell it has no rule for (with the
     identity, or with the ReLU rule for ``nn.ReLU6``) and a converter that
     builds the wrong module from the bounds: the inputs lie on both sides of
     both bounds, so an answer that keeps a value the clip moves misses the
@@ -525,76 +528,103 @@ def test_a_torch_function_without_a_reach_rule_refuses_or_is_sound(
         outputs, kind, what)
 
 
+@pytest.mark.parametrize("kind", ["Star", "Zono", "Box"])
+@pytest.mark.parametrize("fn", [F.gelu, lambda x: F.gelu(x, approximate="tanh"), F.silu],
+                         ids=["gelu", "gelu-tanh", "silu"])
+def test_a_smooth_torch_function_gets_the_rule_of_its_own_form(fn, kind):
+    """On a box of width 2^-19 the image is known to 1e-5. Catches the tanh
+    form of F.gelu given the rule of the exact one: they are 1e-4 or more
+    apart at these points."""
+    centers = np.array([-2.5, -1.75, 1.75, 2.5])
+    lo, hi = centers - 2.0 ** -20, centers + 2.0 ** -20
+    s = Box(lo, hi) if kind == "Box" else {"Star": Star, "Zono": Zono}[kind].from_bounds(
+        lo.reshape(-1, 1), hi.reshape(-1, 1))
+    low, high = reach_pytorch_model(_Calls(fn), s, method="approx", input_shape=(1, 4))[0].bounds() \
+        if kind != "Box" else (lambda b: (b.lb, b.ub))(
+            reach_pytorch_model(_Calls(fn), s, method="approx", input_shape=(1, 4))[0])
+    low, high = low.reshape(-1), high.reshape(-1)
+    value = fn(torch.tensor(centers)).numpy()
+    assert np.all(low <= value) and np.all(value <= high) and np.all(high - low < 1e-5)
+
+
 # --------------------------------------------------------------------------- #
 # The support table                                                             #
 # --------------------------------------------------------------------------- #
 _TABLE_SETS = (Star, ImageStar, Zono, ImageZono, Box, Hexatope, Octatope,
-               GraphStar)
+               GraphStar, ImplicitStar)
 
 # What n2v answers, cell by cell: a layer word on a set class, with the
 # methods that have a rule of their own there. "E" is a rule of the exact
 # method (the image of the set in real arithmetic), "A" a rule of the approx
 # method (a set that holds the image), "EA" both, "-" no rule: the cell is
 # refused. The columns are Star, ImageStar, Zono, ImageZono, Box, Hexatope,
-# Octatope and GraphStar.
+# Octatope, GraphStar and ImplicitStar.
 _SUPPORT = {
-    "Linear":          "E  -  E  -  A  E  E  -",
-    "ReLU":            "EA EA A  A  E  A  A  EA",
-    "LeakyReLU":       "EA EA A  A  E  -  -  -",
-    "Sigmoid":         "A  A  A  A  E  -  -  -",
-    "Tanh":            "A  A  A  A  E  -  -  -",
-    "NeuralODE":       "A  -  A  -  A  -  -  -",
-    "LinearNeuralODE": "E  -  E  -  A  -  -  -",
-    "Sin":             "A  A  A  A  E  -  -  -",
-    "Cos":             "A  A  A  A  E  -  -  -",
-    "Softmax":         "A  -  A  -  A  -  -  -",
-    "KANLinear":       "A  -  A  -  A  -  -  -",
-    "PiecewiseLinearKAN": "EA -  A  -  A  -  -  -",
-    "Conv2d":          "-  E  -  E  -  -  -  -",
-    "Conv1d":          "E  -  E  -  A  -  -  -",
-    "ConvTranspose2d": "-  E  -  E  -  -  -  -",
-    "MaxPool2d":       "-  EA -  A  -  -  -  -",
-    "AvgPool2d":       "-  E  -  E  -  -  -  -",
-    "GlobalAvgPool":   "-  E  -  E  -  -  -  -",
-    "Flatten":         "E  E  E  E  E  E  E  -",
-    "BatchNorm":       "E  E  E  E  E  E  E  -",
-    "Pad":             "-  E  -  E  -  -  -  -",
-    "ReduceSum":       "E  E  E  E  E  -  -  -",
-    "ReduceMean":      "E  E  E  E  E  -  -  -",
-    "ReduceMax":       "E  E  E  E  E  -  -  -",
-    "ReduceMin":       "E  E  E  E  E  -  -  -",
-    "ReduceProd":      "E  E  E  E  E  -  -  -",
-    "ReduceLogSumExp": "E  E  E  E  E  -  -  -",
-    "Upsample":        "-  E  -  E  -  -  -  -",
-    "Neg":             "E  E  E  E  E  E  E  -",
-    "Round":           "A  A  A  A  A  -  -  -",
-    "Floor":           "A  A  A  A  A  -  -  -",
-    "Ceil":            "A  A  A  A  A  -  -  -",
-    "Cast":            "E  E  E  E  E  E  E  -",
-    "Transpose":       "E  E  E  E  E  -  -  -",
-    "Sign":            "EA EA A  A  A  -  -  -",
-    "Squeeze":         "E  -  E  -  E  E  E  -",
-    "Unsqueeze":       "E  -  E  -  E  E  E  -",
-    "Identity":        "E  E  E  E  E  E  E  -",
-    "Dropout":         "E  E  E  E  E  E  E  -",
-    "Reshape":         "E  E  E  E  E  E  E  -",
-    "Slice":           "E  E  E  E  E  -  -  -",
-    "Gather":          "E  E  E  E  E  -  -  -",
-    "Split":           "E  E  E  E  E  -  -  -",
-    "Concat":          "EA EA A  A  A  -  -  -",
-    "Add":             "EA EA EA EA EA E  E  -",
-    "Sub":             "EA EA EA EA EA E  E  -",
-    "Mul":             "EA EA EA EA EA -  -  -",
-    "Div":             "EA EA E  E  EA -  -  -",
-    "MatMul":          "EA -  EA -  A  E  E  -",
-    "Pow":             "EA EA EA EA E  -  -  -",
-    "Compare":         "A  -  A  -  A  -  -  -",
-    "Where":           "A  -  A  -  A  -  -  -",
-    "GCNConv":         "-  -  -  -  -  -  -  E",
-    "SAGEConv":        "-  -  -  -  -  -  -  E",
-    "GINEConv":        "-  -  -  -  -  -  -  A",
-    "GlobalAddPool":   "-  -  -  -  -  -  -  E",
-    "GlobalMeanPool":  "-  -  -  -  -  -  -  E",
+    "Linear":          "E  -  E  -  A  E  E  -  E",
+    "ReLU":            "EA EA A  A  E  A  A  EA A",
+    "LeakyReLU":       "EA EA A  A  E  -  -  -  -",
+    "Sigmoid":         "A  A  A  A  E  -  -  -  A",
+    "Tanh":            "A  A  A  A  E  -  -  -  A",
+    "NeuralODE":       "A  -  A  -  A  -  -  -  -",
+    "LinearNeuralODE": "E  -  E  -  A  -  -  -  -",
+    "GELU":            "A  A  A  A  A  -  -  -  A",
+    "SiLU":            "A  A  A  A  A  -  -  -  A",
+    "Erf":             "A  A  A  A  A  -  -  -  A",
+    "Sqrt":            "A  A  A  A  E  -  -  -  -",
+    "Reciprocal":      "A  A  A  A  E  -  -  -  -",
+    "Clip":            "A  A  A  A  E  -  -  -  A",
+    "LayerNorm":       "A  A  A  A  A  -  -  -  A",
+    "RMSNorm":         "A  A  A  A  A  -  -  -  A",
+    "Sin":             "A  A  A  A  E  -  -  -  -",
+    "Cos":             "A  A  A  A  E  -  -  -  -",
+    "Softmax":         "A  -  A  -  A  -  -  -  A",
+    "KANLinear":       "A  -  A  -  A  -  -  -  -",
+    "PiecewiseLinearKAN": "EA -  A  -  A  -  -  -  -",
+    "Conv2d":          "-  E  -  E  -  -  -  -  E",
+    "Conv1d":          "E  -  E  -  A  -  -  -  E",
+    "ConvTranspose2d": "-  E  -  E  -  -  -  -  E",
+    "MaxPool2d":       "-  EA -  A  -  -  -  -  A",
+    "AvgPool2d":       "-  E  -  E  -  -  -  -  E",
+    "GlobalAvgPool":   "-  E  -  E  -  -  -  -  E",
+    "Flatten":         "E  E  E  E  E  E  E  -  E",
+    "BatchNorm":       "E  E  E  E  E  E  E  -  E",
+    "Pad":             "-  E  -  E  -  -  -  -  E",
+    "ReduceSum":       "E  E  E  E  E  -  -  -  E",
+    "ReduceMean":      "E  E  E  E  E  -  -  -  E",
+    "ReduceMax":       "E  E  E  E  E  -  -  -  -",
+    "ReduceMin":       "E  E  E  E  E  -  -  -  -",
+    "ReduceProd":      "E  E  E  E  E  -  -  -  -",
+    "ReduceLogSumExp": "E  E  E  E  E  -  -  -  -",
+    "Upsample":        "-  E  -  E  -  -  -  -  E",
+    "Neg":             "E  E  E  E  E  E  E  -  E",
+    "Round":           "A  A  A  A  A  -  -  -  -",
+    "Floor":           "A  A  A  A  A  -  -  -  -",
+    "Ceil":            "A  A  A  A  A  -  -  -  -",
+    "Cast":            "E  E  E  E  E  E  E  -  E",
+    "Transpose":       "E  E  E  E  E  -  -  -  E",
+    "Sign":            "EA EA A  A  A  -  -  -  -",
+    "Squeeze":         "E  -  E  -  E  E  E  -  E",
+    "Unsqueeze":       "E  -  E  -  E  E  E  -  E",
+    "Identity":        "E  E  E  E  E  E  E  -  E",
+    "Dropout":         "E  E  E  E  E  E  E  -  E",
+    "Reshape":         "E  E  E  E  E  E  E  -  E",
+    "Slice":           "E  E  E  E  E  -  -  -  E",
+    "Gather":          "E  E  E  E  E  -  -  -  E",
+    "Split":           "E  E  E  E  E  -  -  -  E",
+    "Concat":          "EA EA A  A  A  -  -  -  A",
+    "Add":             "EA EA EA EA EA E  E  -  A",
+    "Sub":             "EA EA EA EA EA E  E  -  A",
+    "Mul":             "EA EA EA EA EA -  -  -  A",
+    "Div":             "EA EA EA EA EA -  -  -  A",
+    "MatMul":          "EA -  EA -  A  E  E  -  A",
+    "Pow":             "EA EA EA EA E  -  -  -  -",
+    "Compare":         "A  -  A  -  A  -  -  -  -",
+    "Where":           "A  -  A  -  A  -  -  -  -",
+    "GCNConv":         "-  -  -  -  -  -  -  E  -",
+    "SAGEConv":        "-  -  -  -  -  -  -  E  -",
+    "GINEConv":        "-  -  -  -  -  -  -  A  -",
+    "GlobalAddPool":   "-  -  -  -  -  -  -  E  -",
+    "GlobalMeanPool":  "-  -  -  -  -  -  -  E  -",
 }
 
 _TH, _TW, _TC = 2, 4, 2                 # the image of the table's cells
@@ -608,19 +638,23 @@ _PATH = np.eye(_TN) + np.eye(_TN, k=1) + np.eye(_TN, k=-1)
 _PATH_EDGES = np.vstack(np.nonzero(_PATH))
 
 
-def _table_set(set_class):
+def _table_set(set_class, word=None):
     """A set of the class over a box of 16 entries, 14 of them in
     [1/4, 3/4] and two in [-1/2, 3/4], so that a rule that splits makes few
-    pieces; an image set is a 2 x 4 image of 2 channels, and a graph star
-    16 nodes of one feature."""
+    pieces; for Sqrt and Reciprocal, which have no value at some of these,
+    all in [1/4, 3/4]. An image set is a 2 x 4 image of 2 channels, and a
+    graph star 16 nodes of one feature."""
     lo, hi = np.full(_TN, 0.25), np.full(_TN, 0.75)
-    lo[[3, 8]] = -0.5
+    if word not in ("Sqrt", "Reciprocal"):
+        lo[[3, 8]] = -0.5
     if set_class in _IMAGE_SETS:
         shape = (_TH, _TW, _TC)
         return set_class.from_bounds(lo.reshape(shape), hi.reshape(shape),
                                      shape=shape)
     if set_class is Box:
         return Box(lo, hi)
+    if set_class is ImplicitStar:
+        return ImplicitStar.from_box(lo, hi)
     return set_class.from_bounds(lo.reshape(-1, 1), hi.reshape(-1, 1))
 
 
@@ -669,6 +703,10 @@ def _table_layer(word, set_class):
         return OnnxSplit13(2, last), tracked
     if word in ("Sin", "Cos", "Sign"):
         return OnnxFunction(word), None
+    if word == "LayerNorm":
+        return nn.LayerNorm(shape[last]), tracked
+    if word == "RMSNorm":
+        return RMSNorm([last], 0.5), tracked
     if word in ("Round", "Floor", "Ceil"):
         return OnnxRound(word), None
     if word == "ReduceSum":
@@ -701,6 +739,12 @@ def _table_layer(word, set_class):
         "Tanh": nn.Tanh,
         "NeuralODE": lambda: NeuralODE(nn.Sequential(nn.Linear(_TN, 3), nn.Tanh(), nn.Linear(3, _TN)), time=0.01),
         "LinearNeuralODE": lambda: NeuralODE(nn.Linear(_TN, _TN)),
+        "GELU": nn.GELU,
+        "SiLU": nn.SiLU,
+        "Erf": OnnxErf,
+        "Sqrt": OnnxSqrt,
+        "Reciprocal": OnnxReciprocal,
+        "Clip": lambda: OnnxClip(-0.25, 0.5),
         "Softmax": lambda: nn.Softmax(dim=-1),
         "KANLinear": lambda: KANLinear(_TN, 3),
         "PiecewiseLinearKAN": lambda: KANLinear(_TN, 3, grid_size=2, spline_order=1, use_base=False),
@@ -722,6 +766,10 @@ def _table_layer(word, set_class):
         "Identity": nn.Identity,
         "Dropout": nn.Dropout,
     }
+    if set_class is ImplicitStar:       # flat, and its rules read the shape of the image from the node
+        images = ("Conv2d", "ConvTranspose2d", "MaxPool2d", "AvgPool2d", "GlobalAvgPool", "Pad", "Upsample")
+        shape = (1, _TC, _TH, _TW) if word in images else (1, _TC, _TH * _TW) if word == "Conv1d" else shape
+        return layers[word]().eval(), NodeInputs(shapes=(shape,))
     return layers[word]().eval(), None
 
 
@@ -737,7 +785,7 @@ def _recorded_cells():
 
 def _reach_cell(word, set_class, method):
     layer, node = _table_layer(word, set_class)
-    input_set = _table_set(set_class)
+    input_set = _table_set(set_class, word)
     return input_set, reach_layer(layer, [input_set], method, node=node)
 
 
@@ -767,16 +815,20 @@ def test_every_rule_is_filed_under_its_own_name():
     `<layer>_<set>_<method>`, and it is filed under that method, under a set
     class of that set word, and with the rules that share its layer part.
     Catches a row of the table that points at the rule of another layer
-    word, of another set type or of the other method."""
+    word, of another set type or of the other method. An ImplicitStar has
+    rules of its own and shares others with the Star."""
     set_words = {Star: "star", ImageStar: "star", Zono: "zono",
                  ImageZono: "zono", Box: "box", Hexatope: "hexatope",
-                 Octatope: "octatope", GraphStar: "star"}
+                 Octatope: "octatope", GraphStar: "star",
+                 ImplicitStar: "implicit"}
     layer_parts = {}
     for (word, set_class, method), rule in RULES.items():
         layer_part, set_word, method_word = rule.__name__.rsplit("_", 2)
         filed = f"{rule.__name__} under ({word}, {set_class.__name__}, {method})"
         assert method_word == method, filed
-        assert set_word == set_words[set_class], filed
+        shared_with_star = (set_class is ImplicitStar
+                            and rule is RULES.get((word, Star, method)))
+        assert set_word == set_words[set_class] or shared_with_star, filed
         layer_parts.setdefault(word, set()).add(layer_part)
     shared = {word: parts for word, parts in layer_parts.items()
               if len(parts) != 1}
