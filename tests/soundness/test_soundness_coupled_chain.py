@@ -263,3 +263,19 @@ def test_the_splits_decide_on_both_sides_of_the_largest_difference(kind):
         found = verify_refine_input_crown(Star.from_bounds(pair.lb[:, None], pair.ub[:, None]), pair.chain, spec,
                                           wave=64, time_budget=10, bounds=pair.bounds())
         assert found.status is status
+
+
+def test_bounds_beyond_the_numbers_of_64_bits_prove_nothing():
+    """The first output is about 1e130 on the whole box, so it is below 1e131 everywhere. The products of the weights
+    from the output side are 1e320 and more."""
+    def chain(last):
+        layers = []
+        for weight, bias in ((1e-200, 1e-200), (1e160, 1e-30), (last, 1e-30)):
+            layers += [nn.ReLU(), _linear(torch.tensor([[weight]], dtype=torch.float64),
+                                          torch.tensor([bias], dtype=torch.float64))]
+        return nn.Sequential(*layers[1:]).eval()
+    pair = coupled_chain([chain(1e160), chain(2e160)], np.full(2, 0.5), np.ones(2), _coupling(equal=[(0, 1)], size=2))
+    found = verify_refine_input_crown(Star.from_bounds(pair.lb[:, None], pair.ub[:, None]), pair.chain,
+                                      LinearSpec(np.array([[1.0, 0.0]]), np.array([1e131])),
+                                      wave=64, time_budget=10, bounds=pair.bounds())
+    assert found.status is not Status.UNSAT

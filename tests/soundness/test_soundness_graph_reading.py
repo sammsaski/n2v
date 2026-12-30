@@ -3,6 +3,7 @@ sum with a much larger number, or because a product is too small to be written d
 import numpy as np
 import pytest
 import torch
+from onnx import TensorProto
 
 from n2v.refine import Status
 from n2v.refine.graph import lower_graph
@@ -32,6 +33,12 @@ def plus(net, x, *numbers):
     for number in numbers:
         x = net("Add", x, net.constant([number]))
     return x
+
+
+def answer(graph, lb, ub, row, limit):
+    """The answer of the splits for the unsafe region row y <= limit on the box."""
+    region = Region(np.array(lb), np.array(ub), [LinearSpec(np.array([row]), [limit])])
+    return verify_regions(graph.eval(), [region], 3.0, max_boxes=20000).status[0]
 
 
 @pytest.mark.parametrize("first", [False, True])
@@ -138,3 +145,31 @@ def test_the_silu_that_the_loader_puts_together_is_read(tmp_path):
     one, two = (GraphBatch(g.eval(), -np.ones((1, 3)), np.ones((1, 3))) for g in graphs)
     assert float(one.lo[-1]) <= float(silu.min()) and float(silu.max()) <= float(one.hi[-1])
     assert abs(float(one.hi[-1]) - float(two.hi[-1])) < 1e-9
+
+
+@pytest.mark.parametrize("kind", ["Relu", "Sigmoid", "product"])
+def test_two_values_with_the_same_numbers_are_not_one_operation(tmp_path, kind):
+    """((x + a) + B) - B is x + a. In float64 it has the numbers of x for a = 2, 1 and -2."""
+    net = Net(np.random.default_rng(0), 1)
+    B = 2.0 ** 56
+    if kind == "product":           # -(x + 2) (x - 2) is at least 3 on [-1, 1], and -x x is at most 0
+        out, limit = net("Neg", net("Mul", plus(net, "x", 2.0, B, -B), plus(net, "x", -2.0, B, -B))), 1.0
+    else:                           # f(x + 2) - f(x + 1) is above 0.07 on [-1, 1], and f(x) - f(x) is 0
+        out, limit = net("Sub", net(kind, plus(net, "x", 2.0, B, -B)), net(kind, plus(net, "x", 1.0, B, -B))), 0.05
+    assert not proves(lowered(net, tmp_path, out, 1), 1, limit)
+
+
+def test_a_power_with_an_exponent_of_more_axes(tmp_path):
+    """The squares get the axes of the exponent, (1, 1, 2), so the sum over axis 1 leaves each of them alone."""
+    net = Net(np.random.default_rng(0), 2)
+    squares = net("Pow", "x", net.constant(np.full((1, 1, 1), 2.0)))
+    graph = lowered(net, tmp_path, net("ReduceSum", squares, net.constant([1], np.int64), keepdims=0), 2)
+    assert graph is None or graph(torch.tensor([[3.0, 5.0]], dtype=torch.float64)).tolist() == [[9.0, 25.0]]
+
+
+def test_a_cast_to_16_bits_is_not_the_identity(tmp_path):
+    """In 16 bits 1.00049 is 1 + 2^-10, so the output reaches 1.0007 on [1, 1.00049]."""
+    net = Net(np.random.default_rng(0), 1)
+    out = net("Relu", net("Cast", net("Cast", "x", to=TensorProto.FLOAT16), to=TensorProto.FLOAT))
+    graph = lowered(net, tmp_path, out, 1)
+    assert graph is None or answer(graph, [1.0], [1.00049], [-1.0], -1.0007) is not Status.UNSAT

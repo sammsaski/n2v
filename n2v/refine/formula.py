@@ -17,8 +17,10 @@ y < 100 together with y >= 100. So a proof holds for the formula. A point of
 the union is still to be checked with the formula itself.
 
 The numbers of the formula are the float64 numbers that the reader of the
-file gives. The rounding of the arithmetic with them is counted by the graph,
-as for the weights of the network.
+file gives. Where a decimal is no such number, the reader says how far it is
+from it, and the limit of a variable moves outward by that much. The rounding
+of the arithmetic with the numbers is counted by the graph, as for the weights
+of the network.
 
 Counterexamples are judged by the outputs of a run of the network in 32 bits,
 and such properties can depend on the last of these bits: an output that is
@@ -54,12 +56,18 @@ def _literals(op: str, a: tuple, b: tuple) -> FrozenSet[tuple]:
     if a[0] == "const" and b[0] == "var":
         op, a, b = _FLIP[op], b, a
     simple = a[0] == "var" and b[0] == "const"
+    far = b[2] if simple and len(b) == 3 else 0.0       # the decimal of the file is within this of the number
     if op == "!=":
-        return frozenset([("not", a, b[1])] if simple else [])
+        return frozenset([("not", a, b[1])] if simple and not far else [])
     out = []
     for sign, first, second in ((1.0, a, b), (-1.0, b, a)):
         if op == "==" or op[0] == ("<" if sign > 0 else ">"):
-            out.append(("bound", a, sign, sign * b[1], op in "<>") if simple else ("row", first, second))
+            if not simple:
+                out.append(("row", first, second))
+            elif far:       # a limit that is not the decimal itself is taken outward, and is not a strict one
+                out.append(("bound", a, sign, float(np.nextafter(sign * b[1] + far, np.inf)), False))
+            else:
+                out.append(("bound", a, sign, sign * b[1], op in "<>"))
     return frozenset(out)
 
 
@@ -199,7 +207,10 @@ def lower_rows(model: nn.Module, input_shape, rows: Sequence[Row],
         def value(node):
             op = node[0]
             if op == "const":
-                return _constant([node[1]])
+                number = _constant([node[1]])
+                if len(node) == 3 and node[2]:      # a decimal within node[2] of the number, as one rounding
+                    number.b_size, number.k = np.maximum(number.b_size, node[2] * 2.0 ** 53), 1
+                return number
             if op == "var":
                 return (x if node[1] == "in" else y).rows(np.array([node[2]]), (1,))
             parts = [value(child) for child in node[1:]]

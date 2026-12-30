@@ -15,12 +15,14 @@ most gamma_k M (Higham). The bounds count that error with the rounding of
 their own.
 
 The network stands for the function of its parameters over the real numbers,
-as in `n2v.refine.chain`. A cast to another floating type changes nothing.
+as in `n2v.refine.chain`. A cast to a floating type of 32 bits or more
+changes nothing, and a cast to fewer bits is not read.
 """
 
 import copy
 import operator
 import functools
+import itertools
 import warnings
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
@@ -56,6 +58,7 @@ _MOVES = _SAME_ENTRIES + (OnnxSlice, ConverterSlice, OnnxSliceV9, OnnxGather, On
 # A matrix with more nonzero entries than this is not multiplied out.
 _MAX_ENTRIES = 3_000_000
 _LEAST = 1e-250             # products of constants below this are refused
+_LOST_IN_A_RUN = 2.0 ** -149    # more than a product of a run in 32 bits loses when it is below the normal numbers
 # A matrix is kept dense from this share of nonzero entries on.
 _DENSE = 0.15
 
@@ -133,7 +136,9 @@ def _most(W) -> int:
 
 
 def _csr(W) -> torch.Tensor:
-    index, columns = (torch.as_tensor(part.astype(np.int64)) for part in (W.indptr, W.indices))
+    # torch 2.8 takes an empty tensor that comes from numpy for one that is not contiguous.
+    index, columns = (torch.as_tensor(part.astype(np.int64)) if len(part) else torch.zeros(0, dtype=torch.int64)
+                      for part in (W.indptr, W.indices))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")             # torch calls its sparse matrices a beta feature
         return torch.sparse_csr_tensor(index, columns, torch.as_tensor(np.array(W.data, dtype=np.float64)),
@@ -252,6 +257,11 @@ class Op:
     # The error of this operation in a run of the network, as a share of its size, (width). None: it has none.
     run: Optional[torch.Tensor] = None
     table: Optional[Table] = None
+    # For such a run of an affine operation, whose steps the reader has multiplied out: what their products lose
+    # where they are below the normal numbers of 32 bits, (width), and (p, q) with |v| <= p |x| + q for every
+    # number v of a step and the largest |x| of the values that the operation reads.
+    lost: Optional[torch.Tensor] = None
+    peak: Tuple[float, float] = (0.0, 0.0)
 
 
 class GraphNet(nn.Module):
@@ -280,7 +290,8 @@ class GraphNet(nn.Module):
                                 b=None if op.b is None else op.b.to(device),
                                 b_size=None if op.b_size is None else op.b_size.to(device),
                                 table=None if op.table is None else op.table.on(device),
-                                run=None if op.run is None else op.run.to(device)) for op in self.ops])
+                                run=None if op.run is None else op.run.to(device),
+                                lost=None if op.lost is None else op.lost.to(device)) for op in self.ops])
         net.anchor = nn.Parameter(self.anchor.detach().to(device), requires_grad=False)
         return net
 
@@ -299,7 +310,9 @@ def with_errors_of_a_run(ops: List[Op]) -> List[Op]:
     """The operations of a network, not merged, each with its error in a run
     in 32 bits. A sum of k products has the error gamma_k of its magnitudes,
     in any order, and one product, division or root the error of its own
-    rounding. A ReLU and a floor are exact.
+    rounding. A ReLU and a floor are exact. What a product loses below the
+    normal numbers is in `Op.lost`, and the bounds give no proof where a
+    number of a step can be beyond the numbers of 32 bits (`Op.peak`).
 
     Raises:
         Unsupported: The accuracy of an operation is not known: it is an
@@ -327,8 +340,8 @@ def evaluate(op: Op, x: List[torch.Tensor], batch: int) -> torch.Tensor:
         return y
     if op.kind == "product":
         return x[0] * x[1]
-    if op.kind == "piecewise":
-        return op.table.values(x[0])
+    if op.kind == "piecewise":             # no value where the functions are not known, so no point counts as unsafe
+        return torch.where(op.table.inside(x[0], x[0]), op.table.values(x[0]), torch.nan)
     return {"relu": torch.relu, "square": torch.square, "cube": lambda v: v * v * v,
             "reciprocal": torch.reciprocal, "sigmoid": torch.sigmoid, "tanh": torch.tanh, "sin": torch.sin,
             "cos": torch.cos, "floor": torch.floor}[op.kind](x[0])
@@ -352,23 +365,55 @@ def _no_underflow(first, *others) -> None:
         raise Unsupported("numbers whose product is too small for float64")
 
 
+_number = itertools.count(1).__next__       # a number for each value that the reader computes
+
+
 @dataclass
 class _Linear:
     """A value of the graph: the sum of matrices times values of operations,
-    plus b, for the entries of a tensor in row-major order."""
+    plus b, for the entries of a tensor in row-major order.
+
+    `names` says what each entry is: (j, i) for entry i of the value of
+    operation j, and (-c, i) for entry i of the value that the reader
+    computed as its number c. Two values are the same when their names are.
+    Equal numbers do not say that: they can stand for different real values,
+    and a run of the network rounds two computations of one value
+    differently."""
 
     shape: Tuple[int, ...]
     parts: Dict[int, Tuple[sp.csr_matrix, sp.csr_matrix]]
     b: np.ndarray
     b_size: np.ndarray
     k: int = 0
+    names: Optional[np.ndarray] = None          # (entries, 2)
+    lost: Optional[np.ndarray] = None           # as Op.lost, for the steps so far
+    peak: Tuple[float, float] = (0.0, 0.0)      # as Op.peak
+
+    def __post_init__(self):
+        if self.names is None:
+            self.names = np.stack([np.full(self.b.size, -_number()), np.arange(self.b.size)], 1)
+        if self.lost is None:
+            self.lost = np.zeros(self.b.size)
+        reach = sum((np.asarray(M.sum(axis=1)).reshape(-1) for _, M in self.parts.values()), np.zeros(self.b.size))
+        self.peak = (max(self.peak[0], float(reach.max(initial=0.0))),
+                     max(self.peak[1], float(np.max(self.b_size, initial=0.0))))
+
+    def after(self, *others: "_Linear") -> Tuple[float, float]:
+        """The peak of a value that is made of this one and others."""
+        return tuple(max(v.peak[i] for v in (self, *others)) for i in (0, 1))
+
+    def as_factor(self) -> np.ndarray:
+        """The magnitudes of this constant where it multiplies a value. What a run in 32 bits has lost in the constant
+        is in them as the error of one rounding of the product, which is a share of 2^-24."""
+        return self.b_size + self.lost * 2.0 ** 24
 
     def rows(self, index: np.ndarray, shape) -> "_Linear":
         """The entries with these numbers, as a tensor of another shape."""
         index = np.asarray(index).reshape(-1)
         same = index.size == self.b.size and np.array_equal(index, np.arange(index.size))
         parts = self.parts if same else {j: (W[index], M[index]) for j, (W, M) in self.parts.items()}
-        return _Linear(tuple(shape), dict(parts), self.b[index], self.b_size[index], self.k)
+        return _Linear(tuple(shape), dict(parts), self.b[index], self.b_size[index], self.k, self.names[index],
+                       self.lost[index], self.peak)
 
     def broadcast(self, shape) -> "_Linear":
         index = np.broadcast_to(np.arange(self.b.size).reshape(self.shape), shape)
@@ -378,15 +423,17 @@ class _Linear:
         """T times this value. `size` and k are the magnitudes and the count of T."""
         _no_underflow(size.data, self.b_size, *(M.data for _, M in self.parts.values()))
         terms = _most(T.tocsr())
+        lost = size @ self.lost + _LOST_IN_A_RUN * np.diff(T.tocsr().indptr)
         return _Linear(tuple(shape), {j: ((T @ W).tocsr(), (size @ M).tocsr()) for j, (W, M) in self.parts.items()},
-                       T @ self.b, size @ self.b_size, self.k + k + terms + 1)
+                       T @ self.b, size @ self.b_size, self.k + k + terms + 1, lost=lost, peak=self.peak)
 
     def scaled(self, factor: np.ndarray, size: np.ndarray, k: int) -> "_Linear":
         """The entries times factors."""
         _no_underflow(size, self.b_size, *(M.data for _, M in self.parts.values()))
         D, E = sp.diags(factor).tocsr(), sp.diags(size).tocsr()
         return _Linear(self.shape, {j: ((D @ W).tocsr(), (E @ M).tocsr()) for j, (W, M) in self.parts.items()},
-                       factor * self.b, size * self.b_size, self.k + k + 1)
+                       factor * self.b, size * self.b_size, self.k + k + 1,
+                       lost=size * self.lost + _LOST_IN_A_RUN, peak=self.peak)
 
 
 def _constant(value) -> _Linear:
@@ -411,13 +458,14 @@ class _Reader:
         shape = tuple(value[x].shape)
         n = int(np.prod(shape))
         self.ops = [Op("input", n)]
-        one = sp.identity(n, format="csr")
-        self.of: Dict[fx.Node, Any] = {x: _Linear(shape, {0: (one, one)}, np.zeros(n), np.zeros(n))}
-        self.known: Dict[tuple, int] = {}           # nonlinear operations that exist already
-        # Operations whose entries are functions of one number: the operation, the entries and the functions.
-        self.curve: Dict[int, Tuple[int, np.ndarray, np.ndarray]] = {}
+        self.of: Dict[fx.Node, Any] = {x: self.entries(0, np.arange(n), shape)}
+        self.known: Dict[tuple, Any] = {}           # operations that exist already
+        # Operations whose entries are functions of one number: the operation, the entries, the functions, and for
+        # a function with jumps the number of the floor that they come from, else 0.
+        self.curve: Dict[int, Tuple[int, np.ndarray, np.ndarray, np.ndarray]] = {}
         self.functions: List[Piecewise] = [Piecewise.identity()]
         self.number: Dict[tuple, Optional[int]] = {}
+        self.floors: Dict[Tuple[int, int], int] = {}        # the number of the floor of each entry, by its name
 
     # ---- functions of one number ----
 
@@ -430,9 +478,10 @@ class _Reader:
                 self.functions.append(f)
         return self.number[key]
 
-    def scalars(self, v: _Linear) -> Optional[Tuple[int, np.ndarray, np.ndarray]]:
-        """(j, entries, functions) if each entry of v is a function of one entry of operation j."""
-        row, source, entry, function, weight, size = [], [], [], [], [], []
+    def scalars(self, v: _Linear) -> Optional[Tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
+        """(j, entries, functions, floors) if each entry of v is a function of one entry of operation j, with the
+        jumps of one floor at most."""
+        row, source, entry, function, weight, size, floor = [], [], [], [], [], [], []
         for j, (W, M) in v.parts.items():
             both = (M + abs(W)).tocoo()                 # each entry of W or M, once
             at, rows, columns = self.curve.get(j), both.row, both.col
@@ -442,17 +491,24 @@ class _Reader:
             source.append(np.full(len(rows), j if at is None else at[0]))
             entry.append(columns if at is None else at[1][columns])
             function.append(np.zeros(len(rows), int) if at is None else at[2][columns])
+            floor.append(np.zeros(len(rows), int) if at is None else at[3][columns])
             weight.append(np.asarray(W[rows, columns]).reshape(-1))
             size.append(np.asarray(M[rows, columns]).reshape(-1))
         if not row:
             return None
-        row, source, entry, function, weight, size = map(np.concatenate, (row, source, entry, function, weight, size))
+        row, source, entry, function, weight, size, floor = map(np.concatenate, (
+            row, source, entry, function, weight, size, floor))
         if (source != source[0]).any():
             return None
         order = np.argsort(row, kind="stable")
-        row, entry, function, weight, size = (a[order] for a in (row, entry, function, weight, size))
+        row, entry, function, weight, size, floor = (a[order] for a in (row, entry, function, weight, size, floor))
         rows, starts = np.unique(row, return_index=True)
         if len(rows) != v.b.size or (np.minimum.reduceat(entry, starts) != np.maximum.reduceat(entry, starts)).any():
+            return None
+        # The jumps of two floors can lie in another order than their stored places.
+        floors = np.maximum.reduceat(floor, starts)
+        if (np.minimum.reduceat(np.where(floor == 0, np.repeat(floors, np.diff([*starts, len(row)])), floor), starts)
+                != floors).any():
             return None
         out = np.zeros(v.b.size, int)
         for i, (a, z) in enumerate(zip(starts, [*starts[1:], len(row)])):
@@ -463,23 +519,23 @@ class _Reader:
             if number is None:
                 return None
             out[i] = number
-        return int(source[0]), entry[starts], out
+        return int(source[0]), entry[starts], out, floors
 
     def entries(self, j: int, index: np.ndarray, shape) -> _Linear:
         """Entries of the value of operation j."""
         n = self.ops[j].width
         one = sp.identity(n, format="csr")
-        return _Linear((n,), {j: (one, one)}, np.zeros(n), np.zeros(n)).rows(index, shape)
+        names = np.stack([np.full(n, j), np.arange(n)], 1)
+        return _Linear((n,), {j: (one, one)}, np.zeros(n), np.zeros(n), 0, names).rows(index, shape)
 
-    def piecewise(self, at: Tuple[int, np.ndarray, np.ndarray], shape) -> _Linear:
-        """An operation for functions of one number."""
-        of = self.operation(self.entries(at[0], at[1], (len(at[1]),)))
-        key = "piecewise", of, at[2].tobytes()
-        if key not in self.known:
+    def piecewise(self, at: Tuple[int, np.ndarray, np.ndarray], shape, step: str, values) -> _Linear:
+        """An operation for functions of one number, which a step makes of these values."""
+        def make():
+            of = self.operation(self.entries(at[0], at[1], (len(at[1]),)))
             self.add(Op("piecewise", len(at[2]), (of,), table=Table(self.functions, at[2])), shape)
-            self.known[key] = len(self.ops) - 1
-            self.curve[self.known[key]] = at
-        return self.entries(self.known[key], np.arange(len(at[2])), shape)
+            self.curve[len(self.ops) - 1] = at
+            return len(self.ops) - 1
+        return self.entries(self.same("piecewise " + step, values, make), np.arange(len(at[2])), shape)
 
     def composed(self, kind: str, values) -> Optional[Tuple[int, np.ndarray, np.ndarray]]:
         """A nonlinear operation on functions of the same numbers."""
@@ -488,10 +544,17 @@ class _Reader:
         parts = [self.scalars(v) for v in values]
         if any(p is None for p in parts) or parts[0][0] != parts[-1][0] or (parts[0][1] != parts[-1][1]).any():
             return None
+        one, other = parts[0][3], parts[-1][3]
+        floors = np.maximum(one, other)
+        if ((one != 0) & (other != 0) & (one != other)).any():
+            return None                                 # a product of functions with the jumps of two floors
+        if kind == "floor":                             # of a line: each entry gets the number of its floor
+            floors = np.array([self.floors.setdefault((int(a), int(b)), len(self.floors) + 1)
+                               for a, b in values[0].names], dtype=int)
         make = {"relu": lambda f, _: f.relu(), "floor": lambda f, _: f.floor(_FLOORS)}.get(kind, Piecewise.times)
         numbers = [self.function((kind, a, b), lambda: make(self.functions[a], self.functions[b]))
                    for a, b in zip(parts[0][2].tolist(), parts[-1][2].tolist())]
-        return None if None in numbers else (*parts[0][:2], np.array(numbers))
+        return None if None in numbers else (*parts[0][:2], np.array(numbers), floors)
 
     def one_number(self, v: _Linear) -> _Linear:
         """v, as the value of an operation if an entry of it depends on several numbers."""
@@ -506,15 +569,25 @@ class _Reader:
         if max(np.sum([np.diff(W.indptr) for W, _ in v.parts.values()], axis=0), default=0) < 2:
             return v
         at = self.scalars(v)
-        return v if at is None else self.piecewise(at, v.shape)
+        return v if at is None else self.piecewise(at, v.shape, "sum", (v,))
 
     # ---- values and operations ----
 
     def add(self, op: Op, shape) -> _Linear:
         """Append an operation. Its value, as a tensor of the given shape."""
         self.ops.append(op)
-        one = sp.identity(op.width, format="csr")
-        return _Linear(tuple(shape), {len(self.ops) - 1: (one, one)}, np.zeros(op.width), np.zeros(op.width))
+        return self.entries(len(self.ops) - 1, np.arange(op.width), shape)
+
+    def same(self, kind: str, values, make) -> int:
+        """The operation of this kind for these values, which `make` appends. Values with the same names get the
+        same one, and values with equal numbers only do not."""
+        names = [v.names for v in values]
+        found = self.known.setdefault((kind, *((len(n), n[:1].tobytes()) for n in names)), [])
+        for others, j in found:
+            if all(map(np.array_equal, names, others)):
+                return j
+        found.append((names, make()))
+        return found[-1][1]
 
     def operation(self, v: _Linear) -> int:
         """The number of the operation whose value is v."""
@@ -522,23 +595,20 @@ class _Reader:
             (j, (W, _)), = v.parts.items()
             if W.shape[0] == W.shape[1] and W.nnz == W.shape[0] and (W != sp.identity(W.shape[0], format="csr")).nnz == 0:
                 return j
-        order = sorted(v.parts)
-        # The magnitudes belong to the key: numbers that are equal in float64 can stand for different real values.
-        key = ("affine", v.k, v.b.tobytes(), v.b_size.tobytes(), *(part for j in order for X in v.parts[j] for part in (
-            j, X.indptr.tobytes(), X.indices.tobytes(), X.data.tobytes()))) if v.b.size <= 4096 else None
-        if key is not None and key in self.known:
-            return self.known[key]
-        self.add(Op("affine", v.b.size, tuple(order), tuple(Matrix(*v.parts[j]) for j in order),
-                    torch.as_tensor(np.array(v.b)), torch.as_tensor(np.array(v.b_size)), v.k), v.shape)
-        if key is not None:
-            self.known[key] = len(self.ops) - 1
-        return len(self.ops) - 1
+
+        def make():
+            order = sorted(v.parts)
+            self.add(Op("affine", v.b.size, tuple(order), tuple(Matrix(*v.parts[j]) for j in order),
+                        torch.as_tensor(np.array(v.b)), torch.as_tensor(np.array(v.b_size)), v.k,
+                        lost=torch.as_tensor(np.array(v.lost)), peak=v.peak), v.shape)
+            return len(self.ops) - 1
+        return self.same("affine", (v,), make)
 
     def nonlinear(self, kind: str, *values: _Linear) -> _Linear:
         at = self.composed(kind, values)
         if at is not None and (kind not in ("relu", "floor") or not all(
                 self.functions[f].is_line for f in self.scalars(values[0])[2])):
-            return self.piecewise(at, values[0].shape)
+            return self.piecewise(at, values[0].shape, kind, values)
         of = tuple(self.operation(v) for v in values)
         if kind == "product" and of[0] == of[1]:
             kind, of = "square", of[:1]
@@ -548,8 +618,7 @@ class _Reader:
             if at is not None:
                 self.curve[self.known[kind, of]] = at
         j = self.known[kind, of]
-        one = sp.identity(self.ops[j].width, format="csr")
-        return _Linear(values[0].shape, {j: (one, one)}, np.zeros(one.shape[0]), np.zeros(one.shape[0]))
+        return self.entries(j, np.arange(self.ops[j].width), values[0].shape)
 
     def get(self, node: Any) -> _Linear:
         """The value of an argument: a node, or a number."""
@@ -568,7 +637,8 @@ class _Reader:
         for j, (W, M) in second.parts.items():
             old = parts.get(j)
             parts[j] = (sign * W, M) if old is None else ((old[0] + sign * W).tocsr(), (old[1] + M).tocsr())
-        return _Linear(shape, parts, first.b + sign * second.b, first.b_size + second.b_size, max(first.k, second.k) + 1)
+        return _Linear(shape, parts, first.b + sign * second.b, first.b_size + second.b_size,
+                       max(first.k, second.k) + 1, lost=first.lost + second.lost, peak=first.after(second))
 
     def repeated(self, v: _Linear, shape) -> _Linear:
         """v in a larger shape."""
@@ -581,7 +651,8 @@ class _Reader:
             return self.nonlinear("product", first, second)
         if not second.parts:
             first, second = second, first
-        return second.scaled(first.b, first.b_size, first.k)
+        out = second.scaled(first.b, first.as_factor(), first.k)
+        return replace(out, peak=out.after(first))
 
     def quotient(self, first: _Linear, second: _Linear) -> _Linear:
         if second.parts:
@@ -611,7 +682,8 @@ class _Reader:
         if len(second.shape) != 2 or first.shape[-1] != second.shape[0]:
             raise Unsupported("a product with more than one constant matrix")
         q, r = second.shape
-        out = self.last_axis(first, second.b.reshape(q, r), second.b_size.reshape(q, r), second.k)
+        out = self.last_axis(first, second.b.reshape(q, r), second.as_factor().reshape(q, r), second.k)
+        out = replace(out, peak=out.after(second))
         return self.transposed(out) if turned else out
 
     @staticmethod
@@ -652,7 +724,9 @@ class _Reader:
         _no_underflow(mean, scale)
         shape = (1, mean.size, *[1] * (len(x.shape) - 2))
         factor = _Linear(shape, {}, scale, np.abs(scale), 6)
-        shift = _Linear(shape, {}, bias - mean * scale, np.abs(bias) + np.abs(mean * scale), 9)
+        # A run divides and then multiplies by the weight, so the weight is a factor of what the division loses.
+        shift = _Linear(shape, {}, bias - mean * scale, np.abs(bias) + np.abs(mean * scale), 9,
+                        lost=_LOST_IN_A_RUN * np.abs(weight))
         return self.sum(self.product(x, factor), shift, 1.0)
 
     def convolution(self, module, x: _Linear, after) -> _Linear:
@@ -674,7 +748,14 @@ class _Reader:
         if kind is OnnxCast:
             if not module.torch_dtype.is_floating_point:
                 raise Unsupported("a cast to whole numbers")
-            return self.get(args[0])
+            if torch.finfo(module.torch_dtype).bits < 32:           # it rounds by far more than any count has
+                raise Unsupported("a cast to fewer than 32 bits")
+            x = self.get(args[0])
+            if x.parts:
+                return x
+            if x.k:
+                raise Unsupported("a cast of a computed constant")
+            return _constant(self.value[node])                      # a number of the file, rounded to another one
         if kind is OnnxNeg:
             return self.get(args[0]).scaled(*(np.full(self.get(args[0]).b.size, s) for s in (-1.0, 1.0)), -1)
         if kind is OnnxConcat:
@@ -705,7 +786,9 @@ class _Reader:
         if kind is OnnxPow and module.broadcast is None and not self.depends(args[1]):
             power = self.value[args[1]]
             if power.numel() == 1 and power.item() in (2, 3):
-                return self.nonlinear("square" if power.item() == 2 else "cube", self.get(args[0]))
+                x = self.get(args[0])
+                x = self.repeated(x, np.broadcast_shapes(x.shape, tuple(power.shape)))      # it can have more axes
+                return self.nonlinear("square" if power.item() == 2 else "cube", x)
         if kind is OnnxRound and module.round_function is torch.floor:
             return self.nonlinear("floor", self.get(args[0]))
         if kind is OnnxFunction and module.function in (torch.sin, torch.cos):
@@ -714,7 +797,7 @@ class _Reader:
             if kind is torch_kind or (name == "tanh" and kind is OnnxFunction and module.function is torch.tanh):
                 x = self.get(args[0])
                 if name == "relu" and not x.parts:              # changes no value by more than its error
-                    return _Linear(x.shape, {}, np.maximum(x.b, 0.0), x.b_size, x.k)
+                    return _Linear(x.shape, {}, np.maximum(x.b, 0.0), x.b_size, x.k, lost=x.lost, peak=x.peak)
                 return self.nonlinear(name, x)
         if kind is nn.SiLU:                                     # load_onnx puts it in the place of x * sigmoid(x)
             x = self.get(args[0])
@@ -750,7 +833,9 @@ class _Reader:
         stacked = {j: tuple(sp.vstack([p.parts[j][side] if j in p.parts else sp.csr_matrix((p.b.size, width))
                                        for p in parts], format="csr") for side in (0, 1)) for j, width in columns.items()}
         whole = _Linear((int(starts[-1]),), stacked, np.concatenate([p.b for p in parts]),
-                        np.concatenate([p.b_size for p in parts]), max(p.k for p in parts))
+                        np.concatenate([p.b_size for p in parts]), max(p.k for p in parts),
+                        np.concatenate([p.names for p in parts]), np.concatenate([p.lost for p in parts]),
+                        parts[0].after(*parts[1:]))
         return whole.rows(index, index.shape)
 
     def depends(self, node: fx.Node) -> bool:
@@ -767,6 +852,10 @@ class _Reader:
                 self.of[node] = _constant(value) if torch.is_tensor(value) and value.is_floating_point() else None
             elif node.op == "call_module":
                 v = self.call(node)
+                run = self.value[node]
+                for mine, theirs in zip(v, run) if isinstance(v, tuple) else [(v, run)]:
+                    if isinstance(mine, _Linear) and torch.is_tensor(theirs) and mine.shape != tuple(theirs.shape):
+                        raise Unsupported(f"the shape of {node}")
                 if self.curves and isinstance(v, _Linear):
                     v = self.merged(v)
                     v = self.one_number(v) if len(node.users) > 1 else v
@@ -810,13 +899,13 @@ def lower_graph(model: nn.Module, input_shape, reasons: Optional[list] = None, o
         ops = _operations(model, run.of, inputs[0], nodes, outputs)
     except Unsupported as reason:
         return refuse(reason)
-    except (RuntimeError, TypeError, ValueError, IndexError, NotImplementedError) as error:
+    except (ArithmeticError, RuntimeError, TypeError, ValueError, IndexError, NotImplementedError) as error:
         return refuse(f"{type(error).__name__}: {error}")
     net = GraphNet(ops).eval()
     if outputs is None and _has_curves(ops):
         try:
             merged = _operations(model, run.of, inputs[0], nodes, curves=True)
-        except (Unsupported, RuntimeError, TypeError, ValueError, IndexError, NotImplementedError):
+        except (Unsupported, ArithmeticError, RuntimeError, TypeError, ValueError, IndexError, NotImplementedError):
             return net                                  # the operations one by one are right too
         if any(op.kind == "piecewise" for op in merged):
             net, plain = GraphNet(merged).eval(), net
@@ -838,7 +927,8 @@ def _operations(model: fx.GraphModule, value: Dict[fx.Node, Any], x: fx.Node, no
                 raise Unsupported("the output is constant")
             reader.add(Op("affine", end.b.size, tuple(sorted(end.parts)),
                           tuple(Matrix(*end.parts[j]) for j in sorted(end.parts)), torch.as_tensor(np.array(end.b)),
-                          torch.as_tensor(np.array(end.b_size)), end.k), end.shape)
+                          torch.as_tensor(np.array(end.b_size)), end.k,
+                          lost=torch.as_tensor(np.array(end.lost)), peak=end.peak), end.shape)
         elif n is not x:
             reader.read(n)
     return _without_unused(reader.ops)

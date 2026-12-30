@@ -9,7 +9,9 @@ import torch
 
 from n2v.refine.graph import agrees, lower_graph
 from n2v.refine.graph_bounds import GraphBatch
+from n2v.refine.graph_split import Region, verify_regions
 from n2v.refine.scalar import Piecewise, Table
+from n2v.refine.types import LinearSpec, Status
 from n2v.utils.model_loader import load_onnx
 from tests.unit.refine.test_graph_bounds import Net
 
@@ -293,3 +295,42 @@ def test_a_box_outside_of_the_known_range_is_not_bounded(tmp_path):
 def test_ordinary_networks_are_read_as_before(tmp_path):
     graph, _ = read(tmp_path, lambda net: net.gemm(net("Relu", net.gemm("x", 6, 8)), 8, 2), 6, 2)
     assert [op.kind for op in graph.ops] == ["input", "affine", "relu", "affine"]
+
+
+def turns(net, x, shift=0.0, parts=49.0):
+    """floor((x + shift) / parts)"""
+    return net("Floor", net("Div", net("Add", x, net.constant([shift])), net.constant([parts])))
+
+
+def two_floors(net):
+    """floor((x + 49) / 49) - (floor(x / 49 - 1e-17) + 1), which is 1 at x = 0 and 0 next to it."""
+    late = net("Floor", net("Add", net("Div", "x", net.constant([49.0])), net.constant([-1e-17])))
+    return net("Sub", turns(net, "x", 49.0), net("Add", late, net.constant([1.0])))
+
+
+def the_same_numbers(net):
+    """floor((x + 1e-20) + 1) - floor((x + 0) + 1), which is 1 at x = -1e-21. Both floors have the numbers of x + 1."""
+    first, second = (net("Floor", plus) for plus in (
+        net("Add", net("Add", "x", net.constant([shift])), net.constant([1.0])) for shift in (1e-20, 0.0)))
+    return net("Sub", first, second)
+
+
+def steep(net):
+    """-(1e5 x - floor((x + 49) / 49)), which is 1 at x = 0."""
+    return net("Sub", turns(net, "x", 49.0), net("Mul", "x", net.constant([1e5])))
+
+
+@pytest.mark.parametrize("build,reach", [(two_floors, 1.0), (the_same_numbers, 0.5), (steep, 1e-6)])
+def test_a_value_at_a_jump_is_not_left_out(tmp_path, build, reach):
+    """Each function is 1 at a point of the box. The unsafe region is y >= 0.5, or y >= 1 for the steep one."""
+    graph, _ = read(tmp_path, build, 1, 1)
+    limit = 1.0 if build is steep else 0.5
+    region = Region(np.array([-reach]), np.array([reach]), [LinearSpec(np.array([[-1.0]]), [-limit])])
+    assert verify_regions(graph, [region], 5.0, max_boxes=3000).status != [Status.UNSAT]
+
+
+def test_no_point_beyond_the_known_range_is_a_counterexample(tmp_path):
+    """x - floor(x) is below 1 everywhere, and the floor is only known on a part of the line."""
+    graph, _ = read(tmp_path, lambda net: net("Sub", "x", net("Floor", "x")), 1, 1)
+    region = Region(np.array([100.25]), np.array([100.5]), [LinearSpec(np.array([[-1.0]]), [-1.5])])
+    assert verify_regions(graph, [region], 5.0, max_boxes=3000).status != [Status.SAT]

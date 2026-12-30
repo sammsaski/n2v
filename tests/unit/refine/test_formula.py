@@ -302,3 +302,12 @@ def test_a_sum_in_the_property_is_not_the_rounded_one_of_the_network(tmp_path):
     error = "-", ("*", Y0, Y0), ("*", total, total)
     assert at_a_point(model, x, (">=", error, number(1e-8))) is not Status.UNSAT
     assert at_a_point(model, x, (">=", error, number(1e-5))) is Status.UNSAT
+
+
+def test_two_decimals_that_are_one_float64_number_are_no_contradiction():
+    """Y_0 < 0.1 and Y_0 >= 0.09999999999999999999999 hold for some numbers. The reader gives 0.1 for both, with the
+    distance of the decimal."""
+    far = 5.6e-18
+    below = ("<", ("var", "out", 0), ("const", 0.1, far))
+    above = (">=", ("var", "out", 0), ("const", 0.1, far))
+    assert unsafe_sets([below, above], *BOX)[1]

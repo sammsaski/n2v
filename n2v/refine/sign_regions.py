@@ -72,9 +72,12 @@ def _small(*sizes) -> bool:
 
 
 def _read(net: GraphNet) -> Optional[Loop]:
-    """The network in the coordinates z, or None when it has other operations or too many ReLUs."""
+    """The network in the coordinates z, or None when it has other operations, too many ReLUs, or operations with
+    the error of a run, which the coordinates do not hold."""
     n, r = net.inputs, sum(op.width for op in net.ops if op.kind == "relu")
     if net.kinds - _KINDS or r > _MOST_RELUS or n > _MOST_INPUTS or net.outputs > _MOST_OUTPUTS:
+        return None
+    if any(op.run is not None for op in net.ops):
         return None
     m = n + r + 1
     zero = net.anchor.new_zeros
@@ -299,7 +302,8 @@ def prove_by_signs(net: GraphNet, lb, ub, specs: Sequence[LinearSpec], seconds: 
     end = time.monotonic() + seconds
     sets = [np.unique(np.column_stack([spec.G, np.reshape(spec.g, -1)]), axis=0) for spec in specs]
     common = [row for row in sets[0] if all((rows == row).all(1).any() for rows in sets)] if sets else []
-    loop = _read(net) if common and not _small(*(torch.as_tensor(rows).abs() for rows in sets)) else None
+    finite = all(bool(np.isfinite(rows).all()) for rows in sets)
+    loop = _read(net) if common and finite and not _small(*(torch.as_tensor(rows).abs() for rows in sets)) else None
     if loop is None:
         return None
     n, E = net.inputs, loop.E

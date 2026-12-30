@@ -221,3 +221,15 @@ def test_the_error_of_a_run_counts_where_the_limits_are_exact(seed):
         refuted, lo, hi = tightened(net, x - 1e-3, x + 1e-3, np.full((500, 1, 1), sign), sign * y)
         assert not refuted.any() and (lo <= x).all() and (x <= hi).all()
         assert np.minimum(hi - x, x - lo).max() < 1e-5
+
+
+def test_the_square_of_a_number_that_float64_cannot_square(tmp_path):
+    """y = x0 + (1e-180 x1)^2 is at most -0.5 where x0 is. In float64 the square is 0, and its root is not."""
+    writer = Net(np.random.default_rng(0), 2)
+    first, small = (writer("MatMul", "x", writer.constant(np.eye(2)[:, i:i + 1])) for i in (0, 1))
+    for _ in range(6):
+        small = writer("Mul", small, writer.constant([1e-30]))
+    path = writer.save(tmp_path / "net.onnx", writer("Add", first, writer("Mul", small, small)), 1)
+    refuted, lo, hi = tightened(lowered(load_onnx(path).eval(), 2), np.array([[-1.0, 0.5]]), np.array([[1.0, 1.0]]),
+                                np.array([[[1.0]]]), np.array([[-0.5]]))
+    assert not refuted[0] and lo[0, 0] == -1.0 and hi[0, 0] >= -0.5

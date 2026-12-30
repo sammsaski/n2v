@@ -112,3 +112,19 @@ def test_the_errors_survive_a_move():
     assert [op.run is None for op in moved.ops] == [op.run is None for op in net.ops]
     x = np.zeros((1, 2))
     assert torch.equal(GraphBatch(net, x, x).lo[-1], GraphBatch(moved, x, x).lo[-1])
+
+
+@pytest.mark.parametrize("of_constants", [False, True])
+@pytest.mark.parametrize("numbers,run", [([1e-20, 1e-30, 1e30, 1e20], 0.0), ([1e20, 1e20, 1e-20, 1e-20], np.inf)])
+def test_a_product_that_leaves_the_numbers_of_32_bits(tmp_path, numbers, run, of_constants):
+    """x times the numbers is about x. A run in 32 bits that takes them one after the other, or their product first,
+    has 0 or infinity after the second."""
+    writer = Net(np.random.default_rng(0), 1)
+    out = writer.constant([1.0]) if of_constants else "x"
+    for number in numbers:
+        out = writer("Mul", out, writer.constant([number]))
+    path = writer.save(tmp_path / "net.onnx", writer("Mul", "x", out) if of_constants else out, 1)
+    x = np.ones((1, 1))
+    assert onnxruntime.InferenceSession(path).run(None, {"x": x.astype(np.float32)})[0].item() == run
+    batch = GraphBatch(lowered(load_onnx(path).eval(), 1), x, x)
+    assert not batch.valid[0] or batch.lo[-1][0, 0] <= run <= batch.hi[-1][0, 0]

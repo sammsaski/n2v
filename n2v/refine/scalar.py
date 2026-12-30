@@ -11,8 +11,13 @@ many of these functions over many intervals at once.
 Rounding. The coefficients that a network gives are taken as the numbers of
 float64 that the reader has. They differ from the exact ones by `count` times
 2^-53 of `size` at most, a bound that every step carries along. A table moves
-its bounds outward by 2^-36 of the size, and counts the pieces on both sides of
-a jump for an interval that comes within 2^-36 of it.
+its bounds outward by 2^-36 of the size. A jump or a kink can lie elsewhere by
+that share too, so a piece counts for an interval that comes within 2^-36 of
+it, and it is bounded up to there.
+
+The jumps of two floors can lie in another order than their stored places,
+and a function between the two would be missing. So the reader gives one
+function the jumps of one floor only.
 """
 
 import math
@@ -213,9 +218,17 @@ class Table:
         parts = [self._extremes_of(a, z, line) for a, z in zip(l.split(at_once), u.split(at_once))]
         return tuple(map(torch.cat, zip(*parts))) if parts else (l, l, u)
 
+    def _pad(self, far, slope=0.0):
+        """What the bounds move outward on intervals that reach `far` from 0: the share of the sizes for the
+        rounding of the coefficients, and what a kink changes that lies elsewhere by that share."""
+        size = self.size
+        return _RESERVE * (size[:, 0] + far * (size[:, 1] + slope + far * size[:, 2])
+                           + 4 * (1 + far) * (size[:, 1] + 2 * (1 + far) * size[:, 2]))
+
     def _extremes_of(self, l, u, line: bool):
-        a = torch.minimum(torch.maximum(l[..., None], self.ends[:, :-1]), u[..., None])
-        z = torch.maximum(torch.minimum(u[..., None], self.ends[:, 1:]), l[..., None])
+        # A piece holds up to the exact place of its end, which is within `left` and `right`.
+        a = torch.minimum(torch.maximum(l[..., None], self.left), u[..., None])
+        z = torch.maximum(torch.minimum(u[..., None], self.right), l[..., None])
         used = (self.left <= u[..., None]) & (self.right >= l[..., None])
         c0, c1, c2 = self.pieces.unbind(-1)
         slope = torch.zeros_like(l)
@@ -233,8 +246,7 @@ class Table:
             y = c0 + x * (c1 + x * c2)
             low = torch.minimum(low, torch.where(used, y, math.inf).amin(-1))
             high = torch.maximum(high, torch.where(used, y, -math.inf).amax(-1))
-        far = torch.maximum(l.abs(), u.abs())
-        pad = _RESERVE * (self.size[:, 0] + far * (self.size[:, 1] + slope.abs() + far * self.size[:, 2]))
+        pad = self._pad(torch.maximum(l.abs(), u.abs()), slope.abs())
         return slope, low - pad, high + pad
 
     def lines(self, l: torch.Tensor, u: torch.Tensor):
@@ -253,8 +265,7 @@ class Table:
         return tuple(map(torch.cat, zip(*parts))) if parts else (l, u)
 
     def _preimage_of(self, l, u, low, high):
-        far = torch.maximum(l.abs(), u.abs())
-        pad = _RESERVE * (self.size[:, 0] + far * (self.size[:, 1] + far * self.size[:, 2]))
+        pad = self._pad(torch.maximum(l.abs(), u.abs()))
         low, high = (low - pad - _RESERVE * low.abs())[..., None], (high + pad + _RESERVE * high.abs())[..., None]
         a, z = torch.maximum(l[..., None], self.left), torch.minimum(u[..., None], self.right)
         c0, c1, c2 = self.pieces.unbind(-1)

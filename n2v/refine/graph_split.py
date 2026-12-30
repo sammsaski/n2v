@@ -333,13 +333,24 @@ def verify_regions(net: GraphNet, regions: Sequence[Region], seconds: float, *, 
                 continue
             boxes += found.boxes
             for p, answer, x in zip(now, found.status, found.points):
-                status[p] = answer
                 if x is not None and part is not net:
-                    points[p] = LB[p].copy()
-                    points[p][small.changing] = x[:k]
-                else:
-                    points[p] = x
+                    x, at = LB[p].copy(), x[:k]
+                    x[small.changing] = at
+                    # The smaller network has an interval where the whole one has a number, so its output at a point
+                    # can be unsafe where the output of the whole one is not.
+                    if answer is Status.SAT and not _unsafe(net, x, regions[p]):
+                        answer, x = Status.UNKNOWN, None
+                status[p], points[p] = answer, x
     return RegionsResult(status, points, boxes)
+
+
+def _unsafe(net: GraphNet, x: np.ndarray, region: Region) -> bool:
+    """Whether the float64 output of the network at x is in an unsafe set of the region."""
+    rows = _Rows([region], net.outputs)
+    with torch.no_grad():
+        y = net(torch.as_tensor(x[None], dtype=torch.float64, device=net.device))[0].cpu()
+    inside = rows.G[0] @ y <= rows.g[0]
+    return bool(((inside | ~rows.member[0]).all(-1) & torch.as_tensor(rows.used[0])).any())
 
 
 def _pieces(net: GraphNet, LB, UB):

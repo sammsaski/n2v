@@ -96,6 +96,8 @@ class Folded:
             if not bool(batch.valid.all()):
                 return None
             ends = [self._number(batch, *number) for number in self.numbers]
+            if not ends:                        # the inputs that do not change reach no output
+                return [np.zeros((len(points), 0))] * 2
             return [torch.cat([end[side] for end in ends], 1).cpu().numpy() for side in (0, 1)]
 
     def _number(self, batch: GraphBatch, source, into, rows):

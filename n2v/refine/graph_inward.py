@@ -15,7 +15,7 @@ from typing import Dict, List, NamedTuple
 import torch
 
 from n2v.refine.graph import Matrix
-from n2v.refine.graph_bounds import _U, GraphBatch, _range
+from n2v.refine.graph_bounds import _LOST, _U, GraphBatch, _range
 
 _ROUNDS = 12
 _PROGRESS = 0.05                # another round if some input interval lost this share of its width
@@ -164,7 +164,9 @@ def _inward(batch, box, G, g, member, margin, above, start, rounds):
                 low, high = ends(j, op)
                 meet(j, low - error[j], high + error[j])
             elif op.kind in ("relu", "square") and j not in batch.run:
-                meet(j, *_range(op.kind, lo[op.of[0]], hi[op.of[0]]))
+                low, high = _range(op.kind, lo[op.of[0]], hi[op.of[0]])
+                lost = _LOST if op.kind == "square" else 0.0        # a square that is too small for float64 becomes 0
+                meet(j, low - lost, high + lost)
             elif op.kind == "piecewise" and j not in batch.run:
                 meet(j, *op.table.range(lo[op.of[0]], hi[op.of[0]]))
     # An input matters for a sum with a limit if a half of its interval uses up the room that is left. A sum with room

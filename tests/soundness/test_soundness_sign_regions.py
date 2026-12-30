@@ -12,7 +12,7 @@ import torch
 
 from n2v.refine import graph
 from n2v.refine import sign_regions as sr
-from n2v.refine.graph import lower_graph
+from n2v.refine.graph import GraphNet, lower_graph, with_errors_of_a_run
 from n2v.refine.types import LinearSpec
 from n2v.utils.model_loader import load_onnx
 from tests.unit.refine.test_graph_bounds import Net
@@ -319,3 +319,15 @@ def test_a_tiny_factor_of_the_property_is_refused(closed_loop):
     bad = LinearSpec(np.vstack([good.G, 1e-200 * good.G[-1:]]), np.append(good.g, 0.0))
     assert sr.prove_by_signs(net, -box, box, [good], 5.0) is True
     assert sr.prove_by_signs(net, -box, box, [bad], 5.0) is None
+
+
+def test_the_errors_of_a_run_in_32_bits_are_not_left_out(tmp_path):
+    """The unsafe set is x^2 <= 9 and y >= 3.5 for y = (x + 2^25) - 2^25. No x has it, and a run in 32 bits has
+    y = 4 at x = 2.5."""
+    net = Net(np.random.default_rng(0), 1)
+    y = net("Sub", net("Add", "x", net.constant([2.0 ** 25])), net.constant([2.0 ** 25]))
+    path = net.save(tmp_path / "run.onnx", net("Concat", net("Mul", "x", "x"), y, axis=1), 2)
+    graph = lower_graph(load_onnx(path).eval(), (1, 1))
+    sets = [LinearSpec(np.array([[1.0, 0.0], [0.0, -1.0]]), np.array([9.0, -3.5]))]
+    assert sr.prove_by_signs(graph.eval(), [-4.0], [4.0], sets, 5.0) is True
+    assert sr.prove_by_signs(GraphNet(with_errors_of_a_run(graph.ops)).eval(), [-4.0], [4.0], sets, 5.0) is not True

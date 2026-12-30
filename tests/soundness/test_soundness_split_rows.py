@@ -109,3 +109,15 @@ def test_a_row_that_holds_on_one_side_of_an_edge_takes_no_halves_for_itself(tmp_
         assert found.status == [Status.UNSAT]
         return found.boxes
     assert parts([[-1.0, 0.0], [0.0, 1.0]], [-0.2, limit]) <= 2 * parts([[0.0, 1.0]], [limit])
+
+
+def test_a_point_of_the_smaller_network_is_checked_on_the_whole_one(tmp_path):
+    """y = relu(x0) + relu(relu(x1) - relu(x2) + relu(x3)) with x1 = x2 = 1e9 and x3 = 1 is at least 1. The network
+    without the inputs that do not change has an interval of numbers in place of that 1."""
+    net = Net(np.random.default_rng(0), 4)
+    x = [net("Relu", net("Gather", "x", net.constant([i], np.int64), axis=1)) for i in range(4)]
+    out = net("Add", x[0], net("Relu", net("Add", net("Sub", x[1], x[2]), x[3])))
+    graph = lower_graph(load_onnx(net.save(tmp_path / "net.onnx", out, 1)).eval(), (1, 4), [])
+    lb = np.array([0.0, 1e9, 1e9, 1.0])
+    region = Region(lb, lb + [1.0, 0.0, 0.0, 0.0], [LinearSpec(np.array([[1.0]]), [0.9999])])
+    assert verify_regions(graph.eval(), [region], 5.0, max_boxes=500).status != [Status.SAT]

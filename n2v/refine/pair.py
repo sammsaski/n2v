@@ -258,6 +258,8 @@ class _Magnitudes:
         x = torch.maximum(lb.abs(), ub.abs())
         self.u, self.v, self.d = [x], [x], [torch.zeros_like(x)]
         self.lost = [x.new_zeros(len(x))]
+        # The difference has a bound only when every layer has the same width in both networks.
+        self.same_widths = all(p is None or p[0].shape == q[0].shape for p, q in zip(f, g))
 
     def step(self, idx, f_lines, g_lines, d_lines):
         """Go through layer idx, with the lines of a ReLU. d_lines is None
@@ -274,7 +276,7 @@ class _Magnitudes:
             (W, b), (V, c) = self.f[idx], self.g[idx]
             self.u.append(u @ W.abs().T + b.abs() + _MAG_FLOOR)
             self.v.append(v @ V.abs().T + c.abs() + _MAG_FLOOR)
-            if W.shape == V.shape:
+            if self.same_widths:
                 d = u @ (V - W).abs().T + (c - b).abs() + (d @ V.abs().T if idx else 0.0)
         self.d.append(d + _MAG_FLOOR)
 
@@ -340,7 +342,7 @@ class PairBatch(CrownBatch):
         found = [[], []]
         # For each ReLU the share of each input in the range of each open neuron.
         self.shares = {}
-        self.same_widths = all(p is None or p[0].shape == q[0].shape for p, q in zip(f, g))
+        self.same_widths = self.size.same_widths
         self.f_relax, self.g_relax, self.d_relax = ([None] * len(f) for _ in range(3))
         for idx in range(len(f)):
             if f[idx] is not None:
@@ -382,8 +384,11 @@ class PairBatch(CrownBatch):
             C[torch.arange(len(rows), device=C.device), 0, neurons] = 1.0
             Al, bl, Au, bu = backward(C, rows)
             lb, ub, e = self.lb[rows], self.ub[rows], slack[rows, neurons]
-            low[rows, neurons] = _lower_concretize(Al, bl, lb, ub)[:, 0] - e
-            high[rows, neurons] = -_lower_concretize(-Au, -bu, lb, ub)[:, 0] + e
+            # A product of weights beyond float64 gives a bound that is no number, or an end at infinity on the
+            # wrong side. Such a neuron has no bounds.
+            below, above = _lower_concretize(Al, bl, lb, ub)[:, 0] - e, -_lower_concretize(-Au, -bu, lb, ub)[:, 0] + e
+            low[rows, neurons] = torch.where(torch.isfinite(below), below, -torch.inf)
+            high[rows, neurons] = torch.where(torch.isfinite(above), above, torch.inf)
             share[rows, neurons] = (Al.abs() + Au.abs())[:, 0] / (high - low)[rows, neurons].unsqueeze(-1)
         return low, high, share
 
@@ -404,6 +409,7 @@ class PairBatch(CrownBatch):
         u, v, d = (size[-1] for size in (self.size.u, self.size.v, self.size.d))
         best = _lower_concretize(A, b, self.lb, self.ub) - gt - self.size.slack(
             u @ Gt[:, :n].abs().T + v @ Gt[:, n:].abs().T + gt.abs(), len(f), ops)
+        best = torch.where(torch.isfinite(best), best, -torch.inf)      # beyond float64 nothing is proved
         if not self.same_widths:
             return A, best, A.abs()
         # F u + H v = (F + H) u + H d
@@ -411,6 +417,7 @@ class PairBatch(CrownBatch):
         A2, b, _, _ = _difference_backward(f, g, len(f), self.f_relax, self.d_relax, F + H, H, losses)
         margin = _lower_concretize(A2, b, self.lb, self.ub) - gt - self.size.slack(
             u @ (Gt[:, :n] + Gt[:, n:]).abs().T + d @ Gt[:, n:].abs().T + gt.abs(), len(f), self._ops(len(f)) + 2)
+        margin = torch.where(torch.isfinite(margin), margin, -torch.inf)
         # The slopes of f and g cancel in a difference, the errors of the lines
         # do not. So the error at each neuron, spread over the inputs that make
         # the neuron open, says where to split.

@@ -35,7 +35,10 @@ _LOST besides.
 An operation with `Op.run` also has an error of its own. Its value is f(x) + e
 with |e| at most `run` times its size: the sum of the magnitudes for an affine
 operation, the largest value for the others. The bounds hold for all such e,
-so for the exact network and for a run of it with fewer bits.
+so for the exact network and for a run of it with fewer bits. That holds while
+the numbers of the run stay within those of 32 bits: a box on which one of
+them can be larger is not valid, and what the products lose below the normal
+numbers is part of e (`Op.peak`, `Op.lost`).
 """
 
 import math
@@ -51,7 +54,8 @@ from n2v.utils.ns_certificate import _SAFETY, _gamma
 _U = 2.0 ** -53
 _ELEMENTARY = 2.0 ** -44            # the error of sigmoid, tanh, sine and cosine, with a reserve
 _WAVE = 6.0, 1e5                    # sines on wider intervals, or further out, are only known to be in [-1, 1]
-_TINY = 1e-30                       # more than 32-bit products lose together when they underflow
+_TINY = 1e-30                       # more than the 32-bit products of one step lose together when they underflow
+_MOST_IN_A_RUN = 2.0 ** 126         # numbers of a run in 32 bits stay below this, with room for their rounding
 _LOST = 1e-290                      # more than all products of a pass lose that are too small for float64
 _ROWS = 64                          # backward passes for one operation on one box
 _JOINT = 12                         # changing inputs up to which the products are bounded jointly
@@ -250,7 +254,9 @@ class GraphBatch:
         j = len(self.c)
         if self.net.ops[j].run is not None:
             cost = torch.maximum(lo.abs(), hi.abs()) if cost is None else cost
-            self.run[j] = error = self.net.ops[j].run * cost + _TINY
+            lost = 0.0 if self.net.ops[j].lost is None else self.net.ops[j].lost
+            self.run[j] = error = self.net.ops[j].run * cost + _TINY + lost
+            self.valid &= cost.amax(1) < _MOST_IN_A_RUN         # False also where it is no number
             r = (r + error) * (1 + 4 * _U)
             lo, hi = (lo - error) - 4 * _U * (lo.abs() + error), (hi + error) + 4 * _U * (hi.abs() + error)
         if self.net.ops[j].kind not in ("input", "relu", "floor"):
@@ -282,6 +288,9 @@ class GraphBatch:
         both = both.reshape(B, k + 2, op.width)
         r, size, radius = sizes.reshape(3, B, op.width)
         self.cost[j] = (size + op.b_size) * (1 + self.K) + _LOST
+        if op.run is not None and op.of:        # the numbers of the steps that the reader has multiplied out
+            most = torch.stack([self.size[s].amax(1) for s in op.of]).amax(0)
+            self.valid &= op.peak[0] * most + op.peak[1] < _MOST_IN_A_RUN
         # The middle and the radius are at most twice the size.
         middle, radius = both[:, 1] + op.b, radius + 4 * self.K * self.cost[j]
         r = r * (1 + self.K) + self.K * self.cost[j]
