@@ -75,7 +75,11 @@ class ViTNet:
             slope = exact(norm.weight) / torch.sqrt(exact(norm.running_var) + norm.eps)
             mean, shift, W = exact(norm.running_mean), exact(norm.bias), exact(lin.weight)
             least = [float(x.abs()[x != 0].min()) if bool(x.any()) else float("inf") for x in (slope, W)]
-            if min(least[0], least[0] * least[1]) < torch.finfo(torch.float64).tiny:
+            tiny = torch.finfo(torch.float64).tiny
+            # A product that is 0 or below the normal numbers, with factors that are not 0, lost more than its
+            # rounding: the slope itself, the slope times a weight, and the slope times the mean.
+            if (min(least[0], least[0] * least[1]) < tiny or bool(((slope == 0) & (exact(norm.weight) != 0)).any())
+                    or bool((((slope * mean).abs() < tiny) & (slope != 0) & (mean != 0)).any())):
                 raise NotImplementedError("numbers whose product is too small for 64 bits")
             size = W.abs() @ (shift.abs() + (slope * mean).abs()) + exact(lin.bias).abs()
             return (W * slope).T, W @ (shift - slope * mean) + exact(lin.bias), size
@@ -168,8 +172,9 @@ def relu_lines(lo, up, slope):
         slope = (up > -lo).to(lo.dtype)
     low = torch.where(on, 1.0, torch.where(off, 0.0, slope))
     s = torch.where(mixed, up / torch.where(mixed, up - lo, 1.0), on.to(lo.dtype))
-    pad = 4 * torch.finfo(lo.dtype).eps * (up.abs() + lo.abs())
-    return low, s, torch.where(mixed, torch.maximum(-s * lo, up - s * up) + pad, 0.0)
+    kind = torch.finfo(lo.dtype)
+    pad = 4 * kind.eps * (up.abs() + lo.abs()) + kind.tiny * kind.eps       # the least number above 0: the products
+    return low, s, torch.where(mixed, torch.maximum(-s * lo, up - s * up) + pad, 0.0)       # can lose half of it
 
 
 class Bounds:
@@ -405,8 +410,11 @@ class Bounds:
         return torch.cat([L, -L]), read_differences
 
     def _softmax_range(self, dl, du):
-        rest, e = self.net.off_diagonal, 4 * self.e
-        return ((1 - e) / (1 + (torch.exp(du) * rest).sum(-1)), (1 + e) / (1 + (torch.exp(dl) * rest).sum(-1)))
+        rest, e, kind = self.net.off_diagonal, 4 * self.e, torch.finfo(dl.dtype)
+        # The output is above 0 also where exp is beyond the numbers: the largest number stands for the sum, and
+        # the least number above 0 covers the rounding of the quotient.
+        least = (1 + (torch.exp(dl) * rest).sum(-1)).clamp_max(kind.max)
+        return (1 - e) / (1 + (torch.exp(du) * rest).sum(-1)), (1 + e) / least + kind.tiny * kind.eps
 
     def _store(self, st, b, name, lo, up):
         """Keep new bounds, cut with the known ones, and the sizes that follow from them."""

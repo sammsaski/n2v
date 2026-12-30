@@ -5,6 +5,7 @@ at points that gradient descent pushes toward the bound. The networks are the tw
 (two blocks with 5 tokens, three blocks with 17) and a small random one whose layers cross all cases of the lines.
 """
 import os
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -139,6 +140,26 @@ def test_softmax_lines(width, points):
     assert (a >= low - slack).all() and (a <= high + slack).all()
     lo, up = bounds._softmax_range(*box)
     assert (a >= lo).all() and (a <= up).all()
+
+
+def test_a_softmax_output_is_above_0_where_exp_is_beyond_the_numbers():
+    """With one score 711 above another, the output of the lower one is 1 / (1 + e^711 + ...), which is more than
+    1 / (2^1026 + N)."""
+    net = vb.ViTNet(_random_model(3))
+    d = torch.zeros(1, net.H, net.N, net.N, net.N, dtype=F64)
+    d[..., 0, 1] = 711.0
+    _, up = vb.Bounds(net, sure=True)._softmax_range(d, d)
+    assert Fraction(float(up[..., 0].min())) >= Fraction(1, 2 ** 1026 + net.N)
+
+
+@pytest.mark.parametrize("weight, var, mean", [(1e-300, 1e60, 0.5), (1e-100, 1.0, 1e-226)], ids=["a slope", "a shift"])
+def test_a_normalization_with_a_product_that_64_bits_lose_is_refused(weight, var, mean):
+    """1e-300 / sqrt(1e60) and 1e-100 * 1e-226 are 0 in 64 bits, and the network has numbers above 0 there."""
+    model = _random_model(3)
+    norm = model.head_norm
+    norm.weight.data[0], norm.running_var[0], norm.running_mean[0] = weight, var, mean
+    with pytest.raises(NotImplementedError, match="too small"):
+        vb.ViTNet(model)
 
 
 def test_softmax_lines_touch():

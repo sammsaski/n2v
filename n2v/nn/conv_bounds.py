@@ -134,6 +134,8 @@ class ConvNet:
 
 _MOVES = {"Concat", "DepthToSpace", "Expand", "Flatten", "Gather", "Identity", "Pad", "Reshape", "Slice", "Split",
           "Squeeze", "Tile", "Transpose", "Unsqueeze"}                              # layers that only move entries
+_COPIES = _MOVES | {"Constant", "ConstantOfShape", "Shape", "Size"}     # among constants, these give exact numbers
+_EPSILON = float(np.float32(1e-5))      # the default of a BatchNormalization in the standard, which is a float32
 
 
 class _Loader:
@@ -291,13 +293,20 @@ class _Loader:
 
     def read(self, node, at):
         kind, inputs = node.op_type, list(node.input)
+        if node.domain not in ("", "ai.onnx"):
+            self.refuse("operators of another domain are not covered")
         if kind == "Shape" and inputs[0] in self.value and not at:
             self.const[node.output[0]] = np.array(self.value[inputs[0]][1], dtype=np.int64)
             return
         if not any(n in self.value for n in inputs):
             if any(n and n not in self.const for n in inputs):
                 self.refuse("an input is not known")
-            self.const.update(zip(node.output, self.evaluate(self.const)))
+            outputs = self.evaluate(self.const)
+            # Another evaluator may round a result differently, so only exact results are numbers of the file.
+            if kind not in _COPIES and any(np.asarray(a).dtype.kind not in "iub"
+                                           for a in (*outputs, *(self.const[n] for n in inputs if n))):
+                self.refuse("arithmetic between constants is not covered")
+            self.const.update(zip(node.output, outputs))
             return
         if kind in _MOVES:
             return self.move(at)
@@ -347,15 +356,22 @@ class _Loader:
             W = self.real(inputs[1])
             if len(self.shapes[k]) != 1 or W.dim() != 2 or at.get("transA", 0) or (kind == "Gemm" and len(full) != 2):
                 self.refuse("the input is no vector")
-            W = W * at.get("alpha", 1.0)
+            W = self.times(W, at.get("alpha", 1.0))
             W = W if at.get("transB", 0) else W.T
             b = torch.zeros(len(W), dtype=torch.float64)
             if len(inputs) > 2 and inputs[2]:
-                b = b + self.real(inputs[2]).reshape(-1) * at.get("beta", 1.0)
+                b = b + self.times(self.real(inputs[2]).reshape(-1), at.get("beta", 1.0))
             self.set(self.add("linear", [k], (*full[:-1], len(W)), W=W, b=b, size=b.abs(),
                               exact=at.get("alpha", 1.0) == 1.0 and at.get("beta", 1.0) == 1.0))
         else:
             self.refuse("not covered")
+
+    def times(self, W, factor):
+        """factor * W, refused where a product is 0 or below the normal numbers and its factors are not 0."""
+        product = W * factor
+        if factor != 0 and bool(((product.abs() < _NORMAL) & (W != 0)).any()):
+            self.refuse("numbers whose product is too small for 64 bits")
+        return product
 
     def cancel(self):
         """Take out the ReLUs whose outputs only occur as v r(t) - v r(-t), which is v t.
@@ -394,11 +410,14 @@ class _Loader:
         so the normalization stays a layer of its own."""
         if at.get("training_mode", 0) or len(full) < 2:
             self.refuse("only fixed normalizations of channels are covered")
-        scale = scale / torch.sqrt(var + at.get("epsilon", 1e-5))
+        given = scale
+        scale = scale / torch.sqrt(var + at.get("epsilon", _EPSILON))
         op = self.ops[-1] if self.ops else None
-        if min(_least(scale), _least(scale) * (_least(op.W) if op is not None and op.W is not None else 1.0)) < _NORMAL:
+        if (min(_least(scale), _least(scale) * (_least(op.W) if op is not None and op.W is not None else 1.0)) < _NORMAL
+                or bool(((scale == 0) & (given != 0)).any())):
             self.refuse("numbers whose product is too small for 64 bits")
-        if (op is None or op.out != k or op.kind not in ("conv", "deconv", "linear")
+        # A layer takes one normalization: the rounding that is counted is that of one product with exact numbers.
+        if (op is None or op.out != k or op.kind not in ("conv", "deconv", "linear") or not op.exact
                 or self.readers.count(self.node.input[0]) != 1 or [v[0] for v in self.value.values()].count(k) != 1):
             one = [1, -1] + [1] * (len(full) - 2)
             self.set(self.scale((k, full), *(z.reshape(one).numpy() for z in (
@@ -584,7 +603,7 @@ class Bounds:
         x, K = op.inputs[0], self.K
         lo, up, size = self.lo[x], self.up[x], self.size[x]
         if op.b is not None:
-            mid, rad, W = (lo + up) / 2, (up - lo) / 2, op.W.abs()
+            mid, rad, W = (lo + up) / 2, (up - lo) / 2 + _LEAST, op.W.abs()         # each half can lose half of _LEAST
             b, behind = (self.net.shift(op, z) for z in (op.b, op.size))
             size = 1.01 * (self.net.map(op, torch.maximum(lo.abs(), up.abs()), W) + behind)
             mid, rad = self.net.map(op, mid, op.W) + b, self.net.map(op, rad, W) + 2 * K * size + self.lost

@@ -116,6 +116,11 @@ def _minimum(solver, cost, A, b, lower, upper) -> Tuple[float, Optional[np.ndarr
     return (bound if np.isfinite(bound) else -np.inf), np.asarray(solution.col_value)
 
 
+def _ends(empty, low, high) -> Tuple[np.ndarray, np.ndarray]:
+    """The two ends of rows of a solver: none for an empty row."""
+    return np.where(empty, -np.inf, low), np.where(empty, np.inf, high)
+
+
 class _Program:
     """The LP of one unsafe region: the smallest value of one of its rows
     under the others, the triangles and the phases."""
@@ -137,7 +142,6 @@ class _Program:
         self.low, self.high = crossing.lower.copy(), crossing.upper.copy()
         self.fixed = np.zeros(self.columns.size, dtype=np.int8)
         self._load()
-        self.usable = all(np.isfinite(v).all() for v in (self.A, self.b, self.cost, self.end, self.lower, self.upper))
 
     def _load(self) -> None:
         """Write the rows for the present ends of z, and give them to the
@@ -148,7 +152,12 @@ class _Program:
         # rounding, and the slack covers the rounding of the row.
         some = np.flatnonzero(self.fixed == 0)
         low, high, center = self.low[some], self.high[some], c.center[some]
-        a = high / (high - low) * (1.0 + 2.0 ** -50)
+        with np.errstate(over="ignore"):
+            width = high - low
+        a = high / width
+        wide = np.isinf(width)                              # the ends are finite and their difference is not
+        a[wide] = (0.5 * high[wide]) / (0.5 * high[wide] - 0.5 * low[wide])
+        a = np.nextafter(a * (1.0 + 2.0 ** -50), np.inf)    # the step covers a slope below the normal numbers
         faces = -a[:, None] * c.generators[some]
         ends = a * center - a * low + outward_interval_slack(np.abs(a * center) + np.abs(a * low), faces,
                                                              self.lower, self.upper)
@@ -157,18 +166,30 @@ class _Program:
         self.b = np.concatenate([self._always[1], ends, _add_dir(c.center, -np.minimum(self.low, 0.0), 1.0),
                                  -c.center])
         self.rows = np.arange(self.b.size - 2 * m, self.b.size - m, dtype=np.int32)
-        self.solver = self._solver(self.A, self.b, self.upper, self.cost)
+        self.solver, self._empty = self._solver(self.A, self.b, self.upper, self.cost)
+        self.usable = self.solver is not None and all(
+            np.isfinite(v).all() for v in (self.A, self.b, self.cost, self.end, self.lower, self.upper))
 
     def _solver(self, A, b, upper, cost):
-        """A solver with the rows A x <= b, the last ones as other sides."""
+        """(solver, empty): a solver with the rows A x <= b, the last ones as
+        other sides, and which of its rows are empty. The solver leaves out a
+        row with an entry that it takes for infinite. Such a row is given as
+        an empty row without ends, which keeps the positions of the others. A
+        row less only weakens what the solver proposes. The solver is None
+        when it does not hold every row."""
         m = self.columns.size
         solver, count = lp._new_highs(presolve=False), b.size - m
         solver.addVars(cost.size, self.lower, upper)
-        lp._add_le_rows(solver, A[:count], b[:count])
+        rows = A[:count]
+        empty = np.abs(rows).max(axis=1, initial=0.0) >= solver.getOptionValue("large_matrix_value")[1]
+        lp._add_le_rows(solver, np.where(empty[:, None], 0.0, rows), np.where(empty, np.inf, b[:count]))
+        if solver.getNumRow() != count:
+            return None, empty
         if m:
-            solver.changeRowsBounds(m, np.arange(count - m, count, dtype=np.int32), -b[count:], b[count - m:count])
+            sides = np.arange(count - m, count, dtype=np.int32)
+            solver.changeRowsBounds(m, sides, *_ends(empty[sides], -b[count:], b[count - m:count]))
         solver.changeColsCost(cost.size, np.arange(cost.size, dtype=np.int32), cost)
-        return solver
+        return solver, empty
 
     def limits(self, phases: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """(upper, b): the upper ends of the variables and of the rows under
@@ -186,7 +207,8 @@ class _Program:
         if self.columns.size:
             self.solver.changeColsBounds(self.columns.size, self.columns, self.lower[self.columns],
                                          upper[self.columns])
-            self.solver.changeRowsBounds(self.rows.size, self.rows, self.crossing.center, b[self.rows])
+            self.solver.changeRowsBounds(self.rows.size, self.rows,
+                                         *_ends(self._empty[self.rows], self.crossing.center, b[self.rows]))
         self.solver.setOptionValue("time_limit", self.solver.getRunTime() + max(seconds, 1e-3))
         bound, x = _minimum(self.solver, self.cost, self.A, b, self.lower, upper)
         return bound > self.end, x
@@ -198,7 +220,9 @@ class _Program:
         True when no point of the region is left."""
         upper, b = self.limits(self.fixed)
         A, b = np.vstack([self.cost, self.A]), np.append(self.end, b)
-        solver, every = self._solver(A, b, upper, self.cost), np.arange(self.cost.size, dtype=np.int32)
+        (solver, _), every = self._solver(A, b, upper, self.cost), np.arange(self.cost.size, dtype=np.int32)
+        if solver is None:
+            return False
         c = self.crossing
         for i in np.flatnonzero(self.fixed == 0):
             for sign in (1.0, -1.0):
@@ -318,6 +342,8 @@ def _search(relaxed: Tuple[Star, _Crossing], input_star: Star, model, spec: Line
             until = now + _TIGHTEN_SHARE * (end - now)
             if any(program.tighten(until) for _ in range(_ROUNDS)):
                 return RefineResult(Status.UNSAT, nodes, depth)
+            if not program.usable:
+                return RefineResult(Status.UNKNOWN, nodes, depth)
             now = time.monotonic()
         phases = pending.pop()
         nodes, depth = nodes + 1, max(depth, int(np.count_nonzero(phases)))

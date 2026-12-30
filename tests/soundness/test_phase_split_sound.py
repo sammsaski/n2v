@@ -190,6 +190,18 @@ def test_the_unsafe_region_is_closed():
     assert below.status is Status.UNSAT
 
 
+@pytest.mark.filterwarnings("ignore:overflow encountered in subtract")       # in the ReLU rule of the star
+def test_a_range_wider_than_the_largest_number():
+    """y = relu(1e308 x) on [-1, 1] has a neuron with the range [-1e308, 1e308], whose width is beyond the numbers
+    of 64 bits. At x = 1 the output is 1e308, so y >= 5e307 has no proof."""
+    first, last = nn.Linear(1, 1, dtype=torch.float64), nn.Linear(1, 1, dtype=torch.float64)
+    with torch.no_grad():
+        first.weight.fill_(1e308), first.bias.zero_(), last.weight.fill_(1.0), last.bias.zero_()
+    net = nn.Sequential(first, nn.ReLU(), last).eval()
+    result = verify_refine_phases(_box([-1.0], [1.0]), net, LinearSpec(np.array([[-1.0]]), np.array([-5e307])))
+    assert result.status is not Status.UNSAT
+
+
 def test_rows_of_one_region_hold_together(monkeypatch):
     net = nn.Sequential(_abs_net()[0], nn.ReLU(), nn.Linear(2, 2, dtype=torch.float64)).eval()
     with torch.no_grad():

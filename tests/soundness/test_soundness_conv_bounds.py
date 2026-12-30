@@ -272,6 +272,71 @@ def test_what_is_not_covered_is_refused(tmp_path, change):
         _net(tmp_path, 0, change=change)
 
 
+def _other_domain(nodes, weights):
+    """A Relu of another domain may be any function."""
+    nodes[2].domain = "other"
+
+
+def _computed_weight(nodes, weights):
+    """Another evaluator may round the product differently."""
+    weights["half"] = np.float32(0.5)
+    nodes.insert(0, helper.make_node("Mul", ["c0_W", "half"], ["c0_half"]))
+    nodes[1].input[1] = "c0_half"
+
+
+@pytest.mark.parametrize("change, why", [(_other_domain, "domain"), (_computed_weight, "between constants")])
+def test_a_file_that_may_be_another_function_is_refused(tmp_path, change, why):
+    with pytest.raises(NotImplementedError, match=why):
+        _net(tmp_path, 0, change=change)
+
+
+def _one_number(tmp_path, nodes, weights, kind=np.float32):
+    """A file with one input number and one output number."""
+    number = helper.np_dtype_to_tensor_dtype(np.dtype(kind))
+    graph = helper.make_graph(nodes, "net", [helper.make_tensor_value_info("x", number, [1, 1])],
+                              [helper.make_tensor_value_info("y", number, [1, 1])],
+                              [numpy_helper.from_array(np.asarray(w, dtype=kind), k) for k, w in weights.items()])
+    path = tmp_path / "one.onnx"
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=7), path)
+    return path
+
+
+_NORMALIZED = [helper.make_node("Gemm", ["x", "W", "b"], ["h"]),
+               helper.make_node("BatchNormalization", ["h", "scale", "shift", "mean", "var"], ["y"])]
+
+
+def test_a_normalization_without_epsilon_has_the_default_of_the_standard(tmp_path):
+    """The default is a float32, the number next to 1e-5. With the variance 0 the output at 1 is 1 / sqrt(epsilon)."""
+    weights = dict(W=[[1.0]], b=[0.0], scale=[1.0], shift=[0.0], mean=[0.0], var=[0.0])
+    net = cb.load_conv_onnx(_one_number(tmp_path, _NORMALIZED, weights))
+    y = Fraction(float(net.forward(torch.ones(1, 1, dtype=F64))[len(net.shapes) - 1]))
+    assert abs(y * y * Fraction(float(np.float32(1e-5))) - 1) < Fraction(1, 10 ** 12)
+
+
+@pytest.mark.parametrize("nodes, weights", [
+    (_NORMALIZED, dict(W=[[1e300]], b=[0.0], scale=[1e-200], shift=[0.0], mean=[0.0], var=[1e300])),
+    ([helper.make_node("Gemm", ["x", "W", "b"], ["y"], alpha=1e-38)], dict(W=[[1e-300]], b=[0.0])),
+], ids=["a slope", "a weight"])
+def test_a_product_that_64_bits_lose_is_refused(tmp_path, nodes, weights):
+    """1e-200 / sqrt(1e300) and 1e-38 * 1e-300 are 0 in 64 bits, and the file means a number above 0."""
+    with pytest.raises(NotImplementedError, match="too small"):
+        cb.load_conv_onnx(_one_number(tmp_path, nodes, weights, np.float64))
+
+
+def test_an_input_box_below_the_normal_numbers():
+    """The midpoint and the radius of [2^-1074, 2^-1073] each lose half of 2^-1074, and the weight 1e300 makes the
+    loss as large as the value."""
+    least, W = 2.0 ** -1074, 1e300
+    b = -1.5 * (least * W)
+    op = cb.Op("linear", 1, (0,), W=torch.tensor([[W]], dtype=F64), b=torch.tensor([b], dtype=F64),
+               size=torch.tensor([abs(b)], dtype=F64), exact=True)
+    bounds = cb.Bounds(cb.ConvNet([op], [(1,), (1,)]), torch.tensor([[least]], dtype=F64),
+                       torch.tensor([[2 * least]], dtype=F64))
+    bounds.push(op)
+    low, high = (Fraction(W) * Fraction(x) + Fraction(b) for x in (least, 2 * least))
+    assert Fraction(float(bounds.lo[1])) <= low and high <= Fraction(float(bounds.up[1]))
+
+
 def test_a_network_with_other_outputs_is_refused(tmp_path, monkeypatch):
     path = _file(tmp_path, 0)
     forward = cb.ConvNet.forward

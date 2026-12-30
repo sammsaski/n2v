@@ -193,7 +193,7 @@ class ForwardSearch:
         is_open = (lo < 0) & (up > 0)
         slope = torch.where(is_open, up / (up - lo), (lo >= 0).double())
         half = torch.where(is_open, -slope * lo / 2, 0.0)
-        more = torch.where(is_open, 32 * _U * (up - lo), 0.0)
+        more = torch.where(is_open, 32 * _U * (up - lo) + _TINY, 0.0)         # _TINY as in _affine
         only_rounding = R <= 8 * (v.r + 2 * v.l.abs())
         h, l = _two(slope * v.h, half)
         l = l + slope * v.l  # noqa: E741
@@ -224,7 +224,7 @@ class ForwardSearch:
         only_rounding = top <= 8 * noise.amax(-1)
         h, z = _two(winner(h)[..., 0], top / 2)
         l = z + winner(l)[..., 0]  # noqa: E741
-        G, r = self._new(G, winner(r)[..., 0] + 2 * _U * l.abs() * (top != 0), top / 2, only_rounding)
+        G, r = self._new(G, winner(r)[..., 0] + (2 * _U * l.abs() + _TINY) * (top != 0), top / 2, only_rounding)
         return Form(h, l, G, r)
 
     def _sum(self, v: Form, w: Form) -> Form:

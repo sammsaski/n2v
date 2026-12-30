@@ -287,6 +287,23 @@ def test_maximum_of_values_that_nearly_tie(low, part):
                 assert abs(true - form) <= Fraction(float(y.r[0, 0, i, j]))
 
 
+@pytest.mark.parametrize("kind", ["relu", "maxpool"])
+def test_inputs_below_the_normal_numbers_before_a_large_weight(kind):
+    """The products of a ReLU and of a maximum lose up to half of 2^-1074 on such inputs, and the weight -1e300
+    makes the loss as large as the output. A lower bound may not lie above the least output."""
+    least, W = 2.0 ** -1074, -1e300
+    def last(k):
+        zero = torch.zeros(1, dtype=torch.float64)
+        return cb.Op("linear", k + 1, (k,), W=torch.tensor([[W]], dtype=torch.float64), b=zero, size=zero, exact=True)
+    if kind == "relu":
+        net, lb, ub = cb.ConvNet([cb.Op("relu", 1, (0,)), last(1)], [(1,), (1,), (1,)]), [-1], [1]
+    else:
+        ops = [cb.Op("maxpool", 1, (0,), kernel=(2, 2), stride=(1, 1)), cb.Op("view", 2, (1,)), last(2)]
+        net, lb, ub = cb.ConvNet(ops, [(1, 2, 2), (1, 1, 1), (1,), (1,)]), [4, 2, 3, 0], [4, 2, 4, 5]
+    low = fb.ForwardSearch(net).bound(np.array(lb) * least, np.array(ub) * least, np.array([[1.0]]), np.array([0.0]))
+    assert Fraction(float(low[0][0])) <= Fraction(W) * max(ub) * Fraction(least)
+
+
 def test_blocks_keep_their_symbols(monkeypatch):
     """A layer may cut a block into several ones when its output is large."""
     rng = np.random.default_rng(17)
