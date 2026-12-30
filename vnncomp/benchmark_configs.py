@@ -14,11 +14,13 @@ only run exact-star despite seemingly intending approx->exact).
 
 Each config has:
     reach_methods: Ordered list of (method, kwargs) tuples.
-        method is one of: 'exact', 'approx'
+        method is one of: 'exact', 'approx', 'split', 'forward'
         kwargs are passed to net.reach() — e.g. relax_factor, relax_method
     n_rand: Number of random falsification samples.
     falsify_method: Falsification method ('random', 'pgd', 'random+pgd').
         Defaults to 'random+pgd' if not specified.
+    search_seconds: The seconds of a second search in batches on a graphics
+        card, before the long proofs. Without it only a short look comes first.
 
 For benchmarks with model/property-specific strategies, use get_config()
 which resolves the correct method list based on file names.
@@ -92,9 +94,10 @@ BENCHMARK_CONFIGS = {
     },
 
     'challenging_certified_training_2026': {
-        # CNN7: exact never finishes (burns the whole budget) -> approx-only (sound);
-        # random falsify (PGD too slow on CNN7, like cifar100/tinyimagenet).
-        'reach_methods': [('approx', {})],
+        # CNN7 with 12,288 inputs and 17 to 35 million weights: star sets run out of
+        # memory, so only the engine is left. Random falsify (PGD too slow on CNN7,
+        # like cifar100/tinyimagenet).
+        'reach_methods': [('split', {})],
         'n_rand': 100,
         'falsify_method': 'random',
     },
@@ -109,7 +112,7 @@ BENCHMARK_CONFIGS = {
 
     'relusplitter_2026': {
         # Mirror relusplitter (relax-area 1.0); avoids the exact-star timeout.
-        'reach_methods': [('approx', {'relax_factor': 1.0, 'relax_method': 'area'})],
+        'reach_methods': [('split', {}), ('approx', {'relax_factor': 1.0, 'relax_method': 'area'})],
         'n_rand': 100,
         # Default 'random+pgd' (500 grad steps on 784-dim) burned ~94s finding
         # no CE on these safe MNIST specs, starving the fast (~30s) sound reach
@@ -126,12 +129,9 @@ BENCHMARK_CONFIGS = {
         # Tiny-eps adversarial CEs on a differentiable ResNet: random alone can't
         # reach them (curse of dimensionality). Use a BOUNDED gradient attack —
         # 'random+apgd' with 1 restart / 30 steps (~31 fwd + 30 bwd) — affordable
-        # where the full default PGD (10x50=500 steps, ~220s) was not. Reach stays
-        # ZERO-RISK: dropped probabilistic (ResNet sound reach can't finish in
-        # budget -> would only ever emit an UNSOUND 'unsat'). Falsify-only
-        # (random+apgd) for the tiny-eps adversarial CEs; holds concede to
-        # unknown (sound). Reach=[] saves the wasted reach time.
-        'reach_methods': [],
+        # where the full default PGD (10x50=500 steps, ~220s) was not. No star reach
+        # finishes on these networks; 'split' (n2v.nn.conv_bounds) proves the rest.
+        'reach_methods': [('split', {})],
         'n_rand': 100,
         'falsify_method': 'random+apgd',
         'falsify_kwargs': {'n_restarts': 1, 'n_steps': 30},
@@ -148,10 +148,12 @@ BENCHMARK_CONFIGS = {
         # Resolved by get_config() using onnx_path
         'reach_methods_by_model': {
             '-set': [
+                ('split', {}),
                 ('approx', {'relax_factor': 0.5, 'relax_method': 'area'}),
                 ('approx', {}),
             ],
             '_default': [
+                ('split', {}),
                 ('approx', {'relax_factor': 0.7, 'relax_method': 'area'}),
             ],
         },
@@ -178,12 +180,12 @@ BENCHMARK_CONFIGS = {
 
     'malbeware': {
         # NNV overwrite bug: only exact-star runs
-        'reach_methods': [('exact', {})],
+        'reach_methods': [('split', {}), ('exact', {})],
         'n_rand': 100,
     },
 
     'metaroom_2023': {
-        'reach_methods': [('approx', {})],
+        'reach_methods': [('split', {}), ('approx', {})],
         'n_rand': 100,
     },
 
@@ -199,7 +201,7 @@ BENCHMARK_CONFIGS = {
     },
 
     'safenlp_2024': {
-        'reach_methods': [('approx', {}), ('exact', {})],
+        'reach_methods': [('split', {}), ('approx', {}), ('exact', {})],
         'n_rand': 500,
     },
 
@@ -224,7 +226,8 @@ BENCHMARK_CONFIGS = {
         # A/B-verified this keeps every SAT 'strong' found (0 regressions) at
         # ~2.5x the speed, so Square runs within budget. n_rand held at 5000 (no
         # coverage cut); n_iters=20000 mirrors sat_relu.
-        'reach_methods': [('approx', {}), ('exact', {})],
+        'reach_methods': [('split', {}), ('approx', {}), ('exact', {})],
+        'search_seconds': 25.0,
         'n_rand': 5000,
         'falsify_method': 'random+square',
         'falsify_kwargs': {'n_iters': 20000},
@@ -234,7 +237,8 @@ BENCHMARK_CONFIGS = {
         # 2026 variant. Same fix as soundnessbench: random+square (drop the
         # budget-eating, gradient-useless APGD) so Square runs on the planted CEs.
         # A/B-verified 0 regressions vs 'strong', ~2.5x faster.
-        'reach_methods': [('approx', {}), ('exact', {})],
+        'reach_methods': [('split', {}), ('approx', {}), ('exact', {})],
+        'search_seconds': 25.0,
         'n_rand': 5000,
         'falsify_method': 'random+square',
         'falsify_kwargs': {'n_iters': 20000},
@@ -243,11 +247,9 @@ BENCHMARK_CONFIGS = {
     'tinyimagenet_2024': {
         # Had no falsify_method -> inherited DEFAULT 'random+pgd' at DEFAULT budget
         # (10x50=500 grad steps, ~200s on a ResNet) -> the falsifier was likely
-        # timing out before reach even ran. Switch to a BOUNDED 'random+apgd'
-        # (1 restart / 30 steps): fixes the latent timeout AND upgrades to APGD's
-        # ZERO-RISK: dropped probabilistic (ResNet sound reach times out -> would
-        # only emit an unsound unsat). Falsify-only (random+apgd); holds -> unknown.
-        'reach_methods': [],
+        # timing out before reach even ran. A BOUNDED 'random+apgd' (1 restart /
+        # 30 steps) fixes that, and 'split' (n2v.nn.conv_bounds) proves the rest.
+        'reach_methods': [('split', {})],
         'n_rand': 500,
         'falsify_method': 'random+apgd',
         'falsify_kwargs': {'n_restarts': 1, 'n_steps': 30},
@@ -309,6 +311,7 @@ BENCHMARK_CONFIGS = {
         'falsify_method': 'random+apgd',
         'falsify_kwargs': {'n_restarts': 1, 'n_steps': 30},
         'reach_methods': [
+            ('split', {}),
             ('approx', {'relax_factor': 1.0, 'relax_method': 'area'}),
         ],
         'n_rand': 100,
@@ -328,8 +331,9 @@ BENCHMARK_CONFIGS = {
     },
 
     'vggnet16_2022': {
-        # ZERO-RISK: was probabilistic. 150k-dim ImageNet scale -> falsify-only.
-        'reach_methods': [],
+        # 150,528 inputs, but in most questions only 1 to 100 of them change: forward passes with one
+        # symbol for each of them. Without a graphics card a pass takes minutes.
+        'reach_methods': [('forward', {})],
         'n_rand': 100,
     },
 
@@ -344,7 +348,7 @@ BENCHMARK_CONFIGS = {
     'yolo_2023': {
         # ZERO-RISK: was probabilistic. Sound approx (TinyYOLO is small; may prove
         # holds, else unknown). random falsify (PGD too slow for TinyYOLO).
-        'reach_methods': [('approx', {})],
+        'reach_methods': [('split', {}), ('approx', {})],
         'n_rand': 100,
         'falsify_method': 'random',
     },
@@ -381,6 +385,7 @@ def get_config(category, onnx_path=None, vnnlib_path=None):
         - 'falsify_kwargs': dict of per-method budget knobs (e.g.
           {'n_iters': ...} for square, {'n_restarts','n_steps'} for apgd);
           defaults to {}. The runner whitelists these before calling falsify().
+        - 'search_seconds': float, only for a category that sets it
     """
     config = BENCHMARK_CONFIGS.get(category, DEFAULT_CONFIG)
     onnx_path = onnx_path or ''
@@ -426,4 +431,5 @@ def get_config(category, onnx_path=None, vnnlib_path=None):
         'reach_methods': config.get('reach_methods', DEFAULT_CONFIG['reach_methods']),
         'n_rand': config.get('n_rand', DEFAULT_CONFIG['n_rand']),
         'falsify_method': falsify_method, 'falsify_kwargs': falsify_kwargs,
+        **{key: config[key] for key in ('search_seconds',) if key in config},
     }

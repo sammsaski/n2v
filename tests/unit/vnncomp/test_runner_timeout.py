@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -223,6 +224,83 @@ def test_the_alarm_interrupts_work_that_runs_past_the_deadline(
     assert 0.95 <= elapsed < 2.0, f"written after {elapsed:.2f} s"
 
 
+def test_an_alarm_during_the_disarming_does_not_leave_the_timer_on(
+        monkeypatch, tmp_path, capsys, alarm_restored):
+    """The alarm repeats. One that comes just before the timer is switched
+    off ends the disarming, and the next one would come while the result is
+    written."""
+    disarm, calls = R._disarm_timeout, []
+
+    def interrupted_once():
+        calls.append(1)
+        if len(calls) == 1:
+            raise R._Timeout()
+        disarm()
+
+    monkeypatch.setattr(R, "_disarm_timeout", interrupted_once)
+
+    def in_time(onnx_path, vnnlib_path, category):
+        return {"result": R.RESULT_UNSAT, "counterexample": None}
+
+    assert _run_main(monkeypatch, tmp_path, 30, in_time) == R.RESULT_TIMEOUT
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def test_a_lost_alarm_is_followed_by_another(monkeypatch, tmp_path, capsys, alarm_restored):
+    """The first alarm is raised in a place that drops it, as a hook of a fork
+    does, and the work would go on for 20 s: the next alarm ends it."""
+    def loses_one_alarm(*args, **kwargs):
+        try:
+            time.sleep(20.0)
+        except BaseException:   # noqa: BLE001 - what the interpreter does in the hook
+            pass
+        time.sleep(20.0)
+        return {"result": R.RESULT_UNSAT, "counterexample": None}
+
+    start = time.monotonic()
+    assert _run(monkeypatch, tmp_path, "single", 1.0, loses_one_alarm) == R.RESULT_TIMEOUT
+    assert time.monotonic() - start < 10.0
+
+
+_BUSY_WORKER = """
+import multiprocessing, sys, time
+from concurrent.futures import ProcessPoolExecutor
+sys.path.insert(0, {folder!r})
+import vnncomp_runner as R
+
+def busy(path):
+    with open(path, "w") as f:
+        f.write(str(multiprocessing.current_process().pid))
+    time.sleep(60.0)
+
+def verify_instance(*args):
+    with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("fork")) as pool:
+        pool.submit(busy, {pid!r}).result()
+
+R.verify_instance = verify_instance
+sys.argv = ["vnncomp_runner.py", "category", "model.onnx", "spec.vnnlib", {results!r}, "2"]
+R._leave(R.main())
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
+def test_the_process_ends_with_its_workers_after_a_timeout(tmp_path):
+    """A worker of the exact reach is in a task of 60 s when the time is up. The
+    process writes the result and ends at once, and so does the worker."""
+    results, pid = tmp_path / "out.txt", tmp_path / "pid.txt"
+    code = _BUSY_WORKER.format(folder=os.path.dirname(R.__file__), results=str(results), pid=str(pid))
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=50.0, capture_output=True)
+    assert results.read_text().splitlines()[0] == R.RESULT_TIMEOUT
+    worker = int(pid.read_text())
+    for _ in range(100):
+        try:
+            os.kill(worker, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    pytest.fail("the worker is still there")
+
+
 # --------------------------------------------------------------------------- #
 # main, around the verification                                                #
 # --------------------------------------------------------------------------- #
@@ -403,7 +481,7 @@ def test_compressed_arguments_are_read_and_their_copies_removed(
 # The relational instance: networks f and g of one input each, coupled inputs
 # X_g = X_f in [0, 1], unsafe Y_g - Y_f >= 0.5. With g = f - 1 the difference
 # is -1 everywhere (safe); with g = f + 1 it is 1 everywhere (every input is a
-# counterexample, which the runner concedes to unknown).
+# counterexample).
 _REL_SPEC = """(vnnlib-version <2.0>)
 (declare-network f
     (declare-input X_f float32 [1, 1])
@@ -477,16 +555,14 @@ def test_a_relational_instance_proved_safe_is_written_unsat(
 def test_a_relational_instance_with_a_counterexample_is_not_written_unsat(
         monkeypatch, tmp_path, capsys, alarm_restored, real_runs):
     """g = f + 1, so Y_g - Y_f = 1 >= 0.5 at every input: a counterexample
-    everywhere. The runner concedes a relational counterexample (its witness
-    format is unconfirmed), so the file says ``unknown``: never ``unsat``,
-    and no ``sat`` without a checked witness. Catches f and g swapped
-    against the spec's declaration order (the swapped composition is safe
-    and is written ``unsat``)."""
+    everywhere, never ``unsat``. Catches f and g swapped against the spec's
+    declaration order (the swapped composition is safe and is written
+    ``unsat``)."""
     onnx_arg, spec = _relational(tmp_path, g_bias=1.0)
-    assert _main(monkeypatch, tmp_path, onnx_arg, spec) == R.RESULT_UNKNOWN
+    assert _main(monkeypatch, tmp_path, onnx_arg, spec) == R.RESULT_SAT
 
 
-@pytest.mark.parametrize("g_bias,expected", [(1.0, R.RESULT_UNKNOWN), (-1.0, R.RESULT_UNSAT)],
+@pytest.mark.parametrize("g_bias,expected", [(1.0, R.RESULT_SAT), (-1.0, R.RESULT_UNSAT)],
                          ids=["counterexample", "safe"])
 def test_relational_networks_are_bound_by_their_names_not_their_order(
         monkeypatch, tmp_path, capsys, alarm_restored, real_runs, g_bias, expected):

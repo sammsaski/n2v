@@ -69,7 +69,7 @@ def _detect_model_device(model) -> torch.device:
             return torch.device('cpu')
 
 
-def _model_types(model) -> Tuple[torch.dtype, type]:
+def model_types(model) -> Tuple[torch.dtype, type]:
     """The model's number type as a torch type and as a numpy type. The
     attacks draw their points and build their tensors in it."""
     dtype = model_number_type(model)
@@ -135,7 +135,7 @@ def _search(model, lb, ub, property: Property, box: str) -> Optional[_Search]:
     """The setup every attack shares. None when no value of the model's type
     lies in the box, which only the box rule 'as_written' can leave empty."""
     groups = unsafe_groups(property)
-    dtype, np_type = _model_types(model)
+    dtype, np_type = model_types(model)
     lb = np.asarray(lb, dtype=np.float64)
     ub = np.asarray(ub, dtype=np.float64)
     if lb.shape != ub.shape:
@@ -584,7 +584,7 @@ def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property
         UnsupportedError: A model of another type than float64, float32 and
             float16.
     """
-    dtype, np_type = _model_types(model)
+    dtype, np_type = model_types(model)
     device = _detect_model_device(model)
     model.eval()
 

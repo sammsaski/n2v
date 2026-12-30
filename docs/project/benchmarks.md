@@ -13,7 +13,7 @@ The repository holds two folders for running n2v on instances of VNN-COMP, the I
 To verify one instance:
 
 ```bash
-python vnncomp/vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT [--log FILE]
+python vnncomp/vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT [--log FILE] [--runs-in-32-bits]
 ```
 
 | Argument | Meaning |
@@ -24,6 +24,7 @@ python vnncomp/vnncomp_runner.py CATEGORY ONNX VNNLIB RESULTS_FILE TIMEOUT [--lo
 | `RESULTS_FILE` | Where the result is written. |
 | `TIMEOUT` | The time limit of the instance in seconds. |
 | `--log FILE` | Optional. The record of the run as JSON: the result, the stage that decided it, and one row per stage that ran. |
+| `--runs-in-32-bits` | Optional, off by default. A proof also covers every run of the network in 32 bits, not only exact numbers. Only the splits over the graph count these errors, so fewer questions get an answer. |
 
 The first line of `RESULTS_FILE` is the result. For `sat` the counterexample follows, in the format of the specification's VNN-LIB version. The environment variable `N2V_WORKERS` sets the number of LP workers, which is every core otherwise. For example, with an ACAS Xu network and property of the tutorial:
 
