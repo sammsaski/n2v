@@ -41,7 +41,9 @@ logged at DEBUG on the logger n2v.lp.
 """
 
 import logging
+import threading
 import warnings
+from contextlib import contextmanager
 from fractions import Fraction
 from typing import (Any, Dict, List, Literal, NamedTuple, Optional, Sequence,
                     Tuple)
@@ -414,6 +416,33 @@ def _add_le_rows(h, A, b):
         h.addRow(-inf, float(b[i]), len(nz), nz.astype(np.int32), A[i, nz])
 
 
+_filter_lock = threading.Lock()
+_filter_users = 0       # solves that run right now with the filter below
+_filters_before = None  # the warnings.catch_warnings() that puts the old filters back
+
+
+@contextmanager
+def _unrecognized_options_allowed():
+    """Silences scipy's warning about options that it hands on to HiGHS. The
+    filters of ``warnings`` belong to the whole process, and the solves of a
+    star can run on threads: the first one that starts sets the filter, and
+    the last one that ends puts the old filters back."""
+    global _filter_users, _filters_before
+    with _filter_lock:
+        if _filter_users == 0:
+            _filters_before = warnings.catch_warnings()
+            _filters_before.__enter__()
+            warnings.filterwarnings('ignore', message='Unrecognized options')
+        _filter_users += 1
+    try:
+        yield
+    finally:
+        with _filter_lock:
+            _filter_users -= 1
+            if _filter_users == 0:
+                _filters_before.__exit__(None, None, None)
+
+
 def _scipy_linprog(c, options=None, **kwargs):
     """``scipy.optimize.linprog`` with the lowered small-matrix threshold
     requested for its HiGHS methods. scipy forwards options it does not know
@@ -435,8 +464,7 @@ def _scipy_linprog(c, options=None, **kwargs):
     highs = str(kwargs.get('method', 'highs')).startswith('highs')
     if highs:
         options.setdefault('small_matrix_value', _HIGHS_SMALL_MATRIX_VALUE)
-    with warnings.catch_warnings():
-        warnings.filterwarnings('ignore', message='Unrecognized options')
+    with _unrecognized_options_allowed():
         res = solve(options)
         if (res.status == 4 and highs
                 and options.get('presolve', True) is not False):
