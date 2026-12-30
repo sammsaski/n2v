@@ -1176,7 +1176,8 @@ def test_layers_of_an_untraceable_model_are_refused_on_every_access():
 
 
 def test_layers_are_traced_once_and_repr_never_traces(monkeypatch):
-    """The trace runs on the first read of ``layers`` and never again (the
+    """The trace runs on the first read of ``layers``, twice in a row to find
+    values that change from call to call, and never again (the
     second read returns the same list; a sound reach and printing the
     handle read the kept graph), never for a ``GraphModule`` (its own
     graph is read), and never for ``repr``, which shows ``layers=?`` until
@@ -1199,16 +1200,16 @@ def test_layers_are_traced_once_and_repr_never_traces(monkeypatch):
     assert traced == []
     first = net.layers
     second = net.layers
-    assert traced == ["Sequential"] and second is first
+    assert traced == ["Sequential"] * 2 and second is first
     assert [type(layer).__name__ for layer in first] == [
         "Linear", "ReLU", "Linear"]
     assert repr(net) == "NeuralNetwork(layers=3, input_size=(2,))"
     net.reach(Star.from_bounds(np.zeros((2, 1)), np.ones((2, 1))),
               method="approx")
     assert str(net).startswith("NeuralNetwork: 3 layers")
-    assert traced == ["Sequential"]
+    assert traced == ["Sequential"] * 2
     graph_net = NeuralNetwork(torch.fx.GraphModule(model, real_trace(torch.fx.Tracer(), model)))
-    assert len(graph_net.layers) == 3 and traced == ["Sequential"]
+    assert len(graph_net.layers) == 3 and traced == ["Sequential"] * 2
 
 
 def test_from_onnx_is_the_handle_of_the_file(tmp_path):

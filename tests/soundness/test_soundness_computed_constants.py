@@ -136,6 +136,30 @@ def test_a_write_is_seen_in_the_memory(name):
     assert torch.equal(before, net.matrix)
 
 
+@pytest.mark.parametrize("write", [
+    lambda net: net.weight.data.mul_(2.0),
+    lambda net: torch._foreach_mul_([net.weight.data], 2.0),
+], ids=["data", "a list of data"])
+def test_a_forward_that_writes_its_weight_leaves_the_network_as_it_was(write):
+    """A write through .data does not count as a change of the tensor, so its values are compared."""
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.arange(1.0, N * N + 1, dtype=torch.float64).reshape(N, N))
+
+        def forward(self, x):
+            write(self)
+            return x @ self.weight
+
+    net = Net().eval()
+    before = net.weight.detach().clone()
+    for call in (lambda: n2v.reach(net, n2v.Star.from_bounds(-np.ones(N), np.ones(N)), "approx"),
+                 lambda: n2v.reach(net, n2v.Star.from_bounds(-np.ones(N), np.ones(N)), "approx", input_shape=(N,))):
+        with pytest.raises(NotImplementedError, match="in place|from call to call"):
+            call()
+        assert torch.equal(before, net.weight)
+
+
 def test_a_constant_may_be_added_in_place():
     """Only the memory that is written counts, and here that is the value of the layer."""
     net = _net(lambda net, x: net.layer(x).add_(net.row * 0.1))

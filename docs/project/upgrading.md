@@ -41,3 +41,7 @@ The same calls, run in both versions, showed these differences. The list may not
 ## Models
 
 n2v traces the `forward` function of a model. A layer that is made inside `forward`, such as `nn.ReLU()(x)`, is refused with an error that names it. Use a function (`torch.relu(x)`) or a layer that belongs to the model.
+
+A model with a Dropout or a BatchNorm layer in training mode is refused everywhere. Before, `falsify` switched the model to inference mode by itself and left it there. Call `model.eval()` first.
+
+A model whose trace is another function is refused too: one that asks for the type of its input in `forward`, one that computes with random numbers or counts its calls, and one with a hook on a layer. Before, such a model could get a proof about the function in the trace.

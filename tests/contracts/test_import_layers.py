@@ -104,6 +104,7 @@ MOVES = {
     "n2v.utils.kan_loader": "models",
     "n2v.nn.reach": "reachability",
     "n2v.nn.function_calls": "reachability",   # the layer of a call; reads the graph only
+    "n2v.nn.same_calls": "reachability",       # runs a network and its trace once
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path
     "n2v.nn.relational": "verification",

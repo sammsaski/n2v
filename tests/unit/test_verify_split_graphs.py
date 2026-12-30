@@ -249,3 +249,15 @@ def test_inputs_that_only_rounding_moves_do_not_count_as_changing():
         spec = n2v.Spec.from_box(lb, ub, n2v.HalfSpace(np.ones((1, 1)), np.array([limit])))
         result = n2v.verify(net, spec, methods="split", timeout=60, counterexample_box="input_type")
         assert result.verdict == verdict
+
+
+@pytest.mark.parametrize("stride, extra, dilation", [(1, 1, 2), (2, 1, 1), (2, 2, 3)])
+def test_a_transposed_convolution_with_any_output_padding_has_an_answer(stride, extra, dilation):
+    """torch takes an output padding below the stride or the dilation. Its adjoint exists for the first only."""
+    torch.manual_seed(0)
+    first = nn.ConvTranspose2d(1, 1, 2, stride=stride, dilation=dilation, output_padding=extra)
+    entries = first(torch.zeros(1, 1, 2, 2)).numel()
+    net = nn.Sequential(nn.Unflatten(1, (1, 2, 2)), first, nn.ReLU(), nn.Flatten(), nn.Linear(entries, 1)).eval()
+    unsafe = n2v.HalfSpace(np.array([[-1.0]]), np.array([-200.0]))
+    result = n2v.verify(net, n2v.Spec([n2v.InputRegion(np.zeros(4), np.ones(4), unsafe)]), timeout=30)
+    assert result.verdict == "UNSAT"

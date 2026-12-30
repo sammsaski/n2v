@@ -38,7 +38,7 @@ from n2v.results import Counterexample, ReachResult, Stage, VerifyResult
 from n2v.sets import ImageStar, ImplicitStar, Star
 from n2v.specs.types import InputRegion, Spec, unsafe_groups
 from n2v.utils.falsify import FalsifyConfig
-from n2v.utils.falsify import entry_without_a_value, replayed
+from n2v.utils.falsify import entry_without_a_value, model_types, replayed
 from n2v.utils.falsify import falsify as search_box
 from n2v.utils.load_vnnlib import load_vnnlib
 from n2v.utils.lpsolver import LPFailure
@@ -137,7 +137,7 @@ def _input_type(model: nn.Module) -> type:
     declared = getattr(model, 'meta', {}).get('onnx_input_dtype')
     if declared is not None:
         return np.dtype(declared).type
-    return torch.zeros((), dtype=model_number_type(model)).numpy().dtype.type
+    return model_types(model)[1]
 
 
 def _declared_shape(spec, name: Optional[str] = None) -> Optional[Tuple[int, ...]]:
@@ -271,7 +271,7 @@ def _as_graph(net: NeuralNetwork, size: int) -> Tuple[torch.fx.GraphModule, Tupl
         raise ValueError(f"the property has inputs of {size} entries and the input {dims} of the network has "
                          f"{int(np.prod(dims))}")
     device = next(iter(model.state_dict().values()), torch.zeros(0)).device
-    return trace_model(model if device.type == 'cpu' else copy.deepcopy(model).cpu()), dims, device
+    return trace_model(model if device.type == 'cpu' else copy.deepcopy(model).cpu(), [dims]), dims, device
 
 
 def _time_of_splits() -> Tuple[float, str]:

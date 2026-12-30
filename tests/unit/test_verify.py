@@ -455,3 +455,11 @@ def test_a_box_without_an_input_of_the_network_is_named(dtype, box, said):
     note = n2v.verify(net, n2v.Spec([there, here]), methods="falsify", counterexample_box=box).stages[0].note
     assert ("counterexample_box='input_type'" in note) == said
     assert not said or "1 of 2 regions" in note and "input 1" in note and "float32" in note
+
+
+@pytest.mark.parametrize("methods", [None, ("falsify",), ("split",), ("backward",), ("approx",), ("exact",)])
+def test_a_network_in_bfloat16_has_no_answer_and_a_reason(methods):
+    net = nn.Sequential(nn.Linear(1, 1, dtype=torch.bfloat16)).eval()
+    spec = Spec([InputRegion(np.zeros(1), np.ones(1), HalfSpace(np.array([[-1.0]]), np.array([-1.5])))])
+    result = n2v.verify(net, spec, **({} if methods is None else {"methods": methods}))
+    assert result.verdict == "UNKNOWN" and "bfloat16" in result.reason

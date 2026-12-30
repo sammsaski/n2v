@@ -128,7 +128,7 @@ def attack(model, regions: Sequence[AttackRegion], shape, seconds: float, confir
         raise ValueError("the search needs finite bounds")
     unsafe = _Unsafe(regions, dtype, device)
     of_set = torch.as_tensor(unsafe.region, device=device)
-    net = copy.deepcopy(model).to(device).eval().requires_grad_(False)
+    net = copy.deepcopy(model).to(device).requires_grad_(False)     # in its own mode, which the property is about
     generator = torch.Generator(device).manual_seed(seed)
     middle = lo[:1] + (hi[:1] - lo[:1]) / 2
     call = _batched(net, tuple(shape), torch.cat([middle, lo[:1], hi[:1]]), reference)

@@ -88,6 +88,16 @@ n2v.errors.UnsupportedError: Layers of this model are in training mode (BatchNor
 
 **Fix.** Call `model.eval()` before handing the model to n2v.
 
+### The trace computes another function
+
+```text
+n2v.errors.UnsupportedError: the trace of Net computes another function than the network: its forward takes another way for the stand-in of torch.fx than for a tensor, for example behind isinstance, hasattr or try. Write the forward without that question
+```
+
+**Cause.** n2v works on the graph that `torch.fx` records while `forward` runs once with a stand-in for the input. A line such as `if isinstance(x, torch.Tensor)` gives another answer for the stand-in, so the graph is another network. n2v runs the network and its graph once on the same input and compares the calls. A similar message says that `forward` computes with values that change from call to call, such as a random number.
+
+**Fix.** Write `forward` without the question. Make a random number an input of the network, or store it in a buffer that `forward` only reads.
+
 ### The conformal method on a set that is not a box
 
 ```text

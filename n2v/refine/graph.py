@@ -258,7 +258,9 @@ class Convolution(_Movable):
     def adjoint(self, rows):
         extra = {} if self.turned else dict(output_padding=self.extra)
         with _plain_sums():
-            return self.back(rows.reshape(-1, *self.after), self.weight, **self.options, **extra).reshape(len(rows), -1)
+            sums = self.back(rows.reshape(-1, *self.after), self.weight, **self.options, **extra)
+        # An output padding of at least the stride leaves room for more sums than there are inputs.
+        return sums[(..., *(slice(n) for n in self.before[1:]))].reshape(len(rows), -1)
 
 
 # ---------------------------------------------------------------------------

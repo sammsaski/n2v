@@ -37,7 +37,7 @@ from n2v._budget import check_time
 from n2v.errors import UnsupportedError
 from n2v.sets.halfspace import HalfSpace
 from n2v.specs.types import in_unsafe_region, unsafe_groups
-from n2v.utils.model_preprocessing import model_number_type
+from n2v.utils.model_preprocessing import model_device, model_number_type, refuse_training_mode
 from n2v.utils.onnx_validate import check_witness
 
 # Type alias for falsification results
@@ -54,29 +54,13 @@ _NUMPY_TYPES = {torch.float64: np.float64, torch.float32: np.float32,
 _CHUNK = 2048
 
 
-def _detect_model_device(model) -> torch.device:
-    """Return the device the model's parameters/buffers live on.
-
-    Falls back to CPU when the model has neither parameters nor
-    buffers (e.g. some ONNX-converted graphs hold their constants as
-    Python attributes rather than as registered buffers).
-    """
-    try:
-        return next(model.parameters()).device
-    except StopIteration:
-        try:
-            return next(model.buffers()).device
-        except StopIteration:
-            return torch.device('cpu')
-
-
 def model_types(model) -> Tuple[torch.dtype, type]:
     """The model's number type as a torch type and as a numpy type. The
     attacks draw their points and build their tensors in it."""
     dtype = model_number_type(model)
     if dtype not in _NUMPY_TYPES:
         raise UnsupportedError(
-            f"falsify runs models of the types float64, float32 and float16, got {dtype}")
+            f"n2v takes models of the types float64, float32 and float16, got {dtype}")
     return dtype, _NUMPY_TYPES[dtype]
 
 
@@ -180,8 +164,8 @@ def _search(model, lb, ub, property: Property, box: str) -> Optional[_Search]:
     if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
         raise ValueError(
             f"falsify needs bounds that are finite in the model's type {np_type.__name__}")
-    model.eval()
-    return _Search(model, dtype, np_type, _detect_model_device(model), lb.shape, lo, hi, groups)
+    refuse_training_mode(model)
+    return _Search(model, dtype, np_type, model_device(model), lb.shape, lo, hi, groups)
 
 
 def _falsify_random(
@@ -610,11 +594,11 @@ def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property
 
     Raises:
         UnsupportedError: A model of another type than float64, float32 and
-            float16.
+            float16, or one with a Dropout or a BatchNorm in training mode.
     """
     dtype, np_type = model_types(model)
-    device = _detect_model_device(model)
-    model.eval()
+    device = model_device(model)
+    refuse_training_mode(model)
     lo, hi = _ends(np.ravel(lb), np.ravel(ub), np_type, box)
     if np.any(lo > hi):
         return None
@@ -705,7 +689,8 @@ def falsify(
             limits (`FalsifyConfig`), bounds of two shapes, a bound that is
             not finite, or a lower bound above its upper bound
         UnsupportedError: A model of another type than float64, float32 and
-            float16, or one that returns several tensors
+            float16, one that returns several tensors, or one with a Dropout
+            or a BatchNorm in training mode. The mode of a model is never switched.
 
     Example:
         >>> import torch
