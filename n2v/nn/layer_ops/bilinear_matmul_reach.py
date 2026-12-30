@@ -131,7 +131,9 @@ def _check_shapes(dim: int, shape: Sequence[int], which: str) -> Tuple[int, ...]
             f"{which} shape {shape} (prod={int(np.prod(shape))}) does not match "
             f"set dim {dim}")
     if len(shape) < 2:
-        raise ValueError(f"{which} shape {shape} must have >= 2 axes for matmul")
+        raise UnsupportedError(
+            f"MatMul of two sets has no rule for a {which} operand of shape {shape}. "
+            f"Give both operands two or more axes")
     return shape
 
 

@@ -423,3 +423,128 @@ def test_random_forwards_with_aliases_and_writes(block):
         lo, hi = (np.ravel(b) for b in sets[0].bounds())
         assert (y >= lo - 1e-7).all() and (y <= hi + 1e-7).all(), seed
     assert 3 <= answered <= 22
+
+
+def _through_data(s, p, q):
+    c = s.a.bias.clone()
+    c.data *= 3.0
+    return p * c
+
+
+def _through_real(s, p, q):
+    c = s.a.bias.clone()
+    v = c.real
+    v += 2.0
+    return p * c
+
+
+def _data_assigned(s, p, q):
+    p.data = torch.relu(p) * 2.0
+    return p + q
+
+
+@pytest.mark.parametrize("call", [_through_data, _through_real, _data_assigned])
+def test_a_write_through_an_attribute_of_a_value_is_not_lost(call):
+    """``c.data``, ``c.real`` and ``c.T`` are names of the memory of ``c``.
+    torch.fx records ``c.data *= 3`` as a product that nobody reads and
+    ``p.data = ...`` not at all."""
+    torch.manual_seed(6)
+    net = Net(call).double().eval()
+    lb, ub = -0.3 * np.ones(3), 0.4 * np.ones(3)
+    y = _points(net, lb, ub)
+    try:
+        sets = n2v.reach(net, Star.from_bounds(lb, ub), "approx")
+    except NotImplementedError:
+        return
+    lo, hi = (np.ravel(b) for b in sets[0].bounds())
+    assert (y >= lo - 1e-7).all() and (y <= hi + 1e-7).all()
+
+
+def test_a_weight_that_the_forward_masks_is_refused():
+    """``weight.data *= mask`` writes into a stored tensor, and the layer
+    reads the weight after it."""
+    class Masked(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(3, 2)
+            self.register_buffer("mask", torch.tensor([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]]))
+
+        def forward(self, x):
+            self.fc.weight.data *= self.mask
+            return self.fc(x)
+
+    with pytest.raises(NotImplementedError):
+        n2v.reach(Masked().eval(), Star.from_bounds(-np.ones(3), np.ones(3)), "approx")
+
+
+def test_a_forward_that_writes_into_a_buffer_is_refused_and_the_buffer_stays():
+    """The trace runs the forward on the buffers themselves. Such a network
+    is another function at its next call."""
+    def count(s, p, q):
+        s.w += 1.0
+        return p + s.w
+
+    net = Net(count).eval()
+    before = net.w.clone()
+    with pytest.raises(NotImplementedError):
+        n2v.reach(net, Star.from_bounds(-np.ones(3), np.ones(3)), "approx")
+    assert torch.equal(net.w, before)
+
+
+@pytest.mark.parametrize("call", [lambda s, p, q: p * torch.randn_like(s.a.bias),
+                                  lambda s, p, q: p * F.dropout(s.a.bias, 0.5),
+                                  lambda s, p, q: p * torch.rand(4)])
+def test_a_constant_that_is_drawn_at_random_is_refused(call):
+    """One draw is no constant of the network. ``F.dropout`` without
+    ``training=`` draws in evaluation mode too."""
+    with pytest.raises(NotImplementedError):
+        n2v.reach(Net(call).double().eval(), Star.from_bounds(-np.ones(3), np.ones(3)), "approx")
+
+
+def test_a_write_in_place_without_a_run_of_the_network_is_refused():
+    """No guess of the input shape runs this network, so no run watches its
+    memory, and ``v`` shares the memory that the ReLU writes."""
+    class Viewed(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a, self.r = nn.Linear(3, 4), nn.ReLU(inplace=True)
+
+        def forward(self, x):
+            h = self.a(torch.flatten(x, 2))
+            v = h.view(-1, 4)
+            self.r(h)
+            return v
+
+    with pytest.raises(NotImplementedError):
+        n2v.reach(Viewed().eval(), Star.from_bounds(-np.ones(3), np.ones(3)), "approx")
+
+
+class _Shifted(nn.Module):
+    """``shift`` of the input, which one layer passes on as it is."""
+
+    def __init__(self, shift, first=torch.float32):
+        super().__init__()
+        self.mean, self.fc, self.shift = nn.Parameter(torch.zeros(1, dtype=first)), nn.Linear(1, 1), shift
+        self.scale = nn.Parameter(torch.tensor(1.0))
+        self.register_buffer("wide", torch.tensor(101325.3, dtype=torch.float64))
+        nn.init.ones_(self.fc.weight), nn.init.zeros_(self.fc.bias)
+
+    def forward(self, x):
+        return self.shift(self, self.fc(x))
+
+
+@pytest.mark.parametrize("shift", [lambda s, h: h + s.scale.item() * 101325.3, lambda s, h: h + s.wide])
+def test_a_computed_number_has_the_type_of_the_call(shift):
+    """In a float32 network torch adds the float32 number next to 101325.3,
+    also when the number is computed or is a stored constant of 64 bits
+    without axes."""
+    lo, hi = n2v.reach(_Shifted(shift).eval(), Star.from_bounds(np.zeros(1), np.zeros(1)), "approx")[0].bounds()
+    assert np.ravel(lo)[0] <= float(np.float32(101325.3)) <= np.ravel(hi)[0]
+
+
+def test_a_number_beside_a_set_of_another_type_is_refused():
+    """A number is stored in the type of the first stored tensor. Here that
+    is float32, and the set beside the number is float64."""
+    net = _Shifted(lambda s, h: h.double() - s.mean.double() - 101325.3).eval()
+    with pytest.raises(NotImplementedError):
+        n2v.reach(net, Star.from_bounds(np.array([101325.0]), np.array([101325.0])), "approx")

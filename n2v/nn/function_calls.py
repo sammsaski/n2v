@@ -15,7 +15,9 @@ walk refuses it.
 
 ``a += b`` writes into the memory of ``a``. It is replaced by a sum when no value
 from before the statement that may share this memory is read after it. Otherwise
-the call stays, and the walk refuses it.
+the call stays, and the walk refuses it. ``a.data``, ``a.real`` and ``a.T`` are
+further names of that memory, so a write through one of them is recorded as a
+write as well.
 """
 
 import itertools
@@ -43,11 +45,52 @@ from onnx2torch.node_converters.squeeze import OnnxSqueezeStaticAxes
 from onnx2torch.node_converters.transpose import OnnxTranspose
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
 
+from n2v.errors import UnsupportedError
+
+
+_IN_PLACE_OPERATORS = ('iadd', 'isub', 'imul', 'itruediv', 'ifloordiv', 'imod', 'ipow', 'imatmul',
+                       'iand', 'ior', 'ixor', 'ilshift', 'irshift')
+# What torch.fx itself keeps on a proxy.
+_PROXY_FIELDS = ('tracer', 'node', 'root', 'attr', '_node')
+
 
 class InPlaceProxy(fx.Proxy):
     """Records ``a += b`` as the in-place call that it is. torch.fx records it as
     ``a + b``, and another name of the memory of ``a`` keeps its old value in
-    that graph."""
+    that graph.
+
+    ``a.data``, ``a.real`` and ``a.T`` are such names, so an attribute of a proxy
+    records its writes too. ``a.data = b`` is refused: torch.fx keeps the new
+    value on the proxy and leaves it out of the graph.
+    """
+
+    def __getattr__(self, name: str) -> 'InPlaceAttribute':
+        return InPlaceAttribute(self, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in _PROXY_FIELDS:
+            object.__setattr__(self, name, value)
+        elif not _ends_a_write(value, self, name):
+            raise UnsupportedError(
+                f"the forward of the network assigns to .{name} of the value {self.node.name!r}. "
+                f"Give the new value a name of its own")
+
+
+class InPlaceAttribute(fx.proxy.Attribute, InPlaceProxy):
+    """An attribute of a proxy, with the writes of an :class:`InPlaceProxy`."""
+
+
+def _ends_a_write(value: Any, owner: fx.Proxy, name: str) -> bool:
+    """Whether ``owner.name = value`` is the last step of ``owner.name += b``.
+    Python assigns the result of the write, which is recorded, to the attribute
+    again."""
+    write = value.node if isinstance(value, fx.Proxy) else None
+    if write is None or write.op != 'call_function' or not write.args \
+            or getattr(write.target, '__name__', '') not in _IN_PLACE_OPERATORS:
+        return False
+    written = write.args[0]
+    return isinstance(written, fx.Node) and written.op == 'call_function' and written.target is getattr \
+        and written.args == (owner.node, name)
 
 
 def _record_in_place(function: Callable) -> Callable:
@@ -56,8 +99,6 @@ def _record_in_place(function: Callable) -> Callable:
     return record
 
 
-_IN_PLACE_OPERATORS = ('iadd', 'isub', 'imul', 'itruediv', 'ifloordiv', 'imod', 'ipow', 'imatmul',
-                       'iand', 'ior', 'ixor', 'ilshift', 'irshift')
 for _name in _IN_PLACE_OPERATORS:
     setattr(InPlaceProxy, f'__{_name}__', _record_in_place(getattr(operator, _name)))
 
@@ -330,6 +371,8 @@ def _layers_of_calls(graph_module: fx.GraphModule, constants: set, shape_values:
             continue
         if writes and getattr(module, 'inplace', False):
             module.inplace = False      # nobody reads the memory that the call writes
+        if writes:
+            memory[node] = {node}       # and its result is the only name of that memory from here on
         found[node.name] = layer
     return found
 
@@ -370,7 +413,9 @@ def calls_as_layers(graph_module: fx.GraphModule, constants: set, shape_values: 
 
     dtype = next((t.dtype for t in [*graph_module.parameters(), *graph_module.buffers()] if t.is_floating_point()),
                  torch.float64)
-    layers, stored = nn.ModuleDict(), []
+    # A graph that went through here before keeps its layers and its numbers.
+    layers, stored = nn.ModuleDict(dict(getattr(graph_module, '_call_layers', {}).items())), []
+    numbers = sum(name.startswith('_call_number_') for name, _ in graph_module.named_buffers(recurse=False))
     graph, copies = fx.Graph(), {}
     for node in graph_module.graph.nodes:
         if node.name not in found:
@@ -382,7 +427,7 @@ def calls_as_layers(graph_module: fx.GraphModule, constants: set, shape_values: 
             if isinstance(operand, fx.Node):
                 args.append(copies[operand])
             else:
-                args.append(graph.get_attr(f'_call_number_{len(stored)}'))
+                args.append(graph.get_attr(f'_call_number_{numbers + len(stored)}'))
                 stored.append(torch.tensor(operand, dtype=dtype))
         name = f'{len(layers)}_{node.name}'
         layers[name] = module
@@ -391,13 +436,14 @@ def calls_as_layers(graph_module: fx.GraphModule, constants: set, shape_values: 
     root = nn.Module()
     root.training = graph_module.training
     for name, child in graph_module.named_children():
-        root.add_module(name, child)
+        if name != '_call_layers':
+            root.add_module(name, child)
     for name, value in graph_module.named_parameters(recurse=False):
         root.register_parameter(name, value)
     for name, value in graph_module.named_buffers(recurse=False):
         root.register_buffer(name, value)
     root.add_module('_call_layers', layers.train(graph_module.training))
-    for index, value in enumerate(stored):
+    for index, value in enumerate(stored, numbers):
         root.register_buffer(f'_call_number_{index}', value)
     result = fx.GraphModule(root, graph, type(graph_module).__name__)
     result.meta.update(getattr(graph_module, 'meta', {}))

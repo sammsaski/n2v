@@ -14,6 +14,7 @@ import operator
 import time
 import warnings
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Union
 
 import numpy as np
@@ -683,13 +684,20 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
     _refuse_changed_call(model)
     if isinstance(model, fx.GraphModule):
         return _calls_as_layers(model)
+    # torch traces through the outermost module, whatever its class.
+    root = nn.Sequential(model) if isinstance(model, KANLinear) else model
+    # The trace runs the forward on the buffers themselves, and with the random numbers of torch.
+    buffers = {name: value.clone() for name, value in root.named_buffers() if value.layout is torch.strided}
+    drawn = torch.get_rng_state()
     try:
-        # torch traces through the outermost module, whatever its class.
-        root = nn.Sequential(model) if isinstance(model, KANLinear) else model
         tracer = _Tracer()
         graph = tracer.trace(root)
         traced = fx.GraphModule(tracer.root, graph, type(model).__name__)
+    except UnsupportedError:
+        _restore_buffers(root, buffers)
+        raise
     except Exception as e:
+        _restore_buffers(root, buffers)
         raise TypeError(
             f"n2v requires models to be traceable by torch.fx. "
             f"Models with data-dependent control flow (e.g., "
@@ -699,7 +707,33 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
             f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
             f"Tracing failed with: {e}"
         ) from e
+    written = _restore_buffers(root, buffers)
+    if written:
+        raise UnsupportedError(
+            f"the forward of the network writes into its buffer {written[0]!r}. "
+            f"Write the result to a local name")
+    if not torch.equal(drawn, torch.get_rng_state()):
+        raise UnsupportedError(
+            "the forward of the network draws random numbers. Draw them once and store them with register_buffer")
     return _calls_as_layers(traced)
+
+
+def _restore_buffers(root: nn.Module, kept: Dict[str, torch.Tensor]) -> List[str]:
+    """Give every buffer that a trace of the forward changed its value from
+    before, and return the names of these buffers. A network that writes into
+    a buffer is another function at its next call."""
+    written = []
+    for name, value in root.named_buffers():
+        before = kept.get(name)
+        if before is None or before.shape != value.shape or before.dtype != value.dtype:
+            if name in kept or value.layout is torch.strided:
+                written.append(name)
+            continue
+        if not bool(((before == value) | ((before != before) & (value != value))).all()):
+            written.append(name)
+            with torch.no_grad():
+                value.copy_(before)
+    return written
 
 
 def _calls_as_layers(graph_module: fx.GraphModule) -> fx.GraphModule:
@@ -1092,7 +1126,7 @@ def _handle_graphmodule(
             word = layer_word(module)
             if word in _OPERAND_WORDS:
                 input_sets_op, operands, place, shapes = _node_operands(
-                    graph_module, node, module, node_values, node_shapes)
+                    graph_module, node, module, node_values, node_shapes, node_dtypes)
                 layer_node, layer_options = _layer_call_inputs(
                     kwargs, shapes, operands=operands, position=place)
             else:
@@ -1797,7 +1831,7 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
                 node_dtypes.update(recorder.dtypes)
             break
     except Exception:  # noqa: BLE001 — absence is handled loudly downstream
-        return {}
+        recorder = failure = None
     if recorder is not None:
         if recorder.overwrote is not None:
             writer, value = recorder.overwrote
@@ -1813,7 +1847,25 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
         raise UnsupportedError(
             f"torch cannot run the model on an input of shape {shapes}. "
             f"Node {node.name!r} raises {type(exc).__name__}: {first}") from exc
+    _refuse_writes_without_a_run(graph_module)
     return {}
+
+
+def _refuse_writes_without_a_run(graph_module: fx.GraphModule) -> None:
+    """Refuse a graph with a call that writes in place when no run of the
+    graph watched its memory. The checks on the graph alone look at the
+    readers of the written value, and a value that shares its memory
+    (``v = h.view(-1, 4)`` before an in-place ReLU of ``h``) is none of them.
+
+    Raises:
+        UnsupportedError: The first such call.
+    """
+    modules = dict(graph_module.named_modules())
+    for node in graph_module.graph.nodes:
+        if _written_values(node, modules):
+            raise UnsupportedError(
+                f"graph node {node.name!r} writes in place, and torch could not run the network on a guess of "
+                f"its input shape. Pass input_shape, the shape of one input without the batch axis")
 
 
 def _get_parameter(graph_module: fx.GraphModule, node: Any) -> torch.Tensor:
@@ -1865,7 +1917,8 @@ def _written_values(node: fx.Node, modules: Dict[str, nn.Module]) -> List[fx.Nod
             node.op == 'call_function' and name.endswith('_') and not name.endswith('__')
             and getattr(node.target, '__module__', None) != '_operator')
     written = [value for value in pytree.tree_leaves(node.kwargs.get('out')) if isinstance(value, fx.Node)]
-    return written + [value for value in node.args[:1] if writes and isinstance(value, fx.Node)]
+    # torch._foreach_mul_ takes a list of tensors.
+    return written + [value for value in pytree.tree_leaves(node.args[:1]) if writes and isinstance(value, fx.Node)]
 
 
 def _refuse_writes_into_constants(graph_module: fx.GraphModule) -> None:
@@ -1993,12 +2046,14 @@ def _call_arguments(graph_module: fx.GraphModule, node: fx.Node, module: nn.Modu
 
 def _node_operands(graph_module: fx.GraphModule, node: fx.Node, module: nn.Module,
                    node_values: Dict[str, List],
-                   node_shapes: Dict[str, Tuple[int, ...]]) -> Tuple[List, Tuple, int, Tuple]:
+                   node_shapes: Dict[str, Tuple[int, ...]],
+                   node_dtypes: Dict[str, str]) -> Tuple[List, Tuple, int, Tuple]:
     """
     What a node of several operands reads, for the rule of its layer.
 
     Every argument of the call is an operand: the sets of an earlier node, or
-    a constant of the graph, folded to an array. The pieces of two or more
+    a constant of the graph, folded to an array in the number type of the
+    call (_in_the_type_of_the_call). The pieces of two or more
     set operands are paired (_pair_set_lists), so piece k of each list
     belongs to piece k of the others.
 
@@ -2021,8 +2076,10 @@ def _node_operands(graph_module: fx.GraphModule, node: fx.Node, module: nn.Modul
             operands.append(node_values[arg.name])
             shapes.append(node_shapes.get(arg.name))
             continue
+        memo = {}
         try:
-            tensor = _get_parameter(graph_module, arg)
+            value = _const_value(graph_module, arg, memo)
+            tensor = _const_eval(graph_module, arg, memo)
         except Exception as exc:  # noqa: BLE001 - every failure to fold is the same refusal
             raise NotImplementedError(
                 f"{what}: its operand {getattr(arg, 'name', arg)!r} has no reachable sets and "
@@ -2030,6 +2087,8 @@ def _node_operands(graph_module: fx.GraphModule, node: fx.Node, module: nn.Modul
         if not isinstance(tensor, torch.Tensor):
             raise NotImplementedError(
                 f"{what}: its operand {getattr(arg, 'name', arg)!r} is no single constant of the graph")
+        number = isinstance(value, Real) and not isinstance(value, bool)
+        tensor = _in_the_type_of_the_call(graph_module, node, arg, tensor, number, node_values, node_dtypes)
         operands.append(tensor.numpy())
         shapes.append(tuple(operands[-1].shape))
     places = [place for place, operand in enumerate(operands) if isinstance(operand, list)]
@@ -2043,6 +2102,55 @@ def _node_operands(graph_module: fx.GraphModule, node: fx.Node, module: nn.Modul
     shapes.insert(0, shapes.pop(places[0]))
     tracked = all(shape is not None for shape in shapes)
     return sets, tuple(operands), places[0], (tuple(shapes) if tracked else ())
+
+
+def _in_the_type_of_the_call(graph_module: fx.GraphModule, node: fx.Node, arg: Any, tensor: torch.Tensor,
+                             number: bool, node_values: Dict[str, List], node_dtypes: Dict[str, str]) -> torch.Tensor:
+    """
+    A constant operand of a call in the number type in which torch computes
+    the call.
+
+    torch converts the operands of a call to the type of its result, and a
+    number of Python or a constant without axes does not widen that type. A
+    network of 32 bits adds 101325.296875 in ``h + 101325.3``, also when the
+    number is computed (``h + scale.item() * 101325.3``) or is a stored
+    constant of 64 bits. The types are those of the run that records the
+    shapes.
+
+    Args:
+        arg: The operand in the graph.
+        tensor: Its folded value.
+        number: Whether the value is a number of Python, which has no type of its own.
+
+    Raises:
+        UnsupportedError: No run recorded the types and the type of the call
+            decides the value; a number of the call (``0.1 * x``) was stored
+            in another type than the set beside it has in the run.
+    """
+    if not (number or tensor.is_floating_point()):
+        return tensor
+    what = f"graph node {node.name!r}: its operand {getattr(arg, 'name', arg)!r}"
+    stored = isinstance(arg, fx.Node) and arg.op == 'get_attr' and str(arg.target).startswith('_call_number_')
+    if node.name not in node_dtypes:
+        widths = {torch.finfo(t.dtype).bits for t in itertools.chain(
+            graph_module.parameters(), graph_module.buffers()) if t.is_floating_point()}
+        # A network of one type gives its constants that type. A number takes the type of the other operand.
+        mixed = tensor.is_floating_point() and any(width < torch.finfo(tensor.dtype).bits for width in widths)
+        if widths and (stored or number or mixed):
+            # A network of one type that ran has its types recorded.
+            fix = ("Pass input_shape, the shape of one input without the batch axis" if len(widths) == 1
+                   else "Give the stored tensors of the network one number type, for example with model.float()")
+            raise UnsupportedError(
+                f"{what} has the number type of the call, which no run of the network recorded. {fix}")
+        return tensor
+    kind = str(tensor.dtype).removeprefix('torch.')
+    beside = [other for other in node.args if isinstance(other, fx.Node) and other.name in node_values]
+    if stored and any(node_dtypes.get(other.name) != kind for other in beside):
+        raise UnsupportedError(
+            f"{what} is a number stored as {kind} beside {beside[0].name!r} of type "
+            f"{node_dtypes.get(beside[0].name)}. Write the number as a tensor of that type")
+    result = getattr(torch, node_dtypes[node.name])
+    return tensor.to(result) if result.is_floating_point and tensor.dtype != result else tensor
 
 
 def _layer_call_inputs(layer_kwargs: dict, shapes: Tuple = (),
@@ -2106,11 +2214,14 @@ def _const_value(graph_module: fx.GraphModule, node: Any, memo: dict) -> Any:
         else:
             args, kwargs = fx.map_arg((node.args, dict(node.kwargs)),
                                       lambda source: _const_value(graph_module, source, memo))
+            drawn = torch.get_rng_state()
             with torch.no_grad():
                 if node.op == 'call_method':
                     result = getattr(args[0], node.target)(*args[1:], **kwargs)
                 else:
                     result = (node.target if module is None else module)(*args, **kwargs)
+            if not torch.equal(drawn, torch.get_rng_state()):
+                raise ValueError(f"the constant {node.name} is drawn at random")
     if isinstance(result, torch.Tensor):
         result = result.detach().cpu()
     elif isinstance(result, (tuple, list)) and result and all(isinstance(r, torch.Tensor) for r in result):
