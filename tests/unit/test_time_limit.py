@@ -360,13 +360,13 @@ def test_a_backward_pass_ends_by_itself_where_another_method_follows(ticking, mo
     question = net, _box(3, _above(_greatest(net, (3,)) + 50.0))
     alone = _seconds_of(ticking, *question, methods="backward")
     for seconds, first in ((alone / 2, "timeout"), (2.0 * alone, "UNSAT")):
-        monkeypatch.setattr(n2v._api.verify, "_OWN_SECONDS", seconds)
+        monkeypatch.setattr(n2v._api.verify, "OWN_SECONDS", seconds)
         ticking()
         result = n2v.verify(*question, methods=("backward", "approx"))
         assert result.verdict == "UNSAT" and result.stages[0].outcome == first, str(result)
         assert ("without a time limit" in result.stages[0].note) == (first == "timeout")
         assert len(result.stages) == (2 if first == "timeout" else 1)
-    monkeypatch.setattr(n2v._api.verify, "_OWN_SECONDS", alone / 2)
+    monkeypatch.setattr(n2v._api.verify, "OWN_SECONDS", alone / 2)
     ticking()
     assert n2v.verify(*question, methods="backward").verdict == "UNSAT"
 

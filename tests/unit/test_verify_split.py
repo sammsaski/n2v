@@ -251,7 +251,7 @@ def test_without_a_limit_the_method_has_its_own(monkeypatch, chain_only):
 
 def test_both_engines_stop_when_the_time_of_the_method_is_over(monkeypatch, chain_only):
     """A network with 120 ReLUs whose largest output lies just below the limit. No time limit is given."""
-    monkeypatch.setattr("n2v._api.verify._OWN_SECONDS", 1.0)
+    monkeypatch.setattr("n2v._api.verify.OWN_SECONDS", 1.0)
     torch.manual_seed(0)
     layers = [nn.Linear(8, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(), nn.Linear(40, 40), nn.ReLU(), nn.Linear(40, 1)]
     net = nn.Sequential(*layers).double().eval()
