@@ -37,6 +37,12 @@ def dies(question, options, workers):
     os.kill(os.getpid(), signal.SIGSEGV)
 
 
+def dies_and_leaves_a_helper(question, options, workers):
+    """The helper holds the sending end of the answers, so the command does not see it closed."""
+    multiprocessing.get_context("fork").Process(target=time.sleep, args=(600,)).start()
+    os.kill(os.getpid(), signal.SIGSEGV)
+
+
 def raises(question, options, workers):
     raise RuntimeError("no such\nlayer, \"X\"")
 

@@ -252,6 +252,25 @@ def test_values_that_change_from_call_to_call_prove_nothing(then, method):
         "from call to call", "draws random numbers", "writes into its buffer 'counted'"))
 
 
+class _DoublesItsWeight(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.layer = nn.Linear(1, 1, bias=False)
+        self.layer.weight.data.fill_(1.0)
+
+    def forward(self, x):
+        self.layer._parameters["weight"].data.mul_(2)         # no count of changes sees this
+        return self.layer(x)
+
+
+@pytest.mark.parametrize("method", ["split", "backward", "approx", "exact"])
+def test_a_network_that_writes_into_its_weight_proves_nothing_and_keeps_it(method):
+    net = _DoublesItsWeight().eval()
+    result = _asked(net, 0.0, 1.0, -1.0, -900.0, method)
+    assert result.verdict == "UNKNOWN" and "writes into its parameter 'layer.weight'" in result.reason
+    assert net.layer.weight.item() == 1.0
+
+
 @pytest.mark.parametrize("method", ["split", "backward", "approx", "exact"])
 @pytest.mark.parametrize("then", [lambda net, y: y + torch.ones(1, 1), lambda net, y: y * torch.arange(1.0, 2.0)],
                          ids=["ones", "arange"])

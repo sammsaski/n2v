@@ -17,7 +17,7 @@ import time
 import warnings
 from dataclasses import dataclass, field
 from numbers import Real
-from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -727,8 +727,7 @@ def _changes_from_call_to_call(root: nn.Module, traced: fx.GraphModule) -> bool:
     tensor. A trace runs forward once and keeps the values it makes, which are
     those of one call only when they come from a random generator or a counter."""
     def stored():
-        return {name: (id(value), value._version) for name, value in itertools.chain(
-            root.named_parameters(), root.named_buffers())}
+        return {name: (id(value), value._version) for name, value in _stored_tensors(root)}
 
     before = stored()
     again = _trace(root, type(root).__name__)
@@ -790,15 +789,15 @@ def trace_and_check(model: nn.Module) -> Tuple[fx.GraphModule, Callable[[Iterabl
         return model, functools.partial(_require_same_calls, model, model)
     # torch traces through the outermost module, whatever its class.
     root = nn.Sequential(model) if isinstance(model, KANLinear) else model
-    # The trace runs the forward on the buffers themselves, and with the random numbers of torch.
-    buffers = {name: value.clone() for name, value in root.named_buffers() if value.layout is torch.strided}
+    # The trace runs the forward on the stored tensors themselves, and with the random numbers of torch.
+    stored = {name: value.detach().clone() for name, value in _stored_tensors(root) if value.layout is torch.strided}
     drawn, written, changing = torch.get_rng_state(), [], False
     try:
         with _comes_back(root):
             try:
                 traced = _trace(root, type(model).__name__)
             finally:
-                written = _restore_buffers(root, buffers)
+                written = _restore_stored(root, stored)
             is_random = not torch.equal(drawn, torch.get_rng_state())
             changing = not written and not is_random and _changes_from_call_to_call(root, traced)
     except UnsupportedError:
@@ -815,7 +814,8 @@ def trace_and_check(model: nn.Module) -> Tuple[fx.GraphModule, Callable[[Iterabl
         ) from e
     if written:
         raise UnsupportedError(
-            f"the forward of the network writes into its buffer {written[0]!r}. "
+            f"the forward of the network writes into its "
+            f"{'parameter' if written[0] in dict(root.named_parameters()) else 'buffer'} {written[0]!r}. "
             f"Write the result to a local name")
     if is_random:
         raise UnsupportedError(
@@ -829,12 +829,17 @@ def trace_and_check(model: nn.Module) -> Tuple[fx.GraphModule, Callable[[Iterabl
     return traced, functools.partial(_require_same_calls, root, traced)
 
 
-def _restore_buffers(root: nn.Module, kept: Dict[str, torch.Tensor]) -> List[str]:
-    """Give every buffer that a trace of the forward changed its value from
-    before, and return the names of these buffers. A network that writes into
-    a buffer is another function at its next call."""
+def _stored_tensors(root: nn.Module) -> Iterator[Tuple[str, torch.Tensor]]:
+    """The parameters and the buffers of a network, with their names."""
+    return itertools.chain(root.named_parameters(), root.named_buffers())
+
+
+def _restore_stored(root: nn.Module, kept: Dict[str, torch.Tensor]) -> List[str]:
+    """Give every parameter and buffer that a trace of the forward changed its
+    value from before, and return their names. A network that writes into one
+    is another function at its next call."""
     written = []
-    for name, value in root.named_buffers():
+    for name, value in _stored_tensors(root):
         before = kept.get(name)
         if before is None or before.shape != value.shape or before.dtype != value.dtype:
             if name in kept or value.layout is torch.strided:
@@ -853,8 +858,7 @@ def _require_same_calls(root: nn.Module, traced: fx.GraphModule, shapes: Iterabl
     ``self.weight.data`` allows, is refused: every call is another function."""
     if root is traced:
         return
-    stored = {name: (tensor, tensor.detach().clone()) for name, tensor in itertools.chain(
-        root.named_parameters(), root.named_buffers())}
+    stored = {name: (tensor, tensor.detach().clone()) for name, tensor in _stored_tensors(root)}
     problem = None
     try:
         with _comes_back(root):

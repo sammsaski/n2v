@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from n2v.cli.settings import UsageError, read_config, to_json, verify_options
 
@@ -177,6 +177,11 @@ def _file_name(question: Question, repeat: int) -> str:
     return f"{readable}-{digest}-{repeat}.npz"
 
 
+def _written(limit: Optional[float]) -> str:
+    """A time limit as the table holds it."""
+    return "" if limit is None else f"{limit:g}"
+
+
 class _Table:
     """The CSV of results, with the settings of the run next to it. One process writes it, row by row."""
 
@@ -184,7 +189,7 @@ class _Table:
         self.path = Path(path)
         self.settings_path = settings_path(path)
         self.folder = self.path.with_name(self.path.stem + ".counterexamples")
-        self.done: Set[Tuple[str, str, str]] = set()
+        self.done: Dict[Tuple[str, str, str], str] = {}         # the question and its run: the time limit of the row
         self.verdicts = collections.Counter()
         if self.path.exists():
             self._read()
@@ -199,7 +204,7 @@ class _Table:
     def _read(self) -> None:
         rows, whole, size = _rows(self.path)
         for row in rows:
-            self.done.add((row["onnx"], row["vnnlib"], row["repeat"]))
+            self.done[row["onnx"], row["vnnlib"], row["repeat"]] = row["timeout"]
             self.verdicts[row["verdict"]] += 1
         if whole < size:
             os.truncate(self.path, whole)
@@ -213,6 +218,21 @@ class _Table:
             raise UsageError(f"{self.path} was written with other settings: {name} was {old!r} and is {new!r}. "
                              "Choose another file with --out")
 
+    def missing(self, questions: Sequence[Question], limits: Sequence[Optional[float]],
+                repeat: int) -> List[Tuple[Question, int]]:
+        """The questions and runs without a row. A row answers for the time limit that its question had then."""
+        todo = []
+        for k in range(repeat):
+            for question, limit in zip(questions, map(_written, limits)):
+                before = self.done.get((question.onnx, question.vnnlib, str(k)))
+                if before is None:
+                    todo.append((question, k))
+                elif before != limit:
+                    raise UsageError(f"{self.path} has an answer for {question.onnx} {question.vnnlib} with a limit of "
+                                     f"{before or 'none'} and now {limit or 'none'}. Choose another file with --out, "
+                                     "or delete the row")
+        return todo
+
     def add(self, question: Question, limit: Optional[float], repeat: int, answer, seconds: float) -> None:
         verdict, method, note, found = answer
         name = ""
@@ -223,9 +243,9 @@ class _Table:
             np.savez(file, x=found[0], y=found[1])
             name = f"{self.folder.name}/{file.name}"
         with open(self.path, "a", newline="", encoding="utf-8") as table:
-            csv.writer(table).writerow([question.onnx, question.vnnlib, "" if limit is None else f"{limit:g}", repeat,
+            csv.writer(table).writerow([question.onnx, question.vnnlib, _written(limit), repeat,
                                         verdict, f"{seconds:.2f}", method, " ".join(note.split()), name])
-        self.done.add((question.onnx, question.vnnlib, str(repeat)))
+        self.done[question.onnx, question.vnnlib, str(repeat)] = _written(limit)
         self.verdicts[verdict] += 1
 
 
@@ -282,27 +302,32 @@ class _Running:
         lifeline, self.lifeline = context.Pipe(duplex=False)
         self.process = context.Process(target=serve, args=(ask, question, options, workers, answers, lifeline))
         self.answered = False
+        self.finished: Optional[float] = None
         self.process.start()
         self.began = time.monotonic()
         answers.close()
         lifeline.close()
 
     def seconds(self) -> float:
-        return time.monotonic() - self.began
+        """The time until the answer was there, or until now."""
+        return (self.finished or time.monotonic()) - self.began
 
     def result(self, grace: float, memory: Optional[float]):
         """The answer as (verdict, method, note, counterexample), or None while the question runs."""
-        late = self.limit is not None and self.seconds() > self.limit
+        ended = self.process.exitcode is not None       # asked first: an answer may come before the end
         if self.answers.poll():
             try:
-                answer = self.answers.recv()
+                self.finished, answer = self.answers.recv()
             except (EOFError, OSError):
                 self.process.join(5)
                 return "error", "", _ending(self.process.exitcode), None
             self.answered = True
-            if late and answer[0] != "timed-out":
+            if self.limit is not None and self.seconds() > self.limit and answer[0] != "timed-out":
                 return "timed-out", "", f"{answer[0]} after the limit of {self.limit:g} s", None
             return answer
+        if ended:                                       # a process that it started can hold the pipe open
+            return "error", "", _ending(self.process.exitcode), None
+        late = self.limit is not None and self.seconds() > self.limit
         if late and self.seconds() > self.limit + grace:
             return "timed-out", "", f"stopped {grace:g} s after the limit of {self.limit:g} s", None
         if memory is not None and _resident(self.process.pid) > memory * 2 ** 30:
@@ -407,7 +432,7 @@ def run(questions: Sequence[Question], out: str, options: Mapping[str, Any], *, 
     settings = {"n2v": _version(), "verify": to_json(options), "limits": {"memory": memory, "workers": workers},
                 "jobs": jobs, "machine": _machine()}
     table = _Table(out, settings)
-    todo = [(q, k) for k in range(repeat) for q in questions if (q.onnx, q.vnnlib, str(k)) not in table.done]
+    todo = table.missing(questions, [options.get("timeout", q.timeout) for q in questions], repeat)
     total, before = len(questions) * repeat, len(table.done)
     if before:
         print(f"{before} answers are in {out} already, {len(todo)} are left", flush=True)

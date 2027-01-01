@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 import n2v
+from n2v._api.verify import OWN_SECONDS
 from n2v.cli import models, spec
 from n2v.cli.settings import DEFAULT_METHODS
 from n2v.errors import SpecError
@@ -77,7 +78,9 @@ def _decide(query: spec.Query, paths: Dict[str, str], workers: int, scratch: str
         left = None if deadline is None else deadline - time.monotonic()
         if left is not None and left <= 0.0:
             return "timed-out", None
-        share = left if left is None or position == len(methods) else left / 2
+        last = position == len(methods)
+        # Every call of n2v.verify has one method, so the time that 'backward' has before another one is set here.
+        share = left if last else left / 2 if left is not None else OWN_SECONDS if method == "backward" else None
         try:
             # Both boxes as they are written: the query is about real numbers, so the rounding of the network's input
             # type has no place in it, and the point that is printed is checked below.

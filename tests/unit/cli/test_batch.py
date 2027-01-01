@@ -208,6 +208,27 @@ def test_an_answer_after_the_limit_does_not_count(tmp_path):
     assert rows[0]["verdict"] == "timed-out" and float(rows[0]["seconds"]) >= 1.5
 
 
+def test_an_answer_counts_from_the_moment_when_it_was_there(tmp_path, monkeypatch):
+    """The command may be busy with another question when an answer comes."""
+    read = batch._Running.result
+
+    def busy(self, grace, memory):
+        if not self.seconds() > 2.5:
+            return None
+        return read(self, grace, memory)
+    monkeypatch.setattr(batch._Running, "result", busy)
+    _, rows = _run(tmp_path, _questions(tmp_path, "a", timeout=2.0), batch_stubs.answers, grace=20.0)
+    assert rows[0]["verdict"] == "unsat" and float(rows[0]["seconds"]) < 2.0
+
+
+@LINUX
+def test_a_crash_that_leaves_a_helper_is_an_error(tmp_path):
+    began = time.monotonic()
+    code, rows = _run(tmp_path, _questions(tmp_path, "a", timeout=None), batch_stubs.dies_and_leaves_a_helper)
+    assert rows[0]["verdict"] == "error" and "signal 11" in rows[0]["note"] and code == 1
+    assert time.monotonic() - began < 30
+
+
 @pytest.mark.parametrize("limit", [1e-6, 0.3])
 def test_the_note_of_a_stopped_question_is_that_of_verify(limit):
     """A limit that ends the loading of the files, and one that ends the exact method."""
@@ -260,6 +281,18 @@ def test_a_question_that_runs_again_leaves_the_counterexamples_of_the_others(tmp
     for row in rows:
         with np.load(tmp_path / row["counterexample"], allow_pickle=False) as found:
             assert found["x"] == [ord(row["vnnlib"])]
+
+
+def test_a_row_with_another_time_limit_is_no_answer(tmp_path):
+    """The limit stands in the list, or in the settings for all rows."""
+    _run(tmp_path, _questions(tmp_path, "a", timeout=30.0), batch_stubs.answers)
+    with pytest.raises(UsageError, match="a limit of 30 and now 60"):
+        _run(tmp_path, _questions(tmp_path, "a", "b", timeout=60.0), batch_stubs.answers)
+    with pytest.raises(UsageError, match="a limit of 30 and now none"):
+        _run(tmp_path, _questions(tmp_path, "a", timeout=None), batch_stubs.answers)
+    assert len(_rows(tmp_path / "out.csv")) == 1
+    _, rows = _run(tmp_path, _questions(tmp_path, "a", "b", timeout=30.0), batch_stubs.answers)
+    assert [row["timeout"] for row in rows] == ["30", "30"]
 
 
 def test_a_half_written_last_row_is_done_again(tmp_path):

@@ -98,6 +98,19 @@ def test_every_method_but_the_last_gets_half_of_the_time_that_is_left(decide, ma
     assert decide(query, relu_net, methods=["split"]) == ["unsat"] and given[2] is None
 
 
+def test_backward_has_the_time_of_verify_without_a_limit(decide, make_query, relu_net, monkeypatch):
+    """`n2v.verify` ends 'backward' after 20 seconds if another method follows. Here every method is a call."""
+    real, given = _worker.n2v.verify, []
+
+    def watched(*args, methods, timeout=None, **options):
+        given.append((methods, timeout))
+        return real(*args, methods="falsify", timeout=timeout, **options)
+    monkeypatch.setattr(_worker.n2v, "verify", watched)
+    query = make_query(BOX + "(assert (>= Y[0,1] 2.5))")
+    assert decide(query, relu_net, methods=["backward", "approx", "backward"]) == ["unknown"]
+    assert given == [("backward", 20.0), ("approx", None), ("backward", None)]
+
+
 def test_the_next_method_runs_after_one_that_used_up_its_share(decide, make_query, relu_net, monkeypatch):
     real, ran = _worker.n2v.verify, []
 

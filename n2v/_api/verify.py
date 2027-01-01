@@ -54,7 +54,7 @@ Method = Union[str, FalsifyConfig, ReachConfig]
 _PLAIN = ('backward', 'split')
 # The seconds of 'split', and of a 'backward' that another method follows, where the call has no time limit. Splits of
 # the inputs can go on without an end, and a pass back through a network with wide layers can take many minutes.
-_OWN_SECONDS = 20.0
+OWN_SECONDS = 20.0
 _OWN_TIME = "the time of this method without a time limit"
 # What a method returns: the outcome, what it rests on, the counterexample of a SAT.
 Outcome = Tuple[str, str, Optional[Counterexample]]
@@ -271,7 +271,8 @@ def _as_graph(net: NeuralNetwork, size: int) -> Tuple[torch.fx.GraphModule, Tupl
         raise ValueError(f"the property has inputs of {size} entries and the input {dims} of the network has "
                          f"{int(np.prod(dims))}")
     device = next(iter(model.state_dict().values()), torch.zeros(0)).device
-    return trace_model(model if device.type == 'cpu' else copy.deepcopy(model).cpu(), [dims]), dims, device
+    graph = trace_model(model, [dims])              # where the network is: its forward may ask for the device
+    return graph if device.type == 'cpu' else copy.deepcopy(graph).cpu(), dims, device
 
 
 def _time_of_splits() -> Tuple[float, str]:
@@ -279,7 +280,7 @@ def _time_of_splits() -> Tuple[float, str]:
     left = check_time()
     if left < float('inf'):
         return left, ""
-    return _OWN_SECONDS, f" in {_OWN_SECONDS:g} s, {_OWN_TIME}"
+    return OWN_SECONDS, f" in {OWN_SECONDS:g} s, {_OWN_TIME}"
 
 
 class _Linear:
@@ -770,8 +771,8 @@ def _verify(model, spec, configs: list, proof_box: str, counterexample_box: str,
                 raise UnsupportedError(f"{name!r} takes properties of one network only")
             share = None if position == len(configs) else left / 2
             if share == float('inf'):
-                share = _OWN_SECONDS if name == 'backward' else None
-                stopped = f"stopped after {_OWN_SECONDS:g} s, {_OWN_TIME}"
+                share = OWN_SECONDS if name == 'backward' else None
+                stopped = f"stopped after {OWN_SECONDS:g} s, {_OWN_TIME}"
             with time_limit(share):
                 outcome, note, found = _on_batches(backend).search(config) if searching else backend.prove(config)
                 if outcome == 'UNSAT':

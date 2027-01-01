@@ -3,6 +3,7 @@
 import os
 import signal
 import threading
+import time
 from typing import Any, Mapping, Optional, Tuple
 
 import numpy as np
@@ -33,7 +34,7 @@ def _out_of_memory(error: BaseException) -> bool:
 
 
 def serve(work, question, options, workers: int, answers, lifeline) -> None:
-    """The body of the process: send what `work` returns, or an error as an answer."""
+    """The body of the process: send what `work` returns, or an error as an answer, with the time of its end."""
     os.setsid()                   # a process group of its own, which the command stops as a whole
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, signal.SIG_DFL)
@@ -51,4 +52,4 @@ def serve(work, question, options, workers: int, answers, lifeline) -> None:
     except Exception as error:    # one question that fails leaves the others
         text = " ".join(f"{type(error).__name__}: {error}".split())
         answer = ("memory" if _out_of_memory(error) else "error", "", text, None)
-    answers.send(answer)
+    answers.send((time.monotonic(), answer))      # one clock for all processes of the system

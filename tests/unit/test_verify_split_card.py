@@ -82,3 +82,22 @@ def test_a_property_with_a_product(devices, tmp_path):
 """)
         result = n2v.verify(net, str(path), methods="split", timeout=60)
         assert result.verdict == verdict and set(devices) == {"cuda"}
+
+
+class _OtherOnACard(nn.Module):
+    """x on the processor and x + 2 on a card."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("two", torch.full((1,), 2.0))
+
+    def forward(self, x):
+        return x + self.two if self.two.is_cuda else x + 0 * self.two
+
+
+def test_a_network_that_is_another_one_on_a_card():
+    """The proof is about the network where it is."""
+    for device, verdict in (("cpu", "UNSAT"), ("cuda", "SAT")):
+        net = _OtherOnACard().to(device)
+        spec = n2v.Spec.from_box([0.0], [1.0], n2v.HalfSpace(np.array([[-1.0]]), np.array([-1.5])))      # y >= 1.5
+        assert n2v.verify(net, spec, methods="split").verdict == verdict
