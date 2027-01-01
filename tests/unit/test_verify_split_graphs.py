@@ -261,3 +261,29 @@ def test_a_transposed_convolution_with_any_output_padding_has_an_answer(stride, 
     unsafe = n2v.HalfSpace(np.array([[-1.0]]), np.array([-200.0]))
     result = n2v.verify(net, n2v.Spec([n2v.InputRegion(np.zeros(4), np.ones(4), unsafe)]), timeout=30)
     assert result.verdict == "UNSAT"
+
+
+def test_a_slope_that_16_bits_round_is_not_split():
+    """Next to numbers of 16 bits PyTorch takes the slope 0.1 in 32 bits on the processor and may take it in 16 bits on
+    a graphics card. With one of the two, a point that the network reaches could be proved away."""
+    net = nn.Sequential(nn.Linear(1, 1, bias=False), nn.LeakyReLU(0.1)).half()
+    nn.init.ones_(net[0].weight)
+    y = net(torch.tensor([[-5.0]]).half()).item()
+    spec = n2v.Spec.from_box([-5.0], [-5.0], n2v.HalfSpace(np.array([[1.0]]), np.array([[y + 1e-4 * abs(y)]])))
+    found = n2v.verify(net, spec, methods="split")
+    assert found.verdict == "UNKNOWN" and "slope 0.1" in found.reason
+    assert n2v.verify(net, spec).verdict == "SAT"
+
+
+def test_a_split_with_one_part_as_the_output(tmp_path):
+    """The network returns a tuple with one tensor. That is no case for the splits, and no exception either."""
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+    nodes = [helper.make_node("MatMul", ["x", "w"], ["a"]), helper.make_node("Split", ["a", "s"], ["y"], axis=1)]
+    given = [numpy_helper.from_array(np.eye(2), "w"), numpy_helper.from_array(np.array([2]), "s")]
+    graph = helper.make_graph(nodes, "g", [helper.make_tensor_value_info("x", TensorProto.DOUBLE, (1, 2))],
+                              [helper.make_tensor_value_info("y", TensorProto.DOUBLE, (1, 2))], given)
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8), tmp_path / "m.onnx")
+    spec = n2v.Spec.from_box(np.zeros(2), np.ones(2), n2v.HalfSpace(np.array([[1.0, 0.0]]), np.array([[-1.0]])))
+    found = n2v.verify(n2v.NeuralNetwork.from_onnx(str(tmp_path / "m.onnx")), spec)
+    assert found.verdict in ("UNKNOWN", "UNSAT")

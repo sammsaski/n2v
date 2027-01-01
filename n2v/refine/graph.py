@@ -898,7 +898,10 @@ class _Reader:
             return self.limited(self.get(args[0]), *(self.number_of(getattr(module, end), node)
                                                      for end in ("min_val", "max_val")))
         if kind is nn.LeakyReLU:
-            return self.bent(self.get(args[0]), self.number_of(module.negative_slope, node))
+            slope = self.number_of(module.negative_slope, node)
+            if slope != module.negative_slope and self.value[node].dtype in (torch.float16, torch.bfloat16):
+                raise Unsupported(f"the slope {module.negative_slope} of a LeakyReLU next to numbers of 16 bits")
+            return self.bent(self.get(args[0]), slope)
         if kind is OnnxFunction and module.function is torch.abs:
             return self.bent(self.get(args[0]), -1.0)
         if kind is OnnxPow and module.broadcast is None and not self.depends(args[1]):
@@ -1091,6 +1094,8 @@ def _operations(model: fx.GraphModule, value: Dict[fx.Node, Any], x: fx.Node, no
             if not isinstance(n.args[0], fx.Node):
                 raise Unsupported("several outputs")
             end = reader.get(n.args[0])
+            if not isinstance(end, _Linear):
+                raise Unsupported("several outputs")
             if outputs is not None:
                 end = outputs(reader, reader.get(x), end)
             if not end.parts:
