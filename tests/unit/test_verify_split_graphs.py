@@ -263,15 +263,14 @@ def test_a_transposed_convolution_with_any_output_padding_has_an_answer(stride, 
     assert result.verdict == "UNSAT"
 
 
-def test_a_slope_that_16_bits_round_is_not_split():
-    """Next to numbers of 16 bits PyTorch takes the slope 0.1 in 32 bits on the processor and may take it in 16 bits on
-    a graphics card. With one of the two, a point that the network reaches could be proved away."""
+def test_the_slope_next_to_numbers_of_16_bits():
+    """PyTorch multiplies numbers of 16 bits with the slope in 32 bits. The slope 0.1 rounded to 16 bits is 2e-4 of its
+    size away, and with it a point that the network reaches was proved away."""
     net = nn.Sequential(nn.Linear(1, 1, bias=False), nn.LeakyReLU(0.1)).half()
     nn.init.ones_(net[0].weight)
     y = net(torch.tensor([[-5.0]]).half()).item()
     spec = n2v.Spec.from_box([-5.0], [-5.0], n2v.HalfSpace(np.array([[1.0]]), np.array([[y + 1e-4 * abs(y)]])))
-    found = n2v.verify(net, spec, methods="split")
-    assert found.verdict == "UNKNOWN" and "slope 0.1" in found.reason
+    assert n2v.verify(net, spec, methods="split").verdict != "UNSAT"
     assert n2v.verify(net, spec).verdict == "SAT"
 
 

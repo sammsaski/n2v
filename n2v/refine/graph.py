@@ -898,10 +898,10 @@ class _Reader:
             return self.limited(self.get(args[0]), *(self.number_of(getattr(module, end), node)
                                                      for end in ("min_val", "max_val")))
         if kind is nn.LeakyReLU:
-            slope = self.number_of(module.negative_slope, node)
-            if slope != module.negative_slope and self.value[node].dtype in (torch.float16, torch.bfloat16):
-                raise Unsupported(f"the slope {module.negative_slope} of a LeakyReLU next to numbers of 16 bits")
-            return self.bent(self.get(args[0]), slope)
+            # Next to numbers of 16 bits torch multiplies with the slope in 32 bits.
+            wide = torch.promote_types(self.value[node].dtype, torch.float32)
+            slope = torch.as_tensor(module.negative_slope, dtype=torch.float64).to(wide)
+            return self.bent(self.get(args[0]), float(slope))
         if kind is OnnxFunction and module.function is torch.abs:
             return self.bent(self.get(args[0]), -1.0)
         if kind is OnnxPow and module.broadcast is None and not self.depends(args[1]):
