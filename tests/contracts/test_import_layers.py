@@ -32,9 +32,9 @@ REPO = Path(__file__).resolve().parents[2]
 # nn/bab.py is layer-legal.
 # --------------------------------------------------------------------------- #
 RANK = {
-    "errors": 0, "_profiling": 0,
+    "errors": 0, "_profiling": 0, "_budget": 0,       # they import nothing of n2v, so every layer may use them
     "config": 1,
-    "_numerics": 2, "_budget": 2,
+    "_numerics": 2,
     "sets": 3,
     "specs": 4,
     "results": 5, "options": 5,
@@ -57,6 +57,7 @@ MOVES = {
     "n2v": "top",
     "n2v.__main__": "cli",
     "n2v.cli": "cli",
+    "n2v._budget": "_budget",
     "n2v.config": "config",
     "n2v.errors": "errors",
     "n2v.profiling": "_profiling",
@@ -103,6 +104,7 @@ MOVES = {
     "n2v.utils.kan_loader": "models",
     "n2v.nn.reach": "reachability",
     "n2v.nn.function_calls": "reachability",   # the layer of a call; reads the graph only
+    "n2v.nn.same_calls": "reachability",       # runs a network and its trace once
     "n2v.nn.layer_ops": "reachability",
     "n2v.reachability": "reachability",       # already at its target path
     "n2v.nn.relational": "verification",
@@ -157,6 +159,10 @@ ALLOWLIST = [
     ("layer", "n2v.nn.relational", "n2v.nn", "eager",
      "NeuralNetwork imported through the n2v.nn package init, which pulls reach; re-point to n2v.models", "step 24"),
     # --- private names across packages -------------------------------------
+    ("private", "n2v.cli.reach", "n2v._api.verify", "eager",
+     "`n2v reach` takes the same step from a region to its sets as n2v.verify", "permanent"),
+    ("private", "n2v.cli._worker", "n2v._api.verify", "eager",
+     "`n2v verify` gives 'backward' the time that it has in n2v.verify without a limit", "permanent"),
     ("private", "n2v.refine.reach_relaxed", "n2v.nn.layer_ops.avgpool2d_reach", "lazy",
      "_check_ceil_mode_divisor shared with the AvgPool kernel; becomes a public helper of the layer registry", "step 23"),
     ("private", "n2v.utils.verify_nonlinear", "n2v.utils.vnnlib2", "eager",

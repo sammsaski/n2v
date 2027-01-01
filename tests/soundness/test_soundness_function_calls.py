@@ -19,6 +19,7 @@ import torch.nn.functional as F
 
 import n2v
 from n2v import Box, Star, Zono
+from n2v.nn.reach import trace_model
 from n2v.sets import ImageStar
 
 
@@ -542,9 +543,21 @@ def test_a_computed_number_has_the_type_of_the_call(shift):
     assert np.ravel(lo)[0] <= float(np.float32(101325.3)) <= np.ravel(hi)[0]
 
 
-def test_a_number_beside_a_set_of_another_type_is_refused():
-    """A number is stored in the type of the first stored tensor. Here that
-    is float32, and the set beside the number is float64."""
+def test_a_number_has_the_type_of_the_set_beside_it():
+    """The first stored tensor is float32, the set beside the number float64.
+    The nearest float32 number would give -0.296875."""
     net = _Shifted(lambda s, h: h.double() - s.mean.double() - 101325.3).eval()
-    with pytest.raises(NotImplementedError):
-        n2v.reach(net, Star.from_bounds(np.array([101325.0]), np.array([101325.0])), "approx")
+    lo, hi = n2v.reach(net, Star.from_bounds(np.array([101325.0]), np.array([101325.0])), "approx")[0].bounds()
+    assert np.ravel(lo)[0] <= 101325.0 - 101325.3 <= np.ravel(hi)[0]
+    assert np.ravel(hi)[0] - np.ravel(lo)[0] < 1e-8
+
+
+def test_a_graph_that_was_read_before_takes_another_call():
+    """torch.fx copies the layers of the first pass into a plain module."""
+    graph_module = trace_model(_Shifted(lambda s, h: h * 2.0 + 1.0).eval())
+    output = next(node for node in graph_module.graph.nodes if node.op == "output")
+    with graph_module.graph.inserting_before(output):
+        output.args = (graph_module.graph.call_function(torch.add, (output.args[0], 1.5)),)
+    graph_module.recompile()
+    lo, hi = n2v.reach(graph_module, Star.from_bounds(np.ones(1), np.ones(1)), "approx")[0].bounds()
+    assert np.ravel(lo)[0] <= 4.5 <= np.ravel(hi)[0] and np.ravel(hi)[0] - np.ravel(lo)[0] < 1e-6

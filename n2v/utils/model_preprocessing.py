@@ -48,6 +48,11 @@ def model_number_type(model: nn.Module) -> torch.dtype:
     return next((t.dtype for t in tensors if t.is_floating_point()), declared)
 
 
+def model_device(model: nn.Module) -> torch.device:
+    """Where a model is: the device of its first parameter or buffer, the processor for a model with none."""
+    return next((t.device for t in itertools.chain(model.parameters(), model.buffers())), torch.device('cpu'))
+
+
 def refuse_training_mode(model: nn.Module) -> None:
     """Refuses a model that holds a Dropout or a BatchNorm in training mode.
 
@@ -82,6 +87,15 @@ def refuse_changed_forward(module: nn.Module) -> None:
         raise UnsupportedError(
             f"{cls.__name__} is a subclass of {base.__name__} that defines its own forward; "
             f"the rule of {base.__name__} models the forward of {base.__name__} only")
+    refuse_changed_call(module)
+
+
+def refuse_changed_call(module: nn.Module) -> None:
+    """Refuses a module whose call computes more than the forward of its
+    class: a module that carries a forward on the instance, a module with a
+    forward hook or a forward pre-hook, and every module while torch's global
+    hooks are set."""
+    cls = type(module)
     if 'forward' in vars(module):
         raise UnsupportedError(
             f"this {cls.__name__} carries a forward of its own on the instance; "

@@ -41,6 +41,7 @@ from typing import NamedTuple, Optional
 import numpy as np
 import torch
 
+from n2v._budget import check_time
 from n2v.sets import Star
 from n2v.sets._rounding import abs_times, sum_rounding_error
 from n2v.utils.model_preprocessing import model_number_type
@@ -429,6 +430,7 @@ def _torch_forward(model, input_shape):
     dtype = model_number_type(model)
 
     def forward(X):
+        check_time()
         X = np.atleast_2d(np.asarray(X))
         batch = torch.as_tensor(X, dtype=dtype).reshape((X.shape[0],) + tuple(input_shape))
         with torch.no_grad():

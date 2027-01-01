@@ -9,6 +9,7 @@ from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "vnncomp"))
 import vnncomp_runner as R  # noqa: E402
+from n2v.refine import decide  # noqa: E402
 
 
 def save(path, layers):
@@ -129,7 +130,7 @@ def test_a_property_that_nothing_refutes_is_not_proved(curved, tmp_path, blind):
 def test_another_network_in_the_place_of_the_graph_is_noticed(curved, tmp_path, monkeypatch):
     spec = write(tmp_path / "p.vnnlib", "(assert (<= (* (+ Y[0,0] 0.5) (+ Y[0,0] 0.5)) "
                  "(- (+ (* X[0,0] X[0,0]) (* X[0,1] X[0,1])) 0.05)))")
-    monkeypatch.setattr(R, "agrees", lambda *a, **k: False)
+    monkeypatch.setattr(decide, "agrees", lambda *a, **k: False)
     res = run(curved, spec)
     assert res["result"] == R.RESULT_UNKNOWN
     assert "differ" in res["stages"][1]["note"]

@@ -26,6 +26,7 @@ import warnings
 import numpy as np
 from typing import List, Optional
 from concurrent.futures import ProcessPoolExecutor
+from n2v._budget import TimeIsUp, check_time
 from n2v.config import get_config, resolve_lp_solver
 from n2v.sets import Box, GraphStar, Star, Zono, Hexatope, Octatope
 from n2v.sets.image_star import ImageStar
@@ -738,6 +739,7 @@ def _apply_triangle_approx_multi(
     # Construct new basis array
     V1 = I.V.copy()
     V1[indices, :] = 0  # Zero out original representations
+    check_time()        # on a large layer each of these arrays takes seconds
 
     # Create basis for new predicates (one per neuron)
     V2 = np.zeros((N, m))
@@ -745,6 +747,7 @@ def _apply_triangle_approx_multi(
         V2[idx, i] = 1
 
     new_V = np.hstack([V1, V2])
+    check_time()
 
     # The rows of I, with no coefficient on the new variables.
     C0 = np.hstack([I.C, np.zeros((I.C.shape[0], m))])
@@ -757,6 +760,7 @@ def _apply_triangle_approx_multi(
     # Case 2: y[i] >= x[i] for all i
     C2 = np.hstack([I.V[indices, 1:n+1], -np.eye(m)])
     d2 = -I.V[indices, 0:1]
+    check_time()
 
     # Case 3: y[i] <= a[i]*(x[i]-lb[i]), a[i] = ub[i]/(ub[i]-lb[i])
     # SOUNDNESS: the face must pass on or above the vertex (u, u). Any slope
@@ -777,6 +781,7 @@ def _apply_triangle_approx_multi(
         d3 = d3 + outward_interval_slack(np.abs(a * I.V[indices, 0]) + np.abs(b),
                                          G3, I.predicate_lb, I.predicate_ub)
     d3 = d3.reshape(-1, 1)
+    check_time()
 
     new_C = append_rows(np.vstack([C0, C1, C2, C3]), I, local=own_bounds)
     new_d = np.vstack([d0, d1, d2, d3])
@@ -822,7 +827,8 @@ def _relu_star_exact_parallel(
 ) -> List[List[Star]]:
     """
     The exact rule of each star in a pool of `workers` processes, started by
-    fork (the method the platform uses today).
+    fork. Without fork (Windows) the stars are split here, one by one: a
+    process started another way would run the user's script a second time.
 
     Each worker receives its star, the resolved LP solver and the bounds as
     plain values; it reads no setting of n2v. A failure in a worker cancels
@@ -843,6 +849,9 @@ def _relu_star_exact_parallel(
             RuntimeWarning, stacklevel=2,
         )
 
+    if 'fork' not in multiprocessing.get_all_start_methods():
+        return [_relu_single_star_exact(star, lp_solver, verbose, precomputed_bounds) for star in stars]
+
     if verbose:
         logger.info(f'  Processing {len(stars)} Stars in parallel ({workers} workers)')
 
@@ -854,12 +863,13 @@ def _relu_star_exact_parallel(
         for future in futures:
             try:
                 pieces.append(future.result())
-            except Exception as e:
+            except (Exception, TimeIsUp) as e:
                 # SOUNDNESS: a failed star (an exception in the worker, or a
                 # worker process that died: BrokenProcessPool) has no output.
                 # Skipping it would drop every state it reaches. Cancel the
                 # pending work and re-raise, as the sequential path does.
-                logger.error(f'Exact ReLU failed on a star in a worker: {e!r}')
+                if isinstance(e, Exception):
+                    logger.error(f'Exact ReLU failed on a star in a worker: {e!r}')
                 for pending in futures:
                     pending.cancel()
                 raise

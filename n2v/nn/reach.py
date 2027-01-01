@@ -6,7 +6,9 @@ computation based on set type and handles both standard PyTorch models
 and ONNX GraphModules.
 """
 
+import contextlib
 import copy
+import functools
 import inspect
 import itertools
 import logging
@@ -15,7 +17,7 @@ import time
 import warnings
 from dataclasses import dataclass, field
 from numbers import Real
-from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -24,6 +26,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils._pytree as pytree
 
+from n2v._budget import check_time
 from n2v.config import resolve_lp_solver
 from n2v.errors import UnsupportedError
 from n2v.sets import Star, Zono, Box, Hexatope, ImplicitStar, Octatope
@@ -33,10 +36,11 @@ from n2v.sets.star import fresh_predicate_tag
 from n2v.nn.function_calls import InPlaceProxy, MemoryWatch, calls_as_layers, writes_in_place
 from n2v.nn.kan import KANLinear
 from n2v.nn.neural_ode import NeuralODE
+from n2v.nn.same_calls import require_same_calls
 from n2v.nn.layer_ops.dispatcher import (reach_layer, rule_name, with_finite_predicate_box,
                                          with_finite_predicate_boxes)
 from n2v.utils.bounds_precomputation import compute_intermediate_bounds
-from n2v.utils.model_preprocessing import refuse_training_mode
+from n2v.utils.model_preprocessing import model_number_type, refuse_changed_call, refuse_training_mode
 from n2v.utils.ns_certificate import require_gradual_underflow
 
 # Profiler hooks (no-op when profiling is disabled)
@@ -147,7 +151,7 @@ def network_breakdown(graph_module: fx.GraphModule, input_shape: Optional[tuple]
     Returns:
         The table, one line per layer, under a line of column names.
     """
-    graph_module = _calls_as_layers(graph_module)
+    graph_module = with_layers_for_calls(graph_module)
     references = layer_references(graph_module)
     declared = getattr(graph_module, 'meta', {}).get('onnx_input_shape')
     sizes = input_shape if input_shape is not None else (declared[1:] if declared else None)
@@ -227,7 +231,8 @@ def reach(model, input_set, method: str, *, config=None, input_shape: Optional[t
         if input_shape is None:
             input_shape = getattr(handle, 'input_size', None)
         if method in ('approx', 'exact'):
-            model = getattr(handle, 'graph', model)   # traced once by the handle
+            traced = getattr(handle, '_graph_for', None)        # traced once by the handle
+            model = model if traced is None else traced(dummy_shapes(input_set, input_shape))
     options = {} if config is None else {'config': config}
     if method not in ('approx', 'exact'):
         return reach_pytorch_model(model, input_set, method, input_shape=input_shape, **options)
@@ -607,7 +612,7 @@ def reach_pytorch_model(
             f"method='exact' has no rules for a {type(input_set).__name__}; "
             f"use method='approx'")
 
-    model = trace_model(model)
+    model = trace_model(model, dummy_shapes(input_set, kwargs.get('input_shape')))
 
     with region("reach", PHASE):
         output_sets = _handle_graphmodule(model, [input_set], method, **kwargs)
@@ -643,8 +648,8 @@ class _Tracer(fx.Tracer):
 def _refuse_changed_call(model: nn.Module) -> None:
     """Refuse a network whose call is more than the forward of its class. The
     trace and the walk read that forward (or the graph of a GraphModule) and
-    would drop the rest. Hooks on inner modules are part of the trace, or
-    :func:`_check_layer` of the dispatcher refuses them.
+    would drop the rest. A hook on a module inside is part of the trace, or
+    :func:`_refuse_changed_layers` refuses the layer that has it.
 
     Raises:
         UnsupportedError: The network has a forward hook or pre-hook, a
@@ -663,7 +668,88 @@ def _refuse_changed_call(model: nn.Module) -> None:
         f"class only, so move that computation into the forward")
 
 
-def trace_model(model: nn.Module) -> fx.GraphModule:
+def _refuse_changed_layers(graph_module: fx.GraphModule) -> None:
+    """Refuse a graph with a layer whose call is more than the forward of its
+    class (`refuse_changed_call`). A graph names the layer, and whoever reads
+    the weights of the layer would drop the rest.
+
+    Raises:
+        UnsupportedError: A layer has a hook or a forward on the instance, or
+            torch's global hooks are set.
+    """
+    for node in graph_module.graph.nodes:
+        if node.op == 'call_module':
+            for module in graph_module.get_submodule(node.target).modules():
+                refuse_changed_call(module)
+
+
+def _trace(root: nn.Module, name: str) -> fx.GraphModule:
+    """One trace of a module. torch.fx keeps the tensors that forward makes as
+    attributes of the module; the graph has its own, so they are taken away."""
+    before, tracer = set(vars(root)) | set(root._buffers), _Tracer()
+    graph = tracer.trace(root)
+    traced = fx.GraphModule(tracer.root, graph, name)
+    traced.meta['number_type'] = model_number_type(root)
+    for made in (set(vars(root)) | set(root._buffers)) - before:
+        if made.startswith('_tensor_constant'):
+            delattr(root, made)
+    return traced
+
+
+@contextlib.contextmanager
+def _comes_back(root: nn.Module):
+    """Gives a network back as it was. Its forward runs during a trace, and may store a value in the network, which is
+    then a stand-in of torch.fx."""
+    kept = [(held, copy.copy(held)) for module in root.modules()
+            for held in (vars(module), module._parameters, module._buffers, module._modules)]
+    values = [(buffer, buffer._version, buffer.clone()) for buffer in root.buffers()]
+    try:
+        yield
+    finally:
+        for held, before in kept:
+            if len(held) != len(before) or any(held.get(name) is not value for name, value in before.items()):
+                held.clear()
+                held.update(before)
+        with torch.no_grad():
+            for buffer, version, value in values:
+                if buffer._version != version:
+                    buffer.copy_(value)
+
+
+def _same_values(first: torch.Tensor, second: torch.Tensor) -> bool:
+    if first.shape != second.shape or first.dtype != second.dtype:
+        return False
+    return bool(((first == second) | ((first != first) & (second != second))).all())
+
+
+def _changes_from_call_to_call(root: nn.Module, traced: fx.GraphModule) -> bool:
+    """Whether a second trace differs from the first or writes to a stored
+    tensor. A trace runs forward once and keeps the values it makes, which are
+    those of one call only when they come from a random generator or a counter."""
+    def stored():
+        return {name: (id(value), value._version) for name, value in _stored_tensors(root)}
+
+    before = stored()
+    again = _trace(root, type(root).__name__)
+    nodes, others = list(traced.graph.nodes), list(again.graph.nodes)
+    if stored() != before or len(nodes) != len(others):
+        return True
+    place, other_place = ({node: index for index, node in enumerate(side)} for side in (nodes, others))
+    for node, other in zip(nodes, others):
+        if node.op != other.op or fx.map_arg((node.args, node.kwargs), place.__getitem__) != fx.map_arg(
+                (other.args, other.kwargs), other_place.__getitem__):
+            return True
+        if node.op == 'get_attr':
+            first, second = (operator.attrgetter(n.target)(g) for n, g in ((node, traced), (other, again)))
+            if first is not second and not (
+                    torch.is_tensor(first) and torch.is_tensor(second) and _same_values(first, second)):
+                return True
+        elif node.target != other.target:
+            return True
+    return False
+
+
+def trace_model(model: nn.Module, shapes: Iterable[Tuple[int, ...]] = ()) -> fx.GraphModule:
     """
     The model as a torch.fx graph: the model itself when it is a
     GraphModule (a model loaded from ONNX is one), else its symbolic trace
@@ -676,28 +762,47 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
     function when a second name of ``a`` is read later; this function records
     the write, so give it the model and not that trace.
 
+    `shapes` are the shapes that the input tensor may have. With them the
+    network and its trace run once, and their calls are compared
+    (`n2v.nn.same_calls`). A proof about the network needs that: a forward
+    that asks ``isinstance(x, torch.Tensor)`` takes another way in a trace.
+
     Raises:
-        UnsupportedError: The network changes its own call, for example by a
-            forward hook, which the graph would not show.
+        UnsupportedError: The network or one of its layers changes its own
+            call, for example by a forward hook, which the graph would not show.
+            Or its forward computes with values that change from call to call,
+            or calls other functions than its trace.
         TypeError: torch.fx cannot trace the model.
     """
+    traced, compare = trace_and_check(model)
+    compare(shapes)
+    return with_layers_for_calls(traced)
+
+
+def trace_and_check(model: nn.Module) -> Tuple[fx.GraphModule, Callable[[Iterable[Tuple[int, ...]]], None]]:
+    """The trace of `trace_model` before its calls become layers, and the
+    function that compares it with the network on given input shapes. So a
+    caller that keeps both compares a new shape without a new trace."""
     _refuse_changed_call(model)
     if isinstance(model, fx.GraphModule):
-        return _calls_as_layers(model)
+        _refuse_changed_layers(model)
+        return model, functools.partial(_require_same_calls, model, model)
     # torch traces through the outermost module, whatever its class.
     root = nn.Sequential(model) if isinstance(model, KANLinear) else model
-    # The trace runs the forward on the buffers themselves, and with the random numbers of torch.
-    buffers = {name: value.clone() for name, value in root.named_buffers() if value.layout is torch.strided}
-    drawn = torch.get_rng_state()
+    # The trace runs the forward on the stored tensors themselves, and with the random numbers of torch.
+    stored = {name: value.detach().clone() for name, value in _stored_tensors(root) if value.layout is torch.strided}
+    drawn, written, changing = torch.get_rng_state(), [], False
     try:
-        tracer = _Tracer()
-        graph = tracer.trace(root)
-        traced = fx.GraphModule(tracer.root, graph, type(model).__name__)
+        with _comes_back(root):
+            try:
+                traced = _trace(root, type(model).__name__)
+            finally:
+                written = _restore_stored(root, stored)
+            is_random = not torch.equal(drawn, torch.get_rng_state())
+            changing = not written and not is_random and _changes_from_call_to_call(root, traced)
     except UnsupportedError:
-        _restore_buffers(root, buffers)
         raise
     except Exception as e:
-        _restore_buffers(root, buffers)
         raise TypeError(
             f"n2v requires models to be traceable by torch.fx. "
             f"Models with data-dependent control flow (e.g., "
@@ -707,23 +812,34 @@ def trace_model(model: nn.Module) -> fx.GraphModule:
             f"(e.g., F.relu(x) instead of nn.ReLU()(x)). "
             f"Tracing failed with: {e}"
         ) from e
-    written = _restore_buffers(root, buffers)
     if written:
         raise UnsupportedError(
-            f"the forward of the network writes into its buffer {written[0]!r}. "
+            f"the forward of the network writes into its "
+            f"{'parameter' if written[0] in dict(root.named_parameters()) else 'buffer'} {written[0]!r}. "
             f"Write the result to a local name")
-    if not torch.equal(drawn, torch.get_rng_state()):
+    if is_random:
         raise UnsupportedError(
             "the forward of the network draws random numbers. Draw them once and store them with register_buffer")
-    return _calls_as_layers(traced)
+    if changing:
+        raise UnsupportedError(
+            f"the forward of {type(model).__name__} computes with values that change from call to call, such as a "
+            f"random number or a count of its calls; reachability follows one function, so make them inputs of the "
+            f"network or buffers that forward only reads")
+    _refuse_changed_layers(traced)
+    return traced, functools.partial(_require_same_calls, root, traced)
 
 
-def _restore_buffers(root: nn.Module, kept: Dict[str, torch.Tensor]) -> List[str]:
-    """Give every buffer that a trace of the forward changed its value from
-    before, and return the names of these buffers. A network that writes into
-    a buffer is another function at its next call."""
+def _stored_tensors(root: nn.Module) -> Iterator[Tuple[str, torch.Tensor]]:
+    """The parameters and the buffers of a network, with their names."""
+    return itertools.chain(root.named_parameters(), root.named_buffers())
+
+
+def _restore_stored(root: nn.Module, kept: Dict[str, torch.Tensor]) -> List[str]:
+    """Give every parameter and buffer that a trace of the forward changed its
+    value from before, and return their names. A network that writes into one
+    is another function at its next call."""
     written = []
-    for name, value in root.named_buffers():
+    for name, value in _stored_tensors(root):
         before = kept.get(name)
         if before is None or before.shape != value.shape or before.dtype != value.dtype:
             if name in kept or value.layout is torch.strided:
@@ -736,9 +852,41 @@ def _restore_buffers(root: nn.Module, kept: Dict[str, torch.Tensor]) -> List[str
     return written
 
 
-def _calls_as_layers(graph_module: fx.GraphModule) -> fx.GraphModule:
+def _require_same_calls(root: nn.Module, traced: fx.GraphModule, shapes: Iterable[Tuple[int, ...]]) -> None:
+    """`require_same_calls`, which gives the network back as it was. A forward
+    that writes into a stored tensor behind the count of its changes, as
+    ``self.weight.data`` allows, is refused: every call is another function."""
+    if root is traced:
+        return
+    stored = {name: (tensor, tensor.detach().clone()) for name, tensor in _stored_tensors(root)}
+    problem = None
+    try:
+        with _comes_back(root):
+            require_same_calls(root, traced, shapes)
+    except UnsupportedError as error:
+        problem = error
+    written = [name for name, (tensor, before) in stored.items() if not _same_values(tensor, before)]
+    with torch.no_grad():
+        for name in written:
+            stored[name][0].copy_(stored[name][1])
+    if written:
+        raise UnsupportedError(
+            f"the forward of {type(root).__name__} changes its stored tensor {written[0]!r} in place, so the next "
+            f"call is another function; compute with a copy of it") from problem
+    if problem is not None:
+        raise problem
+
+
+def with_layers_for_calls(graph_module: fx.GraphModule) -> fx.GraphModule:
     """The graph with a layer in the place of every call that has one."""
     return calls_as_layers(graph_module, _constant_node_names(graph_module), _shape_value_names(graph_module))
+
+
+def constants_as_layers(graph_module: fx.GraphModule) -> fx.GraphModule:
+    """The graph of `trace_model` with a layer also in the place of the calls that only read stored tensors, such as
+    ``self.weight * self.mask``. The walk with sets computes those as they are. A reader that has to know the rounding
+    behind every number needs their steps."""
+    return calls_as_layers(graph_module, set(), _shape_value_names(graph_module))
 
 
 def _layer_type_word(graph_module: fx.GraphModule, node: fx.Node) -> str:
@@ -780,7 +928,7 @@ def layer_references(graph_module: fx.GraphModule) -> Dict[str, Tuple[str, str]]
         The reference and the type word of each layer, by the name of its
         graph node, in graph order.
     """
-    graph_module = _calls_as_layers(graph_module)
+    graph_module = with_layers_for_calls(graph_module)
     constants = _constant_node_names(graph_module)
     references = {}
     for node in graph_module.graph.nodes:
@@ -1077,6 +1225,7 @@ def _handle_graphmodule(
 
     # Process each node in the computational graph
     for node in graph_module.graph.nodes:
+        check_time()
         # Nodes come in topological order: tagging the previous node's sets
         # here happens before any consumer reads them.
         if previous is not None:
@@ -1749,6 +1898,26 @@ def _declared_input_shape(declared: Tuple, input_set, input_shape) -> Tuple[int,
     return shape
 
 
+def dummy_shapes(input_set, input_shape=None) -> List[Tuple[int, ...]]:
+    """The shapes that the input tensor of a network may have, the usual one
+    first, for a network that comes from no ONNX file.
+
+    Raises:
+        ValueError: An ``input_shape`` with another number of entries than the
+            input set.
+    """
+    if input_shape is not None:
+        stripped = tuple(int(d) for d in input_shape)
+        if all(d > 0 for d in stripped) and int(np.prod(stripped)) != entry_count(input_set):
+            raise ValueError(
+                f"input_shape={stripped} has {int(np.prod(stripped))} entries and the input set has "
+                f"{entry_count(input_set)}")
+        return [(1, *stripped), stripped]
+    if isinstance(input_set, (ImageStar, ImageZono)):
+        return [(1, input_set.num_channels, input_set.height, input_set.width)]
+    return [(1, int(input_set.dim)), (int(input_set.dim),)]
+
+
 def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
                       input_shape=None, *, node_dtypes=None) -> Dict[str, Tuple[int, ...]]:
     """Tensor shape of every fx node, from one forward on a dummy input.
@@ -1776,12 +1945,6 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
     declared = getattr(graph_module, 'meta', {}).get('onnx_input_shape')
     declared_shape = (None if declared is None
                       else _declared_input_shape(declared, input_sets[0], input_shape))
-    if declared is None and input_shape is not None:
-        given = tuple(int(d) for d in input_shape)
-        if all(d > 0 for d in given) and int(np.prod(given)) != entry_count(input_sets[0]):
-            raise ValueError(
-                f"input_shape={given} has {int(np.prod(given))} entries and the input set has "
-                f"{entry_count(input_sets[0])}")
     failure = recorder = None
     try:
         # Candidate dummy shapes, tried in order. The batch-prefixed form is
@@ -1792,15 +1955,8 @@ def _propagate_shapes(graph_module: fx.GraphModule, input_sets: List,
         # forward crashes; the un-prefixed candidate is the correct fallback.
         if declared_shape is not None:
             candidates = [declared_shape]
-        elif input_shape is not None:
-            stripped = tuple(int(d) for d in input_shape)
-            candidates = [(1, *stripped), stripped]
         else:
-            s0 = input_sets[0]
-            if isinstance(s0, (ImageStar, ImageZono)):
-                candidates = [(1, s0.num_channels, s0.height, s0.width)]
-            else:
-                candidates = [(1, int(s0.dim)), (int(s0.dim),)]
+            candidates = dummy_shapes(input_sets[0], input_shape)
         # The dummy must match the model's floating dtype (a float64 ONNX
         # model rejects a float32 input).
         weight_dtype = next((t.dtype for t in itertools.chain(
@@ -2145,7 +2301,8 @@ def _in_the_type_of_the_call(graph_module: fx.GraphModule, node: fx.Node, arg: A
         return tensor
     kind = str(tensor.dtype).removeprefix('torch.')
     beside = [other for other in node.args if isinstance(other, fx.Node) and other.name in node_values]
-    if stored and any(node_dtypes.get(other.name) != kind for other in beside):
+    # In 64 bits it is the number of the call itself, so the conversion below is the one of torch.
+    if stored and kind != 'float64' and any(node_dtypes.get(other.name) != kind for other in beside):
         raise UnsupportedError(
             f"{what} is a number stored as {kind} beside {beside[0].name!r} of type "
             f"{node_dtypes.get(beside[0].name)}. Write the number as a tensor of that type")

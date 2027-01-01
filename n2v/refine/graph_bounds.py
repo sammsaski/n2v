@@ -47,6 +47,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
+from n2v._budget import check_time
 from n2v.refine.crown_bounds import _relu_relax
 from n2v.refine.graph import GraphNet
 from n2v.utils.ns_certificate import _SAFETY, _gamma
@@ -240,6 +241,7 @@ class GraphBatch:
         A.scatter_(2, self.vary[..., None], self.radius.gather(1, self.vary)[..., None])
         self._store(centre, A, self.radius.scatter(1, self.vary, 0.0), lb, ub)
         for j, op in enumerate(net.ops[1:], start=1):
+            check_time()
             if op.kind == "affine":
                 self._affine(j, op)
                 continue
@@ -394,6 +396,7 @@ class GraphBatch:
         for j in range(last, 0, -1):
             if j not in L:
                 continue
+            check_time()
             op, C = self.net.ops[j], L.pop(j)
             size = C.abs() + _LOST
             if j in self.run:

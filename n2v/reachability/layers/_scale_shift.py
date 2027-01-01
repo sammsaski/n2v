@@ -15,6 +15,7 @@ from typing import Union
 
 import numpy as np
 
+from n2v._budget import check_time
 from n2v.sets import Box, ImplicitStar, Star, Zono
 from n2v.sets._rounding import radius_after_scaling
 from n2v.sets.image_star import ImageStar
@@ -52,8 +53,10 @@ def scaled_star(star: Star, factor: np.ndarray, offset: np.ndarray, es: np.ndarr
     with np.errstate(over='ignore', invalid='ignore'):
         V = star.V * factor[:, np.newaxis]
         V[:, 0] += offset
+    check_time()        # on a large star each of these steps takes seconds
     if not np.all(np.isfinite(V)):
         raise ValueError("The image of the star under the scale and shift has an entry that overflows")
+    check_time()
     magnitude, weight = star._term_magnitude()
     radius = scale_shift_radius(factor, offset, magnitude, weight, star.rounding_radius, es, et)
     return Star._trusted(V, star.C, star.d, star.predicate_lb, star.predicate_ub,

@@ -11,43 +11,49 @@ NeuralNetwork: 6 layers, weights float32
 The test image shows a 3, and the model predicts 3.
 
 == n2v.verify at four radii ==
-radius 0.01: UNSAT: approx: every region proved (1) (0.86 s)
-  falsify  UNKNOWN         0.80 s  no counterexample in 1 of 1 regions
-  approx   UNSAT           0.05 s  every region proved (1)
-radius 0.015: UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.96 s)
-  falsify  UNKNOWN         0.85 s  no counterexample in 1 of 1 regions
-  approx   UNKNOWN         0.11 s  1 of 1 regions not proved
-radius 0.02: UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (1.05 s)
-  falsify  UNKNOWN         0.82 s  no counterexample in 1 of 1 regions
-  approx   UNKNOWN         0.23 s  1 of 1 regions not proved
-radius 0.03: SAT: falsify: a counterexample in region 0 (0.13 s)
-  falsify  SAT             0.13 s  a counterexample in region 0
+radius 0.01: UNSAT: split: every region proved (1) (1.50 s)
+  falsify  UNKNOWN         1.47 s  no counterexample in 1 of 1 regions
+  split    UNSAT           0.03 s  every region proved (1)
+radius 0.015: UNSAT: split: every region proved (1) (4.36 s)
+  falsify  UNKNOWN         1.19 s  no counterexample in 1 of 1 regions
+  split    UNSAT           3.17 s  every region proved (1)
+radius 0.02: SAT: falsify: a counterexample in region 0 (0.18 s)
+  falsify  SAT             0.18 s  a counterexample in region 0
+radius 0.03: SAT: falsify: a counterexample in region 0 (0.18 s)
+  falsify  SAT             0.18 s  a counterexample in region 0
 
 == The counterexample ==
 largest pixel change: 0.0300
-scores at the counterexample: [-2.96 -3.33 -1.73  3.86 -7.18 -1.15 -1.69 -7.9   3.87 -6.73]
+scores at the counterexample: [-2.94 -3.38 -1.75  3.8  -7.12 -1.16 -1.6  -7.93  3.92 -6.71]
 the model classifies the counterexample as 8
 
+== Two radii with weaker methods ==
+radius 0.015: UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.98 s)
+  falsify  UNKNOWN         0.91 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.07 s  1 of 1 regions not proved
+radius 0.02: UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (1.04 s)
+  falsify  UNKNOWN         0.88 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.16 s  1 of 1 regions not proved
+
 == Radius 0.015 with the exact stage ==
-UNSAT: exact: every region proved (1) (4.37 s)
-  falsify  UNKNOWN         0.80 s  no counterexample in 1 of 1 regions
-  approx   UNKNOWN         0.09 s  1 of 1 regions not proved
-  exact    UNSAT           3.49 s  every region proved (1)
+UNSAT: exact: every region proved (1) (5.18 s)
+  falsify  UNKNOWN         1.13 s  no counterexample in 1 of 1 regions
+  approx   UNKNOWN         0.07 s  1 of 1 regions not proved
+  exact    UNSAT           3.98 s  every region proved (1)
 
 == What the reach stages check ==
-approx  output sets:  1  lowest bound: -0.253 (class 8)  reach time: 0.03 s
-exact   output sets: 48  lowest bound:  0.205 (class 8)  reach time: 2.96 s
+approx  output sets:  1  lowest bound: -0.253 (class 8)  reach time: 0.02 s
+exact   output sets: 48  lowest bound:  0.205 (class 8)  reach time: 3.58 s
 
 == Searching at radius 0.02 ==
-default (random+pgd)  UNKNOWN  0.80 s
-random                UNKNOWN  0.05 s
-pgd                   UNKNOWN  0.74 s
-pgd, n_steps=200      SAT      0.09 s
-apgd                  SAT      0.02 s
-square                UNKNOWN  0.33 s
-strong                SAT      0.08 s
+default (strong) SAT      0.22 s
+random           UNKNOWN  0.19 s
+pgd              UNKNOWN  0.83 s
+pgd, n_steps=200 SAT      0.10 s
+apgd             SAT      0.02 s
+square           UNKNOWN  0.28 s
 
 == A stronger search inside n2v.verify ==
-SAT: falsify: a counterexample in region 0 (0.07 s)
-  falsify  SAT             0.07 s  a counterexample in region 0
+SAT: falsify: a counterexample in region 0 (0.23 s)
+  falsify  SAT             0.23 s  a counterexample in region 0
 the model classifies the counterexample as 8

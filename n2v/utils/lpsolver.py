@@ -41,7 +41,9 @@ logged at DEBUG on the logger n2v.lp.
 """
 
 import logging
+import threading
 import warnings
+from contextlib import contextmanager
 from fractions import Fraction
 from typing import (Any, Dict, List, Literal, NamedTuple, Optional, Sequence,
                     Tuple)
@@ -50,6 +52,7 @@ import numpy as np
 from scipy.optimize import linprog as scipy_linprog
 from scipy.sparse import issparse
 
+from n2v._budget import TimeIsUp, check_time
 from n2v.config import HIGHS_SOLVERS, resolve_lp_solver
 # Profiler hook (no-op when profiling is disabled)
 from n2v.profiling import count
@@ -413,24 +416,59 @@ def _add_le_rows(h, A, b):
         h.addRow(-inf, float(b[i]), len(nz), nz.astype(np.int32), A[i, nz])
 
 
+_filter_lock = threading.Lock()
+_filter_users = 0       # solves that run right now with the filter below
+_filters_before = None  # the warnings.catch_warnings() that puts the old filters back
+
+
+@contextmanager
+def _unrecognized_options_allowed():
+    """Silences scipy's warning about options that it hands on to HiGHS. The
+    filters of ``warnings`` belong to the whole process, and the solves of a
+    star can run on threads: the first one that starts sets the filter, and
+    the last one that ends puts the old filters back."""
+    global _filter_users, _filters_before
+    with _filter_lock:
+        if _filter_users == 0:
+            _filters_before = warnings.catch_warnings()
+            _filters_before.__enter__()
+            warnings.filterwarnings('ignore', message='Unrecognized options')
+        _filter_users += 1
+    try:
+        yield
+    finally:
+        with _filter_lock:
+            _filter_users -= 1
+            if _filter_users == 0:
+                _filters_before.__exit__(None, None, None)
+
+
 def _scipy_linprog(c, options=None, **kwargs):
     """``scipy.optimize.linprog`` with the lowered small-matrix threshold
     requested for its HiGHS methods. scipy forwards options it does not know
     to HiGHS verbatim (older versions ignore them); either way it warns, and
     the warning is silenced here. A solve that ends in numerical trouble
     (scipy status 4) is retried once with presolve off, which decides most
-    of them."""
+    of them. HiGHS stops at the ``time_limit`` of the options, or when the
+    time limit around this code is over, which raises TimeIsUp (as in
+    run_highs)."""
+    def solve(options):
+        left = check_time()
+        first = highs and left <= options.get('time_limit', float('inf')) and left < float('inf')
+        res = scipy_linprog(c, options=dict(options, time_limit=left) if first else options, **kwargs)
+        if first and res.status == 1 and 'time limit' in str(res.message).lower():
+            raise TimeIsUp
+        return res
+
     options = dict(options or {})
     highs = str(kwargs.get('method', 'highs')).startswith('highs')
     if highs:
         options.setdefault('small_matrix_value', _HIGHS_SMALL_MATRIX_VALUE)
-    with warnings.catch_warnings():
-        warnings.filterwarnings('ignore', message='Unrecognized options')
-        res = scipy_linprog(c, options=options, **kwargs)
+    with _unrecognized_options_allowed():
+        res = solve(options)
         if (res.status == 4 and highs
                 and options.get('presolve', True) is not False):
-            retry = scipy_linprog(c, options=dict(options, presolve=False),
-                                  **kwargs)
+            retry = solve(dict(options, presolve=False))
             if retry.status != 4:
                 res = retry
     return res
@@ -645,8 +683,29 @@ def _run_highs(h, n: int, cost: np.ndarray, minimize: bool):
     h.changeObjectiveSense(highspy.ObjSense.kMinimize if minimize
                            else highspy.ObjSense.kMaximize)
     h.changeColsCost(n, np.arange(n, dtype=np.int32), cost)
+    return run_highs(h)
+
+
+def run_highs(h, seconds: float = float('inf')):
+    """Run the model ``h`` as it is and return HiGHS's model status. HiGHS
+    stops after ``seconds``, or when the time limit around this code is over
+    (see n2v._budget), whichever comes first.
+
+    Raises:
+        TimeIsUp: The time limit around this code is over, by our clock or by
+            the timer of HiGHS. The status kTimeLimit is returned only for
+            the caller's own ``seconds``: for the other limit, a caller could
+            take it for a solve that failed.
+    """
+    left = check_time()
+    limit = min(left, seconds)
+    # HiGHS adds up the runs of a model. A model that ran under a limit may run again without one.
+    h.setOptionValue("time_limit", h.getRunTime() + limit if limit < float('inf') else highspy.kHighsInf)
     h.run()
-    return h.getModelStatus()
+    status = h.getModelStatus()
+    if status == highspy.HighsModelStatus.kTimeLimit and left <= seconds:
+        raise TimeIsUp
+    return status
 
 
 # ============================================================================
@@ -1508,6 +1567,7 @@ def _solve_lp_cvxpy(
     solver's own: nothing here pushes it outward, and ``info['proven']`` is
     False."""
     import cvxpy as cp  # here, because it takes long to load and few runs need it
+    check_time()
     f = np.asarray(f, dtype=np.float64).reshape(-1)
     A, b = _rows_or_none(A, b)
     Aeq, beq = _rows_or_none(Aeq, beq)

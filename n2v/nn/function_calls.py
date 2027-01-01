@@ -46,6 +46,7 @@ from onnx2torch.node_converters.transpose import OnnxTranspose
 from onnx2torch.node_converters.unsqueeze import OnnxUnsqueezeStaticAxes
 
 from n2v.errors import UnsupportedError
+from n2v.utils.model_preprocessing import model_number_type
 
 
 _IN_PLACE_OPERATORS = ('iadd', 'isub', 'imul', 'itruediv', 'ifloordiv', 'imod', 'ipow', 'imatmul',
@@ -391,12 +392,62 @@ def _is_unseen_write(node: fx.Node, operands: List, order: Dict[fx.Node, int],
                    for value, roots in memory.items())
 
 
+_CASTS = {'float': torch.float32, 'double': torch.float64, 'half': torch.float16, 'bfloat16': torch.bfloat16}
+
+
+def _number_types(graph_module: fx.GraphModule) -> Dict[fx.Node, Optional[torch.dtype]]:
+    """The number type of every node, None where the graph does not show it. The
+    inputs have the type in which n2v runs the network, which a trace keeps in
+    its ``meta``, because a tensor that forward does not read is not in the graph."""
+    def of(values):
+        return next((t.dtype for t in values if t.is_floating_point() and t.ndim), None)
+
+    whole = getattr(graph_module, 'meta', {}).get('number_type') or model_number_type(graph_module)
+    types, single = {}, set()           # the single stored numbers: torch gives a result the type of the other operand
+    for node in graph_module.graph.nodes:
+        inputs = node.all_input_nodes
+        before = {types[source] for source in inputs if source not in single} or {types[source] for source in inputs}
+        found = before.pop() if len(before) == 1 else None
+        if node.op == 'placeholder':
+            found = whole
+        elif node.op == 'get_attr':
+            value = operator.attrgetter(node.target)(graph_module)
+            found = value.dtype if torch.is_tensor(value) else None
+            if found is None or not value.is_floating_point() or not value.ndim:
+                single.add(node)
+        elif node.op == 'call_module':
+            layer = graph_module.get_submodule(node.target)
+            found = of(itertools.chain(layer.parameters(), layer.buffers())) or found
+        elif node.op == 'call_method' and node.target in _CASTS:
+            found = _CASTS[node.target]
+        elif any(isinstance(value, torch.dtype) for value in [*node.args, *node.kwargs.values()]):
+            found = next(value for value in [*node.args, *node.kwargs.values()] if isinstance(value, torch.dtype))
+        elif node.target in ('to', 'type', 'type_as'):
+            found = None
+        types[node] = found
+    return types
+
+
+def _number(value, types: List[Optional[torch.dtype]], node: fx.Node) -> torch.Tensor:
+    """A number of a call as torch uses it next to operands of these types."""
+    exact = torch.tensor(value, dtype=torch.float64)
+    kind = types[0] if len(set(types)) == 1 else None
+    if kind in (torch.float32, torch.float64):
+        return exact.to(kind)
+    if exact.to(torch.float16) == exact and exact.to(torch.bfloat16) == exact:      # the same number in every type
+        return exact
+    raise UnsupportedError(
+        f"the number {value} in the call {node.name!r} meets operands of the type "
+        f"{', '.join(str(t).removeprefix('torch.') for t in types) or 'unknown'}, where torch may round it in more "
+        f"than one way; store it as a buffer of the network")
+
+
 def calls_as_layers(graph_module: fx.GraphModule, constants: set, shape_values: set) -> fx.GraphModule:
     """
     The graph with a layer in the place of every call that has one.
 
     A number among the operands (``0.1 * x``) becomes a stored constant in the
-    number type of the network, because torch rounds it to that type.
+    number type of the other operand, because torch rounds it to that type.
 
     Args:
         graph_module: The traced network. It is not changed.
@@ -406,15 +457,18 @@ def calls_as_layers(graph_module: fx.GraphModule, constants: set, shape_values: 
     Returns:
         A new graph module that shares the layers of the given one, or the given
         one when no call has a layer.
+
+    Raises:
+        UnsupportedError: A number has a type that the graph does not show, and it is another number in another type.
     """
     found = _layers_of_calls(graph_module, constants, shape_values)
     if not found:
         return graph_module
 
-    dtype = next((t.dtype for t in [*graph_module.parameters(), *graph_module.buffers()] if t.is_floating_point()),
-                 torch.float64)
+    types = _number_types(graph_module)
     # A graph that went through here before keeps its layers and its numbers.
-    layers, stored = nn.ModuleDict(dict(getattr(graph_module, '_call_layers', {}).items())), []
+    kept = getattr(graph_module, '_call_layers', None)          # a plain Module, as torch.fx copies it
+    layers, stored = nn.ModuleDict(dict(kept.named_children()) if kept is not None else {}), []
     numbers = sum(name.startswith('_call_number_') for name, _ in graph_module.named_buffers(recurse=False))
     graph, copies = fx.Graph(), {}
     for node in graph_module.graph.nodes:
@@ -428,7 +482,7 @@ def calls_as_layers(graph_module: fx.GraphModule, constants: set, shape_values: 
                 args.append(copies[operand])
             else:
                 args.append(graph.get_attr(f'_call_number_{numbers + len(stored)}'))
-                stored.append(torch.tensor(operand, dtype=dtype))
+                stored.append(_number(operand, [types[o] for o in operands if isinstance(o, fx.Node)], node))
         name = f'{len(layers)}_{node.name}'
         layers[name] = module
         copies[node] = graph.create_node('call_module', f'_call_layers.{name}', tuple(args), {}, name=node.name)

@@ -42,7 +42,7 @@ def test_the_source_file_is_the_one_that_defines_the_name(shown, public, source,
     if public is not None:
         found = resolve(public)
         defined = inspect.getsourcefile(importlib.import_module(found.__name__) if inspect.ismodule(found) else found)
-        assert os.path.relpath(os.path.realpath(defined), os.path.realpath(ROOT)) == source
+        assert os.path.relpath(os.path.realpath(defined), os.path.realpath(ROOT)).replace(os.sep, "/") == source
 
 
 @pytest.mark.parametrize("shown, public, source, chapter, what", PARTS)

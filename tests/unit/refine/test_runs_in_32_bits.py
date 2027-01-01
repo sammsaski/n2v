@@ -12,7 +12,7 @@ import torch.nn as nn
 from n2v.refine.graph import GraphNet, Unsupported, lower_graph, with_errors_of_a_run
 from n2v.refine.graph_bounds import GraphBatch
 from n2v.utils.model_loader import load_onnx
-from tests.unit.refine.test_graph_bounds import N, Net, curves, dense, images, products
+from tests.unit.refine.test_graph_bounds import N, Net, bends, curves, dense, images, pools, products
 
 
 def lowered(model, inputs):
@@ -38,7 +38,7 @@ def in_another_order(model, x, rng):
     return x.astype(np.float64)
 
 
-@pytest.mark.parametrize("build", [dense, products, images])
+@pytest.mark.parametrize("build", [dense, products, images, bends, pools])
 @pytest.mark.parametrize("seed", range(4))
 def test_a_run_of_onnx_runtime_lies_in_the_bounds(tmp_path, build, seed):
     writer = Net(np.random.default_rng(seed))

@@ -799,3 +799,49 @@ def test_new_highs_models_carry_the_documented_options():
         assert h.getOptionValue('presolve')[1] == expected, presolve
         assert h.getOptionValue('output_flag')[1] is False, presolve
     assert _new_highs().getOptionValue('presolve')[1] == 'choose'
+
+
+def test_two_solves_at_the_same_time_do_not_disturb_each_others_warning_filters(monkeypatch):
+    """scipy warns about an option that it hands on to HiGHS, and
+    ``_scipy_linprog`` silences that. The filters of ``warnings`` belong to
+    the whole process, and the entries of a star can be solved on threads.
+    Here the first solve starts before the second one and ends before the
+    second one warns, with warnings as errors. Catches a solve that puts the
+    old filters back while another one still runs: the warning is then
+    raised, and the entry is answered without its optimum."""
+    import threading
+    from n2v.utils import lpsolver
+    first_runs, second_runs, first_is_done = threading.Event(), threading.Event(), threading.Event()
+    failures = []
+
+    def solver(c, options=None, **kwargs):
+        if c == "first":
+            first_runs.set()
+            assert second_runs.wait(20)
+        else:
+            second_runs.set()
+            assert first_is_done.wait(20)
+        warnings.warn("Unrecognized options detected: small_matrix_value")
+        return type("Result", (), {"status": 0})()
+
+    def solve(name):
+        try:
+            lpsolver._scipy_linprog(name)
+        except Exception as error:
+            failures.append((name, repr(error)))
+        if name == "first":
+            first_is_done.set()
+
+    monkeypatch.setattr(lpsolver, "scipy_linprog", solver)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        before = list(warnings.filters)
+        threads = [threading.Thread(target=solve, args=(name,)) for name in ("first", "second")]
+        threads[0].start()
+        assert first_runs.wait(20)
+        threads[1].start()
+        for thread in threads:
+            thread.join(60)
+        after = list(warnings.filters)
+    assert not failures
+    assert after == before

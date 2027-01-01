@@ -4,6 +4,8 @@
     n2v verify QUERY --network NAME=PATH [--timeout SECONDS] [--serialise-assignments FOLDER] [--workers N]
     n2v supports --CAPABILITY
 
+`n2v reach`, `n2v batch` and `n2v compare` (modules of these names) are no part of the standard.
+
 `verify` does its work in a forked child process (n2v.cli._worker). The parent waits, stops the child and everything
 the child started when the time is up, and prints. While it waits, file descriptor 1 is stderr, so nothing that a
 library prints can reach stdout.
@@ -19,14 +21,17 @@ import tempfile
 import threading
 import time
 import traceback
+from typing import Tuple
 
+from n2v.cli import batch, compare, reach
 from n2v.cli.capabilities import CAPABILITIES
+from n2v.cli.settings import DEFAULT_METHODS, UsageError, read_methods
 
 NAME = "n2v: Neural Network Verification Tool for Python/PyTorch"
 
 # The time kept back from --timeout for stopping the child and leaving the interpreter.
 _RESERVE_S = 0.5
-_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name))
 
 
 def _count(text: str) -> int:
@@ -37,6 +42,15 @@ def _count(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of at least 1")
     return value
+
+
+def _methods(text: str) -> Tuple[str, ...]:
+    names = tuple(name.strip() for name in text.split(","))
+    try:
+        read_methods(names)
+    except UsageError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return names
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,12 +72,32 @@ def build_parser() -> argparse.ArgumentParser:
                         help="write a satisfying assignment as FOLDER/<variable>.pb instead of printing it")
     verify.add_argument("--workers", type=_count, metavar="N",
                         help="not part of the standard: the number of parallel workers; every core by default")
+    verify.add_argument("--methods", type=_methods, metavar="NAMES", default=DEFAULT_METHODS,
+                        help="not part of the standard: falsify, approx, exact, backward and split, with commas, in "
+                             "the order in which they run; falsify,split,backward,approx,exact by default")
 
     supports = commands.add_parser("supports", allow_abbrev=False, help="print what n2v supports",
                                    description="Print one capability, as section 6.4 of the standard defines it.")
     group = supports.add_mutually_exclusive_group(required=True)
     for capability in CAPABILITIES:
         group.add_argument(f"--{capability}", dest="capability", action="store_const", const=capability)
+
+    sets = commands.add_parser("reach", allow_abbrev=False, help="bound the outputs of a network",
+                               description="Bound the outputs of a network over the input regions of a property. "
+                                           "Not part of the standard.")
+    reach.add_arguments(sets)
+    sets.set_defaults(parser=sets, run=reach.command)
+
+    many = commands.add_parser("batch", allow_abbrev=False, help="decide every question of a list",
+                               description="Decide every question of a list, each in a process of its own. "
+                                           "Not part of the standard.")
+    batch.add_arguments(many)
+    many.set_defaults(parser=many, run=batch.command)
+
+    two = commands.add_parser("compare", allow_abbrev=False, help="compare two tables of n2v batch",
+                              description="Say what changed between two tables of n2v batch. Not part of the standard.")
+    compare.add_arguments(two)
+    two.set_defaults(parser=two, run=compare.command)
     return parser
 
 
@@ -179,7 +213,8 @@ def _supervise(work, deadline):
         raise _Failed("the verifier ended without an answer") from None
     finally:
         if child.pid is not None:
-            with contextlib.suppress(ProcessLookupError):
+            # macOS raises PermissionError for a child that has ended.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(child.pid, signal.SIGKILL)
             child.kill()          # for a child that has not made its group yet
             child.join()
@@ -210,7 +245,8 @@ def _verify(args) -> int:
 
     def work(scratch):
         from n2v.cli._worker import verify
-        return verify(args.query, args.network, workers, args.serialise_assignments, scratch)
+        return verify(args.query, args.network, workers, args.serialise_assignments, scratch, args.methods,
+                      deadline)
 
     with _own_stdout() as out, tempfile.TemporaryDirectory(prefix="n2v-") as scratch:
         try:
@@ -241,11 +277,18 @@ def main(argv=None) -> int:
         for line in CAPABILITIES[args.capability]:
             print(line)
         return 0
+    if args.command in ("verify", "batch") and "fork" not in multiprocessing.get_all_start_methods():
+        parser.error(f"n2v {args.command} needs Linux. Call n2v.verify from Python instead.")
     if args.command == "verify":
         if args.serialise_assignments == "":
             parser.error("--serialise-assignments needs a folder")
         return _verify(args)
-    parser.error("a command is missing: verify or supports")
+    if args.command in ("reach", "batch", "compare"):
+        try:
+            return args.run(args)
+        except batch.UsageError as error:
+            args.parser.error(str(error))
+    parser.error("a command is missing: verify, supports, reach, batch or compare")
 
 
 if __name__ == "__main__":

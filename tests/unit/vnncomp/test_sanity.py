@@ -19,6 +19,8 @@ sys.path.insert(0, VNNCOMP)
 import sanity  # noqa: E402
 from tests.cell_support import save_onnx  # noqa: E402
 
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="caps the memory of a process as Linux does")
+
 
 def _folder(tmp_path, category):
     root = tmp_path / "benchmarks" / category / "2.0"

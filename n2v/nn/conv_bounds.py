@@ -25,6 +25,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from n2v._budget import check_time
 from n2v.nn.split_search import Parts, improve, split_search
 from n2v.nn.vit_bounds import relu_lines
 from n2v.nn.vit_crown import _require_same_outputs
@@ -653,6 +654,7 @@ class Bounds:
             g = held.pop(op.out, None)
             if g is None:
                 continue
+            check_time()
             x = op.inputs[0]
             if op.b is not None:
                 c = c + (g * net.shift(op, op.b)).flatten(1).sum(1)

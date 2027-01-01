@@ -87,3 +87,25 @@ def test_falsify_signature_and_docs_are_public():
     assert params['method'].default == 'random'
     assert falsify.__name__ == 'falsify'
     assert 'Attempt to find a counterexample' in falsify.__doc__
+
+
+class _OneAtATime(torch.nn.Module):
+    """A network whose file fixes the number of inputs of a call to 1, as many ONNX files do."""
+
+    def __init__(self):
+        super().__init__()
+        self.last = torch.nn.Linear(4, 1, bias=False, dtype=torch.float64)
+        torch.nn.init.ones_(self.last.weight)
+
+    def forward(self, x):
+        return self.last(torch.reshape(x, (1, 4)))
+
+
+@pytest.mark.parametrize("method", ["random", "pgd", "apgd", "square", "strong"])
+def test_every_attack_takes_a_network_for_one_input_at_a_time(method):
+    options = {} if method == "random" else {"n_iters": 300} if method == "square" else {"n_restarts": 1}
+    for limit, expected in ((-3.0, 0), (-5.0, 2)):
+        result, found = falsify(_OneAtATime(), -np.ones(4), np.ones(4), HalfSpace(np.ones((1, 1)), np.array([limit])),
+                                method=method, seed=0, **options)
+        assert result == expected or (method == "random" and result == 2)
+        assert found is None or found[1][0] <= limit

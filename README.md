@@ -39,7 +39,7 @@ n2v carries the star-set reachability of the MATLAB tool [NNV](https://github.co
 
 | | |
 |---|---|
-| Operating system | Linux on x86-64. The tests run on Ubuntu. macOS and Windows are not tested |
+| Operating system | Linux, macOS or Windows. The tests run on Ubuntu; one run of the whole suite was done on macOS and on Windows. The commands `n2v verify` and `n2v batch` need Linux |
 | Python | 3.11 or later. The tests run on 3.12 |
 | PyTorch | 2.0 or later. The tests run on 2.8, CPU build. [Issue 97](https://github.com/sammsaski/n2v/issues/97) lists what is open on Python 3.14 and the newest PyTorch versions |
 | Hardware | A CPU is enough. The probabilistic methods and the search run on a GPU when the model is on one |
@@ -119,6 +119,8 @@ n2v verify examples/tutorial/data/acasxu/prop_2_v2.vnnlib --network acasxu=examp
 
 It prints `sat` with an assignment, `unsat`, `unknown` or `timed-out`. More in [How to verify from the command line](docs/how-to/verification/verify-from-the-command-line.md).
 
+`n2v batch` decides every question of a list, such as the `instances.csv` files of VNN-COMP, with a time and a memory limit for each, and writes one table. `n2v compare` tells what changed between two tables. More in [How to verify a list of questions](docs/how-to/verification/verify-a-list-of-questions.md).
+
 The [user guide](docs/getting-started/user-guide.md) says how to verify your own network, how to choose a method, what to do about `UNKNOWN`, and how to add a layer.
 
 ## Documentation
@@ -191,7 +193,8 @@ The site is <https://sammsaski.github.io/n2v/>. Its sources are in [docs/](docs/
 | [`n2v.utils.solve_lp`](https://sammsaski.github.io/n2v/how-to/performance/choose-an-lp-solver.html) | One interface to HiGHS and the solvers of CVXPY | [n2v/utils/lpsolver.py](https://github.com/sammsaski/n2v/blob/main/n2v/utils/lpsolver.py) |
 | [Cone programs](https://sammsaski.github.io/n2v/overview/cone-linear-programs.html) | Linear programs with only the variables that an output depends on | [n2v/utils/predicate_cone.py](https://github.com/sammsaski/n2v/blob/main/n2v/utils/predicate_cone.py) |
 | [Checked bounds](https://sammsaski.github.io/n2v/overview/what-a-result-means.html) | Bounds from LP multipliers that hold in exact arithmetic | [n2v/utils/ns_certificate.py](https://github.com/sammsaski/n2v/blob/main/n2v/utils/ns_certificate.py) |
-| Branch and bound | Splits neurons or inputs. Experimental, called on its own, not a stage of n2v.verify | [n2v/refine/bab.py](https://github.com/sammsaski/n2v/blob/main/n2v/refine/bab.py) |
+| [Splits](https://sammsaski.github.io/n2v/overview/proofs-by-splits.html) | The method 'split' of n2v.verify. Cuts the input box or the activations until linear bounds decide every part | [n2v/refine/decide.py](https://github.com/sammsaski/n2v/blob/main/n2v/refine/decide.py) |
+| [Backward bounds](https://sammsaski.github.io/n2v/overview/from-sets-to-a-verdict.html) | The method 'backward' of n2v.verify. Bounds the property from the last layer to the first, also through attention | [n2v/sets/implicit_star.py](https://github.com/sammsaski/n2v/blob/main/n2v/sets/implicit_star.py) |
 | [`n2v.nncs.NNCS`](https://sammsaski.github.io/n2v/overview/control-systems.html) | A network that steers a linear or nonlinear plant: simulate, reach and verify over many steps | [n2v/nncs/closed_loop.py](https://github.com/sammsaski/n2v/blob/main/n2v/nncs/closed_loop.py) |
 
 **Bound the outputs of random inputs**

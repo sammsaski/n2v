@@ -318,7 +318,8 @@ def test_chi_sampler_reaches_the_rim_when_the_ball_holds_a_tiny_share_of_the_nor
 class _TimeLimit:
     """Turn a call that runs longer than ``seconds`` into a TimeoutError (a
     SIGALRM handler, restored afterwards), so that a sampler that never
-    returns fails the test instead of hanging the run."""
+    returns fails the test instead of hanging the run. Without SIGALRM
+    (Windows) there is no limit."""
 
     def __init__(self, seconds):
         self.seconds = seconds
@@ -327,11 +328,15 @@ class _TimeLimit:
         raise TimeoutError(f"still running after {self.seconds} s")
 
     def __enter__(self):
+        if not hasattr(signal, "SIGALRM"):
+            return self
         self.previous = signal.signal(signal.SIGALRM, self._alarm)
         signal.setitimer(signal.ITIMER_REAL, self.seconds)
         return self
 
     def __exit__(self, *exc):
+        if not hasattr(signal, "SIGALRM"):
+            return False
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, self.previous)
         return False
@@ -386,22 +391,19 @@ def test_empirical_latent_sampler_draws_noisy_latents_of_the_data_inside_the_bal
     assert drawn == {0, 1, 2, 3}, f"only the inside training points {sorted(drawn)} were drawn"
 
 
-@known_bug(13, "sample_empirical_latent_ball never returns when no candidate can "
-               "land in the ball (noise 0 and every latent of the data outside "
-               "the ball): it loops forever instead of refusing",
-           raises=TimeoutError)
-def test_empirical_latent_sampler_refuses_when_no_candidate_can_be_accepted():
+@pytest.mark.parametrize("noise", [0.0, 1e-3])
+def test_empirical_latent_sampler_refuses_when_no_candidate_can_be_accepted(noise):
     """With noise 0 the candidates are the latents of the data themselves; if
     all lie outside the ball no candidate is ever accepted, and the promise
-    "returns n_samples points inside the ball" cannot be kept. The sampler must
-    raise ValueError. A one-second alarm turns the endless loop of today into a
-    TimeoutError (the marker absorbs only that)."""
+    "returns n_samples points inside the ball" cannot be kept. With noise 1e-3
+    the ball is 1,000 standard deviations away. The sampler must raise
+    ValueError. A time limit turns an endless loop into a failed test."""
     flow = _IDENTITY_2D
     y_train = torch.tensor([[2.0, 0.0], [0.0, -3.0]], dtype=torch.float64)
-    with _TimeLimit(1.0):
-        with pytest.raises(ValueError):
+    with _TimeLimit(20.0):
+        with pytest.raises(ValueError, match="in the ball"):
             sample_empirical_latent_ball(flow, y_train, q=1.0, n_samples=5,
-                                         noise_sigma=0.0, seed=0)
+                                         noise_sigma=noise, seed=0)
 
 
 # --------------------------------------------------------------------------- #

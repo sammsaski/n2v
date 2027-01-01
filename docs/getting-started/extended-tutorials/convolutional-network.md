@@ -34,7 +34,7 @@ The classifier has two blocks of a $3 \times 3$ convolution, a ReLU and a $2 \ti
 :end-before: "== The specification =="
 ```
 
-`input_size` is the shape of one input of the model without the batch axis, in the order of PyTorch, which is (channels, height, width). With it, the printed table also shows the shape of the output of every layer. `n2v.verify` uses it twice. The search for a counterexample shapes each candidate input with it before it runs the model, and the reach stage builds its ImageStar from it.
+`input_size` is the shape of one input of the model without the batch axis, in the order of PyTorch, which is (channels, height, width). With it, the printed table also shows the shape of the output of every layer. `n2v.verify` uses it twice. The search for a counterexample shapes each candidate input with it before it runs the model, and the stages `approx` and `exact` build their ImageStar from it.
 
 ```{note}
 A network loaded from an ONNX file needs no `input_size`, because the file declares the shape of its input.
@@ -76,7 +76,7 @@ The call is the one of step 4.
 :end-before: "== A larger radius =="
 ```
 
-The verdict is `UNSAT`, so every image of the box is classified as 3. The stages are those of step 4. The search found no counterexample, and the `approx` stage proved the specification on the reach set.
+The verdict is `UNSAT`, so every image of the box is classified as 3. The stages are those of step 4. The search found no counterexample, and the `split` stage proved the specification with linear bounds. The approximate method proves it as well, and the rest of this tutorial shows how, step by step.
 
 At the radius 0.02 the search finds a counterexample, and the verdict is `SAT`.
 
@@ -94,7 +94,7 @@ At the radius 0.02 the search finds a counterexample, and the verdict is `SAT`.
 :end-before: "== The input set of the reach stage =="
 ```
 
-For the reach stage, `n2v.verify` builds an ImageStar from the box of the specification. It does so for a network that has a convolution or a pooling layer and whose input has the three axes (channels, height, width). The rest of this tutorial explains this set and looks at the reach stage from the inside.
+For the stages `approx` and `exact`, `n2v.verify` builds an ImageStar from the box of the specification. It does so for a network that has a convolution or a pooling layer and whose input has the three axes (channels, height, width). The rest of this tutorial explains this set and looks at the `approx` stage from the inside.
 
 ## Why an ImageStar
 
@@ -166,7 +166,7 @@ The run uses the approximate method, as the `approx` stage of `n2v.verify` does.
 
 ## The property on the reach set
 
-The output star holds every output of the images of the box, so the specification holds when no output of the star is unsafe. This is the check that the reach stage of `n2v.verify` makes. The script repeats it by hand. It reads the range of each score with `bounds()`, as in step 2, and the lowest margins with the function `lowest_margins` of step 4.
+The output star holds every output of the images of the box, so the specification holds when no output of the star is unsafe. This is the check that the `approx` stage of `n2v.verify` makes. The script repeats it by hand. It reads the range of each score with `bounds()`, as in step 2, and the lowest margins with the function `lowest_margins` of step 4.
 
 ```{literalinclude} ../../../examples/tutorial/extended_convolutional_network.py
 :language: python

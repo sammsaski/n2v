@@ -1,9 +1,14 @@
 """Small ONNX files and query texts for the tests of the command line."""
 
+import os
+
 import numpy as np
 import onnx
 import pytest
 from onnx import TensorProto, helper, numpy_helper
+
+# `n2v verify` and `n2v batch` need fork, which Windows does not have.
+collect_ignore_glob = ["test_*.py"] if os.name == "nt" else []
 
 
 @pytest.fixture

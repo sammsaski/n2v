@@ -20,6 +20,8 @@ from onnx import TensorProto, helper, numpy_helper
 from benchmarks import compare, manifest, plot, run, witness
 from benchmarks.reference import build as reference
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the competition runner needs Linux or macOS")
+
 CORPUS = os.environ.get(
     "N2V_VNNCOMP_BENCHMARKS",
     os.path.expanduser("~/v/other/VNNCOMP/vnncomp2026_benchmarks/benchmarks"))

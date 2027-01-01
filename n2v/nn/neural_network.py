@@ -13,7 +13,7 @@ import torch.nn as nn
 import torch.fx as fx
 
 from n2v.nn.reach import (
-    network_breakdown, reach_pytorch_model, trace_model,
+    dummy_shapes, network_breakdown, reach_pytorch_model, trace_and_check, with_layers_for_calls,
 )
 from n2v.sets import Box, Hexatope, Octatope, Star, Zono
 from n2v.utils.model_loader import load_onnx
@@ -65,6 +65,8 @@ class NeuralNetwork:
             {t.dtype for t in itertools.chain(model.parameters(), model.buffers())
              if t.is_floating_point()}, key=str))
         self._graph: Optional[fx.GraphModule] = None
+        self._compare = None        # compares the trace with the model on given input shapes
+        self._compared = set()      # and the shapes on which it did
         self._layers_cache: Optional[List[nn.Module]] = None
 
         # Determine input/output sizes
@@ -102,8 +104,17 @@ class NeuralNetwork:
                 read the graph.
         """
         if self._graph is None:
-            self._graph = trace_model(self.model)
+            traced, self._compare = trace_and_check(self.model)
+            self._graph = with_layers_for_calls(traced)
         return self._graph
+
+    def _graph_for(self, shapes: List[Tuple[int, ...]]) -> fx.GraphModule:
+        """`graph`, compared with the model on an input of one of `shapes`. A shape is compared once."""
+        graph = self.graph
+        if tuple(shapes) not in self._compared:
+            self._compare(shapes)
+            self._compared.add(tuple(shapes))
+        return graph
 
     @property
     def layers(self) -> List[nn.Module]:
@@ -275,7 +286,8 @@ class NeuralNetwork:
                     f"input_shape={tuple(given)} is not the input_size "
                     f"{tuple(self.input_size)} of this NeuralNetwork")
         return reach_pytorch_model(
-            self.graph if method in ('exact', 'approx') else self.model,
+            self._graph_for(dummy_shapes(input_set, kwargs.get('input_shape'))) if method in ('exact', 'approx')
+            else self.model,
             input_set,
             method=method,
             **kwargs

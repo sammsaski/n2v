@@ -38,9 +38,9 @@ where the step $\eta$ is 1 percent of each side of the box unless `step_size` gi
 
 ## How the attacks combine
 
-The method is one of `'random'`, `'pgd'`, `'apgd'`, `'square'`, the combinations `'random+pgd'` (the default), `'random+pgd+apgd'`, `'random+square'` and `'random+apgd'`, or `'strong'`, which runs `'random'`, then `'apgd'`, then `'square'`. The attacks of a combination run in the order written and stop at the first counterexample. Each one is started with the same seed, so a search is repeatable.
+The method is `'strong'` (the default), which runs `'random'`, then `'apgd'`, then `'square'`, or one of these attacks or `'pgd'` alone, or one of the combinations `'random+apgd'`, `'random+pgd'`, `'random+pgd+apgd'` and `'random+square'`. The attacks of a combination run in the order written and stop at the first counterexample. Each one is started with the same seed, so a search is repeatable.
 
-The order puts the cheap, broad attack first. Sampling settles a specification whose unsafe inputs fill a visible share of the box. A descent then walks into unsafe inputs that are too few to be hit by chance. On the tiny network, with seeds 0, 1 and 2 and the default budgets, the attacks found a counterexample this many times:
+The order puts the cheap, broad attack first. Sampling settles a specification whose unsafe inputs fill a visible share of the box. A descent then walks into unsafe inputs that are too few to be hit by chance. The search without gradients comes last. It can need the most runs of the model, and it finds counterexamples where the gradient vanishes or leads the descent into a dead end. On the tiny network, with seeds 0, 1 and 2 and the default budgets, the attacks found a counterexample this many times:
 
 | Attack | $c = 2.0$ | $c = 2.49$ | $c = 2.75$ |
 |---|---|---|---|
@@ -48,7 +48,7 @@ The order puts the cheap, broad attack first. Sampling settles a specification w
 | `'pgd'` | 3 of 3 | 3 of 3 | 0 of 3 |
 | `'apgd'` | 3 of 3 | 3 of 3 | 0 of 3 |
 | `'square'` | 3 of 3 | 3 of 3 | 0 of 3 |
-| `'random+pgd'` | 3 of 3 | 3 of 3 | 0 of 3 |
+| `'random+apgd'` | 3 of 3 | 3 of 3 | 0 of 3 |
 | `'strong'` | 3 of 3 | 3 of 3 | 0 of 3 |
 
 The inputs with output 1 of at least 2.0 fill a triangle with corners $(0.75, -1)$, $(1, -1)$ and $(1, 0)$, of area 0.125, about 3 percent of the box, so of 500 uniform samples about 16 land in it on average. The inputs with output 1 of at least 2.49 fill a triangle of area $5 \times 10^{-5}$ at the corner $(1, -1)$, where output 1 reaches its largest value 2.5. On average one sample in 80,000 lands there, so sampling misses it, while every descent walks to the corner. At $c = 2.75$ there is nothing to find.

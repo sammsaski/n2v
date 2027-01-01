@@ -4,6 +4,7 @@ The tests in this process give the child a stub in place of the verification. A 
 could hang, because earlier tests have used torch's thread pool.
 """
 
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -48,7 +49,8 @@ def test_every_capability_of_the_standard_is_answered(capsys):
     ["supports", "--unsat-proofs", "--vnnlib-versions"], ["--version", "supports", "--unsat-proofs"],
     ["verify", "q", "--timeout", "0"], ["verify", "q", "--timeout", "nan"], ["verify", "q", "--time", "5"],
     ["verify", "q", "--workers", "-1"], ["verify", "q", "--serialise-assignments", ""],
-    ["verify", "q", "--unsat-proofs", "proof"]])
+    ["verify", "q", "--unsat-proofs", "proof"], ["verify", "q", "--methods", "guess"],
+    ["verify", "q", "--methods", ""]])
 def test_wrong_usage(arguments, capsys):
     """A guess at what was meant. A proof that is asked for and not written has to be an error as well."""
     with pytest.raises(SystemExit) as stop:
@@ -83,13 +85,18 @@ def test_stdout_holds_the_answer_alone(run, capfd):
     assert capfd.readouterr().out == "afterwards\n"
 
 
-def test_the_options_reach_the_work(run):
-    """An option that is parsed and dropped."""
-    def echo(query, networks, workers, folder, scratch):
-        return [query, *networks, str(workers), folder, str(os.path.isdir(scratch))]
+def test_the_options_reach_the_work(run, monkeypatch):
+    """An option that is parsed and dropped. The limit counts from the start of the process, so its age goes off."""
+    monkeypatch.setattr(vnnlib_cli, "_process_age", lambda: 30.0)
+
+    def echo(query, networks, workers, folder, scratch, methods, deadline):
+        left = None if deadline is None else 50 < deadline - time.monotonic() < 70
+        return [query, *networks, str(workers), folder, str(os.path.isdir(scratch)), str(methods), str(left)]
     _, out, _ = run(echo, "--network", "f=a=b.onnx", "--network", "g=c", "--workers", "3",
-                    "--serialise-assignments", "out")
-    assert out.split() == ["query.vnnlib", "f=a=b.onnx", "g=c", "3", "out", "True"]
+                    "--serialise-assignments", "out", "--methods", "falsify, split", "--timeout", "100")
+    assert out.splitlines() == ["query.vnnlib", "f=a=b.onnx", "g=c", "3", "out", "True", "('falsify', 'split')", "True"]
+    assert run(echo, "--serialise-assignments", "out")[1].splitlines()[-2:] == \
+        ["('falsify', 'split', 'backward', 'approx', 'exact')", "None"]
 
 
 def _user_error(*_):
@@ -111,6 +118,25 @@ def test_every_failure_is_an_error(run, stub, message):
     memory must not leave the parent waiting."""
     code, out, err = run(stub)
     assert (code, out) == (1, "") and f"n2v: error: {message}" in err
+
+
+def test_a_child_that_is_gone_already(run, monkeypatch):
+    """macOS answers "not permitted" to a signal for a group whose last process has ended."""
+    def refuse(group, signum):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(os, "killpg", refuse)
+    assert run(lambda *_: ["unsat"])[:2] == (0, "unsat\n")
+
+
+@pytest.mark.parametrize("command", [["verify", "query.vnnlib"], ["batch", "list.csv", "--out", "out.csv"]])
+def test_a_system_without_fork(monkeypatch, capfd, command):
+    """Windows: a message that says what to use instead, before any work."""
+    monkeypatch.setattr(multiprocessing, "get_all_start_methods", lambda: ["spawn"])
+    with pytest.raises(SystemExit) as stopped:
+        vnnlib_cli.main(command)
+    printed = capfd.readouterr()
+    assert stopped.value.code == 2 and printed.out == ""
+    assert "needs Linux" in printed.err and "n2v.verify" in printed.err
 
 
 def _alive(pid):

@@ -10,6 +10,7 @@ block.
 """
 
 import importlib
+import multiprocessing
 from concurrent.futures import Future, ThreadPoolExecutor
 
 import cvxpy as cp
@@ -307,6 +308,7 @@ class _SynchronousPool:
         return future
 
 
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="starts no process without fork")
 @pytest.mark.parametrize("n_workers, n_stars, pool_size", [
     (4, 3, 3),      # fewer stars than workers: one worker per star
     (2, 5, 2),      # more stars than workers: the configured count

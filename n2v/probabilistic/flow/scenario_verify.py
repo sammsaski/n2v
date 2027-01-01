@@ -305,6 +305,10 @@ def _sample_chi(q: float, dim: int, n_samples: int) -> np.ndarray:
     return radii[:, None] * directions
 
 
+# sample_empirical_latent_ball gives up after this many candidates in a row outside the ball.
+_MOST_MISSES = 1_000_000
+
+
 def sample_empirical_latent_ball(
     flow_ode,
     y_train_centered: torch.Tensor,
@@ -351,6 +355,11 @@ def sample_empirical_latent_ball(
     Returns:
         (n_samples, dim) numpy array of latent samples, all with
         ||z|| <= q.
+
+    Raises:
+        ValueError: If no candidate can land in the ball (without noise, when
+            every latent point of the data lies outside), or if a million
+            candidates in a row lie outside.
     """
     if q <= 0:
         raise ValueError(f"q must be positive, got {q}")
@@ -370,9 +379,13 @@ def sample_empirical_latent_ball(
         ).numpy()
 
     n_train = z_train.shape[0]
+    if noise_sigma == 0 and not np.any(np.linalg.norm(z_train, axis=1) <= q):
+        raise ValueError(
+            f"no latent point of the training outputs lies in the ball of radius {q}, "
+            f"and without noise only these points can be drawn")
 
     samples = np.empty((n_samples, dim))
-    n_filled = 0
+    n_filled = misses = 0
     while n_filled < n_samples:
         batch_size = max(n_samples - n_filled, 1000)
         indices = rng.integers(0, n_train, size=batch_size)
@@ -384,6 +397,12 @@ def sample_empirical_latent_ball(
         n_accept = min(len(accepted), n_samples - n_filled)
         samples[n_filled:n_filled + n_accept] = accepted[:n_accept]
         n_filled += n_accept
+        misses = 0 if n_accept else misses + batch_size
+        if misses >= _MOST_MISSES:
+            raise ValueError(
+                f"{misses} candidates in a row are not in the ball of radius {q}: the "
+                f"latent points of the training outputs lie too far outside for noise "
+                f"with standard deviation {noise_sigma}")
 
     return samples
 

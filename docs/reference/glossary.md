@@ -38,7 +38,7 @@ The method `'exact'`: every layer runs a rule whose result is the image of its i
 
 ### Falsification
 
-The search for a counterexample, by random sampling and by attacks that follow the model's gradient or search without it ([`n2v.falsify`](#n2v.falsify)). It can show that a specification fails, and a proof that it holds comes from a reach stage. See [Falsification](../overview/falsification.md).
+The search for a counterexample, by random sampling and by attacks that follow the model's gradient or search without it ([`n2v.falsify`](#n2v.falsify)). It can show that a specification fails, and a proof that it holds comes from another stage. See [Falsification](../overview/falsification.md).
 
 ### Graph star
 
@@ -114,7 +114,7 @@ An input region together with a property, the object [`n2v.Spec`](#n2v.Spec). It
 
 ### Stage
 
-One method that [`n2v.verify`](#n2v.verify) runs, in the order given: `'falsify'`, `'approx'` or `'exact'`. The call stops at the first stage that decides, and the field `stages` of the [`VerifyResult`](#n2v.VerifyResult) records each stage that ran. See [From sets to a verdict](../overview/from-sets-to-a-verdict.md).
+One method that [`n2v.verify`](#n2v.verify) runs, in the order given: `'falsify'`, `'split'`, `'backward'`, `'approx'` or `'exact'`. The default runs all but `'exact'`. The call stops at the first stage that decides, and the field `stages` of the [`VerifyResult`](#n2v.VerifyResult) records each stage that ran. See [From sets to a verdict](../overview/from-sets-to-a-verdict.md).
 
 ### Star
 

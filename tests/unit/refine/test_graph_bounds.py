@@ -113,7 +113,27 @@ def flows(net):
     return net("Concat", first, second, third, axis=1), 9
 
 
-BUILDERS = [dense, products, curves, images, flows]
+def bends(net):
+    """Layers that are sums of ReLUs: the larger and the least of numbers, absolute values and limits."""
+    a, b = net("LeakyRelu", net.gemm("x", N, 4), alpha=0.1), net("Abs", net.gemm("x", N, 4))
+    inside = net("Clip", net.gemm("x", N, 4), net.constant(-0.3), net.constant(0.4))
+    top = net("Max", a, b, net.constant(0.2))
+    low = net("Min", net("Neg", b), inside)
+    ends = net("Sub", net("ReduceMax", top, axes=[1], keepdims=1), net("ReduceMin", low, axes=[1], keepdims=1))
+    mean = net("ReduceMean", net("Mul", a, inside), axes=[1], keepdims=1)
+    return net("Concat", top, low, ends, mean, axis=1), 10
+
+
+def pools(net):
+    """The largest entries and the means of windows of an image, and an image of twice the size."""
+    x = net("Reshape", net.gemm("x", N, 32), net.constant([1, 2, 4, 4], np.int64))
+    most = net("MaxPool", x, kernel_shape=[3, 3], strides=[2, 2], pads=[1, 1, 1, 1])
+    mean = net("AveragePool", net("Relu", x), kernel_shape=[2, 2], strides=[2, 2])
+    whole = net("GlobalAveragePool", net("Mul", most, mean))
+    return net("Concat", *(net("Flatten", v, axis=1) for v in (most, net("Sub", mean, most), whole)), axis=1), 18
+
+
+BUILDERS = [dense, products, curves, images, flows, bends, pools]
 
 
 def lowered(tmp_path, build, seed):

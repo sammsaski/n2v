@@ -17,6 +17,7 @@ from typing import List, Optional, Tuple, Union
 
 import numpy as np
 
+from n2v._budget import check_time, under_the_same_limit
 from n2v.sets._membership import independent_generators, points_as_rows, proven_outside
 from n2v.sets._predicate_box import (NoFiniteBox, box_cut_by_single_entry_rows, has_checked_point,
                                      finite_predicate_box)
@@ -219,6 +220,7 @@ class Star(ReachableSet):
     def _store(self, V, C, d, predicate_lb, predicate_ub, *, rounding_radius,
                state_lb=None, state_ub=None, relax_meta=None) -> None:
         """Set every attribute of a star. Both constructors end here."""
+        check_time()
         self.V = V
         self.C = C
         self.d = d
@@ -822,7 +824,7 @@ class Star(ReachableSet):
         if n_workers <= 1:
             return solve(entries)
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            groups = list(pool.map(solve, np.array_split(entries, n_workers)))
+            groups = list(pool.map(under_the_same_limit(solve), np.array_split(entries, n_workers)))
         return [side for group in groups for side in group]
 
     # The queries below read the stored arrays alone, for the layer rules: a
@@ -1019,7 +1021,7 @@ class Star(ReachableSet):
 
         tasks = np.array_split(np.arange(self.dim), min(self.dim, 2 * n_workers))
         with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            return [value for values in executor.map(both_sides, tasks) for value in values]
+            return [value for values in executor.map(under_the_same_limit(both_sides), tasks) for value in values]
 
     def _stored_estimate(self, rows=None) -> Tuple[np.ndarray, np.ndarray]:
         """

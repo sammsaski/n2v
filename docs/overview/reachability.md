@@ -105,10 +105,21 @@ How much this gains depends on the network and on the size of the input set. On 
 A star stores one column for each of its variables, and every one of these layers adds variables, so the memory of a run grows with the depth of the network. `n2v.sets.ImplicitStar` holds the same kind of set without the columns. It records the steps of the network and computes a bound by a pass from the output back to the input. Each bound includes the rounding errors of that pass. For a product of two sets it also uses the variables that both factors share, which gives smaller rests than the star's rule. Its input set is a box:
 
 ```python
+import numpy as np
+import torch
+from torch import nn
+
+import n2v
 from n2v.sets import ImplicitStar
 
-(output,) = n2v.reach(network, ImplicitStar.from_box(lb, ub), "approx")
+torch.manual_seed(0)
+network = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.LayerNorm(16), nn.Linear(16, 3)).eval()
+box = ImplicitStar.from_box(np.full(4, -0.1), np.full(4, 0.1))
+
+(output,) = n2v.reach(network, box, "approx")
 low, high = output.bounds()
+
+C = np.array([[1, -1, 0], [1, 0, -1]])    # y0 - y1 and y0 - y2
 low, high = output.function_bounds(C)     # bounds of C y, one per row of C
 ```
 

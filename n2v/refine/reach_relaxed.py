@@ -185,7 +185,8 @@ def extract_layers(model, in_shape: Optional[tuple] = None) -> List[Layer]:
         return False
 
     def _flat_children(mod):
-        for c in mod.children():
+        # As forward() walks: .children() gives a layer held twice only once.
+        for c in mod:
             if _stock_sequential(c):
                 yield from _flat_children(c)
             else:

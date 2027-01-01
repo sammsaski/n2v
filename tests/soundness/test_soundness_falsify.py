@@ -2,11 +2,9 @@
 
 Component: ``n2v/utils/falsify.py``, the public ``falsify`` with its final
 check of a counterexample, the random falsifier ``_falsify_random``, the
-property readers ``unsafe_groups`` and
-``in_unsafe_region``, and ``_detect_model_device``. The attacks
-(PGD, APGD, Square and their
-cascades) are tested elsewhere; here they only produce the points that the
-final check must judge.
+property readers ``unsafe_groups`` and ``in_unsafe_region``. The attacks
+(PGD, APGD, Square and their cascades) are tested elsewhere; here they only
+produce the points that the final check must judge.
 
 The promise: a counterexample ``(x, y)`` that ``falsify`` returns is real.
 ``x`` lies in the float64 box ``[lb, ub]`` in every coordinate, compared
@@ -35,6 +33,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from n2v.errors import UnsupportedError
 from n2v.sets import HalfSpace, Star
 from n2v.utils import falsify
 from n2v.utils.verify_specification import verify_specification
@@ -304,23 +303,24 @@ def test_a_model_without_parameters_gives_a_real_witness(as_buffer):
         _assert_real(model, lb, ub, [[spec]], result, cex, method)
 
 
-def test_a_model_left_in_training_mode_is_falsified_as_its_inference_function():
+@pytest.mark.parametrize("method", ["random", "square"])
+def test_a_model_left_in_training_mode_is_refused(method):
     """A freshly built model with Dropout(0.5) is in training mode. Its
     inference function is y = x <= 1 on [0, 1], so y >= 3/2 has no
     counterexample; with Dropout active kept activations double and reach it.
-    Catches a random falsifier that samples, re-checks and returns points of
-    the training-mode forward."""
+    Catches a falsifier that returns points of the training-mode forward, and
+    one that switches the mode of the model that it was given."""
     layer = nn.Linear(1, 1)
     with torch.no_grad():
         layer.weight.fill_(1.0)
         layer.bias.fill_(0.0)
     spec = ([[-1.0]], [-1.5])
-    for seed in range(10):
-        model = nn.Sequential(layer, nn.Dropout(0.5))
-        assert model.training
-        result = falsify(model, np.array([0.0]), np.array([1.0]), _hs(spec),
-                         method="random", seed=seed, n_samples=200)
-        assert result == (2, None), f"seed {seed}: {result}"
+    model = nn.Sequential(layer, nn.Dropout(0.5))
+    call = dict(method=method, seed=0, **BUDGET)
+    with pytest.raises(UnsupportedError, match="training mode"):
+        falsify(model, np.array([0.0]), np.array([1.0]), _hs(spec), **call)
+    assert model.training
+    assert falsify(model.eval(), np.array([0.0]), np.array([1.0]), _hs(spec), **call) == (2, None)
 
 
 # --------------------------------------------------------------------------- #

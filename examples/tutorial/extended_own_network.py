@@ -105,7 +105,7 @@ def main():
           f"acceleration {result.counterexample.y.ravel()[0]:.2f} m/s^2")
     # [far-end]
 
-    heading("a requirement that needs the exact method")
+    heading("a requirement for every state")
     # [limits]
     # On every state of the training range, the acceleration stays between -5.5 and
     # 2.5 m/s^2. The unsafe outputs are those of one half-space or the other.
@@ -113,8 +113,8 @@ def main():
     too_low = n2v.HalfSpace(np.array([[1.0]]), np.array([-5.5]))
     all_low, all_high = np.array([5.0, 5.0, 5.0]), np.array([100.0, 35.0, 35.0])
     all_states = n2v.Spec.from_box(all_low, all_high, [too_high, too_low])
+    print(n2v.verify(model, all_states, methods=("falsify", "approx")))
     print(n2v.verify(model, all_states))
-    print(n2v.verify(model, all_states, methods=("falsify", "approx", "exact")))
     # [limits-end]
 
     heading("a layer without a rule")

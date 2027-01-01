@@ -15,6 +15,7 @@ from typing import Optional, Tuple, Union
 
 import numpy as np
 
+from n2v._budget import check_time
 from n2v.sets._constraints import (UTVPIConstraint, UTVPIConstraintSystem, affine_image,
                                    asks_for_flow, box_parts, checked_parts,
                                    cut_system, flow_ranges, flow_value, interval_bounds,
@@ -98,6 +99,7 @@ class Octatope(ReachableSet):
                utvpi: UTVPIConstraintSystem, *, rounding_radius: np.ndarray,
                variable_box: Optional[Tuple[np.ndarray, np.ndarray]] = None) -> None:
         """Set every attribute of an Octatope. Both constructors end here."""
+        check_time()
         self._center = center
         self._generators = generators
         self.utvpi = utvpi

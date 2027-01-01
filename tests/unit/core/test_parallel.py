@@ -5,10 +5,14 @@ Tests the parallel LP solving implementation in Star._stored_ranges() and the
 global configuration system for managing parallel settings.
 """
 
+import multiprocessing
+
 import pytest
 import numpy as np
 import time
 from concurrent.futures import ThreadPoolExecutor
+
+import torch
 
 import n2v
 from n2v.sets import Star
@@ -455,3 +459,23 @@ class TestStarLevelParallelism:
         assert len(output_seq) > len(input_stars)
         assert len(output_par) > len(input_stars)
         assert len(output_seq) == len(output_par)
+
+
+def test_exact_relu_on_a_system_without_fork(monkeypatch):
+    """Windows cannot start a process by fork. The stars are then split one after the other, with the same pieces."""
+    torch.manual_seed(0)
+    net = n2v.NeuralNetwork(torch.nn.Sequential(torch.nn.Linear(3, 3), torch.nn.ReLU(), torch.nn.Linear(3, 3),
+                                                torch.nn.ReLU()).double(), input_size=(3,))
+    box = Star.from_bounds(np.full((3, 1), -1.0), np.full((3, 1), 2.0))
+    with config_context(parallel_lp=False):
+        expected = net.reach(box, method="exact")
+
+    def no_fork(method=None):
+        raise ValueError(f"cannot find context for {method!r}")
+    monkeypatch.setattr(multiprocessing, "get_all_start_methods", lambda: ["spawn"])
+    monkeypatch.setattr(multiprocessing, "get_context", no_fork)
+    with config_context(parallel_lp=True, n_workers=2):
+        pieces = net.reach(box, method="exact")
+    assert len(pieces) == len(expected) > 3
+    for a, b in zip(pieces, expected):
+        assert np.array_equal(a.V, b.V) and np.array_equal(a.d, b.d)

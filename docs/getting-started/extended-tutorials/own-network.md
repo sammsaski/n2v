@@ -79,7 +79,7 @@ The second requirement says that the car does not brake when the gap is 60 m or 
 :language: text
 :class: output
 :start-after: "=== a requirement that fails ==="
-:end-before: "=== a requirement that needs the exact method ==="
+:end-before: "=== a requirement for every state ==="
 ```
 
 The counterexample is a state in physical units, and n2v has run the network on it once more. It shows a gap in the requirement rather than a fault of the training. The control law itself brakes when the own car is fast and the car in front is slower. A counterexample is worth a look at both sides, the network and the specification.
@@ -98,11 +98,11 @@ The third requirement covers every state the network was trained on. The acceler
 ```{literalinclude} ../../_generated/tutorial/extended_own_network/output.txt
 :language: text
 :class: output
-:start-after: "=== a requirement that needs the exact method ==="
+:start-after: "=== a requirement for every state ==="
 :end-before: "=== a layer without a rule ==="
 ```
 
-The default stages are the search and the approximate method. On a box this large the approximate set is too wide, and the answer is `UNKNOWN`. The exact method decides it. It took hundreds of times as long on this small network, and its cost grows quickly with the number of neurons that can switch, so it comes last. [How to read an `UNKNOWN`](../../how-to/verification/read-an-unknown.md) shows two further ways, splitting the input box and bounding more neurons by linear programs.
+The first call runs only the search and the approximate method. On a box this large the approximate set is too wide, and the answer is `UNKNOWN`. The second call runs the default stages. Its stage `split` cuts the box into parts, bounds the acceleration on each part and proves the requirement. A larger network can leave the default stages without a decision too. [How to read an `UNKNOWN`](../../how-to/verification/read-an-unknown.md) shows what to try then, for example more time, the exact method or linear programs for more neurons.
 
 ## When a layer has no rule
 
@@ -144,7 +144,7 @@ The controller here is a plain function, in this case the control law itself. [`
 - Ask `n2v.check_support` before anything else.
 - Keep the scaling inside the network and the specification in the units of the problem.
 - Write down the outputs that must not occur, as one half-space or a list of them.
-- Start with the default stages, add `'exact'` for an `UNKNOWN`, and use `n2v.conformal_reach` where no rule exists.
+- Start with the default stages, give them more time or add `'exact'` for an `UNKNOWN`, and use `n2v.conformal_reach` where no rule exists.
 
 ## Next
 

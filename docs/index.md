@@ -145,6 +145,7 @@ reference/troubleshooting
 :caption: Project
 
 project/benchmarks
+project/upgrading
 project/contributing
 project/citing
 ```

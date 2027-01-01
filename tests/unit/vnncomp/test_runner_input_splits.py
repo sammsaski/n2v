@@ -17,6 +17,7 @@ from onnx import helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'vnncomp'))
 import vnncomp_runner as R  # noqa: E402
+from n2v.refine import decide  # noqa: E402
 from n2v.refine.chain import linear_relu_chain  # noqa: E402
 from n2v.sets.halfspace import HalfSpace  # noqa: E402
 from n2v.utils.model_loader import load_onnx  # noqa: E402
@@ -92,10 +93,10 @@ def test_an_error_in_the_splits_is_no_verdict(tmp_path, splits_only, monkeypatch
     def broken(*args, **kwargs):
         raise RuntimeError("planted")
     net, spec = _abs_net(tmp_path), _spec(tmp_path, "(assert (>= Y_0 1.01))")
-    monkeypatch.setattr(R, "verify_refine_phases", broken)
+    monkeypatch.setattr(decide, "verify_refine_phases", broken)
     out = R.verify_instance(net, spec, "any")                                    # the other search still runs
     assert out["result"] == R.RESULT_UNSAT and out["stages"][-1]["method"] == "input splits"
-    monkeypatch.setattr(R, "verify_refine_input_crown", broken)
+    monkeypatch.setattr(decide, "verify_refine_input_crown", broken)
     assert R.verify_instance(net, spec, "any")["result"] == R.RESULT_UNKNOWN
 
 
@@ -130,12 +131,12 @@ def test_groups_are_met_together_and_half_spaces_one_by_one(tmp_path, groups, ex
 
 
 def _count_calls(monkeypatch):
-    calls, real = [], R.verify_refine_input_crown
+    calls, real = [], decide.verify_refine_input_crown
 
     def counted(box, chain, specs, **kwargs):
         calls.append(len(specs))
         return real(box, chain, specs, **kwargs)
-    monkeypatch.setattr(R, "verify_refine_input_crown", counted)
+    monkeypatch.setattr(decide, "verify_refine_input_crown", counted)
     return calls
 
 
@@ -150,7 +151,7 @@ def test_the_conditions_share_one_tree(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("reached", range(5))
 def test_no_condition_is_lost_between_batches(tmp_path, monkeypatch, reached):
-    monkeypatch.setattr(R, "_SPLIT_CHOICES", 2)
+    monkeypatch.setattr(decide, "CHOICES", 2)
     calls = _count_calls(monkeypatch)
     chain = linear_relu_chain(load_onnx(_abs_net(tmp_path)), (1, 1))
     group = [_at_least(1.1) for _ in range(5)]
@@ -171,6 +172,24 @@ def test_a_candidate_lies_in_every_group(tmp_path):
     chain = linear_relu_chain(load_onnx(_abs_net(tmp_path)), (1, 1))
     outcome, x = R._split_inputs(chain, [-1.0], [1.0], [[_at_least(2.0), _at_least(0.4)], [_at_most(0.6)]], 20.0)
     assert outcome == "SAT" and 0.4 <= abs(float(x[0])) <= 0.6
+
+
+def test_a_candidate_meets_the_constraints_on_the_input(tmp_path):
+    """|x| >= 0.5 with x <= 0 on [-1, 1]: a candidate is negative, on either side of a split."""
+    chain = linear_relu_chain(load_onnx(_abs_net(tmp_path)), (1, 1))
+    for sign in (1.0, -1.0):
+        rows = (np.array([[sign]]), np.array([0.0]))
+        outcome, x = R._split_inputs(chain, [-1.0], [1.0], [[_at_least(0.5)]], 20.0, rows=rows)
+        assert outcome == "SAT" and sign * x[0] <= -0.5
+
+
+def test_other_bounds_are_used(tmp_path):
+    chain = linear_relu_chain(load_onnx(_abs_net(tmp_path)), (1, 1))
+
+    def bounds(*args, **kwargs):
+        raise MemoryError("the card is full")
+    with pytest.raises(MemoryError, match="the card is full"):
+        R._split_inputs(chain, [-1.0], [1.0], [[_at_least(1.1)]], 20.0, bounds=bounds)
 
 
 def test_the_box_is_the_one_the_checker_accepts(tmp_path, splits_only):
@@ -222,13 +241,13 @@ def test_wide_networks_are_split_in_smaller_waves(n, widths, parts):
     for rows in widths:
         layers += [torch.nn.Linear(n, rows, device="meta"), torch.nn.ReLU()]
         n = rows
-    assert R._split_wave(torch.nn.Sequential(*layers)) == parts
-    assert R._split_wave(torch.nn.Sequential(*layers), 10) == parts
+    assert decide.wave_size(torch.nn.Sequential(*layers)) == parts
+    assert decide.wave_size(torch.nn.Sequential(*layers), 10) == parts
 
 
 def test_many_conditions_take_memory_too():
     net = torch.nn.Sequential(torch.nn.Linear(784, 250, device="meta"))
-    assert R._split_wave(net, 1000) == 2**29 // (8 * 1000 * 784)
+    assert decide.wave_size(net, 1000) == 2**29 // (8 * 1000 * 784)
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="no alarm on this platform")
@@ -259,7 +278,7 @@ def test_phase_splits_leave_many_choices_to_others(tmp_path, monkeypatch):
     chain = linear_relu_chain(load_onnx(_abs_net(tmp_path)), (1, 1))
     groups = [[_at_least(1.1), _at_least(1.2)], [_at_least(1.3), _at_least(1.4)]]
     assert R._split_phases(chain, [-1.0], [1.0], groups, 20.0) == ("UNSAT", None)
-    monkeypatch.setattr(R, "_SPLIT_CHOICES", 3)
+    monkeypatch.setattr(decide, "CHOICES", 3)
     assert R._split_phases(chain, [-1.0], [1.0], groups, 20.0) == ("UNKNOWN", None)
 
 

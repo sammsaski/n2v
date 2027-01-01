@@ -32,7 +32,7 @@ from tiny_network import tiny_network  # noqa: E402
 LOWER = np.array([-1.0, -1.0])
 UPPER = np.array([1.0, 1.0])
 SEED = 0
-ATTACKS = ("random", "pgd", "apgd", "square", "random+pgd", "strong")
+ATTACKS = ("random", "pgd", "apgd", "square", "random+apgd", "strong")
 THRESHOLDS = (2.0, 2.49, 2.75)
 SEEDS = (0, 1, 2)
 

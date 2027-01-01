@@ -12,23 +12,22 @@ every layer has a rule
   Linear_6  exact   linear_star_exact
 
 === a requirement that holds ===
-UNSAT: approx: every region proved (1) (0.41 s)
-  falsify  UNKNOWN         0.39 s  no counterexample in 1 of 1 regions
-  approx   UNSAT           0.02 s  every region proved (1)
+UNSAT: split: every region proved (1) (0.34 s)
+  falsify  UNKNOWN         0.32 s  no counterexample in 1 of 1 regions
+  split    UNSAT           0.02 s  every region proved (1)
 
 === a requirement that fails ===
-SAT: falsify: a counterexample in region 0 (0.21 s)
-  falsify  SAT             0.21 s  a counterexample in region 0
-gap 60.0 m, own speed 25.0 m/s, front 20.6 m/s: acceleration -0.01 m/s^2
+SAT: falsify: a counterexample in region 0 (0.07 s)
+  falsify  SAT             0.07 s  a counterexample in region 0
+gap 60.0 m, own speed 25.0 m/s, front 20.6 m/s: acceleration -0.02 m/s^2
 
-=== a requirement that needs the exact method ===
-UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.47 s)
-  falsify  UNKNOWN         0.45 s  no counterexample in 1 of 1 regions
+=== a requirement for every state ===
+UNKNOWN: no method decided. falsify: no counterexample in 1 of 1 regions, approx: 1 of 1 regions not proved (0.52 s)
+  falsify  UNKNOWN         0.50 s  no counterexample in 1 of 1 regions
   approx   UNKNOWN         0.02 s  1 of 1 regions not proved
-UNSAT: exact: every region proved (1) (12.13 s)
-  falsify  UNKNOWN         0.45 s  no counterexample in 1 of 1 regions
-  approx   UNKNOWN         0.02 s  1 of 1 regions not proved
-  exact    UNSAT          11.66 s  every region proved (1)
+UNSAT: split: every region proved (1) (0.61 s)
+  falsify  UNKNOWN         0.51 s  no counterexample in 1 of 1 regions
+  split    UNSAT           0.09 s  every region proved (1)
 
 === a layer without a rule ===
 1 layer without a rule

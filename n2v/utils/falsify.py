@@ -33,10 +33,11 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 import torch
 
+from n2v._budget import check_time
 from n2v.errors import UnsupportedError
 from n2v.sets.halfspace import HalfSpace
 from n2v.specs.types import in_unsafe_region, unsafe_groups
-from n2v.utils.model_preprocessing import model_number_type
+from n2v.utils.model_preprocessing import model_device, model_number_type, refuse_training_mode
 from n2v.utils.onnx_validate import check_witness
 
 # Type alias for falsification results
@@ -53,29 +54,13 @@ _NUMPY_TYPES = {torch.float64: np.float64, torch.float32: np.float32,
 _CHUNK = 2048
 
 
-def _detect_model_device(model) -> torch.device:
-    """Return the device the model's parameters/buffers live on.
-
-    Falls back to CPU when the model has neither parameters nor
-    buffers (e.g. some ONNX-converted graphs hold their constants as
-    Python attributes rather than as registered buffers).
-    """
-    try:
-        return next(model.parameters()).device
-    except StopIteration:
-        try:
-            return next(model.buffers()).device
-        except StopIteration:
-            return torch.device('cpu')
-
-
 def model_types(model) -> Tuple[torch.dtype, type]:
     """The model's number type as a torch type and as a numpy type. The
     attacks draw their points and build their tensors in it."""
     dtype = model_number_type(model)
     if dtype not in _NUMPY_TYPES:
         raise UnsupportedError(
-            f"falsify runs models of the types float64, float32 and float16, got {dtype}")
+            f"n2v takes models of the types float64, float32 and float16, got {dtype}")
     return dtype, _NUMPY_TYPES[dtype]
 
 
@@ -110,6 +95,7 @@ class _Search:
     lb: np.ndarray                    # flat, in the model's type
     ub: np.ndarray
     groups: List[List[HalfSpace]]
+    alone: bool = False               # the network has refused a batch of several inputs
 
     def tensor(self, rows) -> torch.Tensor:
         """Flat rows as a batch of inputs in the model's type, on its device."""
@@ -117,6 +103,7 @@ class _Search:
 
     def output(self, batch: torch.Tensor) -> torch.Tensor:
         """The model's output for a batch, one flat row per input."""
+        check_time()
         # Keep candidate rows intact even for an in-place first layer.
         # clone also preserves the gradient back to the search point.
         out = self.model(batch.clone())
@@ -126,9 +113,40 @@ class _Search:
         return out.reshape(batch.shape[0], -1)
 
     def rows(self, X: np.ndarray) -> np.ndarray:
-        """The outputs of the flat rows `X`, without a gradient."""
+        """The outputs of the flat rows `X`, without a gradient. A converted graph may refuse a batch of several
+        inputs, and then they go in one by one."""
         with torch.no_grad():
-            return self.output(self.tensor(X)).cpu().numpy()
+            if not self.alone:
+                try:
+                    return self.output(self.tensor(X)).cpu().numpy()
+                except UnsupportedError:
+                    raise
+                except Exception:  # noqa: BLE001 - whatever a graph raises for a shape it does not know
+                    if len(X) == 1:
+                        raise
+            rows = np.concatenate([self.output(self.tensor(row[None])).cpu().numpy() for row in X])
+            self.alone = True
+            return rows
+
+
+def _ends(lb: np.ndarray, ub: np.ndarray, np_type: type, box: str) -> Tuple[np.ndarray, np.ndarray]:
+    """The least and the greatest input in the type `np_type` that the box rule `box` allows, entry by entry. With
+    'as_written' the least can be above the greatest: then no value of the type lies in between."""
+    with np.errstate(over='ignore'):
+        lo, hi = lb.astype(np_type), ub.astype(np_type)
+    if box == 'as_written':
+        # The outermost values of the model's type inside [lb, ub].
+        lo = np.where(lo < lb, np.nextafter(lo, np_type(np.inf)), lo)
+        hi = np.where(hi > ub, np.nextafter(hi, np_type(-np.inf)), hi)
+    return lo, hi
+
+
+def entry_without_a_value(model: torch.nn.Module, lb: np.ndarray, ub: np.ndarray, box: str) -> Optional[int]:
+    """The first input entry for which the type of the network has no value that the box rule `box` allows, or None.
+    No counterexample exists in such a box, whatever the network computes."""
+    lo, hi = _ends(np.ravel(lb), np.ravel(ub), model_types(model)[1], box)
+    empty = np.flatnonzero(lo > hi)
+    return int(empty[0]) if empty.size else None
 
 
 def _search(model, lb, ub, property: Property, box: str) -> Optional[_Search]:
@@ -140,19 +158,14 @@ def _search(model, lb, ub, property: Property, box: str) -> Optional[_Search]:
     ub = np.asarray(ub, dtype=np.float64)
     if lb.shape != ub.shape:
         raise ValueError(f"lb and ub must have same shape, got {lb.shape} and {ub.shape}")
-    with np.errstate(over='ignore'):
-        lo, hi = lb.reshape(-1).astype(np_type), ub.reshape(-1).astype(np_type)
-    if box == 'as_written':
-        # The outermost values of the model's type inside [lb, ub].
-        lo = np.where(lo < lb.reshape(-1), np.nextafter(lo, np_type(np.inf)), lo)
-        hi = np.where(hi > ub.reshape(-1), np.nextafter(hi, np_type(-np.inf)), hi)
-        if np.any(lo > hi):
-            return None
+    lo, hi = _ends(lb.reshape(-1), ub.reshape(-1), np_type, box)
+    if np.any(lo > hi):
+        return None
     if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
         raise ValueError(
             f"falsify needs bounds that are finite in the model's type {np_type.__name__}")
-    model.eval()
-    return _Search(model, dtype, np_type, _detect_model_device(model), lb.shape, lo, hi, groups)
+    refuse_training_mode(model)
+    return _Search(model, dtype, np_type, model_device(model), lb.shape, lo, hi, groups)
 
 
 def _falsify_random(
@@ -193,13 +206,7 @@ def _falsify_random(
                           size=(n_samples, search.lb.size)).astype(search.np_type)
     for start in range(0, n_samples, _CHUNK):
         chunk = samples[start:start + _CHUNK]
-        try:
-            outs = search.rows(chunk)
-        except UnsupportedError:
-            raise
-        except Exception:  # noqa: BLE001 - a converted graph may refuse a batch above 1
-            outs = np.concatenate([search.rows(row[None]) for row in chunk])
-        for row, out in zip(chunk, outs):
+        for row, out in zip(chunk, search.rows(chunk)):
             if in_unsafe_region(out, search.groups):
                 alone = search.rows(row[None])[0]
                 if in_unsafe_region(alone, search.groups):
@@ -518,7 +525,7 @@ class FalsifyConfig:
             negative, a `batch` below 1, a step that is not positive, or a
             share outside (0, 1].
     """
-    method: str = 'random+pgd'
+    method: str = 'strong'
     n_samples: int = 500
     n_restarts: int = 10
     n_steps: int = 50
@@ -572,28 +579,37 @@ def _falsify_impl(
     return 2, None
 
 
-def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property: Property, *,
+def replayed(model: torch.nn.Module, x, lb: np.ndarray, ub: np.ndarray, property: Optional[Property], *,
              box: str = 'as_written', assertions: Optional[dict] = None
              ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """The candidate `x` as a counterexample `(x, y)`, both flat, when
     `check_witness` accepts it on the model run alone, at batch size 1 and in
     the model's own number type. None otherwise. `lb`, `ub`, `property`,
-    `box` and `assertions` are those of `falsify`.
+    `box` and `assertions` are those of `falsify`. `property` is None for one
+    that its assertions alone state.
+
+    A candidate can come from a proof, and the box of a proof reaches a
+    little over the box of the inputs. It is moved to the nearest input that
+    `box` allows.
 
     Raises:
         UnsupportedError: A model of another type than float64, float32 and
-            float16.
+            float16, or one with a Dropout or a BatchNorm in training mode.
     """
     dtype, np_type = model_types(model)
-    device = _detect_model_device(model)
-    model.eval()
+    device = model_device(model)
+    refuse_training_mode(model)
+    lo, hi = _ends(np.ravel(lb), np.ravel(ub), np_type, box)
+    if np.any(lo > hi):
+        return None
+    x = np.clip(np.ravel(x), lo, hi)
 
     def forward(fed):
         with torch.no_grad():
             out = model(torch.as_tensor(fed, dtype=dtype, device=device).reshape(1, *lb.shape))
         return out.detach().cpu().numpy()
 
-    return check_witness(forward, x, lb, ub, unsafe_groups(property),
+    return check_witness(forward, x, lb, ub, None if property is None else unsafe_groups(property),
                          assertions=assertions, input_type=np_type, box=box)
 
 
@@ -673,7 +689,8 @@ def falsify(
             limits (`FalsifyConfig`), bounds of two shapes, a bound that is
             not finite, or a lower bound above its upper bound
         UnsupportedError: A model of another type than float64, float32 and
-            float16, or one that returns several tensors
+            float16, one that returns several tensors, or one with a Dropout
+            or a BatchNorm in training mode. The mode of a model is never switched.
 
     Example:
         >>> import torch

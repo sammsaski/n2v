@@ -56,7 +56,8 @@ import pytest
 import torch
 import torch.nn as nn
 
-from n2v.refine import LinearSpec, Status, verify_refine
+from n2v.refine import (LinearSpec, Status, verify_refine, verify_refine_input_crown,
+                        verify_refine_phases)
 from n2v.refine.reach_relaxed import (ConvLayer, extract_layers,
                                       relaxed_reach, resume_reach,
                                       resume_reach_pair)
@@ -673,16 +674,11 @@ def _shared_linear():
                                  lin, nn.ReLU(), nn.Linear(4, 2)).double(), 24)
 
 
-_SHARED = known_bug(
-    19, "extract_layers reads a Sequential through Module.children(), which "
-        "yields a module instance once although the Sequential runs it at "
-        "every position it holds it: a shared ReLU or Linear is left out of "
-        "the layer list, the reach is about another network and "
-        "verify_refine answers UNSAT for a property the model violates")
-
 # (make the model, in_shape, the reference model, a refusal is a correct
 #  answer)
 _MODELS = {
+    "shared-relu-instance": (_shared_relu, None),
+    "shared-linear-instance": (_shared_linear, None),
     "linear-without-bias-and-dropout": (lambda: _dyadic(nn.Sequential(
         nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 4, bias=False), nn.ReLU(),
         nn.Dropout(0.5), nn.Linear(4, 2)).double(), 20), None),
@@ -705,8 +701,6 @@ _MODELS = {
         nn.Linear(3, 4), nn.ReLU(), nn.Linear(4, 2)), 29), None),
 }
 _MARKED_MODELS = {
-    "shared-relu-instance": (_shared_relu, None, _SHARED, AssertionError),
-    "shared-linear-instance": (_shared_linear, None, _SHARED, AssertionError),
     "unflatten-size-minus-one": (lambda: _dyadic(nn.Sequential(
         nn.Linear(3, 8), nn.Unflatten(1, (2, -1, 2)), nn.Conv2d(2, 1, 1),
         nn.Flatten(), nn.ReLU(), nn.Linear(4, 1)).double(), 30), None,
@@ -779,8 +773,12 @@ def test_extracted_layers_compute_the_model(name):
             f"model {y.tolist()}")
 
 
-@_SHARED
-def test_verify_refine_does_not_prove_a_property_a_shared_relu_model_violates():
+@pytest.mark.parametrize("search", [
+    pytest.param(lambda *question: verify_refine(*question, **CPU_CONFIG), id="stars"),
+    pytest.param(verify_refine_input_crown, id="input-halving"),
+    pytest.param(verify_refine_phases, id="phases"),
+])
+def test_no_search_proves_a_property_a_shared_relu_model_violates(search):
     """x in [0, 2]; h = relu(x); (1 - h, h) through the SAME ReLU instance
     again. The true output at x = 2 is (0, 2), so the unsafe region
     {y1 + y2 >= 3/2} is reached; the layer list without the second ReLU
@@ -796,7 +794,7 @@ def test_verify_refine_does_not_prove_a_property_a_shared_relu_model_violates():
     if y.sum() < 1.5:
         pytest.fail(f"setup: the model gives {y.tolist()} at x = 2")
     spec = LinearSpec([[-1.0, -1.0]], [-1.5])
-    res = verify_refine(_box_star([0.0], [2.0]), net, spec, **CPU_CONFIG)
+    res = search(_box_star([0.0], [2.0]), net, spec)
     assert res.status != Status.UNSAT, "UNSAT for a property the model violates"
 
 

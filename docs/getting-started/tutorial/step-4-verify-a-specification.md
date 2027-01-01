@@ -1,6 +1,6 @@
 # Step 4: Verify a specification
 
-For this step, we will be working with a digit classifier for the MNIST dataset. The property that we care about is robustness, which asks whether small, imperceptible changes to the input can cause the neural network to change its classification to an incorrect one. [`n2v.verify`](#n2v.verify) verifies this property on a set of images around one test image, and on the way you meet all three verdicts.
+For this step, we will be working with a digit classifier for the MNIST dataset. The property that we care about is robustness, which asks whether small, imperceptible changes to the input can cause the neural network to change its classification to an incorrect one. [`n2v.verify`](#n2v.verify) verifies this property on a set of images around one test image. On the way you meet all three verdicts.
 
 What you will learn:
 
@@ -66,7 +66,7 @@ and the specification holds when no image of the box has its output in $U$.
 A specification that exists as a VNN-LIB file is loaded as in [step 2](step-2-reachable-sets.md), and `n2v.verify` also takes the path of the file directly. This step writes its specification in code because it is built from an image and a radius.
 ```
 
-## Three verdicts at four radii
+## Two verdicts at four radii
 
 The script verifies the specification at four radii, from 0.01 to 0.03 in pixel values. A pixel value of 0.01 is about 2.5 of the 255 gray levels.
 
@@ -84,9 +84,11 @@ The script verifies the specification at four radii, from 0.01 to 0.03 in pixel 
 :end-before: "== The counterexample =="
 ```
 
-`n2v.verify(model, spec)` runs its stages in order and stops at the first that decides. The default stages are `('falsify', 'approx')`.
+`n2v.verify(model, spec)` runs its stages in order and stops at the first that decides. The default stages are `('falsify', 'split', 'backward', 'approx')`.
 
-- The `falsify` stage searches the box for an input whose output is unsafe. It draws 500 random samples and then runs projected gradient descent from 10 random starting points. It answers `SAT` when it finds such an input, and `UNKNOWN` otherwise. It never answers `UNSAT`, because a search that finds nothing proves nothing.
+- The `falsify` stage searches the box for an input whose output is unsafe. It draws 500 random samples and then runs projected gradient descent from 10 random starting points, with steps that get shorter when the search stops improving. It answers `SAT` when it finds such an input, and `UNKNOWN` otherwise. It never answers `UNSAT`, because a search that finds nothing proves nothing.
+- The `split` stage bounds the margins of the specification on the box. Where the bounds are not good enough, it cuts the box, or the two phases of a ReLU, into parts and bounds each part. It answers `UNSAT` when every part is proved, and `SAT` when a part holds a counterexample that the model confirms. [Proofs by splits](../../overview/proofs-by-splits.md) explains it.
+- The `backward` stage is for the layers of a transformer, and answers `UNSAT` or `UNKNOWN`.
 - The `approx` stage builds a star from the box of the specification, computes its reachable set with the approximate method of [step 3](step-3-exact-and-approximate.md), and tests whether any output of that set is unsafe. When none is, the specification holds for every image of the box, and the answer is `UNSAT`. Otherwise the answer is `UNKNOWN`, because the set is larger than the true one and an unsafe output in it may come from no image at all. It never answers `SAT`.
 
 A `SAT` therefore always comes with a concrete counterexample, and an `UNSAT` is always a proof.
@@ -105,9 +107,8 @@ The search is seeded by the argument `seed` of `n2v.verify`, which is 0 by defau
 
 The four results are as follows.
 
-- **Radius 0.01 is `UNSAT`.** The search found nothing, and the approximate reachable set has no unsafe output. Every image of the box is classified as 3.
-- **Radius 0.015 and radius 0.02 are `UNKNOWN`.** Neither stage decided. The specification may hold or fail, and the rest of this step finds out which.
-- **Radius 0.03 is `SAT`.** The search found a counterexample, and the `approx` stage did not run.
+- **Radius 0.01 and radius 0.015 are `UNSAT`.** The search found nothing, and the `split` stage proved the specification. Every image of the box is classified as 3. The stages after it did not run.
+- **Radius 0.02 and radius 0.03 are `SAT`.** The search found a counterexample, and no other stage ran.
 
 ## The counterexample
 
@@ -122,7 +123,7 @@ The four results are as follows.
 :language: text
 :class: output
 :start-after: "== The counterexample =="
-:end-before: "== Radius 0.015 with the exact stage =="
+:end-before: "== Two radii with weaker methods =="
 ```
 
 A counterexample has three fields.
@@ -139,9 +140,29 @@ n2v returns a counterexample only after it ran the model on `x` and found `y` in
 The test image (left), the counterexample at radius 0.03 (middle) and their difference (right). The changes are small, yet the model gives the first image the class 3 and the second the class 8.
 ```
 
+## When the answer is `UNKNOWN`
+
+On a larger network, or with less time, the stages can end without a decision. To see this here, the script runs a simpler search and the approximate method alone. The `methods` argument names the stages and their order, and only the named stages run.
+
+```{literalinclude} ../../../examples/tutorial/step_4_verify_a_specification.py
+:language: python
+:start-after: "# [unknown]"
+:end-before: "# [unknown-end]"
+:dedent: 4
+```
+
+```{literalinclude} ../../_generated/tutorial/step_4_verify_a_specification/output.txt
+:language: text
+:class: output
+:start-after: "== Two radii with weaker methods =="
+:end-before: "== Radius 0.015 with the exact stage =="
+```
+
+Both answers are `UNKNOWN`. From this alone you cannot tell whether the specification holds or fails. The next two sections settle one with a stronger proof and the other with a stronger search.
+
 ## An `UNKNOWN` that the exact method proves
 
-The `approx` stage could not prove radius 0.015. The exact method computes the reachable set itself, so pass a third stage.
+The `approx` stage could not prove radius 0.015. The exact method computes the reachable set itself, so pass it as a third stage.
 
 ```{literalinclude} ../../../examples/tutorial/step_4_verify_a_specification.py
 :language: python
@@ -157,9 +178,9 @@ The `approx` stage could not prove radius 0.015. The exact method computes the r
 :end-before: "== What the reach stages check =="
 ```
 
-The `methods` argument names the stages and their order, and `n2v.verify` runs only the stages that are named. The `exact` stage proved the specification, so at radius 0.015 every image of the box is classified as 3. Like the `approx` stage, it answers `UNSAT` or `UNKNOWN`, never `SAT`.
+The `exact` stage proved the specification, as the `split` stage did above.
 
-The exact method splits a star at every unstable ReLU neuron, and a larger radius makes more neurons unstable, so its cost grows with the radius. It returns 48 stars at radius 0.015 and 120 stars at radius 0.02. On larger networks the number of stars can grow beyond what a run can finish, which is why the exact stage runs only when you name it.
+The exact method splits a star at every unstable ReLU neuron, and a larger radius makes more neurons unstable, so its cost grows with the radius. It returns 48 stars at radius 0.015 and 120 stars at radius 0.02. On larger networks the number of stars can grow beyond what a run can finish, which is why the exact stage is not among the default stages.
 
 ### What the reach stages check
 
@@ -197,7 +218,7 @@ For every class but 8, both bounds are far above 0. For class 8 the approximate 
 
 ## An `UNKNOWN` that a stronger search settles
 
-At radius 0.02 the default stages also answered `UNKNOWN`. [`n2v.falsify`](#n2v.falsify) runs the search alone, with the options of an [`n2v.FalsifyConfig`](#n2v.FalsifyConfig). It answers `SAT` with a counterexample, or `UNKNOWN`, and never `UNSAT`. The script tries several searches at radius 0.02.
+At radius 0.02 the simpler search found nothing either. [`n2v.falsify`](#n2v.falsify) runs the search alone, with the options of an [`n2v.FalsifyConfig`](#n2v.FalsifyConfig). It answers `SAT` with a counterexample, or `UNKNOWN`, and never `UNSAT`. The script tries several searches at radius 0.02.
 
 ```{literalinclude} ../../../examples/tutorial/step_4_verify_a_specification.py
 :language: python
@@ -221,12 +242,12 @@ The `method` of a `FalsifyConfig` names an attack, or a fixed sequence of attack
 | `'pgd'` | Projected gradient descent. From each of `n_restarts` random starting points (10 by default), it takes `n_steps` steps (50 by default) that move each pixel by a fixed step in the direction that lowers a margin. The margin is at most 0 in the unsafe region, and each step is projected back onto the box. |
 | `'apgd'` | The same descent with a step that starts larger and halves when the margin stops improving. |
 | `'square'` | A search without gradients, for up to `n_iters` model evaluations (8000 by default). Each candidate moves a random share of the pixels to an end of the box or to a random value inside it, and the best candidate so far is kept. The share starts at `p_init` (30 percent by default) and shrinks during the search. |
-| `'strong'` | `'random'`, then `'apgd'`, then `'square'`. |
-| `'random+pgd'` (the default), `'random+pgd+apgd'`, `'random+square'`, `'random+apgd'` | The named attacks in this order. |
+| `'strong'` (the default) | `'random'`, then `'apgd'`, then `'square'`. |
+| `'random+apgd'`, `'random+pgd'`, `'random+pgd+apgd'`, `'random+square'` | The named attacks in this order. |
 
 A sequence stops at the first attack that finds a counterexample. Other combinations are refused, with the list of the accepted names. The step of `'pgd'` is 1 percent of each side of the box unless `step_size` sets it, so its 50 default steps move a pixel by at most half of its side. With `n_steps=200` the descent found a counterexample. `'apgd'` starts at 5 percent of each side.
 
-Here the default search found nothing, while more steps, `'apgd'` and `'strong'` each found a counterexample. The specification therefore fails at radius 0.02, and no stage could ever have proved it there. A `FalsifyConfig` can also take the place of `'falsify'` in the stages of `n2v.verify`.
+Here `'pgd'` found nothing with its default steps, while more steps, `'apgd'` and the default search each found a counterexample. The specification therefore fails at radius 0.02, and no stage could ever have proved it there. A `FalsifyConfig` can also take the place of `'falsify'` in the stages of `n2v.verify`.
 
 ```{literalinclude} ../../../examples/tutorial/step_4_verify_a_specification.py
 :language: python
@@ -241,7 +262,7 @@ Here the default search found nothing, while more steps, `'apgd'` and `'strong'`
 :start-after: "== A stronger search inside n2v.verify =="
 ```
 
-The two `UNKNOWN` verdicts of the default stages had opposite answers. The specification holds at radius 0.015 and fails at radius 0.02. An `UNKNOWN` says only that the stages that ran did not decide.
+The two `UNKNOWN` verdicts had opposite answers. The specification holds at radius 0.015 and fails at radius 0.02. An `UNKNOWN` says only that the stages that ran did not decide.
 
 ```{note}
 A tighter approximate stage is a third way to settle an `UNKNOWN`. An [`n2v.ReachConfig`](#n2v.ReachConfig) with the options `relax_method` and `relax_factor` can take the place of `'approx'` in `methods`, and [How to read an `UNKNOWN`](../../how-to/verification/read-an-unknown.md) shows it.
@@ -251,7 +272,7 @@ A tighter approximate stage is a third way to settle an `UNKNOWN`. An [`n2v.Reac
 
 | Argument | Default | What it does |
 |---|---|---|
-| `methods` | `('falsify', 'approx')` | The stages and their order. An entry is `'falsify'`, `'approx'`, `'exact'`, an `n2v.FalsifyConfig` or an `n2v.ReachConfig`. |
+| `methods` | `('falsify', 'split', 'backward', 'approx')` | The stages and their order. An entry is `'falsify'`, `'split'`, `'backward'`, `'approx'`, `'exact'`, an `n2v.FalsifyConfig` or an `n2v.ReachConfig`. |
 | `seed` | `0` | The seed of the search. |
 | `proof_box` | `'outer'` | The box over which an `UNSAT` is proved. |
 | `counterexample_box` | `'as_written'` | The box in which a counterexample is accepted. |
@@ -261,8 +282,8 @@ A tighter approximate stage is a third way to settle an `UNKNOWN`. An [`n2v.Reac
 ## Recap
 
 - A robustness specification is a box of images and one unsafe half-space per other class, $y_{\text{true}} - y_j \le 0$, built with `n2v.HalfSpace` and `n2v.Spec.from_box`.
-- `n2v.verify(model, spec)` runs the stages `'falsify'` and `'approx'` in order. `SAT` comes from the search, with a counterexample that the model confirmed. `UNSAT` comes from a reach stage and is a proof. `UNKNOWN` means that no stage decided.
-- An `UNKNOWN` can go either way. Add the `'exact'` stage when the exact method is affordable, and search harder with `n2v.falsify` and a `FalsifyConfig`.
+- `n2v.verify(model, spec)` first searches for a counterexample and then tries to prove the specification. `SAT` comes with a counterexample that the model confirmed. `UNSAT` is a proof. `UNKNOWN` means that no stage decided.
+- An `UNKNOWN` can go either way. Give the call more time with `timeout`, add the `'exact'` stage when the exact method is affordable, and search harder with `n2v.falsify` and a `FalsifyConfig`.
 
 ## Next
 

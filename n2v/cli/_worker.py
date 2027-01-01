@@ -2,15 +2,17 @@
 
 import os
 import sys
+import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 import n2v
+from n2v._api.verify import OWN_SECONDS
 from n2v.cli import models, spec
+from n2v.cli.settings import DEFAULT_METHODS
 from n2v.errors import SpecError
 from n2v.nn import NeuralNetwork, ReachConfig
-from n2v.utils.falsify import FalsifyConfig
 from n2v.utils.vnnlib2 import read_property
 
 # The layers without an exact rule. Under the method 'exact' they run their approximate one, so that the method still
@@ -26,9 +28,12 @@ def note(text: str) -> None:
     print(f"n2v: {text}", file=sys.stderr, flush=True)
 
 
-def verify(query_path: str, networks: Sequence[str], workers: int, folder: Optional[str], scratch: str) -> List[str]:
+def verify(query_path: str, networks: Sequence[str], workers: int, folder: Optional[str], scratch: str,
+           methods: Sequence[str] = DEFAULT_METHODS, deadline: Optional[float] = None) -> List[str]:
     """Decide the query and return the lines for stdout: the verdict, then the assignment of a `sat`, unless
-    `folder` takes it. `scratch` is an empty folder for changed copies of the ONNX files."""
+    `folder` takes it. `scratch` is an empty folder for changed copies of the ONNX files. The `methods` of
+    `n2v.verify` run in their order, until the `deadline` of time.monotonic(). They share the time as in `n2v.verify`:
+    every method but the last gets at most half of what is left."""
     query = spec.load_query(query_path)
     spec.check_fragment(query)
     paths = spec.resolve_networks(query, networks)
@@ -36,7 +41,7 @@ def verify(query_path: str, networks: Sequence[str], workers: int, folder: Optio
         models.check_onnx(network, paths[network.name])
     if folder is not None:
         spec.check_folder(folder)
-    verdict, assignment = _decide(query, paths, workers, scratch)
+    verdict, assignment = _decide(query, paths, workers, scratch, methods, deadline)
     if assignment is None:
         return [verdict]
     if folder is None:
@@ -45,8 +50,8 @@ def verify(query_path: str, networks: Sequence[str], workers: int, folder: Optio
     return [verdict]
 
 
-def _decide(query: spec.Query, paths: Dict[str, str], workers: int,
-            scratch: str) -> Tuple[str, Optional[spec.Assignment]]:
+def _decide(query: spec.Query, paths: Dict[str, str], workers: int, scratch: str,
+            names: Sequence[str], deadline: Optional[float]) -> Tuple[str, Optional[spec.Assignment]]:
     """The verdict, with the assignment of a `sat`.
 
     `n2v.verify` searches with the decimals of the query as the nearest float64, which is what a network can be fed, and
@@ -60,21 +65,27 @@ def _decide(query: spec.Query, paths: Dict[str, str], workers: int,
     n2v.set_parallel(True, n_workers=workers)
     exact = ReachConfig(method="exact", parallel=workers > 1, n_workers=workers, bounds_prepass="interval",
                         layer_methods=dict.fromkeys(_APPROXIMATE, "approx"))
-    methods = [FalsifyConfig(), "approx", exact]
+    methods = [exact if name == "exact" else name for name in names]
     reason = _no_proof(prop)
     if reason:
         note(f"only a counterexample is searched: {reason}")
-        methods = methods[:1]
+        methods = [name for name in names if name == "falsify"]
         for region in _regions(prop):
             _close(region)
 
     failure = None
-    for method in methods:
+    for position, method in enumerate(methods, 1):
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0.0:
+            return "timed-out", None
+        last = position == len(methods)
+        # Every call of n2v.verify has one method, so the time that 'backward' has before another one is set here.
+        share = left if last else left / 2 if left is not None else OWN_SECONDS if method == "backward" else None
         try:
             # Both boxes as they are written: the query is about real numbers, so the rounding of the network's input
             # type has no place in it, and the point that is printed is checked below.
             result = n2v.verify(model, prop, methods=method, proof_box="as_written",
-                                counterexample_box="input_type")
+                                counterexample_box="input_type", timeout=share)
         except Exception as error:          # one method that fails leaves the others
             note(f"{getattr(method, 'method', method)} failed: {type(error).__name__}: {error}")
             failure = failure or error
@@ -88,6 +99,8 @@ def _decide(query: spec.Query, paths: Dict[str, str], workers: int,
             if assignment is not None:
                 return "sat", assignment
             note("the counterexample does not hold in float64 and is dropped")
+        elif result.stages[-1].outcome == "timeout" and position == len(methods):
+            return "timed-out", None
     if failure is not None:
         raise failure
     return "unknown", None

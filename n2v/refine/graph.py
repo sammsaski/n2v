@@ -35,10 +35,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 from onnx2torch.node_converters.binary_math_operations import OnnxBinaryMathOperation, _onnx_div
 from onnx2torch.node_converters.cast import OnnxCast
+from onnx2torch.node_converters.clip import OnnxClip
 from onnx2torch.node_converters.concat import OnnxConcat
 from onnx2torch.node_converters.functions import OnnxFunction
 from onnx2torch.node_converters.gather import OnnxGather
+from onnx2torch.node_converters.global_average_pool import OnnxGlobalAveragePoolWithKnownInputShape
 from onnx2torch.node_converters.matmul import OnnxMatMul
+from onnx2torch.node_converters.min_max import OnnxMinMax
 from onnx2torch.node_converters.neg import OnnxNeg
 from onnx2torch.node_converters.pow import OnnxPow
 from onnx2torch.node_converters.reduce import OnnxReduceStaticAxes, OnnxReduceSumStaticAxes
@@ -48,12 +51,35 @@ from onnx2torch.node_converters.slice import OnnxSlice as ConverterSlice, OnnxSl
 from onnx2torch.node_converters.split import OnnxSplit, OnnxSplit13
 from onnx2torch.node_converters.transpose import OnnxTranspose
 
+from n2v.nn.function_calls import MemoryWatch
+from n2v.nn.reach import constants_as_layers
 from n2v.refine.chain import _SAME_ENTRIES, _Values
 from n2v.refine.scalar import Piecewise, Table, usable
 from n2v.utils.onnx_modules import OnnxSlice
 
 # Each entry of the result is an entry of the first argument.
-_MOVES = _SAME_ENTRIES + (OnnxSlice, ConverterSlice, OnnxSliceV9, OnnxGather, OnnxTranspose, OnnxSplit, OnnxSplit13)
+_MOVES = _SAME_ENTRIES + (OnnxSlice, ConverterSlice, OnnxSliceV9, OnnxGather, OnnxTranspose, OnnxSplit, OnnxSplit13,
+                          OnnxResize, nn.Upsample, nn.PixelShuffle, nn.PixelUnshuffle, nn.ChannelShuffle)
+
+# The same for functions, and for methods of a tensor by their names. The values show that such a call only moves
+# entries.
+_MOVING_CALLS = {operator.getitem, F.pixel_shuffle, F.pixel_unshuffle, F.interpolate, 'view', 'expand', 'expand_as',
+                 'repeat', 'contiguous', 't', 'reshape_as', 'view_as'}
+for _name in ('reshape', 'transpose', 'swapaxes', 'swapdims', 'movedim', 'moveaxis', 'permute', 'flatten', 'unflatten',
+              'ravel', 'squeeze', 'unsqueeze', 'chunk', 'split', 'tensor_split', 'unbind', 'select', 'narrow', 'flip',
+              'roll', 'clone', 'tile', 'broadcast_to', 'index_select'):
+    _MOVING_CALLS |= {_name, getattr(torch, _name)}
+
+# These give numbers of a shape, not of the values.
+_SHAPE_CALLS = {'size', 'dim', 'numel', 'ndimension', torch.numel}
+
+# The layers that `_Reader.call` knows. A network with another one is refused before any matrix of it is built.
+_LAYERS = frozenset(_MOVES + (
+    nn.Dropout, OnnxCast, OnnxNeg, OnnxConcat, OnnxBinaryMathOperation, OnnxMatMul, nn.Linear, nn.Conv1d, nn.Conv2d,
+    nn.ConvTranspose1d, nn.ConvTranspose2d, nn.BatchNorm1d, nn.BatchNorm2d, OnnxReduceSumStaticAxes,
+    OnnxReduceStaticAxes, OnnxGlobalAveragePoolWithKnownInputShape, nn.AdaptiveAvgPool2d, nn.MaxPool2d, nn.AvgPool2d,
+    OnnxMinMax, OnnxClip, nn.Hardtanh, nn.ReLU6, nn.LeakyReLU, OnnxFunction, OnnxPow, OnnxRound, nn.ReLU, nn.Sigmoid,
+    nn.Tanh, nn.SiLU))
 
 # A matrix with more nonzero entries than this is not multiplied out.
 _MAX_ENTRIES = 3_000_000
@@ -232,7 +258,9 @@ class Convolution(_Movable):
     def adjoint(self, rows):
         extra = {} if self.turned else dict(output_padding=self.extra)
         with _plain_sums():
-            return self.back(rows.reshape(-1, *self.after), self.weight, **self.options, **extra).reshape(len(rows), -1)
+            sums = self.back(rows.reshape(-1, *self.after), self.weight, **self.options, **extra)
+        # An output padding of at least the stride leaves room for more sums than there are inputs.
+        return sums[(..., *(slice(n) for n in self.before[1:]))].reshape(len(rows), -1)
 
 
 # ---------------------------------------------------------------------------
@@ -630,6 +658,71 @@ class _Reader:
 
     # ---- the kinds of nodes ----
 
+    def positive(self, x: _Linear) -> _Linear:
+        """The larger of x and 0."""
+        if not x.parts:                                 # changes no value by more than its error
+            return _Linear(x.shape, {}, np.maximum(x.b, 0.0), x.b_size, x.k, lost=x.lost, peak=x.peak)
+        return self.nonlinear("relu", x)
+
+    def extreme(self, values: List[_Linear], sign: float) -> _Linear:
+        """The largest of tensors, entry by entry, and for the sign -1 the least: b + relu(a - b), b - relu(b - a)."""
+        while len(values) > 1:
+            pairs = [self.sum(b, self.positive(self.sum(*((a, b) if sign > 0 else (b, a)), -1.0)), sign)
+                     for a, b in zip(values[::2], values[1::2])]
+            values = pairs + values[2 * len(pairs):]
+        return values[0]
+
+    def limited(self, x: _Linear, least: Optional[float], most: Optional[float]) -> _Linear:
+        """x between two numbers: least + relu(x - least) - relu(x - most)."""
+        if least is not None and most is not None and least > most:
+            raise Unsupported("limits in the wrong order")
+        above = x if least is None else self.sum(
+            _constant(least), self.positive(self.sum(x, _constant(least), -1.0)), 1.0)
+        return above if most is None else self.sum(above, self.positive(self.sum(x, _constant(most), -1.0)), -1.0)
+
+    def bent(self, x: _Linear, slope: float) -> _Linear:
+        """x where it is positive, and slope times x elsewhere: slope x + (1 - slope) relu(x)."""
+        rest = _Linear((), {}, np.array([1.0 - slope]), np.array([abs(1.0 - slope)]), 1)        # rounded once
+        return self.sum(self.product(x, _constant(slope)), self.product(self.positive(x), rest), 1.0)
+
+    def windows(self, module, x: _Linear, after) -> np.ndarray:
+        """The entries under every window of a pooling layer, one row for each entry of its result. The border has the
+        number -1."""
+        if len(x.shape) != 4 or getattr(module, "dilation", 1) not in (1, (1, 1)):
+            raise Unsupported(f"the windows of {type(module).__name__}")
+        numbers = torch.arange(1, x.b.size + 1, dtype=torch.float64).reshape(-1, 1, *x.shape[2:])
+        under = F.unfold(numbers, module.kernel_size, padding=module.padding, stride=module.stride).transpose(1, 2)
+        if under.shape[:2].numel() != int(np.prod(after)):     # with `ceil_mode` one more may hang over the edge
+            raise Unsupported(f"the windows of {type(module).__name__}")
+        return under.reshape(-1, under.shape[2]).numpy().astype(np.int64) - 1
+
+    def largest_of(self, x: _Linear, under: np.ndarray, shape, sign: float) -> _Linear:
+        """The largest of the entries in every row of numbers, and for the sign -1 the least."""
+        inside = np.take_along_axis(under, (under >= 0).argmax(1)[:, None], 1)
+        under = np.where(under >= 0, under, inside)     # an entry of the border repeats one of the window
+        return self.extreme([x.rows(column, shape) for column in under.T], sign)
+
+    def mean_of(self, x: _Linear, under: np.ndarray, shape) -> _Linear:
+        """The mean of the entries in every row of numbers."""
+        if (under < 0).any():
+            raise Unsupported("a mean over the border")
+        return self.quotient(self.total_of(x, under, shape), _constant(float(under.shape[1])))
+
+    @staticmethod
+    def total_of(x: _Linear, under: np.ndarray, shape) -> _Linear:
+        """The sum of the entries in every row of numbers."""
+        rows, count = under.shape
+        T = sp.csr_matrix((np.ones(under.size), under.reshape(-1), np.arange(rows + 1) * count), shape=(rows, x.b.size))
+        return x.times(T, T, tuple(shape), 0)
+
+    @staticmethod
+    def groups(shape, axes, after) -> np.ndarray:
+        """The entries that a reduction over axes joins, one row for each entry of its result."""
+        axes = range(len(shape)) if axes is None else [axes] if isinstance(axes, int) else axes
+        numbers = np.moveaxis(np.arange(int(np.prod(shape))).reshape(shape), sorted(a % len(shape) for a in axes),
+                              range(-len(axes), 0))
+        return numbers.reshape(int(np.prod(after)), -1)
+
     def sum(self, first: _Linear, second: _Linear, sign: float) -> _Linear:
         shape = np.broadcast_shapes(first.shape, second.shape)
         first, second = self.repeated(first, shape), self.repeated(second, shape)
@@ -743,7 +836,8 @@ class _Reader:
         if node.kwargs:
             raise Unsupported("arguments by name")
         kind = type(module)
-        if kind in _MOVES or (kind is nn.Dropout and not module.training) or kind is OnnxResize:
+        after = tuple(getattr(self.value[node], "shape", ()))
+        if kind in _MOVES or (kind is nn.Dropout and not module.training):
             return self.move(module, node)
         if kind is OnnxCast:
             if not module.torch_dtype.is_floating_point:
@@ -777,12 +871,39 @@ class _Reader:
             out = self.last_axis(self.get(args[0]), weight.T, np.abs(weight.T), 0)
             return out if module.bias is None else self.sum(out, _constant(module.bias), 1.0)
         if kind in (nn.Conv1d, nn.Conv2d, nn.ConvTranspose1d, nn.ConvTranspose2d):
-            return self.convolution(module, self.get(args[0]), tuple(self.value[node].shape))
+            return self.convolution(module, self.get(args[0]), after)
         if kind in (nn.BatchNorm1d, nn.BatchNorm2d):
             return self.normalization(module, self.get(args[0]))
         if kind is OnnxReduceSumStaticAxes or (kind is OnnxReduceStaticAxes and module.operation_type == "ReduceSum"):
             axes, keep = (getattr(module, name, getattr(module, "_" + name, None)) for name in ("axes", "keepdims"))
             return self.reduce_sum(self.get(args[0]), axes, bool(keep))
+        if kind is OnnxReduceStaticAxes and module.operation_type in ("ReduceMean", "ReduceMax", "ReduceMin"):
+            x = self.get(args[0])
+            joined = self.groups(x.shape, module.axes, after)
+            return self.mean_of(x, joined, after) if module.operation_type == "ReduceMean" else self.largest_of(
+                x, joined, after, 1.0 if module.operation_type == "ReduceMax" else -1.0)
+        if kind is OnnxGlobalAveragePoolWithKnownInputShape or (
+                kind is nn.AdaptiveAvgPool2d and module.output_size in (1, (1, 1))):
+            x = self.get(args[0])
+            return self.mean_of(x, self.groups(x.shape, range(2, len(x.shape)), after), after)
+        if kind is nn.MaxPool2d and not module.return_indices:
+            x = self.get(args[0])
+            return self.largest_of(x, self.windows(module, x, after), after, 1.0)
+        if kind is nn.AvgPool2d and module.divisor_override is None:
+            x = self.get(args[0])
+            return self.mean_of(x, self.windows(module, x, after), after)
+        if kind is OnnxMinMax:
+            return self.extreme(list(map(self.get, args)), 1.0 if module._operator is torch.amax else -1.0)
+        if kind in (OnnxClip, nn.Hardtanh, nn.ReLU6):
+            return self.limited(self.get(args[0]), *(self.number_of(getattr(module, end), node)
+                                                     for end in ("min_val", "max_val")))
+        if kind is nn.LeakyReLU:
+            # Next to numbers of 16 bits torch multiplies with the slope in 32 bits.
+            wide = torch.promote_types(self.value[node].dtype, torch.float32)
+            slope = torch.as_tensor(module.negative_slope, dtype=torch.float64).to(wide)
+            return self.bent(self.get(args[0]), float(slope))
+        if kind is OnnxFunction and module.function is torch.abs:
+            return self.bent(self.get(args[0]), -1.0)
         if kind is OnnxPow and module.broadcast is None and not self.depends(args[1]):
             power = self.value[args[1]]
             if power.numel() == 1 and power.item() in (2, 3):
@@ -796,24 +917,56 @@ class _Reader:
         for torch_kind, name in ((nn.ReLU, "relu"), (nn.Sigmoid, "sigmoid"), (nn.Tanh, "tanh")):
             if kind is torch_kind or (name == "tanh" and kind is OnnxFunction and module.function is torch.tanh):
                 x = self.get(args[0])
-                if name == "relu" and not x.parts:              # changes no value by more than its error
-                    return _Linear(x.shape, {}, np.maximum(x.b, 0.0), x.b_size, x.k, lost=x.lost, peak=x.peak)
-                return self.nonlinear(name, x)
+                return self.positive(x) if name == "relu" else self.nonlinear(name, x)
         if kind is nn.SiLU:                                     # load_onnx puts it in the place of x * sigmoid(x)
             x = self.get(args[0])
             return self.product(x, self.nonlinear("sigmoid", x))
         raise Unsupported(f"the module {kind.__name__}")
 
+    def function_call(self, node: fx.Node) -> Any:
+        """The value of a call that has no module."""
+        target, args, options = node.target, node.args, node.kwargs
+        if target in _MOVING_CALLS:
+            if target is operator.getitem and isinstance(self.of.get(args[0]), tuple):
+                return self.of[args[0]][args[1]]
+            return self.move(target if callable(target) else lambda x, *others, **more: getattr(x, target)(
+                *others, **more), node)
+        name, after = getattr(target, "__name__", target), tuple(getattr(self.value[node], "shape", ()))
+        if target in (torch.stack, torch.cat, torch.concat, torch.concatenate):
+            axis = options.get("dim", args[1] if len(args) > 1 else 0) % len(after)
+            parts = list(self.of[args[0]]) if isinstance(args[0], fx.Node) else [self.get(a) for a in args[0]]
+            if target is torch.stack:
+                parts = [p.rows(np.arange(p.b.size), (*p.shape[:axis], 1, *p.shape[axis:])) for p in parts]
+            return self.concatenation(parts, axis)
+        if target is F.linear and not options and not self.depends(args[1]):
+            out = self.matrix_product(self.get(args[0]), self.transposed(self.get(args[1])))
+            return out if len(args) < 3 or args[2] is None else self.sum(out, self.get(args[2]), 1.0)
+        if target in (torch.abs, operator.abs, "abs"):
+            return self.bent(self.get(args[0]), -1.0)
+        sign = 1.0 if name in ("max", "maximum", "amax") else -1.0
+        if target in (torch.max, torch.min, torch.maximum, torch.minimum, "max", "min", "maximum", "minimum") and (
+                len(args) == 2 and not options and isinstance(args[1], fx.Node)):
+            return self.extreme(list(map(self.get, args)), sign)
+        if target in (torch.amax, torch.amin, "amax", "amin", torch.sum, "sum") and "dtype" not in options:
+            x = self.get(args[0])
+            joined = self.groups(x.shape, options.get("dim", (*args, None)[1]), after)
+            return self.total_of(x, joined, after) if name == "sum" else self.largest_of(x, joined, after, sign)
+        raise Unsupported(f"the node {node}")
+
+    def number_of(self, value, node: fx.Node) -> Optional[float]:
+        """A setting of a layer as torch uses it, in the number type of its result."""
+        return None if value is None else float(torch.as_tensor(value, dtype=torch.float64).to(self.value[node].dtype))
+
     def move(self, module, node: fx.Node) -> Any:
-        """A module that only moves entries is applied to their numbers."""
-        x = self.get(node.args[0])
-        if any(isinstance(a, fx.Node) and self.depends(a) for a in node.args[1:]):
+        """A module or a call that only moves entries is applied to their numbers."""
+        if any(self.depends(a) for a in node.all_input_nodes if a is not node.args[0]):
             raise Unsupported("positions that depend on the input")
-        others = [self.value[a] if isinstance(a, fx.Node) else a for a in node.args[1:]]
-        # A mean of numbers can be a number too, so the entries are compared with other values.
-        values = torch.rand(x.b.size, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+        x = self.get(node.args[0])
+        others, options = fx.map_arg((node.args[1:], node.kwargs), self.value.__getitem__)
+        # A mean of numbers can be a number too, and an absolute value is one, so other values are moved as well.
+        values = torch.randn(x.b.size, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
         with torch.no_grad():
-            out, again = (module(entries.reshape(x.shape), *others) for entries in (
+            out, again = (module(entries.reshape(x.shape), *others, **options) for entries in (
                 torch.arange(x.b.size, dtype=torch.float64), values))
 
         def read(index, moved):
@@ -850,8 +1003,11 @@ class _Reader:
             if node.op == "get_attr" or (node.op == "call_module" and not inputs):
                 value = self.value[node]
                 self.of[node] = _constant(value) if torch.is_tensor(value) and value.is_floating_point() else None
-            elif node.op == "call_module":
-                v = self.call(node)
+            elif node.target in _SHAPE_CALLS or (
+                    node.target is getattr and node.args[1] in ("shape", "ndim", "dtype", "device")):
+                self.of[node] = None                                # the value has it
+            elif node.op in ("call_module", "call_function", "call_method"):
+                v = self.call(node) if node.op == "call_module" else self.function_call(node)
                 run = self.value[node]
                 for mine, theirs in zip(v, run) if isinstance(v, tuple) else [(v, run)]:
                     if isinstance(mine, _Linear) and torch.is_tensor(theirs) and mine.shape != tuple(theirs.shape):
@@ -860,14 +1016,23 @@ class _Reader:
                     v = self.merged(v)
                     v = self.one_number(v) if len(node.users) > 1 else v
                 self.of[node] = v
-            elif node.op == "call_function" and node.target is operator.getitem and isinstance(node.args[1], int):
-                self.of[node] = self.of[node.args[0]][node.args[1]]
             else:
                 raise Unsupported(f"the node {node}")
         except Unsupported:
             if any(self.depends(a) for a in inputs):
                 raise
             self.of[node] = None
+
+
+def _unknown_layer(model: fx.GraphModule, x: fx.Node, nodes: List[fx.Node]) -> Optional[str]:
+    """The name of the first layer that is not known here and that the input reaches."""
+    reached = {x}
+    for node in nodes:
+        if node.op != "output" and reached.intersection(node.all_input_nodes):
+            if node.op == "call_module" and type(model.get_submodule(node.target)) not in _LAYERS:
+                return type(model.get_submodule(node.target)).__name__
+            reached.add(node)
+    return None
 
 
 def lower_graph(model: nn.Module, input_shape, reasons: Optional[list] = None, outputs=None) -> Optional[GraphNet]:
@@ -886,15 +1051,23 @@ def lower_graph(model: nn.Module, input_shape, reasons: Optional[list] = None, o
 
     if not isinstance(model, fx.GraphModule):
         return refuse("no graph")
+    given, model = model, constants_as_layers(model)
     nodes = list(model.graph.nodes)
     inputs = [n for n in nodes if n.op == "placeholder"]
-    if len(inputs) != 1 or any(n.op == "call_method" for n in nodes):
-        return refuse("several inputs or a call of a method")
+    if len(inputs) != 1:
+        return refuse("several inputs")
+    unknown = _unknown_layer(model, inputs[0], nodes)
+    if unknown is not None:
+        return refuse(f"the module {unknown}")
     kinds = {p.dtype for p in model.state_dict().values() if p.is_floating_point()}
     dtype = kinds.pop() if len(kinds) == 1 else torch.float32
-    run = _Values(model)
+    watch, run = MemoryWatch(given), _Values(model)
     try:
         with torch.no_grad():
+            watch.run(torch.zeros(tuple(input_shape), dtype=dtype))
+            if watch.overwrote is not None:             # `agrees` would not notice a small change
+                writer, value = watch.overwrote
+                return refuse(f"{writer.name!r} changes the value of {value.name!r} in place")
             run.run(torch.zeros(tuple(input_shape), dtype=dtype))
         ops = _operations(model, run.of, inputs[0], nodes, outputs)
     except Unsupported as reason:
@@ -921,6 +1094,8 @@ def _operations(model: fx.GraphModule, value: Dict[fx.Node, Any], x: fx.Node, no
             if not isinstance(n.args[0], fx.Node):
                 raise Unsupported("several outputs")
             end = reader.get(n.args[0])
+            if not isinstance(end, _Linear):
+                raise Unsupported("several outputs")
             if outputs is not None:
                 end = outputs(reader, reader.get(x), end)
             if not end.parts:

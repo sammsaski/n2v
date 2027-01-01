@@ -5,7 +5,7 @@ This tutorial verifies two instances of ACAS Xu, a standard benchmark of neural 
 What you will learn:
 
 - How to verify a specification from its two files with one call to `n2v.verify`, and how to read a counterexample.
-- How to add an exact stage, run on several worker processes, when the default stages leave a specification open.
+- How to choose the stages yourself, with an exact stage that runs on several worker processes.
 - What n2v checks when it loads an ONNX file, and what a VNN-LIB file states.
 
 ## Run the script
@@ -48,7 +48,7 @@ Property 2 covers an intruder that is far away and much slower than the own airc
 :end-before: "=== the counterexample ==="
 ```
 
-The call loads both files and runs the default stages in order, `falsify` and then `approx`, up to the first stage that decides. The first line of the answer is the verdict, the stage that decided and the time of the whole call, loading included. Below it is one line per stage that ran. Here the search of the `falsify` stage found a counterexample, the verdict is `SAT`, and the `approx` stage did not run. [Step 4](../tutorial/step-4-verify-a-specification.md) explains the stages and the `VerifyResult` in detail.
+The call loads both files and runs the default stages in order, first the search `falsify` and then the proofs, up to the first stage that decides. The first line of the answer is the verdict, the stage that decided and the time of the whole call, loading included. Below it is one line per stage that ran. Here the search of the `falsify` stage found a counterexample, the verdict is `SAT`, and no other stage ran. [Step 4](../tutorial/step-4-verify-a-specification.md) explains the stages and the `VerifyResult` in detail.
 
 ## Read the counterexample
 
@@ -92,14 +92,14 @@ A `SAT` verdict comes with an input that anyone can feed to the network. Here th
 
 The file declares its input as a float32 tensor of shape `[1, 1, 1, 5]`, so the flat counterexample is reshaped and converted before it is fed. The scores agree with those of n2v to within float32 precision, and clear of conflict is again the largest.
 
-## When the default stages leave a specification open
+## A specification that holds
 
-Network 1_5 with property 3 is a harder instance:
+Network 1_5 satisfies property 3:
 
 ```{literalinclude} ../../../examples/tutorial/extended_acasxu_benchmark.py
 :language: python
-:start-after: "# [verify-unknown]"
-:end-before: "# [verify-unknown-end]"
+:start-after: "# [verify-unsat]"
+:end-before: "# [verify-unsat-end]"
 :dedent: 4
 ```
 
@@ -110,9 +110,11 @@ Network 1_5 with property 3 is a harder instance:
 :end-before: "=== network 1_5, property 3, with an exact stage ==="
 ```
 
-Neither stage decided. The search found no counterexample, which proves nothing, and the approximate reachable set of the `approx` stage is not disjoint from the unsafe region, which proves nothing either, because an over-approximation can reach the unsafe region with points that no input produces. The verdict is `UNKNOWN`, and its reason names what each stage found.
+The search found no counterexample, which proves nothing. The `split` stage then proved the specification, and the verdict is `UNSAT`. It halves the input box until linear bounds of the network settle every part. [Proofs by splits](../../overview/proofs-by-splits.md) explains how.
 
-The exact method computes the reachable set itself, so it can prove a specification that the approximate method leaves open. It is not among the default stages. Its cost can grow quickly with the number of ReLU neurons whose input can take both signs, because it splits a star at each of them. A `ReachConfig` in place of a stage name runs that stage with its options:
+## Choose the stages yourself
+
+The argument `methods` names the stages to run. Here the approximate and the exact method take the place of the splits. A `ReachConfig` in place of a stage name runs that stage with its options:
 
 ```{literalinclude} ../../../examples/tutorial/extended_acasxu_benchmark.py
 :language: python
@@ -128,7 +130,7 @@ The exact method computes the reachable set itself, so it can prove a specificat
 :end-before: "=== the network as n2v loads it ==="
 ```
 
-The exact stage proved the specification, and the verdict is `UNSAT`. With `parallel=True` the exact rule of a ReLU layer hands the stars that reach the layer to `n_workers` worker processes. The script uses 8, or fewer on a machine with fewer cores. The stages still run in order, so a cheap stage that decides saves the expensive one.
+The approximate reachable set of the `approx` stage is not disjoint from the unsafe region. This proves nothing, because an over-approximation can reach the unsafe region with points that no input produces. The exact method computes the reachable set itself, so it can prove a specification that the approximate method leaves open. Its cost can grow quickly with the number of ReLU neurons whose input can take both signs, because it splits a star at each of them. This is why it is not among the default stages, and here it takes much longer than the splits. With `parallel=True` the exact rule of a ReLU layer hands the stars that reach the layer to `n_workers` worker processes. The script uses 8, or fewer on a machine with fewer cores. The stages still run in order, so a cheap stage that decides saves the expensive one.
 
 :::{note}
 The input of this network is float32. [What a result means](../../overview/what-a-result-means.md) explains what an `UNSAT` promises for such a network, and the argument `proof_box` of `n2v.verify`, which chooses the box over which the proof is made.
@@ -204,9 +206,9 @@ A specification that is not linear in this sense, such as one that multiplies tw
 
 ## Recap
 
-- `n2v.verify(onnx_path, vnnlib_path)` verifies a benchmark instance from its two files with the default stages `falsify` and `approx`.
+- `n2v.verify(onnx_path, vnnlib_path)` verifies a benchmark instance from its two files with the default stages, a search and then three kinds of proof.
 - A `SAT` comes with a counterexample, an input of the region and its output, which you can check with any runtime.
-- When the default stages answer `UNKNOWN`, an exact stage given as `n2v.ReachConfig(method="exact", parallel=True, n_workers=...)` can prove the specification, at a cost that can grow quickly with the size of the network.
+- The argument `methods` chooses other stages. An exact stage given as `n2v.ReachConfig(method="exact", parallel=True, n_workers=...)` can prove what the default stages leave open, at a cost that can grow quickly with the size of the network.
 - `n2v.NeuralNetwork.from_onnx` converts the file to a PyTorch module, compares the module with ONNX Runtime, and prints the operations of the file as layers.
 - A VNN-LIB file states an input box and the unsafe outputs. `n2v.load_vnnlib` and `n2v.Spec.from_vnnlib` turn it into a `Spec`.
 

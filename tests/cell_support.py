@@ -42,6 +42,7 @@ A complete cell::
 import copy
 import hashlib
 import os
+import re
 
 import numpy as np
 import onnx
@@ -468,7 +469,8 @@ def save_onnx(tmp_path, nodes, in_shape, out_shape, inits=None, name="m",
     model.ir_version = (int(ir_version) if ir_version is not None
                         else max(10, helper.find_min_ir_version_for(opsets)))
     onnx.checker.check_model(model)
-    path = os.path.join(str(tmp_path), f"{name}.onnx")
+    # Windows takes no ":" or ">" in the name of a file.
+    path = os.path.join(str(tmp_path), re.sub(r"[^\w.-]", "_", name) + ".onnx")
     onnx.save(model, path)
     return path
 
